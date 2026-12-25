@@ -1,4 +1,4 @@
-//! `ohand events --speak` with a pretend iPhone and a stand-in for the voice. The
+//! What `ohand` says aloud, with a pretend iPhone and a stand-in for the voice. The
 //! real one cannot be found from here, so these tests make no sound.
 #![cfg(unix)]
 
@@ -8,12 +8,15 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
 use common::{BANK, Fake, Folder, keep, ohand, run, text};
-use orchardhand::control::Front;
+use orchardhand::control::{
+    Front,
+    tree::{RawElement, RawTree},
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -177,4 +180,94 @@ async fn says_which_voice_is_missing() {
     assert_eq!(out.status.code(), Some(1));
     let said = text(&out.stderr);
     assert!(said.contains("no voice for --speak"), "{said}");
+}
+
+/// Reads the screen aloud, and gives what it printed and what the voice was given: the
+/// arguments in `<>`, and its input.
+async fn reads_aloud(folder: &Folder, summary: &str, voice: &str) -> (Output, String) {
+    let bin = folder.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo 'Yuna  ko_KR  # x'; exit; fi\n\
+         {{ for words; do echo \"<$words>\"; done\n\
+         while IFS= read -r line; do echo \"$line\"; done; echo \"$line\"; }} >> '{}'\n{voice}\n",
+        folder.0.join("said").display()
+    );
+    for name in ["say", "spd-say"] {
+        let file = bin.join(name);
+        fs::write(&file, &script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut command = ohand(folder);
+    command
+        .env("PATH", &bin)
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(["screen", summary, "--speak"]);
+    let out = tokio::task::spawn_blocking(move || command.output().unwrap());
+    (out.await.unwrap(), said(folder))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_is_read_aloud() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, said) = reads_aloud(&folder, "--summary", "").await;
+    let printed = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(printed.contains("Its number is"), "{printed}");
+    assert!(said.contains("The app is \"Notes\"."), "{said}");
+    assert!(said.contains("button \"Save\""), "{said}");
+    assert!(!said.contains("Its number is"), "{said}");
+    assert!(!said.contains("ko") && !said.contains("Yuna"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_korean_summary_gets_a_korean_voice() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, said) = reads_aloud(&folder, "--summary=ko", "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(said.contains("앱은 \"Notes\"입니다."), "{said}");
+    assert!(said.contains("<Yuna>") || said.contains("<ko>"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_reach_the_voice_only_as_words() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(RawTree {
+        app_name: Some("--output [[volm 0]] $HOME".into()),
+        elements: vec![RawElement::default()],
+        ..RawTree::default()
+    });
+    let (_, said) = reads_aloud(&folder, "--summary", "").await;
+    assert!(
+        said.contains("The app is \"--output   volm 0   $HOME\"."),
+        "{said}"
+    );
+    assert!(!said.contains("<--output"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_said_when_the_screen_was_not_read() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front = Front::App(BANK.into());
+    let (out, said) = reads_aloud(&folder, "--summary", "").await;
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        said.contains("The screen was not read. You protect this app."),
+        "{said}"
+    );
+    assert!(!said.contains(BANK) && !said.contains("Save"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_that_was_not_said_is_a_failure() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, _) = reads_aloud(&folder, "--summary", "exit 1").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("The app is"));
+    assert!(text(&out.stderr).contains("does not work"));
 }

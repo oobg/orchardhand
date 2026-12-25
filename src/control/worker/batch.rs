@@ -506,8 +506,14 @@ impl<C: Connect> Worker<C> {
             Step::Scroll {
                 until, max_steps, ..
             } => check_scroll(until.as_ref(), *max_steps),
-            Step::Swipe(swipe) => path_of(swipe).map(|_| ()),
-            Step::Gesture(gesture) => paths_of(gesture, TALL).map(|_| ()),
+            Step::Swipe(swipe) => {
+                path_of(swipe)?;
+                self.not_from_the_top(swipe.begins_at_the_top())
+            }
+            Step::Gesture(gesture) => {
+                paths_of(gesture, TALL)?;
+                self.not_from_the_top(gesture.begins_at_the_top())
+            }
             Step::Open(app) => self.allowed(&Front::App(app.app.clone())),
             Step::Go(_) => Ok(()),
             Step::Wait(condition, time) => {

@@ -34,6 +34,7 @@ use crate::{
 
 mod batch;
 mod commands;
+mod gates;
 pub(crate) mod invite;
 mod speed;
 mod times;

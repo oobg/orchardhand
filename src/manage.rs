@@ -30,6 +30,8 @@ use orchardhand::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+mod heard;
+
 #[derive(Subcommand)]
 pub enum Manage {
     /// Allow or refuse the AI agent whose page shows this number
@@ -274,43 +276,26 @@ pub async fn run(command: Manage) -> Result<()> {
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
                 let place = match invite::look(&store).map(|serving| serving.shortcut) {
-                    Ok(Ok(address)) => format!("The shortcut sends a POST to {address}"),
-                    Ok(Err(why)) => format!(
-                        "But {}. Solve that and start `ohand serve` again, which then prints the \
-                         address. The shortcut sends a POST to it",
-                        shortcut::closed(&why)
-                    ),
-                    Err(why) => format!(
-                        "{why}. It prints the address that ends in /take when it starts. The \
-                         shortcut sends a POST to it"
-                    ),
+                    Ok(Ok(address)) => Ok(address),
+                    Ok(Err(why)) => Err(heard::Why::Closed(shortcut::closed(&why))),
+                    Err(why) => Err(heard::Why::NoServer(why)),
                 };
-                eprintln!(
-                    "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\n{place}, and the header\n  \
-                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
-                     it."
-                );
+                let place = place.as_ref().map(|address| &**address);
+                eprintln!("{}", heard::shortcut(place, language()));
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
-                println!("The shortcut no longer works.");
+                println!("{}", heard::shortcut_off(true, language()));
             } else {
-                println!("There was no key.");
+                println!("{}", heard::shortcut_off(false, language()));
             }
         }
         Manage::View { close: true } => {
-            if view::close(&store)? {
-                println!("Every page closes now. `ohand view` prints a new address.");
-            } else {
-                println!("`ohand serve` is not running, so no page is open.");
-            }
+            let had_server = view::close(&store)?;
+            println!("{}", heard::view_closed(had_server, language()));
         }
         Manage::View { close: false } => {
             println!("{}", view::address(&store)?);
-            eprintln!(
-                "Open it in a browser on this computer within 2 minutes. It works once. Whoever \
-                 has that page can see the iPhone and return control to the agents."
-            );
+            eprintln!("{}", heard::view(language()));
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Hook(command) => hook(&store, command)?,
@@ -382,6 +367,11 @@ fn take(checked: bool) -> Result<()> {
     Err(Error::Invalid(terminal.text(&trouble.into())))
 }
 
+/// Of the owner, or English for an agent or a script.
+fn language() -> Language {
+    Terminal::of_a_command().language()
+}
+
 fn chosen(only: Option<Only>) -> Rights {
     Rights {
         read: !matches!(only, Some(Only::Control)),
@@ -406,17 +396,9 @@ fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
     let rights = chosen(only);
     let message = invite::invite(store, name, rights)?;
     print!("{}", message.text);
-    eprintln!(
-        "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. It \
-         works once and for 10 minutes. After that, `ohand connections` shows the agent as \
-         \"{}\". To end the invitation earlier, run `ohand disconnect --all`.",
-        name
-    );
+    eprintln!("{}", heard::invited(name, rights, language()));
     if message.trust == Trust::Nothing {
-        eprintln!(
-            "warning: the server uses plain HTTP, so another program that takes its address could \
-             get this invitation."
-        );
+        eprintln!("{}", heard::plain_http(language()));
     }
     Ok(())
 }
@@ -425,10 +407,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
     if let Some(Certificate::Replace { allow_host }) = command {
         let gone = certificate::replace(store, allow_host)?;
         handover::owner_did(store, "certificate", "replaced");
-        println!(
-            "The certificate has a new key, also for a server that is running. Disconnected: \
-             {gone}. Agents need a new invitation: `ohand invite`."
-        );
+        println!("{}", heard::certificate_replaced(gone, language()));
         return Ok(());
     }
     let public = certificate::public(store)?;
@@ -436,8 +415,8 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
         fs::File::create_new(&file)
             .and_then(|mut new| new.write_all(public.pem.as_bytes()))
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
-        println!("Saved to {}.", file.display());
-        println!("Give it to the agent yourself. It must not fetch it from the server.");
+        let file = file.display().to_string();
+        println!("{}", heard::certificate_saved(&file, language()));
         return Ok(());
     }
     match invite::look(store) {
@@ -583,21 +562,17 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
                 println!("{}  {}  {:?}", hook.id, hook.on.name(), hook.command);
             }
             if hooks.is_empty() {
-                println!("There is no hook.");
+                println!("{}", heard::no_hook(language()));
             }
         }
         Hook::Add { event, command } => {
             let hook = hooks::add(store.dir(), event, command)?;
             handover::owner_did(store, "hook.added", event.name());
-            println!(
-                "Hook {} runs {:?} at every {}, while `ohand serve` or the connection of the \
-                 commands is open.",
-                hook.id,
-                hook.command,
-                event.name()
-            );
+            let command = format!("{:?}", hook.command);
+            let added = heard::hook_added(hook.id, &command, event.name(), language());
+            println!("{added}");
             if !event.is_known() {
-                eprintln!("warning: ohand cannot notice {} yet.", event.name());
+                eprintln!("{}", heard::hook_unknown(event.name(), language()));
             }
         }
         Hook::Remove { number } => {
