@@ -1020,7 +1020,9 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
-                complain!("warning: the iPhone may not show its own keyboard for a moment");
+                warn(Line::KeyboardLate, || {
+                    complain!("warning: the iPhone may not show its own keyboard for a moment");
+                });
             }
             handed.lifted
         }

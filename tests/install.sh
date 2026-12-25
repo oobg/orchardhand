@@ -98,6 +98,77 @@ chmod 777 "$HOME/.local"
 refused "$install" --from "$ohand"
 grep -q 'other users' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
 chmod 755 "$HOME/bin" "$HOME/.cargo" "$HOME/.local"
+# Nothing starts by itself from such a folder, whoever chose it. Also when it is a folder
+# above it, or one where a link points.
+mkdir -p "$tmp/far/tools/bin" "$HOME/links" "$HOME/chosen"
+ln -s "$tmp/far/tools/bin" "$HOME/links/one"
+ln -s links/one "$HOME/linked"
+finds_shared() {
+  OHAND_INSTALL_DIR="$1" "$install" --check --autostart --from "$ohand" > "$tmp/out" 2>&1 || true
+  grep -q 'other users' "$tmp/out"
+}
+for dir in "$HOME/chosen" "$HOME/linked" "$HOME/chosen/new"; do
+  if finds_shared "$dir"; then fail "$dir is only for this user"; fi
+done
+chmod 777 "$HOME/chosen"
+for dir in "$HOME/chosen" "$HOME/chosen/new"; do
+  finds_shared "$dir" || fail "would start from $dir, which everyone can change"
+done
+for shared in "$tmp/far/tools/bin" "$tmp/far/tools" "$tmp/far" "$HOME/links"; do
+  chmod 777 "$shared"
+  finds_shared "$HOME/linked" || fail "would start from a link through $shared"
+  PATH="$HOME/linked:$PATH" OHAND_INSTALL_DIR="$HOME/linked" "$install" --from "$ohand" # without a login
+  OHAND_INSTALL_DIR="$HOME/linked" "$install" --uninstall
+  chmod 755 "$shared"
+done
+# In a folder like /tmp, only the owner of a folder can replace it.
+chmod 1777 "$tmp/far"
+if finds_shared "$HOME/linked"; then fail "nobody else can change it"; fi
+# A link to a link, with a slash at the end.
+ln -s one/ "$HOME/links/two"
+chmod 777 "$tmp/far/tools"
+finds_shared "$HOME/links/two/" || fail "did not follow a link that ends with a slash"
+chmod 755 "$tmp/far/tools"
+if finds_shared "$HOME/links/two/"; then fail "nobody else can change it"; fi
+if [ "$(uname -s)" = Darwin ]; then
+  for shared in "$tmp/far/tools/bin" "$tmp/far/tools"; do
+    for mine in 'group:everyone deny delete' 'group:everyone allow list,search' "user:$(id -un) allow add_file,delete_child"; do
+      /bin/chmod +a "$mine" "$shared"
+      if finds_shared "$HOME/linked"; then fail "refused $mine"; fi
+    done
+    for theirs in 'group:everyone allow add_file,delete_child' 'group:everyone allow writesecurity'; do
+      /bin/chmod +a "$theirs" "$shared"
+      finds_shared "$HOME/linked" || fail "accepted $theirs"
+      /bin/chmod -a "$theirs" "$shared"
+    done
+    /bin/chmod -N "$shared"
+  done
+fi
+# An update goes on where others can change the folder of an autostart, but says so. The
+# programs that would register it are pretended.
+mkdir -p "$tmp/stubs" "$tmp/other home/chosen"
+for name in launchctl systemctl; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/stubs/$name"
+  chmod +x "$tmp/stubs/$name"
+done
+elsewhere() {
+  HOME="$tmp/other home" OHAND_INSTALL_DIR="$tmp/other home/chosen" PATH="$tmp/stubs:$PATH" \
+    "$install" "$@" > "$tmp/out" 2>&1 || fail "$* failed: $(cat "$tmp/out")"
+}
+warned() { [ "$(grep -c '^warning: .*other users' "$tmp/out")" = 1 ]; }
+elsewhere --from "$ohand" --autostart -- --fake
+elsewhere --from "$ohand"
+if warned; then fail "warned about a safe folder"; fi
+chmod 777 "$tmp/other home/chosen"
+for option in --check --no-setup; do
+  elsewhere "$option" --from "$ohand"
+  warned || fail "no warning with $option: $(cat "$tmp/out")"
+done
+elsewhere --from "$ohand" --no-autostart
+if warned; then fail "warned without an autostart"; fi
+elsewhere --uninstall
+rm "$HOME/linked"
+rm -r "$tmp/far" "$HOME/links" "$HOME/chosen"
 # Looking first changes nothing.
 before=$(find "$HOME" | sort)
 "$install" --check --from "$ohand"
