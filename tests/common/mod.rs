@@ -2,27 +2,32 @@
 //! its screen as text, so every input has to rely on a picture.
 #![allow(dead_code)] // each test program uses another part
 
+#[macro_use]
+mod wait;
+
 use std::{
     path::PathBuf,
-    process::Output,
+    process::{Output, Stdio},
     sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::Duration,
 };
 
 use orchardhand::{
     cli::{
-        keeper,
+        keeper::{self, Claim},
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Power,
-        Powering, Reading, Say, Scene, Touch, TreeReading, tree::Unread,
+        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        keys::{Layout, Stroke, play},
+        tree::{RawElement, RawTree, Unread},
     },
 };
 
 use tokio::{
-    sync::watch,
-    task::{JoinHandle, spawn_blocking},
+    sync::{oneshot, watch},
+    task::JoinHandle,
     time::{Instant, sleep, timeout},
 };
 
@@ -49,12 +54,33 @@ pub struct Phone {
     /// The iPhone never says that a finger was lifted.
     pub keeps_finger: bool,
     pub connections: usize,
+    /// What the next connection waits for, and what ends that.
+    pub waits: Option<(&'static str, oneshot::Receiver<()>)>,
     pub captures: usize,
+    /// How often its screen was read as text.
+    pub trees: usize,
+    /// How often its apps were asked for, how long that takes, and how often it was done.
+    pub lists: usize,
+    pub list_time: Duration,
+    pub listed: usize,
+    /// How long that takes.
+    pub tree_time: Duration,
+    pub no_tree: Option<Unread>,
+    /// What comes instead of [`elements`].
+    pub tree: Option<RawTree>,
+    /// Everything is a little lower at every reading.
+    pub scrolls: bool,
+    /// The app that comes to the front while the screen is read.
+    pub front_after_tree: Option<Front>,
+    /// Happens once, when the screen was read.
+    pub after_tree: Option<Box<dyn FnOnce() + Send>>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
+    /// What the app does whenever a finger was lifted.
+    pub on_lift: Option<OnLift>,
     pub keys: usize,
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
@@ -63,6 +89,8 @@ pub struct Phone {
     pub others: Vec<String>,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
+    /// The iPhone refuses to open an app.
+    pub refuses: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
     /// How long after it was asked for another app covers the screen. `None` when
@@ -76,8 +104,12 @@ pub struct Phone {
     pub covered: Option<Instant>,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
+    /// Something small always moves, so another small change can go unnoticed.
+    pub flickers: bool,
     changes: watch::Sender<Scene>,
 }
+
+pub type OnLift = Box<dyn FnMut(&mut Phone) + Send>;
 
 impl Phone {
     /// From now on something on the screen always moves.
@@ -86,6 +118,14 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+        });
+    }
+
+    /// Something new is on the screen, and it moves.
+    pub fn plays(&mut self) {
+        self.changes.send_replace(Scene {
+            is_still: false,
+            changed: Some(Instant::now()),
         });
     }
 
@@ -113,22 +153,36 @@ impl Fake {
             breaks: false,
             keeps_finger: false,
             connections: 0,
+            waits: None,
             captures: 0,
+            trees: 0,
+            lists: 0,
+            list_time: Duration::ZERO,
+            listed: 0,
+            tree_time: Duration::ZERO,
+            no_tree: None,
+            tree: None,
+            scrolls: false,
+            front_after_tree: None,
+            after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
+            on_lift: None,
             keys: 0,
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
             stuck: false,
+            refuses: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
             banner_after: None,
             plays: false,
             covered: None,
             reacts: true,
+            flickers: false,
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -197,10 +251,42 @@ impl Fake {
     }
 }
 
+/// A button, a password field with something in it, and a display like the one of
+/// Calculator, which has its number in the identifier.
+fn elements(quick: bool) -> RawTree {
+    let element = |name: &str, value: Option<&str>, y, traits| RawElement {
+        name: Some(name.into()),
+        value: value.map(Into::into),
+        frame: Some([20.0, y, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: vec![
+            element("Save", None, 100.0, 1),
+            element("Password", Some("hunter2"), 200.0, 1 << 24),
+            RawElement {
+                identifier: (!quick).then(|| "display;value:56".into()),
+                ..element("", None, 300.0, 1 << 33)
+            },
+        ],
+        has_ids: !quick,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
 impl Connect for Fake {
     type Device = Self;
 
-    async fn connect(&mut self, _: Say<'_>) -> Result<Self, Fault> {
+    async fn connect(&mut self, say: Say<'_>) -> Result<Self, Fault> {
+        let waits = self.at().waits.take();
+        if let Some((what, end)) = waits {
+            say(what);
+            let _ = end.await;
+        }
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {
@@ -238,8 +324,39 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn read_tree(&mut self, _: bool) -> TreeReading {
-        Box::pin(async { Err(Unread::ServiceMissing) })
+    fn read_tree(&mut self, quick: bool) -> TreeReading {
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.trees += 1;
+                phone.tree_time
+            };
+            sleep(time).await;
+            let mut phone = phone.at();
+            if let Some(front) = phone.front_after_tree.take() {
+                phone.front = front;
+            }
+            if let Some(then) = phone.after_tree.take() {
+                then();
+            }
+            match (phone.no_tree.clone(), phone.tree.clone()) {
+                (Some(unread), _) => Err(unread),
+                (None, tree) => {
+                    let mut tree = tree.unwrap_or_else(|| elements(quick));
+                    if phone.scrolls {
+                        phone.changes.send_replace(Scene {
+                            is_still: true,
+                            changed: Some(Instant::now()),
+                        });
+                        for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
+                            frame[1] += phone.trees as f64;
+                        }
+                    }
+                    Ok(tree)
+                }
+            }
+        })
     }
 
     async fn finish(&mut self) {}
@@ -259,7 +376,7 @@ impl Device for Fake {
         Ok(phone.picture.clone())
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
+    fn apps(&mut self) -> Listing {
         let app = |name: &str, id: &str| App {
             name: name.into(),
             bundle_id: id.into(),
@@ -273,11 +390,24 @@ impl Device for Fake {
             app("Bank", BANK),
             app(ODD, "com.example.odd"),
         ]);
-        Ok(apps)
+        let phone = self.clone();
+        Box::pin(async move {
+            let time = {
+                let mut phone = phone.at();
+                phone.lists += 1;
+                phone.list_time
+            };
+            sleep(time).await;
+            phone.at().listed += 1;
+            Ok(apps)
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
+        if phone.refuses {
+            return Err(Fault::Failed("refused".into()));
+        }
         phone.launched.push(app.app.clone());
         if !phone.stuck {
             phone.front = Front::App(app.app.clone());
@@ -297,6 +427,10 @@ impl Device for Fake {
         Some(self.at().changes.subscribe())
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.at().flickers
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let time = {
             let mut phone = self.at();
@@ -307,6 +441,12 @@ impl Device for Fake {
                 return Err(Fault::Failed("no answer".into()));
             }
             phone.touches.push(touch);
+            if matches!(touch, Touch::Up(_))
+                && let Some(mut on_lift) = phone.on_lift.take()
+            {
+                on_lift(&mut phone);
+                phone.on_lift = Some(on_lift);
+            }
             if phone.reacts && matches!(touch, Touch::Up(_)) {
                 let changes = phone.changes.clone();
                 // As fast as a real one.
@@ -331,8 +471,22 @@ impl Device for Fake {
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         // Shift and the like write nothing on their own.
-        self.at().keys += down.iter().filter(|key| **key < 0xE0).count();
+        let (shifts, pressed): (Vec<u8>, Vec<u8>) = down.iter().partition(|key| **key >= 0xE0);
+        let mut phone = self.at();
+        phone.keys += pressed.len();
+        let has_keyboard = |e: &&mut RawElement| e.traits.unwrap_or_default() & 1 << 21 != 0;
+        let mut elements = phone.tree.iter_mut().flat_map(|tree| &mut tree.elements);
+        if let Some(field) = elements.find(has_keyboard) {
+            let modifier = shifts.first().copied();
+            let strokes = pressed.iter().map(|&key| Stroke { modifier, key });
+            let strokes: Vec<_> = strokes.collect();
+            *field.value.get_or_insert_default() += &play(&strokes, Layout::English);
+        }
         Ok(())
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -444,20 +598,34 @@ pub async fn keep(
     phone: &Fake,
     idle: Duration,
 ) -> JoinHandle<std::io::Result<()>> {
+    let claim = keeper::claim(&folder.0).unwrap();
+    keep_claimed(claim.expect("nobody else has it"), folder, phone, idle).await
+}
+
+/// Without a moment in which another process could get the iPhone.
+pub async fn keep_claimed(
+    claim: Claim,
+    folder: &Folder,
+    phone: &Fake,
+    idle: Duration,
+) -> JoinHandle<std::io::Result<()>> {
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
-    let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
-    while keeper::describe(&folder.0).await.is_none() {
+    let keeping = async move { keeper::keep_claimed(claim, &dir, address, phone, idle).await };
+    let keeping = tokio::spawn(keeping);
+    wait_while!({
         assert!(!keeping.is_finished());
-        sleep(Duration::from_millis(5)).await;
-    }
+        keeper::describe(&folder.0).await.is_none()
+    });
     keeping
 }
 
+/// Ends the command when nobody waits for it any more. Otherwise a test could wait for it
+/// forever at its end.
 pub async fn run(folder: &Folder, args: &[&str]) -> Output {
-    let mut command = ohand(folder);
-    command.args(args);
-    let output = spawn_blocking(move || command.output().unwrap());
-    timeout(Duration::from_secs(30), output)
+    let mut command = tokio::process::Command::from(ohand(folder));
+    // Nobody is there to answer a question, also when the tests run in a terminal.
+    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
+    timeout(Duration::from_secs(30), command.output())
         .await
         .expect("the command hangs")
         .unwrap()

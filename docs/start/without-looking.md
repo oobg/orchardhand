@@ -3,6 +3,10 @@
 This page is for one person alone, with VoiceOver on the iPhone and a screen reader on the computer. It has no
 pictures, and no step depends on color or on a place on the screen.
 
+**The short way is [First start](first-start.md) with `ohand setup`.** It says one or two sentences at a time and what to do on the
+iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the present step again. Not checked:
+the setup with a screen reader or a real iPhone. The rest of this page is the way by hand.
+
 Some steps end with a note:
 
 - "Not checked" means that nobody has done this step with VoiceOver on a real iPhone.
@@ -48,8 +52,10 @@ You can keep Screen Curtain on. Not checked.
    your passcode. Not checked.
 
 **If you do not hear "Developer Mode" in step 3:** Apple says that it can be missing until a computer has started to
-pair with the iPhone. How to bring it up without a Mac is not checked
-([#66](https://github.com/oobg/orchardhand/issues/66)).
+pair with the iPhone. Connect the iPhone by cable, unlock it, and run `ohand pair --show-developer-mode` on the computer.
+If the iPhone asks whether to trust this computer, choose "Trust". Then start again at step 1.
+If you chose not to trust it before and the question does not come back, unplug the cable and plug it in again.
+Not checked: if the entry then appears ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Connect the iPhone to Tailscale
 
@@ -76,11 +82,11 @@ tailscale ip -4 <name of the iPhone>
 
 You move between the computer and the iPhone here. Read this step to the end first.
 
-**After you choose `orchardhand` on the iPhone, you have 2 minutes to enter the code.** The whole step has to be done
-within 5 minutes. If the time runs out, nothing is saved, and you start again.
+**When the code is there, you have 2 minutes to enter it.** You have to choose the button within 5 minutes after you started
+the command. If the time runs out, nothing is saved, and you start again.
 
-1. On the iPhone, open Settings, "Privacy & Security", "Developer Mode", and then "Remote Device Pairing". Stay there.
-   Not checked.
+1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
+   be on that page. Not checked.
 2. On the computer, run:
 
    ```sh
@@ -89,16 +95,18 @@ within 5 minutes. If the time runs out, nothing is saved, and you start again.
 
    It prints a few lines. The last one is "Waiting for 5 minutes. Press Control-C to cancel." If the computer asks
    whether the terminal may find devices on the local network, allow it. Not checked.
-3. On the iPhone, swipe right until you hear "orchardhand", then double-tap. Choose no other name. Worked without
-   VoiceOver.
-4. On the computer, read the new last line. It begins with "Code:", then come six digits with spaces between them, so
+3. On the iPhone, swipe right until you hear "Pair with orchardhand", then double-tap. It was in English on a Korean iPhone too. Only
+   "orchardhand", in the list of paired devices, is an old pairing. Leave that alone. Worked without VoiceOver.
+4. The iPhone asks if you want to pair with orchardhand. Confirm it. If it then asks for the passcode of the iPhone, enter
+   it on the iPhone, never on the computer. Worked without VoiceOver.
+5. On the computer, read the new last line. It begins with "Code:", then come six digits with spaces between them, so
    that you hear them one by one. Not checked.
-5. On the iPhone, enter the six digits. With VoiceOver, find a digit and double-tap it, or use the way of typing that
+6. On the iPhone, enter the six digits. With VoiceOver, find a digit and double-tap it, or use the way of typing that
    you have set. Not checked: if the iPhone goes on by itself after the sixth digit, and if it says that the code was
    right.
-6. On the computer, read the last line:
+7. On the computer, read the last line:
    - **"Saved. Anyone with this file can control the iPhone, so keep it private."** It worked.
-   - **"That code was wrong. Choose orchardhand on the iPhone again to get a new one."** Go back to 3 and use the new
+   - **"That code was wrong. Choose "Pair with orchardhand" on the iPhone again to get a new one."** Go back to 3 and use the new
      code. After three wrong codes, the command ends.
    - **"nobody typed the code in time, nothing was paired"**. Start again at 2.
    - **"the iPhone ended the pairing before it was finished"**. Start again at 2.

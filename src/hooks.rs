@@ -27,7 +27,11 @@ use tokio::{
 };
 
 use crate::{
-    cli::saved,
+    aloud::warn_once,
+    cli::{
+        saved,
+        setup::words::{Line, Words},
+    },
     notices::{Kind, Notice},
     phone::{Error, Result},
 };
@@ -119,7 +123,7 @@ pub fn remove(dir: &Path, id: u64) -> Result<bool> {
     })
 }
 
-fn find(program: &str) -> Option<PathBuf> {
+pub(crate) fn find(program: &str) -> Option<PathBuf> {
     const ENDINGS: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {
@@ -159,6 +163,11 @@ pub async fn run(dir: PathBuf, notices: Receiver<Notice>) {
     run_for(dir, notices, LONGEST).await;
 }
 
+/// Agents could make it happen again and again.
+fn failed(why: impl std::fmt::Display, otherwise: impl FnOnce()) {
+    warn_once(Words::because(Line::HookFailed, why), otherwise);
+}
+
 async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration) {
     let places = Arc::new(Semaphore::new(AT_ONCE));
     let mut running = JoinSet::new();
@@ -166,7 +175,8 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
         let notice = match notices.recv().await {
             Ok(notice) => notice,
             Err(RecvError::Lagged(missed)) => {
-                eprintln!("warning: no hook ran for {missed} events, because too many came");
+                let why = format!("no hook ran for {missed} events, because too many came");
+                failed(&why, || complain!("warning: {why}"));
                 continue;
             }
             Err(RecvError::Closed) => return,
@@ -174,7 +184,7 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
         while running.try_join_next().is_some() {}
         // Read each time, so that a change counts at once.
         let hooks = list(&dir).unwrap_or_else(|e| {
-            eprintln!("warning: {e}");
+            failed(&e, || complain!("warning: {e}"));
             Vec::new()
         });
         let Ok(line) = serde_json::to_string(&notice) else {
@@ -188,7 +198,8 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             running.spawn(async move {
                 let _place = place;
                 if let Err(e) = carry_out(&hook, &line, longest).await {
-                    eprintln!("warning: hook {} for {}: {e}", hook.id, hook.on.name());
+                    let why = format!("hook {} for {}: {e}", hook.id, hook.on.name());
+                    failed(&why, || complain!("warning: {why}"));
                 }
             });
         }
@@ -414,7 +425,7 @@ fn resume(program: u32) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Instant;
 
     use tokio::time::sleep;
@@ -470,9 +481,7 @@ mod tests {
                     .args(&command[1..])
                     .spawn()
                     .unwrap();
-                while !fs::read(&file).is_ok_and(|ticks| !ticks.is_empty()) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_while!(sync: !fs::read(&file).is_ok_and(|ticks| !ticks.is_empty()));
             }
             "names" => {
                 let names: Vec<_> = env::vars_os()
@@ -522,6 +531,20 @@ mod tests {
         assert!(add(dir, Kind::Lost, command).is_err());
         fs::write(dir.join(FILE), "{").unwrap();
         assert!(list(dir).is_err() && remove(dir, 2).is_err());
+    }
+
+    /// Where the setup hears it.
+    pub(crate) async fn hooks_fail_twice() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        fs::write(dir.join(FILE), "broken").unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let running = tokio::spawn(run(dir, feed.listen()));
+        feed.tell(Kind::Lost);
+        feed.tell(Kind::Lost);
+        // It ends after the last event.
+        drop(feed);
+        let _ = timeout(Duration::from_secs(20), running).await;
     }
 
     #[tokio::test]

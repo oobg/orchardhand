@@ -2,21 +2,25 @@
 //! they need no running server and nothing on the network can use them.
 
 use std::{
-    io::{BufRead, Write},
+    fs,
+    io::{BufRead, IsTerminal, Write},
+    path::PathBuf,
     time::Duration,
 };
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    cli::way,
     hooks,
     notices::Kind,
     phone::{Error, Result},
     serve::{
-        approval_warnings,
+        approval_warnings, certificate,
         handover::{self, LetGo},
+        invite::{self, Trust},
         journal, shortcut,
         state::{Rights, Store, is_bundle_id},
-        view,
+        view, welcome,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -30,6 +34,25 @@ pub enum Manage {
         /// Give only one of the permissions that it asks for
         #[arg(long, value_name = "PERMISSION")]
         only: Option<Only>,
+    },
+    /// Let one agent in. Opens a page on the iPhone that makes the text to give to it,
+    /// or copies that text here. Without a terminal, it prints the text
+    Invite {
+        /// What to call the agent in `ohand connections` and the activity log
+        #[arg(long, default_value = "Invited agent")]
+        name: String,
+        /// Give only one of the permissions
+        #[arg(long, value_name = "PERMISSION")]
+        only: Option<Only>,
+        /// Only print the text: the address, the certificate and an invitation that
+        /// works once, within 10 minutes. Agents go on meanwhile
+        #[arg(long)]
+        text: bool,
+    },
+    /// Show the address and the certificate that `ohand serve` made
+    Certificate {
+        #[command(subcommand)]
+        command: Option<Certificate>,
     },
     /// List the agents that are connected
     Connections,
@@ -96,6 +119,23 @@ pub enum Setting {
 }
 
 #[derive(Subcommand)]
+pub enum Certificate {
+    /// Save it to a new file, for an agent that you do not invite. It is not a secret
+    Save {
+        /// Where to save it. The file must not exist yet
+        file: PathBuf,
+    },
+    /// Make a new one with a new key and disconnect every agent. Do this when
+    /// someone may have copied the key
+    Replace {
+        /// Make it good for this name too, as `ohand serve --allow-host` needs it.
+        /// Names that end in ts.net need nothing. Without this, the names stay
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum Protected {
     /// List the protected apps
     List,
@@ -131,32 +171,64 @@ pub enum Hook {
     },
 }
 
-pub fn run(command: Manage) -> Result<()> {
+pub async fn run(command: Manage) -> Result<()> {
+    if let Manage::Take { checked } = command {
+        return take(checked);
+    }
+    if let Manage::Give = command {
+        return give();
+    }
     let store = Store::open_default()?;
     let now = store.now();
     match command {
-        Manage::Approve { number, only } => approve(&store, &number, only)?,
+        Manage::Approve { number, only } => approve(&store, &number, only).await?,
+        Manage::Invite { name, only, text } => {
+            let name = plain(&name)?;
+            if text || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return invite(&store, name, only);
+            }
+            let invite = welcome::Invite {
+                name: name.into(),
+                rights: chosen(only),
+                starts: false,
+            };
+            if !welcome::let_in_until_stopped(&store, invite).await? {
+                return Err(Error::Invalid("no agent was let in".into()));
+            }
+        }
+        Manage::Certificate { command } => certificate(&store, command)?,
         Manage::Connections => {
             let mut state = store.read()?;
             state.forget_expired(now);
             if state.is_taken() {
                 println!("You have control. `ohand give` returns it to the agents.");
             }
-            for (id, connection) in &state.connections {
+            let elsewhere = state.elsewhere.values().flatten();
+            let all = state.connections.iter().map(|c| (c, ""));
+            let known = state
+                .connections
+                .values()
+                .chain(elsewhere.clone().map(|c| c.1));
+            let from: Vec<_> = known.filter_map(|c| c.device).collect();
+            let mut from = way::devices(&from).await.into_iter();
+            for ((id, connection), of) in all.chain(elsewhere.map(|c| (c, "  other iPhone"))) {
+                let device = connection.device.and_then(|_| from.next());
+                let from = device.map_or(String::new(), |device| format!("  from {device}"));
+                let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 println!(
-                    "{id}  {}  {}  since {}",
+                    "{id}  {}  {}  since {}{from}{invited}{of}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
                 );
             }
             if state.connections.is_empty() {
-                println!("No agent is connected.");
+                println!("No agent is connected to this iPhone.");
             }
         }
         Manage::Disconnect { id, .. } => {
             let gone = store.update(|s| match &id {
-                Some(id) => usize::from(s.connections.remove(id).is_some()),
+                Some(id) => usize::from(s.disconnect(id)),
                 None => s.disconnect_all(),
             })?;
             if gone == 0 && id.is_some() {
@@ -164,32 +236,30 @@ pub fn run(command: Manage) -> Result<()> {
             }
             println!("Disconnected: {gone}");
         }
-        Manage::Take { checked } => {
-            if checked {
-                handover::checked(&store)?;
-                handover::owner_did(&store, "control.checked", "ok");
-            }
-            take(&store)?;
-        }
-        Manage::Give => {
-            if handover::give(&store)? {
-                println!("Agents have control. They have to look at the screen again first.");
-                println!("An agent that may not see the screen can open apps right away.");
-            } else {
-                println!("Agents already have control.");
-            }
-        }
+        Manage::Take { checked } => take(checked)?,
+        Manage::Give => give()?,
         Manage::Shortcut { setting } => {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
                 println!("{key}");
+                let place = match invite::look(&store).map(|serving| serving.shortcut) {
+                    Ok(Ok(address)) => format!("The shortcut sends a POST to {address}"),
+                    Ok(Err(why)) => format!(
+                        "But {}. Solve that and start `ohand serve` again, which then prints the \
+                         address. The shortcut sends a POST to it",
+                        shortcut::closed(&why)
+                    ),
+                    Err(why) => format!(
+                        "{why}. It prints the address that ends in /take when it starts. The \
+                         shortcut sends a POST to it"
+                    ),
+                };
                 eprintln!(
                     "\nThis key can only take control. It is shown once, and any key from before \
-                     no longer works.\nThe shortcut sends a POST to the address of `ohand serve`, \
-                     with {} in place of /mcp, and the header\n  Authorization: Bearer <key>\n\
-                     Do not share the shortcut, because the key is in it.",
-                    shortcut::PATH
+                     no longer works.\n{place}, and the header\n  \
+                     Authorization: Bearer <key>\nDo not share the shortcut, because the key is in \
+                     it."
                 );
             } else if shortcut::turn_off(&store)? {
                 handover::owner_did(&store, "shortcut", "off");
@@ -236,12 +306,33 @@ pub fn run(command: Manage) -> Result<()> {
     Ok(())
 }
 
+fn give() -> Result<()> {
+    if handover::give_in(&Store::default_dir()?)? {
+        println!("Agents have control. They have to look at the screen again first.");
+        println!("An agent that may not see the screen can open apps right away.");
+    } else {
+        println!("Agents already have control.");
+    }
+    Ok(())
+}
+
 /// Stopping can take up to 35 seconds when the iPhone does not answer.
 const STOPPING: Duration = Duration::from_secs(40);
 
-fn take(store: &Store) -> Result<()> {
-    let take = handover::take(store)?;
+fn take(checked: bool) -> Result<()> {
+    let dir = Store::default_dir()?;
+    if checked {
+        handover::checked(&dir)?;
+    }
+    let (store, take) = handover::take_in(&dir)?;
+    let store = &store;
     println!("You have control. Agents can do nothing until `ohand give`.");
+    if let Some(why) = &take.trouble {
+        eprintln!("warning: before `ohand give` works again, solve this: {why}");
+    }
+    if checked {
+        handover::owner_did(store, "control.checked", "ok");
+    }
     let waits = || println!("Waiting until everything has stopped.");
     match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => println!(
@@ -271,6 +362,13 @@ fn take(store: &Store) -> Result<()> {
                     .into(),
             ));
         }
+        LetGo::Unknown => {
+            return Err(Error::Invalid(
+                "you have control, but the settings cannot be read, so this cannot tell whether \
+                 everything has stopped. Look at the iPhone itself"
+                    .into(),
+            ));
+        }
         LetGo::NoAnswer => {
             return Err(Error::Invalid(
                 "the server did not say that everything stopped. Check the iPhone's screen, and \
@@ -282,7 +380,83 @@ fn take(store: &Store) -> Result<()> {
     Ok(())
 }
 
-fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
+fn chosen(only: Option<Only>) -> Rights {
+    Rights {
+        read: !matches!(only, Some(Only::Control)),
+        control: !matches!(only, Some(Only::See)),
+    }
+}
+
+fn plain(name: &str) -> Result<&str> {
+    let is_plain = !name.trim().is_empty()
+        && name.chars().count() <= 60
+        && !name.chars().any(|c| c.is_control());
+    if !is_plain {
+        return Err(Error::Invalid(
+            "a name has 1 to 60 letters and is on one line".into(),
+        ));
+    }
+    Ok(name.trim())
+}
+
+/// The text goes to standard output, and what the owner should know next to it.
+fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
+    let rights = chosen(only);
+    let message = invite::invite(store, name, rights)?;
+    print!("{}", message.text);
+    eprintln!(
+        "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. It \
+         works once and for 10 minutes. After that, `ohand connections` shows the agent as \
+         \"{}\". To end the invitation earlier, run `ohand disconnect --all`.",
+        name
+    );
+    if message.trust == Trust::Nothing {
+        eprintln!(
+            "warning: the server uses plain HTTP, so another program that takes its address could \
+             get this invitation."
+        );
+    }
+    Ok(())
+}
+
+fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
+    if let Some(Certificate::Replace { allow_host }) = command {
+        let gone = certificate::replace(store, allow_host)?;
+        handover::owner_did(store, "certificate", "replaced");
+        println!(
+            "The certificate has a new key, also for a server that is running. Disconnected: \
+             {gone}. Agents need a new invitation: `ohand invite`."
+        );
+        return Ok(());
+    }
+    let public = certificate::public(store)?;
+    if let Some(Certificate::Save { file }) = command {
+        fs::File::create_new(&file)
+            .and_then(|mut new| new.write_all(public.pem.as_bytes()))
+            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+        println!("Saved to {}.", file.display());
+        println!("Give it to the agent yourself. It must not fetch it from the server.");
+        return Ok(());
+    }
+    match invite::look(store) {
+        Ok(serving) => {
+            for address in serving.addresses {
+                println!("Address:      {address}");
+            }
+            match serving.trust {
+                Trust::Own => {}
+                Trust::Public => println!("The server uses another certificate, from --tls-cert."),
+                Trust::Nothing => println!("The server uses plain HTTP and no certificate."),
+            }
+        }
+        Err(why) => println!("{why}."),
+    }
+    println!("SHA-256:      {}", public.fingerprint);
+    println!("Valid until:  {}", date(public.until));
+    Ok(())
+}
+
+async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     let gone = || {
         Error::Invalid("no page waits with this number. It may have expired. Connect again".into())
     };
@@ -291,25 +465,14 @@ fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> {
     if asking.given.is_some() {
         return Err(Error::Invalid("this number was answered already".into()));
     }
-    let chosen = match only {
-        None => Rights::ALL,
-        Some(Only::See) => Rights {
-            read: true,
-            control: false,
-        },
-        Some(Only::Control) => Rights {
-            read: false,
-            control: true,
-        },
-    };
-    let rights = chosen.and(asking.rights);
+    let rights = chosen(only).and(asking.rights);
     if rights == Rights::default() {
         return Err(Error::Invalid("the app did not ask for this".into()));
     }
     println!("App:         {}", asking.name);
     println!("App ID:      {}", asking.client_id);
     println!("Returns to:  {}", asking.returns_to);
-    println!("Opened on:   {}", asking.device);
+    println!("Opened on:   {}", way::devices(&[asking.device]).await[0]);
     println!("It may:      {rights}");
     println!();
     for warning in approval_warnings(asking) {

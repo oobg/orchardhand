@@ -1,12 +1,21 @@
-# Connect an iPhone
+# Connect an iPhone by hand
 
-Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
+`ohand setup` does this for you, as [First start](first-start.md) says. This page is for when it gets stuck, or when you
+want a cable or a proxy. Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
 
 ## 1. Turn on Developer Mode
 
 On the iPhone, open Settings > Privacy & Security > Developer Mode and turn it on. The iPhone restarts.
 
-If the entry is missing, `ohand` cannot show it yet ([#66](https://github.com/oobg/orchardhand/issues/66)).
+If the entry is missing, connect the iPhone by cable, unlock it and run:
+
+```sh
+ohand pair --show-developer-mode
+```
+
+It asks the iPhone to show the entry and changes nothing else. You turn Developer Mode on yourself. If the iPhone asks
+whether to trust this computer, choose Trust. Not checked: if the entry then appears on a new iPhone
+([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Check the cable connection (optional)
 
@@ -31,9 +40,12 @@ ohand pair ~/iphone.plist
 
 1. Connect the iPhone to the same Wi-Fi as the computer. Only this step needs it.
 2. Run the command. It waits for 5 minutes.
-3. On the iPhone, open Settings > Privacy & Security > Developer Mode > Remote Device Pairing and choose `orchardhand`.
-4. Type the 6-digit code that the command prints. After a wrong code, choose `orchardhand` again to get a new one. Three
-   wrong codes end it.
+3. On the iPhone, open Settings > Privacy & Security > Developer Mode. In the list of other devices there, choose **Pair with
+   orchardhand**, and confirm. The button was in English on a Korean iPhone too. If `orchardhand` is also in the list of paired
+   devices, that is an old pairing. Leave it alone.
+4. If the iPhone asks for its passcode, type it on the iPhone. `ohand` never asks for it.
+5. Type the 6-digit code that the command prints. After a wrong code, choose **Pair with orchardhand** again to get a new
+   one. Three wrong codes end it.
 
 This worked with one iPhone (iOS 27.2.1) and a Mac. To pair over the cable instead, add `--cable` and allow the request if the
 iPhone shows one.
@@ -44,10 +56,10 @@ never overwrites a file.
 The file also holds the iPhone's public key. `ohand` checks it at every connection over the network and sends nothing
 else until it matches. **Files made before this check are refused**, so pair again to a new file.
 
-Turn on Tailscale on both devices and use the iPhone's Tailscale address:
+Turn on Tailscale on both devices and use the iPhone's Tailscale address, or its name in Tailscale:
 
 ```sh
-ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist     # once, saves both
+ohand use <iPhone Tailscale IP or name> --pairing-file ~/iphone.plist   # once, saves both
 ohand status
 ```
 

@@ -10,10 +10,10 @@
 | [Observations on a real iPhone](../observations.md) | How the app in front is reported, the key order of the 2-set Korean keyboard, Control-space, the lost space, how long a connection stalls before it goes on |
 | The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
 | `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
-| [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
+| [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), that dropping a stream closes it in the background (its library `jktcp`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
 | jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
 
-The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` and `wifi` → `쟈랴` from the observations.
+The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` ("hello") and `wifi` → `쟈랴` (no word) from the observations.
 
 Some comments in idevice mention the names and behavior of other tools. Those tools were not opened.
 
@@ -23,11 +23,11 @@ Tested on 2026-12-24 with one iPhone, a Korean and an English keyboard, over Tai
 
 | Test | Result |
 |---|---|
-| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴 |
-| `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
+| The answer of `runningProcesses` | It has `foregroundRunning` and `bundleIdentifier`. On the Home Screen too, `SpringBoard`, `AccessibilityUIServer` and `InputUI` are said to be in front. On a Home Screen with widgets, `WidgetRenderer_Default` (`com.apple.chrono.WidgetRenderer-Default`) is there too (seen on an iPhone 13 Pro Max) |
+| Keys sent with `IndigoHidClient` | English letters go in, even when the screen shows the Korean keyboard. Longer gaps between the keys, or changing the keyboard with the globe key, made no difference |
 | A virtual keyboard made with `create_main_keyboard` | Types with the chosen keyboard. While it is attached, the keyboard on the screen is gone, so the text field moves |
 | A space pressed within about 1 second after Control-space | Lost several times. Letters are not lost. A space pressed 2.5 seconds later is not lost |
-| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값`, `1 더하기 2는? ab 한글` | Entered once each, and exact |
+| `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값` ("reason, sit, haha, Wi-Fi 1+2=3! price"), `1 더하기 2는? ab 한글` ("what is 1 plus 2? ab Hangul") | Entered once each, and exact |
 | Killing the program while it types | No key stays pressed, and the keyboard on the screen comes back by itself later (once within 20 seconds) |
 | Taps, Wi-Fi | All 4 in Calculator and all 19 in Settings arrived |
 | Scrolling the list in Settings | Moved once each way, and no item was pressed |
@@ -46,13 +46,39 @@ On the same day, the typing speed was measured in Notes on an iPhone 13 Pro Max 
 | Test | Result |
 |---|---|
 | 8 ms per key, keyboard removed 5 seconds after the last key | No wrong letter in four Korean lines with 371 characters |
-| Keyboard removed within 1.5 seconds after the last key | Almost every time, letters came apart in one or two places ("니다" became "닏ㅏ"). Longer presses and pauses did not help |
+| Keyboard removed within 1.5 seconds after the last key | Almost every time, letters came apart in one or two places ("니다", an ending of many sentences, became "닏ㅏ"). Longer presses and pauses did not help |
 | How fast the iPhone writes letters | An estimated 18 to 36 ms per press. That is slower than they are sent, so they pile up |
 | Waiting 35 ms per press plus 0.5 seconds before removing the keyboard | No letter came apart in 12 mixed lines |
 | The first letter 50 ms after attaching the keyboard | Not lost in 20 or more inputs |
 | Lowercase English letters at the start of a sentence | Become "Https" or "HTTPS". Pressing the left Shift once first keeps them lowercase. After `. ` or `! ` within a text this is not corrected |
 | While the emoji keyboard is open | `StickerPickerService` is added to what is in front, and English goes in instead of Korean |
 | Switching the keyboard with Caps Lock while letters are still piled up | The letters after it go in with the other keyboard. Control-space is assumed to do the same, so the keyboard is switched only after those letters are done |
+
+On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Notes changes `#1024-7`, `...` and straight quotes by itself, which is not counted.
+
+| Test | Result |
+|---|---|
+| A letter 0 to 1.2 seconds after Control-Space | Always went in with the new keyboard (16 of 16) |
+| The first space 0 to 1.2 seconds after Control-Space | Always lost (16 of 16). It was not lost after 2 seconds (once) |
+| One or two extra spaces right after Control-Space, to be lost instead of the real one | Did not help. The extra ones never appeared, and real spaces were still lost in each of 24 texts with six changes |
+| Letting go of Control or Space first, 30 to 50 ms apart | The same spaces were lost (12 texts) |
+| Letters and spaces 0 to 0.8 seconds after Caps Lock | None lost (31 of 31) |
+| Caps Lock for 5 ms, 0 to 150 ms after a letter | Changed the keyboard 2 of 40 times |
+| Caps Lock for 5 ms, 200 to 300 ms after a letter | Changed the keyboard 30 of 30 times |
+| Caps Lock for 60 ms | Sometimes locked the capitals instead |
+| 221 mixed characters with 8 changes in Notes, Caps Lock 0.3 seconds after the last letter was due | 18 of 20 without a mistake |
+| The same, 0.4 seconds | 20 of 20 without a mistake. Used since then |
+| Pressing Caps Lock once and reading the letters on the screen's keyboard, before the first text | Worked on 3 of 3 connections, and took about 7 seconds more |
+| Instead of that, typing up to the first letters after the first Caps Lock and reading the field | The right answer on 7 of 7 connections. The first mixed text of 37 characters took 15.1 to 20.9 seconds in place of 20.4 to 23.0, with the check at the end (3 each) |
+| Leaving out one Caps Lock on purpose, the first or the second | Every later change went the wrong way too. iOS made English words of some Korean letters. So `type` says that the field holds something else, and deletes nothing |
+| Reading the field right after the first letters | 5 of 18 times the screen was empty for a moment, and typing stopped. Reading again gave the text (12 of 12), once after 3 seconds |
+| Leaving out the first Caps Lock before a first word | iOS made the first letter a capital, as in `Dhsmf` |
+| Deleting such letters one by one with a look after each, and typing them again | Right in 3 of 3, and took 36 to 39 seconds for 37 characters. In a 4th, one reading took almost 3 seconds, which was over the limit then |
+| Backspace after Korean letters | The syllable that is still being put together loses one letter at a time. The ones before it go as a whole. So the field is read again after each round |
+| Words, quotes and dots that iOS or Notes changed | `wifi` became `WiFi`, `...` became `…`, straight quotes became curly ones, and `#1024-7` became a tag, which has no text |
+| An iPhone where Caps Lock does not change the keyboard | Only tested with a pretend iPhone, because no setting was changed |
+| Whether the iPhone tells if Caps Lock is on | The keyboard that `idevice` describes to it has no lights, so there is no way to hear it. Not tried |
+| After the keyboard is removed | The keyboard on the screen is the one that Caps Lock changed to |
 
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
@@ -85,7 +111,7 @@ The values below are our own choice and were not measured on a real iPhone.
 
 | Value | Why |
 |---|---|
-| 20 steps and 120 seconds per batch | So that waiting requests are not held up too long |
+| 20 steps per batch, and 120 seconds unless the batch says another time | So that waiting requests are not held up too long |
 | 8 short taps per capture on an iPhone that does not tell the app in front | Just enough to press a number pad on the same screen. The limit of 30 seconds stays |
 
 ### Quick taps in a row
@@ -165,7 +191,54 @@ Taps in a batch are only reported up to `sent`, because in a quick row nobody ca
 
 ## How often the app in front is checked
 
-글자를 넣는 동안 앞에 있는 앱을 0.1초마다 물으면서 계속 칩니다. 맞는 앱이라는 답을 받은 마지막 질문 뒤로는 키를 30개까지만 보내고, 넘으면 누른 키 없이 답을 기다립니다. 3초 넘게 걸린 답은 치지 않으며, 두 번 이어지면 멈춥니다.
+### When the iPhone tells it
+
+Preparing an input opens one connection that listens to what the iPhone sends when the app changes. If it says during an input that another app came to the front, the input stops right there. The name of the service, the order of connecting, `deviceSetAppMonitoringEnabled:`, `hostAppStateChanged:` and `deviceApiVersion` come from sections 3, 5 and 6 of the [reading protocol](screen-reading-protocol.md).
+
+- The news only tells what changed. What is in front at the beginning comes from the process list.
+- A `state` of 8 counts as being in front. This value was seen on two iPhones. On the first one, in 25 moves between apps, the screen settled 20 times. All 20 times the process list said the same, and the news always came first.
+- Every 0.25 seconds it asks for `deviceApiVersion` to see whether the connection is alive. The answer says only that, and does not prove that the app is still the same, because news can come late. News does not tell about locking, so that is asked at the same time.
+- If the last such check is older than 1 second, the input stops and asks again. Without an answer for 3 seconds, listening ends and the way of asking below is used. The same goes for an iPhone without this service.
+- In case news is lost, it is compared with the process list every 5 seconds. If an input has just received a list, that one is used. If an input is asking, or got its answer less than 2 seconds ago, the comparison waits. The same goes for the first list after connecting, and that one is compared once more 2 seconds later. If a list does not come within 5 seconds, listening ends and the way of asking below is used. Only a list that was asked for after the news was turned on counts. One list takes 1 to 3 seconds, so fetching it separately made the questions of the input wait that much longer.
+- If it is not clear what is in front, for example two apps at once, the input does not stop but asks again with the process list.
+- When the preparation of inputs ends (30 seconds after the last request, or when the owner takes control), the news is turned off too.
+
+While text was going in, the iPhone was sent to the Home Screen, and the keys that still went out after that were counted. Measured 6 times each, it was 10 to 61 keys without the news (28 on average) and 6 to 26 with it (13 on average). The 61 without the news are probably because the list of the iPhone showed the new app late.
+
+### When it has to ask
+
+How late the news comes was measured 20 times each on an iPhone 13 Pro Max (iOS 27.2.1), from the moment the command was sent.
+
+| Change | First news | Last news |
+| --- | --- | --- |
+| From an app to another app | 0.26 to 0.41 s | 1.05 to 1.14 s |
+| From the Home Screen to an app | 0.18 to 0.35 s | The same |
+| From an app to the Home Screen | 0.47 to 0.72 s, and 1.66 s once right after connecting | 1.15 to 1.2 s, and 2.38 s once right after connecting |
+| From the app switcher to the Home Screen | 0.46 to 0.73 s | 2.6 to 2.82 s |
+
+So it decides like this:
+
+- News that another app came is believed at once, and the input stops. No news only proves something about the time up to 2 seconds ago, and up to 1 second ago while typing letters. For 5 seconds after the first news of a connection was used, it is 2 seconds for letters too. News that is later than this is not caught.
+- From the first news until there was no more for 1.5 seconds, the app counts as changing. Within one change, up to 0.8 seconds passed between two pieces of news. What comes during that time is not used as proof, and the iPhone is asked.
+- Before an input, nothing is asked if the screen stood still for more than 2 seconds and there was no news either. Otherwise it asks.
+- When the caller asks for the app in front, and before texts or pictures of the screen are given out while there are apps to keep out (`keep_out`), the iPhone is always asked. That there was no news is not used here.
+- After an input and within a batch it asks at once, and uses what comes first: that answer, or the news once 2 seconds have passed.
+
+While typing, at most 30 keys are sent after the last moment at which the right app was proven to be in front. After that it waits with no key pressed. While news can be expected within 1 second, it asks only once every 3 seconds. Otherwise the app in front is asked for every 0.1 seconds too. An answer that took more than 3 seconds does not count, and after two of them in a row the input stops.
+
+These are medians of times measured on the same iPhone, taking turns between the two ways, in Calculator and Notes. Each text went in over a new connection, and the load of the Mac was 13 to 24. Only in two of the three runs with mixed text and without the news was it 27 and 31. The mixed text has 221 characters in Korean, English and signs, and changes the keyboard 8 times.
+
+| Task | Times measured | Without the news | With the news |
+| --- | --- | --- | --- |
+| One tap (until `seen`) | 48 each | 1.2 s | 1.2 s |
+| A batch of 9 taps | 6 each | 7.1 s | 6.8 s |
+| 2 Korean characters | 5 each | 5.6 s | 5.8 s |
+| 23 Korean characters | 5 each | 8.1 s | 8.4 s |
+| Mixed text of 221 characters | 3 each | 35.9 s (34.5 to 47.5) | 32.7 s (30.1 to 32.7) |
+
+With the mixed text, 4 to 5 seconds went into waiting for the check of the app. Almost all of the rest is keys and changes of the keyboard. A short text comes right after connecting, when the news does not prove anything yet, so it asks just as often as without the news.
+
+The iPhone answers only one question about the app in front at a time. So the next question waits until the one before has ended, and the age of an answer counts from when its question really went out.
 
 No more than 8 keys that the iPhone has not written yet are sent ahead. The iPhone takes 18 to 36 ms per key, so by calculation the letters that still appear after a stop are done within 0.3 seconds. This was not measured on a real iPhone.
 
@@ -191,6 +264,18 @@ The second tap has to go out within 250 ms after the first, but over a relayed c
 - If the caller is gone before it reads the answer, that input counts as unknown, and the next input is only sent after the screen was looked at again.
 - If the `parent` of a screen element does not come before it, the whole reading is thrown away.
 
+## When only apps get no answer
+
+On one iPhone (iOS 27.2.1), listing and opening apps stopped getting answers, also over new connections, while the app in front, captures and input still worked. It began after two connections had been open for a moment and one of them was closed while it read the list of apps. Whether that was the cause is not known. Restarting the iPhone fixed it, once. ([#94](https://github.com/oobg/orchardhand/issues/94))
+
+- When a list or an open gets no answer within `Limits::open`, the module asks once what is in front. If that is answered and the iPhone is not locked, the reason is `AppsSilent`. An app that came to the front after all does not count.
+- `Control::are_apps_silent` remembers it until anything about apps is answered, or until there is a new connection.
+- A list of apps is not cut off when its caller leaves, the time runs out, or the owner stops everything. It goes on in the background, and the next request joins it. Nobody waits for it when stopping or taking control.
+- `Control::close` cancels it once it has taken 2 seconds in all, before the connection is closed. A new connection in place of a silent one also begins only after it was cancelled.
+- After 3 minutes without an end, or when an app was opened meanwhile and it has taken longer than `Limits::open`, the next request cancels it and begins again.
+
+All of this was only tested with a pretend iPhone. A process that is killed closes its connection without waiting.
+
 ## Moving between apps
 
 Seen on one real iPhone (2026-12-24).
@@ -207,19 +292,25 @@ Because swiping along the edge does not work, going back opens the last app that
 
 Home, back, the app switcher and opening an app also work after an earlier input ended as unknown, because they do the same whatever is in front. Quitting and reopening an app is left out, because the app can lose its contents. Reaching the Home Screen alone does not count as proof that Control Center is closed.
 
-앱 전환 화면이 떠 있어도 앞에 있는 앱의 값이 그대로라서, 묶음에서 앱 전환 다음에는 앱 열기나 홈, 뒤로만 받습니다. 그 전에 본 캡처는 쓰지 못합니다. 막아 둔 앱이 있으면 앱 전환 화면의 그림을 주지 않습니다. 막은 앱의 카드가 보일 수 있기 때문입니다. 앱을 열거나 홈으로 가거나 다른 앱이 앞에 올 때까지 앱 전환 화면이 떠 있다고 봅니다.
+The value for the app in front stays the same while the app switcher is open. So in a batch, only opening an app, Home or back may follow the app switcher, and captures from before cannot be used. If there are apps to keep out, no picture of the app switcher is given out, because the card of such an app could be on it. The app switcher counts as open until the iPhone goes to the Home Screen or another app comes to the front. If the app from which it was opened is opened again, it only counts as closed once the screen was seen to change.
+
+Between two presses that mean Home there are 0.6 seconds. If they come faster, iOS takes them for a double press and opens the app switcher. This was seen with 0.12 seconds in between. The 0.6 seconds are a guess.
 
 With touches prepared, the keyboard on the screen stayed visible.
 
 ## Pictures while some apps are kept out
 
-앞에 있는 앱의 답은 사진 앞뒤의 순간만 알려 줍니다. 그래서 막을 앱(`keep_out`)이 있으면, 처음 물은 때부터 사진 뒤 답까지(적어도 사진 뒤 300ms) 화면 스트림이 한 번도 움직이지 않았을 때만 사진을 내줍니다. 움직이는 화면은 1초까지 멈추기를 기다리고, 세 번까지 해 본 뒤 거절합니다. 스트림이 없거나 도중에 끊겨도 거절합니다. 그래서 영상이나 게임처럼 늘 움직이는 화면은 이때 사진으로 볼 수 없습니다.
+The answer about the app in front only covers the moments before and after a picture. So if there are apps to keep out (`keep_out`), a picture is only given out if the screen stream did not move once from the first question until the answer after the picture, and for at least 300 ms after the picture. It waits up to 1 second for a moving screen to stop, and refuses after three tries. It also refuses if there is no stream or if it breaks in between.
+
+A picture of a moving screen is given out too while the iPhone tells about changes of the app. This needs a connection that was alive, and no news, from 2 seconds before the picture until 2 seconds after it. A picture that is out cannot be taken back, so this is twice as long as elsewhere.
 
 Limits that remain:
 
 - The stream only shows the size of the frames. A small change, or one that falls together with a key frame, can be missed.
 - `Control::capture` takes no apps to keep out. A picture taken separately before an input does not have this check, so the caller has to check the app in front.
-- 300ms와 1초는 실기기에서 정한 값이 아닙니다.
+- The 300 ms and the 1 second were not chosen from tests on a real iPhone.
+- If the owner opens the app switcher by hand, no news comes. Cards of other apps can be on the picture then.
+- A picture probably also goes out when picture in picture of an app to keep out moves on top of another app. This was not checked on a real iPhone.
 
 If only the process that draws web pages is in front and no app, the answer is unknown and not the Home Screen.
 
@@ -245,16 +336,20 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 ## To check on a real iPhone
 
 - Whether the Developer Mode menu shows on an iPhone that was never connected to a computer, and whether it can be reached away from the Wi-Fi after pairing.
-- 누름이나 떼기 신호가 시간 안에 끝나지 않으면 그 서비스 연결을 버리고 새 연결로 떼기를 보냅니다. iOS가 이 떼기를 받아 손가락을 떼는지 확인합니다. 취소를 바로 듣게 되어 이 경우가 더 자주 생길 수 있습니다.
-- 앞에 있는 앱을 확인하는 시간이 줄었는지와, 두 번 누르기가 되는지 확인합니다.
+- If a press or a lift is not done in time, that connection to the service is dropped and a lift is sent on a new one. Check whether iOS takes this lift and raises the finger. Since cancelling is heard at once now, this may happen more often.
+- Whether the `state` values and the delay of the news are the same on other iPhones.
+- Whether checking the app in front takes less time now, and whether double taps work.
 - Whether mounting the image waits for the unlock on a locked iPhone.
 - Whether the second press of Home and the new way back work, and whether pressing Home closes an open Control Center.
 - Whether iOS accepts a lift sent on a new connection, and whether it lifts the finger by itself when the connection breaks.
 - Whether the iPhone's screen stream ends after `Control::close`.
 
-## 자료가 없어 만들지 않은 것
+- Every reading asks for the orientation of the screen, with `SpringBoardServicesClient::get_interface_orientation` of idevice. Only `1` for upright was seen. Sideways was not checked yet.
+- The name of the first element tells whether the screen belongs to an app. On a real iPhone, that name was a single space for the Home Screen, Control Center, Notification Center and the app switcher.
 
-- 읽은 화면으로 누르기: 읽기는 있지만 요소 선택은 가짜 기기로만 시험했습니다. 읽은 화면으로 누르려면 제어 센터가 덮었는지(`RawScreen::covered`)도 확인해야 캡처 없이 입력할 수 있습니다.
+## Not made, because there was no source
+
+- Batches that choose elements, and scrolling until an element is found: only tested with a pretend iPhone so far. A single tap from a screen that was read is done by `Control::tap_read`.
 
 ## Later
 

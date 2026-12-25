@@ -11,7 +11,7 @@ use orchardhand::{
     phone::Point,
     serve::{
         access::Caller,
-        desk::{Answer, Desk, Move, Order},
+        desk::{Answer, Desk, Move, Order, Then},
         handover,
         state::{Rights, Store},
         view,
@@ -71,12 +71,13 @@ async fn work(desk: Desk, caller: Caller) {
             at: Point::new(x, y).expect("it is on the screen"),
             press: Press::Long(Duration::from_millis(900)),
             capture,
-            show: false,
+            then: Then::Nothing,
         };
         let text = Order::Type {
             text: "apples".into(),
             keyboard: Layout::English,
             capture,
+            then: Then::Picture,
         };
         let step = |x| Move::Tap {
             at: Point::new(x, 0.33).expect("it is on the screen"),
@@ -95,7 +96,7 @@ async fn work(desk: Desk, caller: Caller) {
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),
-            show: true,
+            then: Then::Picture,
         };
         let orders = [input, open.clone(), open];
         let mut all = Vec::new();

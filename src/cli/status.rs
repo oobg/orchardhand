@@ -17,6 +17,7 @@ use crate::{
     control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
+    serve::shortcut::{self, Works},
 };
 
 /// How much longer the rest may take once the main answer is there. What comes
@@ -46,6 +47,10 @@ pub struct Status {
     pub reason: Option<Why>,
     pub next: Option<&'static str>,
     pub last_failure: Option<LastFailure>,
+    /// `None` when the owner did not turn the shortcut on.
+    pub shortcut: Option<Works>,
+    /// A newer `ohand`, as far as this one has heard.
+    pub new_version: Option<String>,
 }
 
 /// Waits for `main`, and only a moment longer for `side`.
@@ -277,6 +282,15 @@ impl Status {
             lines.push(format!("Last failure: {when}. {means}"));
         }
         lines.extend(self.next.map(|next| format!("Next: {next}")));
+        if let Some(shortcut) = &self.shortcut {
+            lines.push(match &shortcut.why_not {
+                None => "Shortcut on the iPhone: can take control".into(),
+                Some(why) => format!("Warning: {}", shortcut::closed(why)),
+            });
+        }
+        if let Some(version) = &self.new_version {
+            lines.push(format!("New version: {version}. See `ohand update`"));
+        }
         lines
     }
 }
@@ -314,6 +328,39 @@ mod tests {
         let silent = std::future::pending::<()>();
         assert_eq!(with_side(async { 1 }, silent).await, (1, None));
         assert!(began.elapsed() <= GRACE * 2 + Duration::from_millis(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn says_that_only_apps_get_no_answer() {
+        use crate::{
+            cli::session,
+            control::{Control, Limits},
+            fake::{Fake, Trouble},
+        };
+        let phone = Fake::with(Trouble::Apps);
+        let control = Control::start(phone.clone(), Limits::default());
+        let ask = async || Status::of(session::describe(&control).await, Way::default());
+        assert!(control.front().await.is_ok());
+        assert!(ask().await.reason.is_none(), "nobody asked for apps yet");
+
+        assert!(control.apps().await.is_err());
+        let now = ask().await;
+        assert!(now.connected);
+        assert_eq!(now.reason.as_ref().unwrap().code, "apps_silent");
+        assert_eq!(now.next, Some(Cause::AppsSilent.next()));
+        assert!(now.headline().unwrap().starts_with("connected, "));
+        // That comes first.
+        phone.show(Front::Locked);
+        assert!(ask().await.reason.is_none());
+        phone.show(Front::Home);
+
+        phone.trouble(Trouble::None);
+        let opened = control.open(crate::control::Launch {
+            app: "com.example.orchard".into(),
+            ..Default::default()
+        });
+        opened.await;
+        assert!(ask().await.reason.is_none());
     }
 
     #[test]

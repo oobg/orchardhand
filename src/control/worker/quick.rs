@@ -32,7 +32,9 @@ impl<C: Connect> Worker<C> {
         if self.careful {
             return 0;
         }
-        steps.iter().take_while(is_quick).count()
+        let count = steps.iter().take_while(is_quick).count();
+        // The tap before a text is looked at more closely.
+        count - usize::from(count > 0 && batch::leads_to_text(&steps[count..]))
     }
 
     /// Run the steps `first..end`. Whatever ends them early is in the report.
@@ -79,6 +81,18 @@ impl<C: Connect> Worker<C> {
             && let Ok(Ok(front)) = question.await
         {
             result = result.and(self.hear(batch, &mut watch, asked, front, report));
+        }
+        // The phone told that another app came. If the only open tap was over before
+        // that, the answer makes it certain.
+        let is_away = self.guard.as_ref().is_some_and(|g| g.other().is_some());
+        if result.is_err() && is_away {
+            let asked = Instant::now();
+            if let Ok(front) = ask!(self, self.limits.call, ask_front())
+                && let Err(reason) = self.judge(front.clone(), &watch.expect)
+            {
+                let _ = self.hear(batch, &mut watch, asked, front, report);
+                result = Err(reason);
+            }
         }
         let failed = result.err();
         let gone = matches!(failed, Some(Reason::WrongApp { .. } | Reason::KeptOut(_)));
@@ -188,6 +202,7 @@ impl<C: Connect> Worker<C> {
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
                 let known = self.arm_touch(&expect).await?;
+                self.stay_in(&expect);
                 if self.careful {
                     return Ok(());
                 }
@@ -206,7 +221,8 @@ impl<C: Connect> Worker<C> {
         }
         let watched = self.watch();
         if let Err(reason) = self.gesture(&[(point, self.limits.tap_hold)]).await {
-            watch.cut = Some(i);
+            // It may also have been refused before the finger went down.
+            watch.cut = self.touched.then_some(i);
             return Err(reason);
         }
         self.follow(watched, None);
@@ -243,6 +259,14 @@ impl<C: Connect> Worker<C> {
         let give_up = Instant::now() + self.limits.call;
         loop {
             self.go_on()?;
+            // Whatever comes first counts: an answer, or news that is old enough.
+            if let Some(sure) = self
+                .sure_until(self.limits.news)
+                .filter(|sure| *sure > watch.known)
+            {
+                watch.known = sure;
+                self.settle_open(batch, watch, report);
+            }
             let must_wait = watch.open.len() >= self.limits.quick_taps
                 || watch.known.elapsed() > self.limits.fresh;
             if watch.question.is_none() && !must_wait && !self.is_worth_asking(watch, left) {

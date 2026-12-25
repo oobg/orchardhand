@@ -2,13 +2,13 @@
 
 ## The state now
 
-`ohand serve` only accepts agents that you approved. A runner has no authentication.
+`ohand serve` only accepts agents that you invited or approved. A runner has no authentication.
 
 | Way | Who can control the iPhone |
 | --- | --- |
 | A. Native | Computers paired with the iPhone, or anyone with a file made by `ohand pair` |
 | B. Runner | **Everyone** who can reach the address that the runner listens on |
-| `ohand serve` | [Agents that the user of this computer approved](access.md) |
+| `ohand serve` | [Agents that the user of this computer invited or approved](access.md) |
 
 What `ohand serve` stops and what it does not stop is in the [server page](serve.md).
 
@@ -53,7 +53,9 @@ This rule does not help when another rule allows more. Tailscale encrypts the wa
 
 Whoever has a file made by `ohand pair` can connect to the iPhone and control it. Treat it like a password. On macOS and Linux it is saved so that only the current user can read it. On Windows the permissions of the folder count. Do not put it in a repository.
 
-Only while pairing without a cable, this computer announces itself as `orchardhand` on the same Wi-Fi and accepts connections. It does not announce the computer's name. It accepts one iPhone at a time, and the 6-digit number has to be typed on the iPhone. It closes after a success, a cancel on the iPhone, three wrong numbers or 5 minutes. When pairing fails, no file is made.
+Only while pairing without a cable, this computer announces itself as `orchardhand` on the same Wi-Fi and accepts connections. It does not announce the computer's name. It accepts one iPhone at a time, and the 6-digit number has to be typed on the iPhone. `ohand pair` closes after a success, a cancel on the iPhone, three wrong numbers or 5 minutes. An iPhone that is there by then may still finish. When pairing fails, no file is made.
+
+`ohand setup` in a terminal keeps this open until an iPhone is paired or you stop it. After three wrong numbers it pauses for 30 seconds, and twice as long each time after that. After five pauses it closes when the numbers are wrong again, and only goes on if you press Return. Without a terminal it does not go on, and accepts no new connection after 5 minutes.
 
 ## Downloading the developer image (A)
 

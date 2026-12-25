@@ -1,7 +1,8 @@
 # Send several steps at once
 
-A batch sends up to 20 steps in one request, in up to 120 seconds. Use it for keypads and other screens you know, where
-looking after every tap takes too long. It is part of the [Rust module](open-connection.md), not of the commands.
+A batch sends up to 20 steps in one request, in up to 120 seconds unless you set another `time`. Use it for keypads and
+other screens you know, where looking after every tap takes too long. It is part of the [Rust module](open-connection.md),
+not of the commands.
 
 On a real iPhone, six taps with a capture at the end took 5.5 seconds, against 10.9 seconds one by one. In a later
 version, the same batch took 3.8 seconds without the capture and 6.3 seconds with it. Each was measured once.
@@ -59,7 +60,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Step | What it does |
 | --- | --- |
 | `Tap` | Taps a point, or an element once it is there and holds still |
-| `Type` | Types into the focused field |
+| `TapRead` | Reads the text of the screen and taps what your `Picker` chooses there, once it is there and holds still |
+| `Type` | Types into the focused field. With `Field::Focused`, right after the tap on it |
 | `Scroll` | Scrolls one step, or until an element is visible |
 | `Open` | Opens an app. The batch expects that app from then on |
 | `Go` | Goes home, back or to the [app switcher](open-connection.md#move-between-apps). After the app switcher, open an app or go somewhere before the next input |
@@ -68,8 +70,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `Pause` | Waits a fixed time |
 | `Capture` | Takes a picture for you to look at later. It does not allow further steps |
 
-**Elements cannot be read on a real iPhone yet.** There, a step or condition that needs an element stops the batch, and
-typing ends it because nobody can confirm the text. That leaves taps on points, moving between apps and pauses.
+**A `Selector` finds nothing on a real iPhone yet.** There, a step or condition that needs one stops the batch.
+That leaves taps on points, `TapRead`, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
+screen. The tap before it has to be on a field, and only that field gets the text. When another one of the same type has
+the same name and left edge, nothing is tapped. If the app moves the cursor to such a field later, nobody notices. With
+`into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
+batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
+
+A tap at a point can lead to a text only as the first step. After any other step, also after `Open` or `Go`, the batch is
+refused. So look for the field by its name, or end the batch there, look at the screen and send the rest.
 
 ## When it stops
 
@@ -78,7 +87,7 @@ The first failed step ends the batch, and so does another app, the lock screen o
 - `done` lists the finished steps. `stopped` says which step ended it and why.
 - Quick taps go out before the check of the app in front comes back. **Up to three can reach another app** that has just
   come to the front. `more_sent` counts those after the step that stopped.
-- `change` tells whether the screen changed. Set `show` to also get the screen at the end.
+- `change` tells whether the screen changed. Set `show` to also get the screen at the end. When there is none, `not_shown` says why.
 - `Halt::stop` ends the batch between steps. `Control::stop` also cuts a press short.
 
 ## Keep it safe

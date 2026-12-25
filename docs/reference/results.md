@@ -76,6 +76,9 @@ reopening an app has to wait.
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
 | `Landscape` | Landscape screens are not supported |
+| `OrientationUnknown` | The iPhone did not say which way its screen is turned, so a place that was read is not tapped |
+| `Incomplete` | The iPhone did not send everything that is on its screen, so nothing of it is tapped |
+| `NotPicked` | No element of the screen that was read could be chosen. The text says why |
 
 ### Finding an element
 
@@ -86,6 +89,7 @@ reopening an app has to wait.
 | `Ambiguous` | Several match. It lists them |
 | `OldMark` | The mark is from an earlier reading |
 | `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now |
+| `Overlapped` | Another element is in the same place, and the iPhone does not say which is on top. It gives the type and the frame of that element, without its text |
 | `StillThere` | The element did not go away |
 
 ### Touch and text
@@ -95,13 +99,20 @@ reopening an app has to wait.
 | `StillDown` | A finger or key may still be down, because the iPhone did not confirm the release |
 | `SecondTapUnsafe` | Nobody could tell in time that a second tap would go to the same screen |
 | `NoField` | No text field has the keyboard |
-| `SecureField` | The field hides its text. Its owner has to fill it in |
+| `SecureField` | The field hides its text, or it is for a password or a code. Its owner has to fill it in |
+| `FieldUnclear` | With `Field::Focused`: the name of the field does not say what it is for, no field was at the point of the tap before it, or another field has the keyboard. Nothing was typed |
+| `SameFields` | In a batch: another field has the same type, name and left edge, so nothing was tapped. Tap one on its own, look, and then type |
 | `KeyboardUnknown` | The text depends on the keyboard, which is not known |
 | `CannotType` | The text has characters without keys. Nothing was typed |
 | `NotCleared` | The field could not be emptied |
 | `ReturnHeldBack` | The text went out, but not Return, because the field did not confirm the text |
 | `NotConfirmed` | The keys went out, but nobody checked the field |
 | `SpacesMissing` | Spaces were lost. Compare the field with the text |
+| `OtherText` | The field holds something else than the text |
+| `Restyled` | The iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts |
+| `WordsChanged` | The iPhone or the app wrote these words in another way, as auto-correction does. The first word is 1. A batch stops there |
+| `FieldChanged` | The keyboard went to another field, so typing stopped |
+| `CapsHeld` | Caps Lock went up late, so the capitals may be locked. Typing stopped |
 
 ### Other
 
@@ -109,3 +120,4 @@ reopening an app has to wait.
 | --- | --- |
 | `Invalid` | The request itself is wrong. The message says how |
 | `AppChoice` | Not exactly one installed app has that name |
+| `AppsSilent` | Listing or opening apps got no answer in time, but the iPhone still said what is in front. After an open with `Unknown`, look at the screen first. A restart of the iPhone helped the one time that this was seen |

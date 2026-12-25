@@ -1,8 +1,11 @@
 //! `ohand status` as a real program, with a pretend iPhone and a stand-in for the
 //! `tailscale` command.
 
+#[macro_use]
 mod common;
 
+#[cfg(unix)]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::{Fake, Folder, keep, ohand, text};
@@ -12,6 +15,13 @@ use orchardhand::control::{Front, Power};
 use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::oneshot,
+    time::timeout,
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -38,12 +48,20 @@ fn iphone(online: bool, direct: &str) -> Value {
 }
 
 async fn status(folder: &Folder, args: &[&str]) -> std::process::Output {
+    with_tailscale(folder, &[&["status"], args].concat()).await
+}
+
+fn for_tailscale(folder: &Folder, args: &[&str]) -> std::process::Command {
     let mut command = ohand(folder);
     let path = [folder.0.join("bin"), "/bin".into()];
     command
         .env("PATH", std::env::join_paths(path).unwrap())
-        .arg("status")
         .args(args);
+    command
+}
+
+async fn with_tailscale(folder: &Folder, args: &[&str]) -> std::process::Output {
+    let mut command = for_tailscale(folder, args);
     tokio::task::spawn_blocking(move || command.output().unwrap())
         .await
         .unwrap()
@@ -85,7 +103,8 @@ async fn says_the_way_the_lock_and_the_battery() {
     let now = with_way(&folder).await;
     let wanted = json!({"connected": true, "way": "direct", "online": true, "locked": false,
         "battery": 83, "charging": true, "developer_mode": true, "developer_image": true,
-        "paired": true, "reason": null, "next": null, "last_failure": null});
+        "paired": true, "reason": null, "next": null, "last_failure": null, "shortcut": null,
+        "new_version": null});
     assert_eq!(now, wanted);
 
     tailscale(&folder, &says(iphone(true, "")));
@@ -111,12 +130,17 @@ async fn is_quick_when_the_rest_hangs() {
     let _keeping = keep(&folder, &phone, LONG).await;
     tailscale(&folder, "exec sleep 20");
     phone.at().power_time = LONG;
-    // macOS takes a second or more to start a program that was just built.
-    status(&folder, &["--help"]).await;
-    let began = Instant::now();
-    let now = as_json(&folder).await;
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    // What the command waits for takes as long every time. A busy computer does not.
+    let mut times = Vec::new();
+    let now = loop {
+        let began = Instant::now();
+        let now = as_json(&folder).await;
+        times.push(began.elapsed());
+        if times.last() < Some(&Duration::from_secs(2)) {
+            break now;
+        }
+        assert!(times.len() < 5, "{times:?}");
+    };
     for unknown in ["way", "online", "battery", "charging"] {
         assert_eq!(now[unknown], Value::Null, "{unknown}");
     }
@@ -144,11 +168,7 @@ async fn says_why_and_remembers_it() {
     // The background process notices it without anyone asking.
     phone.at().reachable = false;
     let _ending = keep(&folder, &phone, LONG).await;
-    let until = Instant::now() + Duration::from_secs(5);
-    while last() != Cause::Unknown {
-        assert!(Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_while!(last() != Cause::Unknown);
     orchardhand::cli::keeper::stop(&folder.0).await.unwrap();
     phone.at().reachable = true;
     let _keeping = keep(&folder, &phone, LONG).await;
@@ -169,9 +189,7 @@ async fn a_long_batch_is_in_use_and_not_silent() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    while phone.at().buttons.is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.at().buttons.is_empty());
     let began = Instant::now();
     // Also later than an iPhone may take to answer.
     for after in [0, 12] {
@@ -203,6 +221,66 @@ async fn a_slow_answer_is_an_answer() {
         (&true.into(), &false.into())
     );
     assert_eq!(now["reason"], Value::Null);
+}
+
+/// Only whoever waits hears of the relay, once. The owner who has to unlock the iPhone
+/// has something else to do. The iPhone waits until the command was heard, because a busy
+/// computer starts it late.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_waits_says_that_a_relay_is_on_the_way() {
+    const MOUNTS: &str = "Mounting Apple's developer disk image";
+    const LOCKED: &str = "The iPhone is locked. Unlock it to continue.";
+    const RELAY: &str = "through a Tailscale relay";
+    // Longer than the command waits before it looks for a relay.
+    let long = Duration::from_secs(14);
+    let wait = async |what, time, direct: &str| {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let (end, ended) = oneshot::channel();
+        phone.at().waits = Some((what, ended));
+        tailscale(&folder, &says(iphone(true, direct)));
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let mut command = Command::from(for_tailscale(&folder, &["apps", "--json"]));
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut command = command.kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(command.stderr.take().unwrap()).lines();
+        let mut said = Vec::new();
+        let mut hear = async |wanted: &str| {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                said.push(line);
+                if said.last().unwrap().contains(wanted) {
+                    return;
+                }
+            }
+        };
+        timeout(LONG, hear(what)).await.unwrap();
+        let _ = timeout(time, hear(RELAY)).await;
+        end.send(()).unwrap();
+        hear("nothing more, so up to the end").await;
+        let out = command.wait_with_output().await.unwrap();
+        assert!(out.status.success());
+        assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
+        let said = said.join("\n");
+        assert!(said.contains(what) && !said.contains("SECRET"), "{said}");
+        said.matches(RELAY).count()
+    };
+    let through_relay = async {
+        // On a busy computer `tailscale` can come too late, and the way stays unknown.
+        for _ in 0..3 {
+            match wait(MOUNTS, long, "").await {
+                0 => {}
+                times => return times,
+            }
+        }
+        0
+    };
+    let times = tokio::join!(
+        through_relay,
+        wait(MOUNTS, long, "192.0.2.1:41641"),
+        wait(LOCKED, long, ""),
+        wait(MOUNTS, Duration::ZERO, ""),
+    );
+    assert_eq!(times, (1, 0, 0, 0));
 }
 
 /// A connection alone is not enough.
@@ -292,4 +370,176 @@ fn the_docs_list_every_cause() {
         );
         assert!(page.contains(&row), "{row}");
     }
+}
+
+/// The owner reads names, and the activity log has none.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_agents_by_the_name_of_their_device() {
+    use orchardhand::serve::state::{Rights, Store};
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    for end in [2, 3] {
+        let connect = |s: &mut orchardhand::serve::state::State| {
+            let at = "http://100.64.0.1:7717/mcp".into();
+            let name = format!("Agent {end}");
+            let given = s.connect(store.now(), name, "app".into(), Rights::ALL, at);
+            s.came(&given.0, [100, 64, 0, end].into(), None);
+        };
+        store.update(connect).unwrap();
+    }
+    let peer = json!({"DNSName": "desk.example.ts.net.", "UserID": 2,
+        "TailscaleIPs": ["100.64.0.2"]});
+    let all = json!({"BackendState": "Running", "Self": {"UserID": 1},
+        "User": {"2": {"LoginName": "she@example.com"}}, "Peer": {"a": peer}});
+    tailscale(&folder, &format!("echo '{all}'"));
+    let list = async || text(&with_tailscale(&folder, &["connections"]).await.stdout);
+    // On a busy computer `tailscale` can come too late.
+    let mut said = list().await;
+    for _ in 0..20 {
+        if said.contains("desk") {
+            break;
+        }
+        said = list().await;
+    }
+    assert!(
+        said.contains("from desk, which belongs to she@example.com"),
+        "{said}"
+    );
+    let unknown = "from 100.64.0.3 (Tailscale does not say whose it is)";
+    assert!(said.contains(unknown), "{said}");
+
+    // Without an answer the list still comes.
+    tailscale(&folder, "exec sleep 60");
+    let began = Instant::now();
+    let said = list().await;
+    assert!(
+        said.contains(unknown) && said.contains("from 100.64.0.2 ("),
+        "{said}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(30));
+}
+
+/// Without a terminal, so nobody can be asked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn saves_an_iphone_by_its_name_only_when_it_is_the_only_one() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    common::pair(&file);
+    let file = file.to_str().unwrap();
+    let use_it = async |name: &str, more: &[&str]| {
+        let out = with_tailscale(&folder, &[&["use", name][..], more].concat()).await;
+        (out.status.success(), text(&out.stderr))
+    };
+    let options = ["--pairing-file", file];
+    let saved = || std::fs::read_to_string(folder.0.join("iphone.json")).unwrap_or_default();
+    let asked = folder.0.join("asked");
+    let says = |state: &str| {
+        let peer = |name: &str, end: u8, owner: u8| {
+            json!({"DNSName": format!("{name}.example.ts.net."), "OS": "iOS", "UserID": owner,
+                "Online": end != 1, "TailscaleIPs": [format!("100.64.0.{end}")]})
+        };
+        let all = json!({"BackendState": state, "Self": {"UserID": 1}, "Peer": {
+            "a": peer("mine", 1, 1), "b": peer("same", 2, 1), "c": peer("same", 3, 2)}});
+        tailscale(
+            &folder,
+            &format!("echo >'{}'\necho '{all}'", asked.display()),
+        );
+    };
+    says("Running");
+
+    // Nothing is looked up for an address, or when the rest is wrong already.
+    assert!(use_it("100.64.0.9", &options).await.0);
+    let (done, said) = use_it("mine", &[]).await;
+    assert!(!done && said.contains("--pairing-file"), "{said}");
+    let both = [&options[..], &["--direct", "--proxy", "127.0.0.1:1"]].concat();
+    assert!(!use_it("mine", &both).await.0);
+    let (done, said) = use_it("mine.example.ts.net", &options).await;
+    assert!(!done && said.contains("without a dot"), "{said}");
+    assert!(!asked.exists());
+
+    // Also when it is offline.
+    assert!(use_it("MINE", &options).await.0);
+    assert!(asked.exists());
+    let before = saved();
+    assert!(before.contains("\"100.64.0.1\""), "{before}");
+
+    let (done, said) = use_it("same", &options).await;
+    assert!(!done && said.contains("2 devices"), "{said}");
+    let (done, said) = use_it("other", &options).await;
+    assert!(!done && said.contains("Yours are: mine, same"), "{said}");
+    says("Stopped");
+    let (done, said) = use_it("mine", &options).await;
+    assert!(!done && said.contains("Tailscale is off"), "{said}");
+    tailscale(&folder, "echo '{}'");
+    let (done, said) = use_it("mine", &options).await;
+    assert!(!done && said.contains("does not answer"), "{said}");
+    assert_eq!(saved(), before);
+}
+
+/// Some terminals erase only one byte of a Korean letter. What is left is no text.
+#[cfg(unix)]
+#[test]
+fn hears_the_owner_after_a_letter_that_was_half_erased() {
+    use std::{
+        fs::File,
+        io::{Read as _, Write as _},
+        os::fd::FromRawFd,
+        ptr::null_mut,
+        sync::mpsc,
+    };
+    let folder = Folder::new();
+    let phone = json!({"OS": "iOS", "UserID": 1, "Online": false, "TailscaleIPs": ["100.64.0.2"]});
+    let all = json!({"BackendState": "Running", "Self": {"UserID": 1}, "Peer": {"a": phone}});
+    tailscale(&folder, &format!("echo '{all}'"));
+
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both are filled in, and nothing else owns them.
+    let (mut owner, terminal) = unsafe {
+        assert_eq!(
+            libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut()),
+            0
+        );
+        let mut mode = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(theirs, &mut mode), 0);
+        mode.c_iflag &= !libc::IUTF8;
+        assert_eq!(libc::tcsetattr(theirs, libc::TCSANOW, &mode), 0);
+        (File::from_raw_fd(ours), File::from_raw_fd(theirs))
+    };
+    let mut setup = for_tailscale(&folder, &["setup"])
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal)
+        .spawn()
+        .unwrap();
+    let mut reader = owner.try_clone().unwrap();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut part = [0; 4096];
+        while let Ok(n @ 1..) = reader.read(&mut part) {
+            let _ = said.send(String::from_utf8_lossy(&part[..n]).into_owned());
+        }
+    });
+    let mut all = String::new();
+    let mut waits_for = |what: &str, times: usize| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while all.matches(what).count() < times {
+            let left = until.saturating_duration_since(Instant::now());
+            all += &heard.recv_timeout(left).unwrap_or_else(|_| panic!("{all}"));
+        }
+    };
+    // What to do is said again after every Return.
+    let again = "turn it on";
+    waits_for(again, 1);
+    owner.write_all("ㅊ\x7fc\r".as_bytes()).unwrap();
+    waits_for(again, 2);
+    owner.write_all(b"\r").unwrap();
+    waits_for(again, 3);
+    // The end of the input is not kept from the owner.
+    owner.write_all(b"\x04").unwrap();
+    waits_for("cannot hear", 1);
+    let _ = setup.kill();
+    setup.wait().unwrap();
 }

@@ -13,9 +13,10 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    hash::{BuildHasher as _, RandomState},
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -29,32 +30,50 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN},
+    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
 };
 use crate::{
+    aloud::warn,
     cli::{
-        runs, saved,
-        switcher::{Watch, Watched},
+        calls::{Calls, Measured},
+        picture,
+        rules::Rules,
+        runs,
+        saved::Address,
+        screen_state::ScreenState,
+        session::Session,
+        setup::words::Line,
+        steps::Steps,
+        switcher::{Memory, Watched},
+        times,
     },
     control::{
-        Connect, Control, Direction, Expect, Fault, Field, Front, Launch, Limits, Link, Method,
-        Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, Target, Type, Wait,
+        Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
+        Wait, event,
         keys::Layout,
+        tree::{Read, Told, Tree, Unread},
     },
+    elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
     phone::Point,
 };
 
 mod batch;
+mod command;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
+pub(super) use command::{Coming, News};
 
 /// Requests that wait or run, of all agents and of one connection.
 const QUEUE: usize = 32;
 const QUEUE_OF_ONE: usize = 4;
+/// How often the longest wait of the control module's own queue a request waits here for
+/// its turn. That is a minute, in which a capture gets too old too.
+const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
 /// The control module has its own limits. This one is for when they fail.
@@ -68,17 +87,54 @@ const LET_GO: Duration = Duration::from_secs(15);
 /// and the keyboard.
 const REST: Duration = Duration::from_secs(4);
 
+/// How the answer shows what is on the screen after an action.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Then {
+    Picture,
+    /// The same as [`Order::Read`] of the whole screen, without the identifiers.
+    Text,
+    /// The same as [`Order::Choices`]. Without a goal, the one of the list that was
+    /// picked from.
+    Choices(Option<String>),
+    Nothing,
+}
+
 /// `capture` is the number of the picture that the agent decided on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
     Status,
     Screenshot,
+    /// The texts and buttons on the screen.
+    Read {
+        /// Wait for the identifiers, which some apps never send.
+        ids: bool,
+        /// Also say how large everything is.
+        sizes: bool,
+        part: Part,
+    },
+    /// A short list of what can be tapped, with numbers.
+    Choices {
+        goal: String,
+    },
     Tap {
         at: Point,
         press: Press,
         capture: u64,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
+    },
+    /// Reads the screen right before it, so it needs no picture. What it finds there
+    /// is only for agents that may look.
+    TapNamed {
+        named: Named,
+        press: Press,
+        then: Then,
+    },
+    /// The same for a number from a short list that this agent got.
+    Pick {
+        screen: String,
+        number: usize,
+        press: Press,
+        then: Then,
     },
     Scroll {
         direction: Direction,
@@ -87,13 +143,13 @@ pub enum Order {
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     Type {
         text: String,
         keyboard: Layout,
         capture: u64,
+        then: Then,
     },
     Batch {
         steps: Vec<Move>,
@@ -104,13 +160,47 @@ pub enum Order {
     },
 }
 
+impl Then {
+    /// Until then the control module waits.
+    fn wait(&self, quickest: Wait) -> Wait {
+        match self {
+            Self::Picture => Wait::Settled,
+            Self::Text | Self::Choices(_) => Wait::Drawn,
+            Self::Nothing => quickest,
+        }
+    }
+}
+
 impl Order {
+    /// What can be refused before it waits for its turn.
+    fn check_size(&self) -> Result<(), String> {
+        match (self, self.then()) {
+            (Self::Choices { goal }, _) | (_, Then::Choices(Some(goal))) => {
+                elements::check_goal(goal)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What the agent asked to see of the result.
+    fn then(&self) -> &Then {
+        match self {
+            Self::Open { then, .. }
+            | Self::Tap { then, .. }
+            | Self::TapNamed { then, .. }
+            | Self::Pick { then, .. }
+            | Self::Type { then, .. } => then,
+            _ => &Then::Picture,
+        }
+    }
+
     /// Its name in the activity log.
     fn name(&self) -> &'static str {
         match self {
             Self::Status => "iphone_status",
             Self::Screenshot => "iphone_screenshot",
-            Self::Tap { .. } => "iphone_tap",
+            Self::Read { .. } | Self::Choices { .. } => "iphone_read_screen",
+            Self::Tap { .. } | Self::TapNamed { .. } | Self::Pick { .. } => "iphone_tap",
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
             Self::Type { .. } => "iphone_enter_text",
@@ -120,8 +210,21 @@ impl Order {
 
     fn need(&self) -> Need {
         match self {
-            Self::Status | Self::Screenshot => Need::Look,
+            Self::Status | Self::Screenshot | Self::Read { .. } | Self::Choices { .. } => {
+                Need::Look
+            }
             _ => Need::Act,
+        }
+    }
+
+    /// Whether the agent has all the permissions for it, and still its turn.
+    fn check(&self, access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
+        check_allowed(access, caller, self.need(), takes)?;
+        match self {
+            Self::TapNamed { .. } | Self::Pick { .. } => {
+                check_allowed(access, caller, Need::Look, takes)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -139,8 +242,12 @@ impl Order {
                 } else {
                     Outcome::NotSent
                 },
+                is_partial: false,
                 detail: Some(why.into()),
+                found: None,
                 view: None,
+                text: None,
+                unchanged: None,
                 taken_over: false,
             }),
         }
@@ -149,17 +256,29 @@ impl Order {
 
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    Status(String),
+    /// Whether it can be controlled, and what is known about the screen.
+    Status(String, Box<ScreenState>),
     View(View),
+    /// The elements on the screen as text. No capture, so an input at a point still
+    /// needs a picture.
+    Text(Text),
     /// Looking did not work.
     Failed(String),
     Acted(Acted),
     Batch(Box<Batched>),
 }
 
+/// What the screen says.
+#[derive(Debug, PartialEq)]
+pub struct Text {
+    pub text: String,
+    /// Nothing on the screen is left out.
+    pub is_complete: bool,
+}
+
 impl Answer {
     /// Every picture that goes to the agent.
-    pub fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
+    fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
         match self {
             Self::View(view) => vec![&mut view.png],
             Self::Acted(acted) => acted.view.iter_mut().map(|v| &mut v.png).collect(),
@@ -169,7 +288,24 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(_) | Self::Failed(_) => Vec::new(),
+            Self::Status(..) | Self::Text(_) | Self::Failed(_) => Vec::new(),
+        }
+    }
+
+    /// Makes them smaller, all at once, on threads that may be busy for a while. One that
+    /// cannot be read stays as it is.
+    async fn shrink(&mut self, longest: usize) {
+        let running: Vec<_> = self
+            .pictures()
+            .into_iter()
+            .map(|png| {
+                let from = std::mem::take(png);
+                let work = move || picture::shrink(&from, longest).unwrap_or(from);
+                (png, tokio::task::spawn_blocking(work))
+            })
+            .collect();
+        for (png, small) in running {
+            *png = small.await.unwrap_or_default();
         }
     }
 
@@ -185,44 +321,72 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(_) | Self::View(_) => true,
+            Self::Status(..) | Self::View(_) | Self::Text(_) => true,
             Self::Failed(_) => false,
-            Self::Acted(acted) => acted.outcome == Outcome::Sent,
+            Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
         }
     }
 
-    /// Whether a picture is in it, also one that does not count as a look.
+    /// Whether it says what is on the screen, also when it does not count as a look.
     fn shows_anything(&self) -> bool {
-        self.shows() || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+        self.shows()
+            || self.shows_text()
+            || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+            || matches!(self, Self::Status(_, screen) if screen.says_something())
     }
 
-    /// Leaves out every picture, because the agent may not see it any more.
+    fn text(&self) -> Option<&Text> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Acted(acted) => acted.text.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Leaves out every picture and text, because the agent may not see it any more.
     fn hide(&mut self, why: &str) {
+        let has_picture;
         let (view, detail) = match self {
-            Self::View(_) => {
+            Self::View(_) | Self::Text(_) | Self::Status(..) => {
                 *self = Self::Failed(why.into());
                 return;
             }
-            Self::Acted(acted) => (&mut acted.view, &mut acted.detail),
+            Self::Acted(acted) => {
+                acted.unchanged = None;
+                let had_text = acted.found.take().is_some() | acted.text.take().is_some();
+                has_picture = acted.view.is_some() || !had_text;
+                (&mut acted.view, &mut acted.detail)
+            }
             Self::Batch(batch) => {
+                has_picture = true;
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
-            Self::Status(_) | Self::Failed(_) => return,
+            Self::Failed(_) => return,
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
-        *detail = Some(format!("{before}No picture: {why}"));
+        let what = if has_picture { "picture" } else { "text" };
+        *detail = Some(format!("{before}No {what}: {why}"));
+    }
+
+    /// Whether it says what is on the screen.
+    fn shows_text(&self) -> bool {
+        self.text().is_some() || matches!(self, Self::Acted(acted) if acted.found.is_some())
+    }
+
+    fn view(&self) -> Option<&View> {
+        match self {
+            Self::View(view) => Some(view),
+            Self::Acted(acted) => acted.view.as_ref(),
+            Self::Batch(batch) => batch.view.as_ref(),
+            _ => None,
+        }
     }
 
     fn shows(&self) -> bool {
-        match self {
-            Self::View(_) => true,
-            Self::Acted(acted) => acted.view.is_some(),
-            Self::Batch(batch) => batch.view.is_some(),
-            _ => false,
-        }
+        self.view().is_some()
     }
 }
 
@@ -238,23 +402,121 @@ pub struct View {
 #[derive(Debug, PartialEq)]
 pub struct Acted {
     pub outcome: Outcome,
+    /// It was sent, but not all of it is there.
+    pub is_partial: bool,
     pub detail: Option<String>,
+    /// What the screen has instead of the one thing to tap. Only for the agent.
+    pub found: Option<String>,
     pub view: Option<View>,
+    /// Instead of the picture.
+    pub text: Option<Box<Text>>,
+    /// Why it may have had no effect. Only for agents that may look.
+    pub unchanged: Option<Unchanged>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
 }
 
+/// What tells that an input may have done nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unchanged {
+    /// The agent gets the same picture as the last time, and nobody sent an input since.
+    SamePicture,
+    /// The same for a text, which does not have everything that a picture shows.
+    SameText,
+    /// Nothing moved on the screen right after it.
+    Still,
+}
+
+/// What an agent last saw, to tell whether an input changed it. There is no text or
+/// picture in it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Look {
+    /// Only one with the same longest side can be compared.
+    picture: Option<(Option<usize>, u64)>,
+    text: Option<u64>,
+}
+
+/// New each time this program starts, so nobody can try out texts against a hash.
+static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// Of everything that a reading tells, or `None` when it does not tell everything.
+fn text_look(tree: &Tree) -> Option<u64> {
+    let is_whole = tree.has_all_elements() && tree.warnings.is_empty();
+    let text = is_whole.then(|| tree.short())?;
+    // The first line has the number of the reading.
+    let (_, elements) = text.split_once('\n')?;
+    Some(KEY.hash_one(elements))
+}
+
+/// Something that an agent chose from what it read.
+struct Chosen {
+    named: Named,
+    press: Press,
+    /// What a short list is for, if the screen changed before the tap. Without one, the
+    /// answer has everything.
+    again: Option<String>,
+}
+
+impl Acted {
+    /// Two looks say more than how still the screen was right after the input.
+    fn compare(&mut self, is_same: bool, how: Unchanged) {
+        self.unchanged = is_same.then_some(how);
+    }
+
+    fn add(&mut self, detail: &str) {
+        let before = self.detail.take();
+        let before = before.map_or(String::new(), |d| format!("{d}. "));
+        self.detail = Some(format!("{before}{detail}"));
+    }
+}
+
 type Reply = oneshot::Sender<(Answer, Times)>;
+
+/// Whether a request that waits begins or is given up. Whoever asks first decides, so
+/// nothing begins after its caller heard that nothing was sent.
+#[derive(Clone, Default)]
+struct Fate(Arc<AtomicBool>);
+
+impl Fate {
+    fn decide(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// The answer, or `None` when its turn did not come in time.
+async fn in_time<T>(
+    answer: oneshot::Receiver<T>,
+    fate: &Fate,
+    most: Duration,
+) -> Option<Result<T, oneshot::error::RecvError>> {
+    let mut answer = std::pin::pin!(answer);
+    tokio::select! {
+        biased;
+        answer = &mut answer => return Some(answer),
+        () = sleep(most) => {}
+    }
+    if fate.decide() {
+        return None;
+    }
+    Some(answer.await)
+}
+
+/// To an agent and to a command.
+const WAITED: &str =
+    "other requests took too long, so this one was given up. It is safe to try again";
 
 struct Job {
     caller: Caller,
     order: Order,
     reply: Reply,
+    fate: Fate,
     /// How often the owner had taken control when it was asked for.
     takes: u64,
     came: Instant,
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
+    /// How long a side of its pictures may be.
+    longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
     _place: Place,
@@ -273,6 +535,121 @@ impl Job {
         self.reply
             .send((answer, times))
             .map_err(|(answer, _)| answer)
+    }
+}
+
+/// What waits for the iPhone, whoever asked for it.
+enum Turn {
+    /// Boxed, because it is large.
+    Agent(Box<Job>),
+    Command(command::Ask),
+}
+
+impl Turn {
+    /// `false` when it waited too long and was answered.
+    fn begins(&self) -> bool {
+        match self {
+            Self::Agent(job) => {
+                let begins = job.fate.decide();
+                if let Some(run) = job.run.as_ref().filter(|_| !begins) {
+                    let _ = run.send(runs::State::NotSent);
+                }
+                begins
+            }
+            Self::Command(ask) => ask.begins(),
+        }
+    }
+
+    fn is_taken_over(&self, access: &dyn Access) -> bool {
+        match self {
+            Self::Agent(job) => is_taken_over(access, job.takes),
+            Self::Command(ask) => ask.is_taken_over(access),
+        }
+    }
+
+    fn refuse_taken(self, live: &Live, access: &dyn Access) {
+        if !self.begins() {
+            return;
+        }
+        match self {
+            Self::Agent(job) => {
+                let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
+                let _ = job.finish(live, answer, None);
+            }
+            Self::Command(ask) => ask.refuse_taken(live, access),
+        }
+    }
+
+    fn refuse_stopping(self, live: &Live, access: &dyn Access) {
+        if !self.begins() {
+            return;
+        }
+        match self {
+            Self::Agent(job) => {
+                let answer = job.order.failed(false, "the server is stopping");
+                let _ = job.finish(live, answer, None);
+            }
+            Self::Command(ask) => ask.refuse_stopping(live, access),
+        }
+    }
+}
+
+const SCREEN_OFF: &str = "the owner turned the screen off with a command";
+
+/// Ends the batch that is running, between two of its steps.
+#[derive(Clone, Default)]
+struct Halting(Arc<Mutex<Halted>>);
+
+#[derive(Default)]
+struct Halted {
+    halt: Halt,
+    /// Because the screen is to be turned off.
+    for_lock: bool,
+}
+
+impl Halted {
+    fn stop(&mut self) {
+        self.for_lock = true;
+        self.halt.stop();
+    }
+}
+
+fn without_turn(e: mpsc::error::TrySendError<Turn>) -> mpsc::error::TrySendError<()> {
+    match e {
+        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
+    }
+}
+
+impl Halting {
+    fn now(&self) -> MutexGuard<'_, Halted> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For the next batch. `locks` could have come just now.
+    fn begin(&self, locks: &mpsc::Receiver<Turn>) -> Halt {
+        let mut now = self.now();
+        *now = Halted::default();
+        if !locks.is_empty() {
+            now.stop();
+        }
+        now.halt.clone()
+    }
+
+    fn is_for_lock(&self) -> bool {
+        self.now().for_lock
+    }
+
+    /// In one go, so that this can only end a batch that began before.
+    fn send(
+        &self,
+        locks: &mpsc::Sender<Turn>,
+        turn: Turn,
+    ) -> Result<(), mpsc::error::TrySendError<()>> {
+        let mut now = self.now();
+        locks.try_send(turn).map_err(without_turn)?;
+        now.stop();
+        Ok(())
     }
 }
 
@@ -323,14 +700,20 @@ impl Drop for Place {
 
 #[derive(Clone)]
 pub struct Desk {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Turn>,
+    /// Commands that turn the screen off. They come before everything else.
+    locks: mpsc::Sender<Turn>,
+    halting: Halting,
     access: Arc<dyn Access>,
+    limits: Limits,
     live: Live,
     places: Places,
     /// The control module, once it is started.
     started: Arc<OnceLock<Control>>,
-    /// Whether the app switcher may be open.
-    in_switcher: Arc<AtomicBool>,
+    /// The owner's page reads this too.
+    switcher: Memory,
+    /// What the commands did.
+    steps: Steps,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -340,13 +723,18 @@ pub struct Desk {
 impl Desk {
     /// The connection that `phone` makes is opened at once and stays open. While
     /// the owner has control, that waits until an agent may ask for something.
+    /// `home` is where the commands keep their rules, and the iPhone that they ask for.
+    /// `None` for a pretend one, which they do not use.
     pub fn open<C: Connect>(
         phone: impl FnOnce() -> C + Send + 'static,
         access: Arc<dyn Access>,
         limits: Limits,
-        switcher: Option<PathBuf>,
+        home: Option<(PathBuf, Address)>,
     ) -> std::io::Result<Self> {
-        let (jobs, queue) = mpsc::channel::<Job>(QUEUE);
+        let (jobs, queue) = mpsc::channel(QUEUE);
+        let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
+        let halting = Halting::default();
+        let halts = halting.clone();
         // Asking for permission reads a file. The control module times presses,
         // so it runs on other threads than that.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -366,8 +754,11 @@ impl Desk {
         let shown = live.clone();
         let started = Arc::<OnceLock<_>>::default();
         let start = started.clone();
-        let switcher = Switcher::new(switcher);
-        let in_switcher = switcher.is_open.clone();
+        let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
+        let known = limits.clone();
+        let shared = switcher.clone();
+        let steps = Steps::default();
+        let noted = steps.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -377,57 +768,78 @@ impl Desk {
                     let mut worker = Worker {
                         phone: Some(phone),
                         queue,
+                        locks,
+                        halting: halts,
                         waiting: VecDeque::new(),
                         access,
                         live,
                         stopped_for: None,
                         handed_over: false,
                         looked: HashMap::new(),
+                        lists: HashMap::new(),
+                        readers: HashSet::new(),
                         limits,
                         control: None,
                         captures: HashMap::new(),
+                        looks: HashMap::new(),
                         must_look: HashSet::new(),
                         numbers: 0,
                         latest: None,
                         dead: false,
                         clock: Clock::default(),
                         started: start,
-                        switcher,
+                        switcher: Switcher::new(shared),
+                        home,
+                        session: None,
+                        steps: noted,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
                     }
                     while !worker.dead && !close.is_cancelled() {
                         worker.notice_take().await;
-                        let job = tokio::select! {
+                        let turn = tokio::select! {
                             biased;
                             () = close.cancelled() => break,
-                            job = worker.next() => job,
+                            turn = worker.next() => turn,
                             () = sleep(WATCH) => continue,
                         };
-                        let Some(job) = job else { break };
+                        let Some(turn) = turn else { break };
                         // Control may be back since, which is told before this runs.
                         worker.notice_take().await;
-                        worker.handle(job, &close).await;
+                        if !turn.begins() {
+                            continue;
+                        }
+                        match turn {
+                            Turn::Agent(job) => worker.handle(*job, &close).await,
+                            Turn::Command(ask) => worker.command(ask, &close).await,
+                        }
                     }
                     worker.queue.close();
-                    while let Ok(job) = worker.queue.try_recv() {
-                        worker.waiting.push_back(job);
+                    worker.locks.close();
+                    while let Ok(turn) = worker.locks.try_recv() {
+                        worker.waiting.push_back(turn);
                     }
-                    for job in worker.waiting.drain(..) {
-                        let answer = job.order.failed(false, "the server is stopping");
-                        let _ = job.finish(&worker.live, answer, None);
+                    while let Ok(turn) = worker.queue.try_recv() {
+                        worker.waiting.push_back(turn);
+                    }
+                    for turn in worker.waiting.drain(..) {
+                        turn.refuse_stopping(&worker.live, &*worker.access);
                     }
                     let_go.store(worker.let_go().await, Ordering::SeqCst);
                 });
             })?;
         Ok(Self {
             jobs,
+            locks: lock,
+            halting,
             access: asked,
+            limits: known,
             live: shown,
             places: Places::default(),
             started,
-            in_switcher,
+            switcher,
+            steps,
             closing,
             released,
             stopped,
@@ -439,12 +851,27 @@ impl Desk {
         &self.live
     }
 
+    /// What the commands did, for a draft.
+    pub(super) fn steps(&self) -> &Steps {
+        &self.steps
+    }
+
+    /// The control module, once it is started.
+    pub(super) fn control(&self) -> Option<Control> {
+        self.started.get().cloned()
+    }
+
+    /// What is known about the screen, for a command on this computer.
+    pub(super) fn screen(&self, rules: &Rules) -> ScreenState {
+        self.switcher.state(rules)
+    }
+
     /// Whether the screen may be shown right now. It waits for its turn behind an
     /// input that is running.
     pub async fn may_show(&self) -> Result<(), Hidden> {
         let control = self.started.get().ok_or(Hidden::NotConnected)?;
         let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
-        if self.in_switcher.load(Ordering::SeqCst) && protects_any(&*self.access) {
+        if self.switcher.is_open() && protects_any(&*self.access) {
             return Err(Hidden::Switcher);
         }
         match front {
@@ -480,7 +907,7 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
-        self.submit_timed(caller, order, None).await.0
+        self.submit_timed(caller, order, None, None).await.0
     }
 
     /// Also says where the time went until the answer was ready. The name of `run`
@@ -489,13 +916,24 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
+        longest: Option<usize>,
         run: Option<runs::Kept>,
     ) -> (Answer, Times) {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
         let (run, written) = run.map(|run| (run.news, run.written)).unzip();
-        let done = match self.enter(caller, order, input, run) {
-            Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
+        let late = order.failed(false, WAITED);
+        let (who, action, came) = (caller.clone(), order.name(), Instant::now());
+        let done = match self.enter(caller, order, (input, longest), run) {
+            Ok((answer, fate)) => match in_time(answer, &fate, self.patience()).await {
+                Some(answer) => answer.unwrap_or_else(|_| (lost, Times::default())),
+                None => {
+                    self.live.ended(input, &late);
+                    self.access.record(&who, action, &result_name(&late));
+                    // A batch keeps its name until it would have had its turn.
+                    return (late, Clock::default().stop(came, Instant::now()));
+                }
+            },
             Err(refused) => {
                 self.live.ended(input, &refused);
                 (refused, Times::default())
@@ -508,42 +946,54 @@ impl Desk {
         done
     }
 
+    fn patience(&self) -> Duration {
+        self.limits.queue * PATIENCE
+    }
+
     /// Puts a request into the queue, or says why not.
     fn enter(
         &self,
         caller: Caller,
         order: Order,
-        input: Option<u64>,
+        (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
-    ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
+    ) -> Result<(oneshot::Receiver<(Answer, Times)>, Fate), Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
             // Not even into the queue, which may be busy letting go.
             Ok((_, true)) => return Err(refuse(&*self.access, &caller, &order, TAKEN, true)),
             Err(why) => return Err(refuse(&*self.access, &caller, &order, &why, false)),
         };
+        if let Err(why) = order.check_size() {
+            return Err(order.failed(false, why));
+        }
         let Some(place) = self.places.take(&caller.connection) else {
             return Err(order.failed(false, TOO_MANY));
         };
         let (reply, answer) = oneshot::channel();
+        let fate = Fate::default();
         let job = Job {
             caller,
             order,
             reply,
+            fate: fate.clone(),
             takes,
             came: Instant::now(),
             input,
+            longest,
             run,
             _place: place,
         };
-        match self.jobs.try_send(job) {
-            Ok(()) => Ok(answer),
-            Err(mpsc::error::TrySendError::Full(job)) => Err(job
-                .order
-                .failed(false, "too many requests are waiting for the iPhone")),
-            Err(mpsc::error::TrySendError::Closed(job)) => {
-                Err(job.order.failed(false, "the server stopped"))
+        let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
+            Ok(()) => return Ok((answer, fate)),
+            Err(mpsc::error::TrySendError::Full(turn)) => {
+                (turn, "too many requests are waiting for the iPhone")
             }
+            Err(mpsc::error::TrySendError::Closed(turn)) => (turn, "the server stopped"),
+        };
+        match turn {
+            Turn::Agent(job) => Err(job.order.failed(false, why)),
+            Turn::Command(_) => unreachable!("it was an agent's"),
         }
     }
 }
@@ -561,9 +1011,12 @@ struct Capture {
 struct Worker<F> {
     /// Until it is used.
     phone: Option<F>,
-    queue: mpsc::Receiver<Job>,
+    queue: mpsc::Receiver<Turn>,
+    /// These come before everything else.
+    locks: mpsc::Receiver<Turn>,
+    halting: Halting,
     /// Taken out of the queue already. They come first.
-    waiting: VecDeque<Job>,
+    waiting: VecDeque<Turn>,
     access: Arc<dyn Access>,
     live: Live,
     /// The take that everything before was stopped for.
@@ -572,10 +1025,16 @@ struct Worker<F> {
     handed_over: bool,
     /// After which take each connection last saw the screen.
     looked: HashMap<String, u64>,
+    /// Connections that may still name a screen they have read.
+    readers: HashSet<String>,
+    /// What the numbers of their short lists mean.
+    lists: HashMap<String, Lists>,
     limits: Limits,
     control: Option<Control>,
     /// By connection. Nobody sent an input since any of them.
     captures: HashMap<String, Capture>,
+    /// What each saw since the last input of anybody.
+    looks: HashMap<String, Look>,
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
     numbers: u64,
@@ -586,27 +1045,27 @@ struct Worker<F> {
     started: Arc<OnceLock<Control>>,
     switcher: Switcher,
     clock: Clock,
+    /// Until it is used.
+    home: Option<(PathBuf, Address)>,
+    /// Carries out the commands, on the same control module.
+    session: Option<Session>,
+    /// Of the commands.
+    steps: Steps,
 }
 
-/// Whether a command left the app switcher open before the server started. It
-/// shows other apps, also protected ones, while the app from before still counts as
-/// in front.
+/// The app switcher shows other apps, also protected ones, while the app from before
+/// still counts as in front.
 struct Switcher {
-    folder: Option<PathBuf>,
-    /// The owner's page reads this too.
-    is_open: Arc<AtomicBool>,
-    watch: Watch,
+    /// A command or the server before this one may have left it open.
+    memory: Memory,
     /// What counted as in front at first, or after the last input.
     under: Option<Front>,
 }
 
 impl Switcher {
-    fn new(folder: Option<PathBuf>) -> Self {
-        let is_open = folder.as_deref().is_some_and(saved::in_switcher);
+    fn new(memory: Memory) -> Self {
         Self {
-            folder,
-            is_open: Arc::new(AtomicBool::new(is_open)),
-            watch: Watch::default(),
+            memory,
             under: None,
         }
     }
@@ -614,7 +1073,7 @@ impl Switcher {
     /// Before an input.
     fn begins(&mut self) {
         self.under = None;
-        self.watch.begin();
+        self.memory.watch.begin();
     }
 
     /// Another app in front means that the owner opened it. The Home Screen does
@@ -628,22 +1087,14 @@ impl Switcher {
         }
         let is_new = self.under.as_ref().is_some_and(|under| under != front);
         if is_new && matches!(front, Front::App(_)) {
-            self.watch.was_left_by_hand();
+            self.memory.watch.was_left_by_hand();
         } else {
-            self.watch.may_be_back();
+            self.memory.watch.may_be_back();
         }
     }
 
     fn is_open(&self) -> bool {
-        self.is_open.load(Ordering::SeqCst)
-    }
-
-    fn is_gone(&mut self) {
-        self.is_open.store(false, Ordering::SeqCst);
-        self.watch.end();
-        if let Some(folder) = &self.folder {
-            saved::left_switcher(folder);
-        }
+        self.memory.is_open()
     }
 }
 
@@ -680,10 +1131,16 @@ struct Run<'a> {
     stopping: &'a Cell<bool>,
     /// A finger or key may still be down.
     held: &'a Cell<bool>,
+    /// What typing may have left behind, in words.
+    left_behind: &'a RefCell<Vec<&'static str>>,
     /// The apps that this is about. The owner can protect one at any time.
     apps: &'a RefCell<Vec<String>>,
     /// The protected apps when a batch began, which could lead to any app.
     keep_out: &'a RefCell<Option<Vec<String>>>,
+    /// The screen that is in the answer.
+    told: &'a RefCell<Option<Told>>,
+    /// What the agent saw before.
+    before: &'a Cell<Look>,
     progress: &'a Progress,
 }
 
@@ -694,10 +1151,10 @@ the user protects";
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
-const LEFT: &str = "your connection ended before you learned what your last action did. Take a new \
-screenshot first";
+const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
+                    the screen first";
 const CHANGED: &str =
-    "the app in front is no longer the one in that capture. Take a new screenshot";
+    "the app in front is no longer the one that you looked at. Look at the screen again";
 
 /// Answers a request that never got its turn.
 fn refuse(access: &dyn Access, caller: &Caller, order: &Order, why: &str, taken: bool) -> Answer {
@@ -755,18 +1212,17 @@ fn check_allowed(
 fn drop_waiting(
     access: &dyn Access,
     live: &Live,
-    queue: &mut mpsc::Receiver<Job>,
-    waiting: &mut VecDeque<Job>,
+    queue: &mut mpsc::Receiver<Turn>,
+    waiting: &mut VecDeque<Turn>,
 ) {
-    while let Ok(job) = queue.try_recv() {
-        waiting.push_back(job);
+    while let Ok(turn) = queue.try_recv() {
+        waiting.push_back(turn);
     }
-    for job in std::mem::take(waiting) {
-        if is_taken_over(access, job.takes) {
-            let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
-            let _ = job.finish(live, answer, None);
+    for turn in std::mem::take(waiting) {
+        if turn.is_taken_over(access) {
+            turn.refuse_taken(live, access);
         } else {
-            waiting.push_back(job);
+            waiting.push_back(turn);
         }
     }
 }
@@ -783,7 +1239,9 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
-                eprintln!("warning: the iPhone may not show its own keyboard for a moment");
+                warn(Line::KeyboardLate, || {
+                    complain!("warning: the iPhone may not show its own keyboard for a moment");
+                });
             }
             handed.lifted
         }
@@ -792,10 +1250,17 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
 }
 
 impl<C: Connect, F: FnOnce() -> C> Worker<F> {
-    async fn next(&mut self) -> Option<Job> {
-        match self.waiting.pop_front() {
-            Some(job) => Some(job),
-            None => self.queue.recv().await,
+    async fn next(&mut self) -> Option<Turn> {
+        if let Ok(turn) = self.locks.try_recv() {
+            return Some(turn);
+        }
+        if let Some(turn) = self.waiting.pop_front() {
+            return Some(turn);
+        }
+        tokio::select! {
+            biased;
+            Some(turn) = self.locks.recv() => Some(turn),
+            turn = self.queue.recv() => turn,
         }
     }
 
@@ -829,6 +1294,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         {
             control.hand_back();
         }
+        // It began while the owner had control. From now on it is like any other server.
+        if !taken && self.control.is_none() {
+            self.control();
+        }
     }
 
     async fn stop_for(&mut self, takes: u64, taken: bool) {
@@ -839,6 +1308,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             &mut self.waiting,
         );
         self.captures.clear();
+        self.looks.clear();
         // Without a connection nothing can be held down.
         let released = match &self.control {
             // Before the first request there is nothing to hand over.
@@ -866,7 +1336,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let early = if reply.is_closed() {
             Err("the agent left".into())
         } else {
-            check_allowed(&*access, caller, order.need(), takes)
+            order.check(&*access, caller, takes)
         };
         if let Err(why) = early {
             let taken = is_taken_over(&*access, takes);
@@ -880,13 +1350,16 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let began = Instant::now();
         self.live.work(Some(Working {
             agent: caller.app.clone(),
+            is_command: false,
             input: *input,
         }));
         let (given, held) = (Cell::new(false), Cell::new(false));
+        let left_behind = RefCell::default();
         let marked = Cell::new(false);
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
+        let (told, before) = (RefCell::new(None), Cell::new(Look::default()));
         let run = Run {
             caller,
             order,
@@ -897,22 +1370,29 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             ended: &ended,
             stopping: &stopping,
             held: &held,
+            left_behind: &left_behind,
             apps: &apps,
             keep_out: &keep_out,
+            told: &told,
+            before: &before,
             progress: &progress,
         };
         let control = self.control();
+        let latest = self.latest;
         self.clock.start();
         let refused = async {
             loop {
                 self.live.connected(Some(is_connected(&control)));
-                if let Err(why) = check_allowed(&*access, caller, order.need(), takes) {
+                if let Err(why) = order.check(&*access, caller, takes) {
                     break why;
                 }
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
                     break why;
                 }
-                if let Err(why) = check_kept_out(&*access, keep_out.borrow().as_deref()) {
+                // Another protected app ends a batch.
+                let is_kept_out =
+                    |apps: Vec<_>| check_kept_out(&apps, keep_out.borrow().as_deref());
+                if let Err(why) = access.protected().and_then(is_kept_out) {
                     break why;
                 }
                 sleep(WATCH).await;
@@ -924,13 +1404,18 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             live: &self.live,
             limits: &self.limits,
             captures: &mut self.captures,
+            looks: &mut self.looks,
             looked: &mut self.looked,
+            lists: &mut self.lists,
+            readers: &mut self.readers,
             must_look: &self.must_look,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
             switcher: &mut self.switcher,
             clock: &self.clock,
+            locks: &self.locks,
+            halting: &self.halting,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -967,6 +1452,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                         held.set(true);
                         why = format!("{why}. {HELD}");
                     }
+                    for left in left_behind.take() {
+                        why = format!("{why}. {left}");
+                    }
                 }
                 let mut answer = match order {
                     Order::Batch { steps, .. } if given.get() => {
@@ -981,20 +1469,45 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        // What a batch tells is only about its last step.
+        let is_batch = matches!(order, Order::Batch { .. });
+        let sent = given.get() && (is_batch || ended.get() != Some(Outcome::NotSent));
+        if let Some(session) = &mut self.session
+            && (sent || self.latest != latest)
+        {
+            session.others_were_here(sent);
+        }
         // Otherwise the next take or the end of the server tells.
         let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
         if marked.get() && is_known && !held.get() {
             access.input_ended();
         }
+        if let Some(longest) = job.longest {
+            let _shrinking = self.clock.shrinking();
+            answer.shrink(longest).await;
+        }
+        // Only now, because two pictures of the same screen need not be the same file.
+        if let Some(view) = answer.view() {
+            let look = (job.longest, KEY.hash_one(&view.png));
+            let before = before.get().picture.filter(|(size, _)| *size == look.0);
+            if let (Answer::Acted(acted), Some(before)) = (&mut answer, before) {
+                acted.compare(before == look, Unchanged::SamePicture);
+            }
+            let known = self.looks.entry(caller.connection.clone()).or_default();
+            known.picture = Some(look);
+        }
+        // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()
             && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
                 .and_then(|()| check_protected(&*access, &apps.borrow()))
         {
             answer.hide(&why);
             self.captures.remove(&caller.connection);
+            self.looks.remove(&caller.connection);
         }
         if stopping.get() {
             self.captures.clear();
+            self.looks.clear();
         }
         let mut result = result_name(&answer);
         if !answer.is_whole() && is_taken_over(&*access, takes) {
@@ -1002,21 +1515,39 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            eprintln!("warning: {HELD}. Check its screen");
         }
-        access.record(caller, order.name(), &result);
         self.live.work(None);
-        let shown = answer.shows();
+        // Reading everything is a look too, for agents that cannot see pictures.
+        let is_read = answer.text().is_some_and(|text| text.is_complete);
+        let shown = answer.shows() || is_read;
+        if is_read {
+            self.looked.insert(caller.connection.clone(), takes);
+        }
+        let told = told.take().filter(|_| answer.shows_text());
+        let (caller, action) = (caller.clone(), order.name());
         let connection = caller.connection.clone();
         let times = self.clock.stop(job.came, began);
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
             // It has not seen the picture, and does not know about its input.
             self.captures.remove(&connection);
+            self.looks.remove(&connection);
             if answer.outcome().is_some_and(|o| o != Outcome::NotSent) {
                 self.must_look.insert(connection);
             }
-        } else if shown {
-            self.must_look.remove(&connection);
+        } else {
+            if shown {
+                self.must_look.remove(&connection);
+            }
+            if let Some(told) = told {
+                told.set();
+            }
+        }
+        // Only now, because writing can take a while.
+        access.record(&caller, action, &result);
+        if held.get() {
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
         }
     }
 
@@ -1024,8 +1555,29 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
     fn control(&mut self) -> Control {
         if let Some(phone) = self.phone.take() {
             let phone = Timed::new(phone(), self.clock.clone());
-            let phone = Watched::new(phone, self.switcher.watch.clone());
+            let phone = Watched::new(phone, self.switcher.memory.watch.clone());
+            let calls = Calls::default();
+            let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
+            self.session = self.home.take().map(|(folder, address)| {
+                // Agents and commands use the same connection, so this hears both.
+                let observer = calls.observer().clone();
+                tokio::spawn(times::follow(
+                    folder.clone(),
+                    address,
+                    observer,
+                    control.events(),
+                ));
+                let (rules, memory) = (Rules::in_folder(folder), self.switcher.memory.clone());
+                Session::over(
+                    control.clone(),
+                    calls,
+                    rules,
+                    memory,
+                    self.limits.seen,
+                    self.steps.clone(),
+                )
+            });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
         }
@@ -1058,17 +1610,6 @@ fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Ends a batch when the owner protects another app.
-fn check_kept_out(access: &dyn Access, kept_out: Option<&[String]>) -> Result<(), String> {
-    let Some(kept_out) = kept_out else {
-        return Ok(());
-    };
-    if access.protected()?.iter().all(|app| kept_out.contains(app)) {
-        return Ok(());
-    }
-    Err("the user protected another app meanwhile".into())
-}
-
 impl Run<'_> {
     /// Right before the control module gets the input.
     fn give(&self, access: &dyn Access) {
@@ -1084,20 +1625,33 @@ struct Hands<'a> {
     live: &'a Live,
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
+    looks: &'a mut HashMap<String, Look>,
     looked: &'a mut HashMap<String, u64>,
+    lists: &'a mut HashMap<String, Lists>,
+    readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
     switcher: &'a mut Switcher,
     clock: &'a Clock,
+    locks: &'a mpsc::Receiver<Turn>,
+    halting: &'a Halting,
 }
 
 impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &Reply) -> Answer {
         let result = match run.order {
-            Order::Status => Ok(Answer::Status(self.status(run).await)),
+            Order::Status => {
+                let status = self.status(run).await;
+                let screen = self.switcher.memory.known();
+                // Asked for once more before the answer goes out.
+                run.apps.borrow_mut().extend(screen.names().map(Into::into));
+                Ok(Answer::Status(status, Box::new(screen)))
+            }
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
+            Order::Read { ids, sizes, part } => self.read(run, (*ids, *sizes), part).await,
+            Order::Choices { goal } => self.choices(run, goal).await.map(Answer::Text),
             Order::Batch {
                 steps,
                 capture,
@@ -1110,7 +1664,6 @@ impl Hands<'_> {
         result.unwrap_or_else(|why| run.order.failed(false, why))
     }
 
-    /// Says nothing about what is on the screen.
     async fn status(&mut self, run: &Run<'_>) -> String {
         let not_yet = match self.phone.link() {
             Link::Up | Link::Quiet => None,
@@ -1122,6 +1675,7 @@ impl Hands<'_> {
             Some(why) => why,
             None => match self.front(run).await {
                 Ok(Front::Locked) => LOCKED.into(),
+                Ok(_) if self.phone.are_apps_silent() => explain(&Reason::AppsSilent),
                 Ok(_) => "ready".into(),
                 Err(why) => why,
             },
@@ -1170,10 +1724,183 @@ impl Hands<'_> {
         }
     }
 
+    async fn read(
+        &mut self,
+        run: &Run<'_>,
+        (ids, sizes): (bool, bool),
+        part: &Part,
+    ) -> Result<Answer, String> {
+        let (_, tree) = self.tree(run, ids, *part != Part::All).await?;
+        self.saw(run, &tree);
+        let text = elements::part(&tree, part, sizes).map_err(|none| match none {
+            NoSection::Unknown => "no section has this name now. Ask for the outline",
+            NoSection::Incomplete => {
+                "a part of the screen did not arrive, and what did has no section with this name. \
+                 Read it again"
+            }
+        })?;
+        run.told.replace(Some(tree.told.clone()));
+        Ok(Answer::Text(Text {
+            text,
+            // A dialog may be in another section.
+            is_complete: *part == Part::All && tree.has_all_elements(),
+        }))
+    }
+
+    async fn choices(&mut self, run: &Run<'_>, goal: &str) -> Result<Text, String> {
+        // Most of the screen is left out.
+        let (_, tree) = self.tree(run, false, true).await?;
+        self.saw(run, &tree);
+        self.list(run, &tree, goal).map_err(|why| why.to_string())
+    }
+
+    /// The agent gets this reading, or a part of it.
+    fn saw(&mut self, run: &Run<'_>, tree: &Tree) -> Option<u64> {
+        let look = text_look(tree);
+        let known = self.looks.entry(run.caller.connection.clone());
+        known.or_default().text = look;
+        look
+    }
+
+    /// Only this agent can use its numbers.
+    fn list(&mut self, run: &Run<'_>, tree: &Tree, goal: &str) -> Result<Text, Unclear> {
+        let lists = self.lists.entry(run.caller.connection.clone());
+        let list = lists.or_default().add(tree, goal)?;
+        run.told.replace(Some(tree.told.clone()));
+        Ok(Text {
+            text: list.text(
+                "iphone_read_screen",
+                "its `name` in iphone_tap, or its `type` for a field without a name",
+            ),
+            is_complete: false,
+        })
+    }
+
+    fn picked(
+        &self,
+        run: &Run<'_>,
+        screen: &str,
+        number: usize,
+    ) -> Result<(Named, String), String> {
+        let lists = self.lists.get(&run.caller.connection);
+        let picked = lists.map_or(Err(NoPick::OldScreen), |lists| lists.pick(screen, number));
+        picked.map_err(|none| {
+            match none {
+                NoPick::NoneOfThese => NONE_OF_THESE,
+                NoPick::OldScreen => OLD_SCREEN,
+                NoPick::NoSuchNumber => NO_SUCH_NUMBER,
+                NoPick::NeedsName => NEEDS_NAME,
+            }
+            .into()
+        })
+    }
+
+    /// Everything on the screen after an action, or a short list for `goal`, if `expected`
+    /// is still in front. Also whether it is the same as before, if that can be told.
+    async fn read_result(
+        &mut self,
+        run: &Run<'_>,
+        expected: &Front,
+        goal: Option<&str>,
+    ) -> Result<(Text, Option<bool>), String> {
+        let is_opened = matches!(run.order, Order::Open { .. });
+        // An app shows a picture of its own at first.
+        if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
+            sleep_until(launched + OPENING).await;
+        }
+        let (front, tree) = match self.tree(run, false, goal.is_some()).await {
+            // Not to try the action again.
+            Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
+            read => read?,
+        };
+        if front != *expected {
+            return Err(OTHER_APP.into());
+        }
+        let looks = run.before.get().text.zip(self.saw(run, &tree));
+        let is_same = looks.map(|(before, now)| before == now);
+        if let Some(goal) = goal {
+            let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
+            return Ok((list, is_same));
+        }
+        let text = elements::text(&tree);
+        run.told.replace(Some(tree.told.clone()));
+        let text = Text {
+            text,
+            is_complete: tree.has_all_elements(),
+        };
+        Ok((text, is_same))
+    }
+
+    /// What is on the screen, and the app that was in front all the time. The same
+    /// rules as for a picture.
+    async fn tree(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+    ) -> Result<(Front, Tree), String> {
+        // The reading itself makes sure of the app in front, but knows no app switcher.
+        if self.switcher.is_open() || self.switcher.memory.watch.is_leaving() {
+            let before = self.front(run).await?;
+            if self.switcher.memory.watch.is_leaving() {
+                self.wait_for_switcher(&before).await;
+            }
+        }
+        if self.may_be_in_switcher() {
+            return Err(SWITCHER.into());
+        }
+        let keep_out = self.access.protected()?;
+        *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let gone = self.access.ended(self.readers);
+        let how = Read {
+            keep_out,
+            gone: gone.clone(),
+            quick: !ids,
+            reader: run.caller.connection.clone(),
+            is_part,
+            is_result: matches!(
+                run.order,
+                Order::Tap { .. }
+                    | Order::TapNamed { .. }
+                    | Order::Pick { .. }
+                    | Order::Type { .. }
+            ),
+        };
+        let asked = self.switcher.memory.asks();
+        let tree = self.phone.read_tree(how).await;
+        if tree.is_ok() {
+            // Only now the control module has heard of them.
+            self.readers.retain(|reader| !gone.contains(reader));
+            self.lists.retain(|reader, _| !gone.contains(reader));
+            self.looks.retain(|reader, _| !gone.contains(reader));
+            self.readers.insert(run.caller.connection.clone());
+        }
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(Unread::Refused(reason)) => {
+                // What is in front now says more.
+                self.front(run).await?;
+                return Err(match &reason {
+                    Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_) => {
+                        CHANGED_WHILE_READING.into()
+                    }
+                    reason => explain(reason),
+                });
+            }
+            Err(Unread::Locked) => return Err(LOCKED.into()),
+            Err(unread) => return Err(unread.to_string()),
+        };
+        let front = tree.front.clone().ok_or(CHANGED_WHILE_READING)?;
+        self.switcher.saw(&front);
+        let front = self.may_use(run, front)?;
+        self.switcher.memory.was_told(&tree, asked);
+        Ok((front, tree))
+    }
+
     async fn screenshot(&mut self, run: &Run<'_>) -> Result<View, String> {
         let before = self.front(run).await?;
         // The screen may have kept moving when an app was opened.
-        if self.switcher.watch.is_leaving() {
+        if self.switcher.memory.watch.is_leaving() {
             self.wait_for_switcher(&before).await;
         }
         let at = Instant::now();
@@ -1192,6 +1919,17 @@ impl Hands<'_> {
         let apps = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(apps.clone());
         Ok(self.phone.keeping_out(apps))
+    }
+
+    /// Asks for all of the owner's rules again right before every input.
+    fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
+        let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
+        let needs: &[Need] = match run.order {
+            Order::TapNamed { .. } | Order::Pick { .. } => &[Need::Act, Need::Look],
+            _ => &[Need::Act],
+        };
+        let kept_out = run.keep_out.borrow().clone();
+        control.asking_first(move || access.may_begin(&caller, needs, takes, kept_out.as_deref()))
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -1219,7 +1957,7 @@ impl Hands<'_> {
     /// Right after something that left the app switcher, whoever asked for it.
     /// Forgets it once it is surely gone from the screen.
     async fn leave_switcher(&mut self, front: Option<&Front>) {
-        self.switcher.watch.has_left();
+        self.switcher.memory.watch.has_left();
         // Not by hand.
         self.switcher.under = front.cloned();
         if let Some(front) = front {
@@ -1234,10 +1972,15 @@ impl Hands<'_> {
             Ok(apps) if self.switcher.is_open() && !apps.is_empty() => apps,
             _ => return,
         };
-        let gone = self.switcher.watch.gone(self.phone, front, keep_out).await;
+        let gone = self
+            .switcher
+            .memory
+            .watch
+            .gone(self.phone, front, keep_out)
+            .await;
         if let Ok(shot) = gone {
             *self.latest = shot.map(|shot| shot.id);
-            self.switcher.is_gone();
+            self.switcher.memory.is_gone();
         }
     }
 
@@ -1323,6 +2066,35 @@ impl Hands<'_> {
         if self.must_look.contains(&run.caller.connection) {
             return Err(LEFT.into());
         }
+        let mut then = run.order.then().clone();
+        let chosen = match run.order.clone() {
+            Order::TapNamed { named, press, .. } => Some(Chosen {
+                named,
+                press,
+                again: match &then {
+                    Then::Choices(goal) => Some(goal.clone().unwrap_or_default()),
+                    _ => None,
+                },
+            }),
+            Order::Pick {
+                screen,
+                number,
+                press,
+                ..
+            } => {
+                let (named, before) = self.picked(run, &screen, number)?;
+                let goal = match &mut then {
+                    Then::Choices(goal) => goal.get_or_insert(before).clone(),
+                    _ => before,
+                };
+                Some(Chosen {
+                    named,
+                    press,
+                    again: Some(goal),
+                })
+            }
+            _ => None,
+        };
         // Before asking what is in front, so that the answer is new when it is used.
         let opened = match run.order {
             Order::Open { app, .. } => Some(self.app_to_open(run, app).await?),
@@ -1359,26 +2131,88 @@ impl Hands<'_> {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
         });
+        if chosen.is_some() {
+            if self.switcher.memory.watch.is_leaving() {
+                self.wait_for_switcher(&front).await;
+            }
+            if self.may_be_in_switcher() {
+                return Err(SWITCHER.into());
+            }
+        }
         if reply.is_closed() {
             return Err("the agent left".into());
         }
-        check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
-        let control = self.apart(run)?;
+        run.order.check(&**self.access, run.caller, run.takes)?;
+        // An app that is opened again looks the same, and that is no failure.
+        if opened.is_none() {
+            let look = self.looks.get(&run.caller.connection);
+            let mut look = look.copied().unwrap_or_default();
+            if matches!(run.order, Order::Type { .. }) {
+                // What is in most fields is withheld, so a text says the same then.
+                look.text = None;
+            }
+            run.before.set(look);
+        }
+        let mut events = self.phone.events();
+        let control = self.asking(run, &self.apart(run)?);
         run.give(&**self.access);
-        let report = match run.order.clone() {
-            Order::Tap {
-                at, press, show, ..
-            } => {
+        let mut found = None;
+        let report = match (run.order.clone(), chosen) {
+            (Order::Tap { at, press, .. }, _) => {
                 let tap = Tap {
                     expect,
                     seen,
                     target: Target::Point(at),
                     press,
-                    wait: if show { Wait::Settled } else { Wait::Checked },
+                    wait: then.wait(Wait::Checked),
                 };
                 control.tap(tap).await
             }
-            Order::Scroll { direction, .. } => {
+            (
+                _,
+                Some(Chosen {
+                    named,
+                    press,
+                    again,
+                }),
+            ) => {
+                let tap = TapRead {
+                    how: Read {
+                        keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
+                        quick: true,
+                        reader: run.caller.connection.clone(),
+                        ..Read::default()
+                    },
+                    seen: named.screen.clone(),
+                    expect,
+                    press,
+                    wait: then.wait(Wait::Checked),
+                };
+                let (pick, why) = elements::picker(elements::Wanted::Named(named));
+                let mut report = control.tap_read(tap, pick).await;
+                if report.outcome == Outcome::NotSent && report.reason == Some(Reason::ScreenMoved)
+                {
+                    // Its own words are about a picture.
+                    report.reason = Some(Reason::Moved);
+                }
+                found = match (&report.reason, report.tree.take()) {
+                    (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
+                    (_, Some(tree)) => {
+                        let list = again.and_then(|goal| self.list(run, &tree, &goal).ok());
+                        let text = match list {
+                            Some(list) => list.text,
+                            None => {
+                                run.told.replace(Some(tree.told.clone()));
+                                elements::text(&tree)
+                            }
+                        };
+                        Some((CHOOSE_AGAIN, text))
+                    }
+                    _ => None,
+                };
+                report
+            }
+            (Order::Scroll { direction, .. }, _) => {
                 let scroll = Scroll {
                     expect,
                     seen,
@@ -1388,7 +2222,7 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            Order::Type { text, keyboard, .. } => {
+            (Order::Type { text, keyboard, .. }, _) => {
                 let text = Type {
                     expect,
                     seen,
@@ -1398,11 +2232,13 @@ impl Hands<'_> {
                     clear: false,
                     submit: false,
                 };
-                control.type_text(text).await
+                // Always lets go of the keyboard, which hides the one on the screen.
+                control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
-            Order::Open { app, .. } => {
+            (Order::Open { app, .. }, _) => {
                 let app = Launch {
                     app: opened.unwrap_or(app),
+                    ready: then == Then::Picture,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
@@ -1410,15 +2246,24 @@ impl Hands<'_> {
                 }
                 control.open(app).await
             }
-            Order::Status | Order::Screenshot | Order::Batch { .. } => {
+            _ => {
                 return Err("this is not an action".into());
             }
         };
         run.ended.set(Some(report.outcome));
+        run.left_behind.replace(report.left_behind().collect());
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
-        Ok(self.outcome(run, report).await)
+        let is_still = is_still_after(&mut events, report.input).await;
+        let mut acted = self.outcome(run, report, &front, &then, is_still).await;
+        if let Some((why, found)) = found {
+            // A protected app could have come to the front.
+            self.front(run).await?;
+            acted.detail = Some(why.into());
+            acted.found = Some(found);
+        }
+        Ok(acted)
     }
 
     /// Once the owner had control, the iPhone may look different, so an agent has to
@@ -1486,13 +2331,33 @@ impl Hands<'_> {
     }
 
     /// What the agent learns about an input, with a picture where possible.
-    async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
+    /// `before` was in front then.
+    async fn outcome(
+        &mut self,
+        run: &Run<'_>,
+        report: Report,
+        before: &Front,
+        then: &Then,
+        is_still: bool,
+    ) -> Acted {
+        let why = report.reason.as_ref().map(|r| self.explain(r));
+        let detail: Vec<_> = why
+            .into_iter()
+            .chain(report.left_behind().map(Into::into))
+            .collect();
         let mut acted = Acted {
             outcome: report.outcome,
-            detail: report.reason.as_ref().map(|r| self.explain(r)),
+            is_partial: report.is_partial(),
+            detail: (!detail.is_empty()).then(|| detail.join(". ")),
+            found: None,
             view: None,
+            text: None,
+            unchanged: None,
             taken_over: false,
         };
+        if acted.is_partial {
+            acted.add(PARTLY);
+        }
         if report.reason == Some(Reason::StillDown) {
             run.held.set(true);
         }
@@ -1501,17 +2366,39 @@ impl Hands<'_> {
         }
         // They show the screen as it was before this.
         self.captures.clear();
+        self.looks.clear();
         let opened = matches!(run.order, Order::Open { .. }) && report.outcome == Outcome::Sent;
         // From before it was gone.
         let early = self.may_be_in_switcher();
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        let is_wanted = !matches!(
-            run.order,
-            Order::Open { show: false, .. } | Order::Tap { show: false, .. }
-        );
-        let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
+        let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        if may_look && is_still && report.outcome == Outcome::Sent {
+            acted.unchanged = Some(Unchanged::Still);
+        }
+        let (goal, what) = match then {
+            Then::Picture => (None, None),
+            Then::Text => (None, Some("text")),
+            Then::Choices(goal) => (Some(goal.as_deref().unwrap_or_default()), Some("list")),
+            Then::Nothing => return acted,
+        };
+        if let Some(what) = what {
+            if may_look && report.outcome == Outcome::Sent {
+                let front = if opened { report.front.as_ref() } else { None };
+                let front = front.unwrap_or(before);
+                match self.read_result(run, front, goal).await {
+                    Ok((text, is_same)) => {
+                        acted.text = Some(Box::new(text));
+                        if let Some(is_same) = is_same {
+                            acted.compare(is_same, Unchanged::SameText);
+                        }
+                    }
+                    Err(why) => acted.add(&format!("No {what}: {why}")),
+                }
+            }
+            return acted;
+        }
         let at = Instant::now();
         // With a reading, the front could be from another moment.
         let has_apps = run
@@ -1545,26 +2432,53 @@ impl Hands<'_> {
         };
         match view {
             Ok(view) => acted.view = Some(view),
-            Err(why) => {
-                let detail = acted
-                    .detail
-                    .take()
-                    .map_or(String::new(), |d| format!("{d}. "));
-                acted.detail = Some(format!("{detail}No picture: {why}"));
-            }
+            Err(why) => acted.add(&format!("No picture: {why}")),
         }
         acted
     }
 }
 
+/// Whether the screen was watched after this tap, and nothing on it changed. When that is
+/// not known yet, nobody waits for it.
+async fn is_still_after(events: &mut event::Events, input: Option<u64>) -> bool {
+    let mut is_still = false;
+    while let Ok(Some(event)) = timeout(Duration::ZERO, events.next()).await {
+        if input.is_some() && event.input == input {
+            is_still = event.state == Some(event::State::NoChange);
+        }
+    }
+    is_still
+}
+
+const PARTLY: &str = "Look at the field. If all of the text is there, go on. If not, correct what is \
+different, and do not enter the whole text again. The iPhone may have corrected words by itself";
+const PICTURE_MOVED: &str = "the screen moved while the picture was taken. You can take a new screenshot \
+right away. There is none while the screen keeps moving, such as in a film";
 const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
+const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read. Try again";
+const OTHER_APP: &str = "another app came to the front. Look at the screen before you go on";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 const NOT_NEWEST: &str = "that is not your newest capture. Take a new screenshot";
-const NOT_LOOKED: &str = "the user had control of the iPhone. Take a new screenshot first";
+const NOT_LOOKED: &str =
+    "the user had control of the iPhone. Take a new screenshot or read the screen first";
 const LOOK_FIRST: &str =
-    "an earlier input may or may not have arrived. Take a new screenshot first";
+    "an earlier input may or may not have arrived. Take a new screenshot or read the screen first";
+/// The agent also gets what was found. The owner's page and the log do not.
+const NOT_ONE: &str = "nothing was tapped, because it is not clear what to tap";
+const MOVED: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. Look \
+at it again";
+const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
+Choose again from the screen below, with its number";
+const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that you read. When \
+many agents use the iPhone, fewer are known. Read it again and choose from that";
+const NONE_OF_THESE: &str = "0 is none of these, so nothing was tapped. Read the whole screen";
+const NO_SUCH_NUMBER: &str = "nothing was tapped, because that list does not have this number";
+const NEEDS_NAME: &str = "nothing was tapped, because this may be hard to undo, so a number is not enough. Ask the user \
+first, then tap it by its name, or by its type if it has none";
+const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
+screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
 com.apple.calculator";
 const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the user to do this";
@@ -1572,7 +2486,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 17] = [
+const FOR_OWNER: [(&str, &str); 22] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -1595,6 +2509,20 @@ const FOR_OWNER: [(&str, &str); 17] = [
     (
         LEFT,
         "The agent left before it learned what its last action did, and has not looked since.",
+    ),
+    (
+        NOT_ONE,
+        "The screen did not have exactly one thing with the name that the agent gave.",
+    ),
+    (MOVED, "The screen changed before the tap."),
+    (CHOOSE_AGAIN, "The screen changed before the tap."),
+    (
+        OLD_SCREEN,
+        "The agent chose from a screen that it had read too long ago.",
+    ),
+    (
+        OVERLAPPED,
+        "Two things on the screen are in the same place, so it was not clear which one a tap would reach.",
     ),
     (NO_SUCH_APP, "No single installed app has this name."),
     (PROTECTED, "You protect the app that is in front."),
@@ -1623,9 +2551,10 @@ pub fn for_owner(why: &str) -> String {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(_) | Answer::View(_) => "ok",
+        Answer::Status(..) | Answer::View(_) | Answer::Text(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
+            Outcome::Sent if acted.is_partial => "sent in part",
             Outcome::Sent => "sent",
             Outcome::NotSent => "not_sent",
             Outcome::Unknown => "unknown",
@@ -1646,6 +2575,12 @@ fn explain(reason: &Reason) -> String {
         Reason::AppSwitcher => SWITCHER.into(),
         Reason::NoEarlierApp => NO_EARLIER_APP.into(),
         Reason::LookFirst => LOOK_FIRST.into(),
+        Reason::Moved => MOVED.into(),
+        // What it is, but nothing of its text.
+        Reason::Overlapped(what) => format!("{OVERLAPPED}. It is a {what}"),
+        Reason::Covered => OVERLAPPED.into(),
+        Reason::OldMark => OLD_SCREEN.into(),
+        Reason::ScreenMoved => PICTURE_MOVED.into(),
         reason => reason.to_string(),
     }
 }
@@ -1665,27 +2600,35 @@ mod tests {
         fake::{Fake, Trouble},
     };
 
-    fn worker(phone: Fake, access: &Switch) -> (Worker<impl FnOnce() -> Fake>, mpsc::Sender<Job>) {
+    fn worker(phone: Fake, access: &Switch) -> (Worker<impl FnOnce() -> Fake>, mpsc::Sender<Turn>) {
         let (jobs, queue) = mpsc::channel(QUEUE);
         let worker = Worker {
             phone: Some(|| phone),
             queue,
+            locks: mpsc::channel(1).1,
+            halting: Halting::default(),
             waiting: VecDeque::new(),
             access: Arc::new(access.clone()),
             live: Live::default(),
             started: Arc::default(),
-            switcher: Switcher::new(None),
+            switcher: Switcher::new(Memory::new(None)),
             stopped_for: None,
             handed_over: false,
             looked: HashMap::new(),
+            lists: HashMap::new(),
+            readers: HashSet::new(),
             limits: Limits::default(),
             control: None,
             captures: HashMap::new(),
+            looks: HashMap::new(),
             must_look: HashSet::new(),
             numbers: 0,
             latest: None,
             dead: false,
             clock: Clock::default(),
+            home: None,
+            session: None,
+            steps: Steps::default(),
         };
         (worker, jobs)
     }
@@ -1737,9 +2680,11 @@ mod tests {
             caller: caller(),
             order: open("com.example.app"),
             reply,
+            fate: Fate::default(),
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -1750,6 +2695,35 @@ mod tests {
         });
         worker.notice_take().await;
         assert_eq!(told(&mut events).await, [Kind::Taken]);
+    }
+
+    #[tokio::test]
+    async fn text_that_is_ready_when_the_owner_takes_control_stays_here() {
+        let (access, phone) = (Switch::default(), Fake::default());
+        let (mut worker, _jobs) = worker(phone.clone(), &access);
+        worker.control();
+        worker.notice_take().await;
+        // The app in front is checked after the reading.
+        access.take_after(1);
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            caller: caller(),
+            order: Order::Read {
+                ids: false,
+                sizes: false,
+                part: Part::All,
+            },
+            reply,
+            fate: Fate::default(),
+            takes: 0,
+            came: Instant::now(),
+            input: None,
+            longest: None,
+            run: None,
+            _place: Places::default().take("test").unwrap(),
+        };
+        worker.handle(job, &CancellationToken::new()).await;
+        assert_eq!(answer.await.unwrap().0, Answer::Failed("taken".into()));
     }
 
     #[tokio::test]
@@ -1765,9 +2739,11 @@ mod tests {
             caller: caller(),
             order: Order::Screenshot,
             reply,
+            fate: Fate::default(),
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -1786,12 +2762,22 @@ mod tests {
                 app: None,
             })
         };
-        let mut acted = Answer::Acted(Acted {
-            outcome: Outcome::Sent,
-            detail: Some("Before".into()),
-            view: view(),
-            taken_over: false,
-        });
+        let acted = |view| {
+            Answer::Acted(Acted {
+                outcome: Outcome::Sent,
+                is_partial: false,
+                detail: Some("Before".into()),
+                found: None,
+                view,
+                text: Some(Box::new(Text {
+                    text: "a".into(),
+                    is_complete: true,
+                })),
+                unchanged: None,
+                taken_over: false,
+            })
+        };
+        let (mut acted, mut only_text) = (acted(view()), acted(None));
         let mut batch = Answer::Batch(Box::new(Batched {
             outcome: Outcome::Sent,
             stopped: None,
@@ -1799,16 +2785,18 @@ mod tests {
             view: view(),
             ..Batched::failed(1, true, String::new())
         }));
-        for answer in [&mut acted, &mut batch] {
+        for answer in [&mut acted, &mut only_text, &mut batch] {
             assert!(answer.shows_anything());
             answer.hide("why");
             assert!(!answer.shows_anything());
             assert_eq!(answer.outcome(), Some(Outcome::Sent));
         }
-        let Answer::Acted(acted) = acted else {
-            panic!()
-        };
-        assert_eq!(acted.detail.unwrap(), "Before. No picture: why");
+        for (answer, what) in [(acted, "picture"), (only_text, "text")] {
+            let Answer::Acted(acted) = answer else {
+                panic!()
+            };
+            assert_eq!(acted.detail.unwrap(), format!("Before. No {what}: why"));
+        }
     }
 
     #[tokio::test]

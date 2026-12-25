@@ -6,7 +6,11 @@ use std::{path::Path, time::Duration};
 
 use sha2::{Digest, Sha256};
 
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn_once,
+    cli::setup::words::Line,
+    phone::{Error, Result},
+};
 
 /// A public copy of build 27C47, taken from Xcode. The checksums below decide
 /// what is accepted, so the mirror cannot change the files later.
@@ -68,7 +72,9 @@ async fn fetch(cache: &Path, mirror: &str, (name, checksum): (&str, &str)) -> Re
         )));
     }
     if let Err(e) = save(&file, &data) {
-        eprintln!("warning: {name} was not cached and will be downloaded again: {e}");
+        warn_once(Line::NotKept, || {
+            complain!("warning: {name} was not cached and will be downloaded again: {e}");
+        });
     }
     Ok(data)
 }

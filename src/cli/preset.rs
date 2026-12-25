@@ -1,7 +1,7 @@
 //! Presets: a few presses in one app under a name, with blanks to fill.
 //!
-//! The screen cannot be read as text yet, so a preset presses saved positions.
-//! They are measured once on an iPhone, and used only while every place still
+//! These press saved positions. Those that the owner makes are in [`super::own`] and use
+//! the names of buttons. The positions are measured once on an iPhone, and used only while every place still
 //! looks the way it did then. That tells large digits apart, but not small words
 //! such as Save and Delete. So there are only built-in presets.
 
@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    alias::check_name,
+    alias::{check_name, plain},
     answer::{Move, Press},
     picture::{self, Look},
     saved::{self, Address},
@@ -201,9 +201,14 @@ pub fn load(name: &str) -> Result<Preset> {
         .iter()
         .find(|(known, _)| *known == name)
         .ok_or_else(|| {
-            Error::Invalid("there is no such preset; `ohand preset list` shows all".into())
+            Error::Invalid("only built-in presets have places to measure, and this is none".into())
         })?;
     Preset::read(text)
+}
+
+pub fn is_built_in(name: &str) -> bool {
+    let name = plain(name);
+    BUILT_IN.iter().any(|(known, _)| *known == name)
 }
 
 /// Name and what it is for.

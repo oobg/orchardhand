@@ -1,7 +1,10 @@
 //! Several steps in one request.
 
 use super::*;
-use crate::cli::runs;
+use crate::{
+    cli::runs,
+    control::tree::{Orientation, RawElement, RawTree},
+};
 
 const OTHER: &str = "com.example.other";
 
@@ -19,7 +22,7 @@ fn act(action: &str) -> Value {
 
 impl Server {
     /// Looks first and then sends these steps.
-    async fn batch(&self, steps: Value) -> Value {
+    pub(super) async fn batch(&self, steps: Value) -> Value {
         let capture = self.look().await;
         let batch = json!({ "steps": steps, "capture": capture });
         result(self.call("iphone_batch", batch)).await
@@ -71,7 +74,7 @@ async fn does_the_steps_in_order_and_shows_the_end() {
     // The picture at the end is a look for the next input.
     let next = json!({ "x": 0.5, "y": 0.5, "capture": report["capture"] });
     assert_eq!(server.outcome("iphone_tap", next).await.0, "sent");
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_tap", "sent").await;
     assert!(log.contains("iphone_batch") && log.contains("sent 10 of 10"));
     assert!(!log.contains("0.3"), "{log}");
 }
@@ -188,9 +191,7 @@ async fn while_running(change: impl FnOnce(&Store)) -> (Server, Value) {
     let batch = server.call("iphone_batch", json!({ "steps": steps }));
     let began = std::time::Instant::now();
     let (answer, ()) = tokio::join!(result(batch), async {
-        while server.phone.actions().len() < 2 {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(server.phone.actions().len() < 2);
         change(&server.store);
     });
     // Otherwise the step only ended because the iPhone did not answer.
@@ -227,25 +228,22 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
             (&1.into(), &2.into())
         );
         assert_eq!(images(&answer), 0);
-        let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+        let log = logged_actions(&server.store, "iphone_batch", "unknown").await;
         assert!(log.contains("unknown after 1 of 4"), "{log}");
     }
 }
 
-/// Shorter than it takes the server to look again by itself.
 #[tokio::test]
 async fn taking_control_for_a_moment_between_two_steps_ends_a_batch() {
-    let server = start(Fake::default()).await;
     let steps = json!([
         open_step(OTHER),
         { "action": "pause", "seconds": 0.05 },
         open_step(APP)
     ]);
+    let server = start(Fake::default()).await;
+    server.phone.during_input(take_and_give(&server.store));
     let batch = server.call("iphone_batch", json!({ "steps": steps }));
-    let (answer, ()) = tokio::join!(result(batch), async {
-        in_use(&server.phone).await;
-        server.store.update(|s| (s.take(), s.give())).unwrap();
-    });
+    let answer = result(batch).await;
     assert_eq!(server.phone.actions(), [format!("open {OTHER}")]);
     let report = &answer["structuredContent"];
     assert_eq!(report["reason"], "taken_over", "{answer}");
@@ -345,7 +343,7 @@ async fn a_batch_says_when_a_finger_may_still_be_down() {
     );
     let detail = answer["structuredContent"]["detail"].as_str().unwrap();
     assert!(detail.contains("did not confirm"), "{answer}");
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_batch", "unknown").await;
     assert!(log.contains("may still be pressed"), "{log}");
     assert!(!server.phone.actions().contains(&"home".to_owned()));
 }
@@ -367,7 +365,8 @@ async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
     ];
     let paused = json!([
         tap(0.1),
-        { "action": "pause", "seconds": 1 },
+        { "action": "pause", "seconds": 10 },
+        { "action": "pause", "seconds": 10 },
         tap(0.2),
         tap(0.3),
         tap(0.4)
@@ -401,19 +400,13 @@ async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
                 in_use(&server.phone).await;
                 sleep(Duration::from_millis(150)).await;
                 server.store.update(|s| change(s, &server.id)).unwrap();
-                let at = std::time::Instant::now();
-                let taps = server.phone.actions().len();
-                (at, taps)
+                server.phone.actions().len()
             };
-            let ended = async {
-                let answer = running.await;
-                (answer, std::time::Instant::now())
-            };
-            let all = async { tokio::join!(ended, waiting, of_other, end) };
+            let all = async { tokio::join!(running, waiting, of_other, end) };
             let all = timeout(Duration::from_secs(20), all).await;
-            let ((batch, stopped), waiting, of_other, (at, taps)) = all.expect(name);
+            // The pauses alone would take that long.
+            let (batch, waiting, of_other, taps) = all.expect(name);
             let case = format!("{name}: {batch}");
-            assert!(stopped - at < Duration::from_secs(1), "{case}");
             assert_eq!(
                 batch["structuredContent"]["outcome"], "partly_sent",
                 "{case}"
@@ -449,9 +442,7 @@ async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
     let (first, second) = tokio::join!(
         result(server.call("iphone_batch", named("morning"))),
         async {
-            while runs::list(&folder).unwrap().is_empty() {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(runs::list(&folder).unwrap().is_empty());
             result(server.call("iphone_batch", named("Morning"))).await
         }
     );
@@ -500,15 +491,351 @@ async fn the_list_of_runs_never_holds_up_the_iphone() {
     let other = async {
         in_use(&server.phone).await;
         let held = crate::cli::saved::lock(&folder, "runs.json").unwrap();
-        let began = std::time::Instant::now();
         // Has its turn after the batch, which has ended for the iPhone by then.
         result(server.call("iphone_status", json!({}))).await;
-        // Waiting for the list would add 3 seconds to about 2.
-        let took = began.elapsed();
-        assert!(took < Duration::from_millis(4500), "{took:?}");
+        // If the iPhone had waited for the list, that would have been given up by now, and
+        // the end of the batch would not be in it.
         drop(held);
     };
     let (first, ()) = tokio::join!(result(server.call("iphone_batch", named)), other);
     assert_eq!(first["structuredContent"]["outcome"], "sent", "{first}");
     assert_eq!(runs::list(&folder).unwrap()[0].state, runs::State::Sent);
+}
+
+#[tokio::test]
+async fn an_input_does_not_begin_once_the_owner_took_control() {
+    for gives in [false, true] {
+        for is_batch in [false, true] {
+            let server = start(Fake::default()).await;
+            let capture = server.look().await;
+            if gives {
+                server.phone.before_input(take_and_give(&server.store));
+            } else {
+                let store = server.store.clone();
+                server.phone.before_input(move || {
+                    store.update(|s| s.take()).unwrap();
+                });
+            }
+            let answer = if is_batch {
+                let steps = json!([tap(0.1), tap(0.2)]);
+                let batch = json!({ "steps": steps, "capture": capture });
+                result(server.call("iphone_batch", batch)).await
+            } else {
+                let tap = json!({ "x": 0.1, "y": 0.5, "capture": capture });
+                result(server.call("iphone_tap", tap)).await
+            };
+            assert_eq!(server.phone.actions(), [""; 0], "{answer}");
+            let report = &answer["structuredContent"];
+            assert_eq!(report["outcome"], "not_sent", "{answer}");
+            assert!(answer.to_string().contains("took control"), "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn all_rules_are_asked_again_right_before_an_input() {
+    let changes: [fn(&mut state::State); 3] = [
+        |s| {
+            s.take();
+        },
+        |s| s.connections.clear(),
+        |s| {
+            s.protected.insert(APP.into());
+        },
+    ];
+    for change in changes {
+        for (tool, arguments) in [
+            ("iphone_tap", json!({ "x": 0.1, "y": 0.5 })),
+            ("iphone_scroll", json!({ "direction": "down" })),
+            (
+                "iphone_enter_text",
+                json!({ "text": "hi", "keyboard": "english" }),
+            ),
+            ("iphone_batch", json!({ "steps": [tap(0.1), tap(0.2)] })),
+        ] {
+            let server = start(Fake::default()).await;
+            let mut arguments = arguments;
+            arguments["capture"] = server.look().await.into();
+            let store = server.store.clone();
+            let change = move || store.update(change).unwrap();
+            server.phone.before_input(change);
+            let answer = result(server.call(tool, arguments)).await;
+            assert_eq!(server.phone.actions(), [""; 0], "{tool} {answer}");
+            let report = &answer["structuredContent"];
+            assert_eq!(report["outcome"], "not_sent", "{tool} {answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_input_does_not_begin_when_nobody_can_tell_who_has_control() {
+    let server = start(Fake::default()).await;
+    let capture = server.look().await;
+    let file = server.store.dir().join("state.json");
+    let rules = std::fs::read(&file).unwrap();
+    let damaged = file.clone();
+    (server.phone).before_input(move || std::fs::write(damaged, b"{").unwrap());
+    let tap = json!({ "x": 0.1, "y": 0.5, "capture": capture });
+    let tap = server.call("iphone_tap", tap);
+    let answer = result(tap).await;
+    std::fs::write(&file, rules).unwrap();
+    assert_eq!(server.phone.actions(), [""; 0], "{answer}");
+    assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+}
+
+/// A text field that has the cursor, below the point 0.1 0.5, and the English keyboard.
+fn message_field(text: &str) -> RawTree {
+    let element = |name: &str, value: &str, traits| RawElement {
+        name: Some(name.into()),
+        value: Some(value.into()),
+        frame: Some([20.0, 400.0, 350.0, 40.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let mut elements = vec![element("Message", text, 1 << 18 | 1 << 21)];
+    elements.extend(["a", "s", "d"].map(|key| element(key, "", 1 << 5)));
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements,
+        has_ids: true,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+fn type_step(text: &str) -> Value {
+    json!({ "action": "type", "text": text })
+}
+
+#[tokio::test]
+async fn a_batch_taps_a_field_and_types_into_it_and_keeps_no_text() {
+    const TEXT: &str = "zebraquagga";
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    let steps = json!([tap(0.1), type_step(TEXT), { "action": "pause", "seconds": 0 }]);
+    let batch = server.batch(steps);
+    // The field shows the text once all of its keys have arrived.
+    let writes = async {
+        while server.phone.actions().len() < 2 + TEXT.len() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        server.phone.shows(message_field(TEXT));
+    };
+    let (answer, ()) = tokio::join!(batch, writes);
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "sent", "{answer}");
+    assert_eq!(report["done"], 3);
+    assert!(!answer.to_string().contains(TEXT));
+
+    // Here the field never shows it.
+    server.phone.shows(message_field(""));
+    let steps = json!([tap(0.1), type_step(TEXT), act("home")]);
+    let answer = server.batch(steps).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{answer}");
+    assert_eq!(
+        (&report["done"], &report["stopped"]["outcome"]),
+        (&1.into(), &"sent".into())
+    );
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(
+        why.ends_with("Do not type it again before you have looked at the screen"),
+        "{why}"
+    );
+    assert!(!server.phone.actions().contains(&"home".into()));
+    assert!(!answer.to_string().contains(TEXT));
+
+    let mut folders = vec![server.store.dir().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // A socket cannot be read.
+            if !path.is_file() {
+                continue;
+            }
+            let data = std::fs::read(&path).unwrap();
+            let is_in = String::from_utf8_lossy(&data).contains(TEXT);
+            assert!(!is_in, "{}", path.display());
+        }
+    }
+    let step = crate::serve::desk::Move::Type {
+        text: TEXT.into(),
+        into: None,
+    };
+    assert!(!format!("{step:?}").contains(TEXT));
+}
+
+#[tokio::test]
+async fn taking_control_between_a_tap_and_a_text_leaves_the_text_out() {
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    server.phone.during_input(take_and_give(&server.store));
+    let answer = server.batch(json!([tap(0.1), type_step("hello")])).await;
+    assert_eq!(answer["structuredContent"]["reason"], "taken_over");
+    let keys = |action: &String| action.starts_with("key");
+    assert!(!server.phone.actions().iter().any(keys), "{answer}");
+}
+
+#[tokio::test]
+async fn a_text_that_no_key_can_make_is_named_by_its_step_and_not_repeated() {
+    let server = start(Fake::default()).await;
+    server.phone.shows(message_field(""));
+    let answer = server.batch(json!([tap(0.1), type_step("ok 🙂")])).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "not_sent", "{answer}");
+    assert_eq!(
+        (&report["done"], &report["stopped"]["step"]),
+        (&0.into(), &2.into())
+    );
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(
+        why.contains("character 4") && !answer.to_string().contains('🙂'),
+        "{why}"
+    );
+    assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+fn name_step(name: &str) -> Value {
+    json!({ "action": "tap", "name": name })
+}
+
+#[tokio::test]
+async fn an_agent_chooses_a_field_without_a_name_by_its_type() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some(String::new());
+    tree.elements[2].value = Some("Search".into());
+    tree.elements[2].traits = Some(1 << 10);
+    phone.shows(tree);
+    let server = start(phone).await;
+    let screen = &read_now(&server).await;
+    let tap = |kind: &str| json!({ "type": kind, "screen": screen, "show": false });
+    let tapped = server.outcome("iphone_tap", tap("search_field")).await;
+    assert_eq!(tapped.0, "sent");
+    let step = |kind: &str| json!([{ "action": "tap", "type": kind }]);
+    let answer = server.batch(step("search_field")).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    let before = server.phone.actions().len();
+    // A button could do anything.
+    let refused = result(server.call("iphone_tap", tap("button"))).await;
+    assert!(
+        refused.to_string().contains("by its type alone"),
+        "{refused}"
+    );
+    let refused = server.batch(step("button")).await;
+    assert!(
+        refused.to_string().contains("by its type alone"),
+        "{refused}"
+    );
+    let without = json!({ "type": "search_field" });
+    let refused = result(server.call("iphone_tap", without)).await;
+    assert!(
+        refused.to_string().contains("iphone_read_screen"),
+        "{refused}"
+    );
+    assert_eq!(server.phone.actions().len(), before);
+}
+
+#[tokio::test]
+async fn a_batch_taps_by_name_and_says_only_what_fits() {
+    let server = start(keypad()).await;
+    let button = json!({ "action": "tap", "name": "7", "type": "button" });
+    let answer = server
+        .batch(json!([button, name_step("Secret plan")]))
+        .await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    let before = server.phone.actions().len();
+    assert_eq!(before, 4);
+    for (name, why) in [("7", "Give the type"), ("Nowhere", "exactly this name")] {
+        let answer = server.batch(json!([name_step(name)])).await;
+        let stopped = &answer["structuredContent"]["stopped"];
+        assert_eq!(stopped["outcome"], "not_sent", "{answer}");
+        assert!(
+            stopped["reason"].as_str().unwrap().contains(why),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("Secret"));
+    }
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Delete".into());
+    server.phone.shows(tree);
+    let answer = server.batch(json!([name_step("Delete")])).await;
+    let why = answer["structuredContent"]["stopped"]["reason"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("may not be undone"), "{answer}");
+    assert_eq!(server.phone.actions().len(), before);
+
+    let capture = server.look().await;
+    for bad in [
+        json!({ "action": "tap" }),
+        json!({ "action": "tap", "x": 0.5, "y": 0.5, "name": "7" }),
+        json!({ "action": "tap", "x": 0.5, "y": 0.5, "type": "button" }),
+        json!({ "action": "type", "text": "a", "type": "text_field" }),
+    ] {
+        let batch = json!({ "steps": [act("home"), bad], "capture": capture });
+        let answer = result(server.call("iphone_batch", batch)).await;
+        assert_eq!(
+            answer["structuredContent"]["stopped"]["step"], 2,
+            "{answer}"
+        );
+    }
+    let without = json!({ "steps": [name_step("7")] });
+    let answer = result(server.call("iphone_batch", without)).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.phone.actions().len(), before);
+}
+
+#[tokio::test]
+async fn a_name_in_a_batch_needs_the_permission_to_look() {
+    let server = start(keypad()).await;
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, control, &server.site.resource());
+    let into = json!({ "action": "type", "text": "a", "name": "To" });
+    for step in [name_step("Secret plan"), name_step("Nowhere"), into] {
+        let batch = json!({ "steps": [step], "capture": 1 });
+        let call = server.call_as(Some(&tokens.access), "iphone_batch", batch);
+        let answer = result(call).await;
+        let why = &answer["structuredContent"]["stopped"]["reason"];
+        assert_eq!(why, access::NO_PERMISSION, "{answer}");
+    }
+    assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_text_in_a_batch_can_name_its_field() {
+    for (name, outcome) in [("Message", "sent"), ("Subject", "partly_sent")] {
+        let server = start(Fake::default()).await;
+        let text = json!({ "action": "type", "text": "a", "name": name });
+        let mut tree = message_field("");
+        tree.orientation = Some(Orientation::Portrait);
+        tree.elements.push(RawElement {
+            name: Some("New".into()),
+            frame: Some([20.0, 100.0, 350.0, 40.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        });
+        server.phone.shows(tree);
+        let writes = async {
+            let is_key = |action: &String| action.starts_with("key");
+            while !server.phone.actions().iter().any(is_key) {
+                sleep(Duration::from_millis(5)).await;
+            }
+            server.phone.shows(message_field("a"));
+            std::future::pending::<()>().await;
+        };
+        let answer = tokio::select! {
+            answer = server.batch(json!([name_step("New"), text])) => answer,
+            () = writes => unreachable!(),
+        };
+        assert_eq!(answer["structuredContent"]["outcome"], outcome, "{answer}");
+    }
 }

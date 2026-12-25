@@ -3,24 +3,34 @@
 //! Text on the screen may be private, so nothing here has a `Debug` that shows it.
 
 use std::{
+    collections::HashSet,
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
+use aho_corasick::AhoCorasick;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{Front, Reason};
+use super::{Front, Layout, Reason};
+use crate::{
+    check::{comparable, is_hidden},
+    phone::Point,
+};
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
+const UNCONFIRMED: &str = "cleanup_unconfirmed";
+const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -33,8 +43,20 @@ pub struct Read {
     /// answer about what is in front, nothing is read either.
     pub keep_out: Vec<String>,
     /// Come back with the first data, which has no [`Element::identifier`]. Saves
-    /// about half a second.
+    /// about half a second. The values of fields on web pages are withheld then,
+    /// because only the identifier may say that one takes a password.
     pub quick: bool,
+    /// Who reads, when several use the same iPhone. A screen can only be named by the one
+    /// who read it, and each has some of their own. With a name here, that begins with
+    /// [`Told::set`] on [`Tree::told`].
+    pub reader: String,
+    /// Readers who will not come back, so that nothing is kept for them.
+    pub gone: Vec<String>,
+    /// Whoever asked gets only a part of it. So after an input with an unknown result,
+    /// they have not seen what it did.
+    pub is_part: bool,
+    /// To see what the last input did. Reads once more when the screen changed again.
+    pub is_result: bool,
 }
 
 /// Why there is no tree.
@@ -92,6 +114,8 @@ impl Unread {
 pub struct RawTree {
     /// Width and height in points.
     pub size: Option<(f64, f64)>,
+    /// Only when the phone said so.
+    pub orientation: Option<Orientation>,
     pub app_name: Option<String>,
     /// Without the app itself.
     pub elements: Vec<RawElement>,
@@ -106,6 +130,358 @@ pub struct RawTree {
     pub took: Duration,
 }
 
+/// Where the letters go now.
+#[derive(Debug, PartialEq)]
+pub(super) enum Focus {
+    Field(FocusedField),
+    Password,
+    /// No field, or more than one.
+    Unclear,
+}
+
+/// What it holds is only to compare. It never leaves the control module.
+#[derive(PartialEq)]
+pub(super) struct FocusedField {
+    kind: Kind,
+    name: Option<String>,
+    /// Only in a reading that waits for it.
+    identifier: Option<String>,
+    /// Left edge and width. The rest moves with the keyboard and with the text.
+    across: Option<[f64; 2]>,
+    pub(super) value: String,
+    /// It gives its name as its value, as some empty fields do.
+    is_hint: bool,
+    is_odd: bool,
+    /// It has a name, and no other field on its screen has the same.
+    is_only_one: bool,
+}
+
+/// The field that the tap before a text was on.
+pub(super) struct Tapped {
+    pub(super) field: FocusedField,
+    /// It was the only one on the screen with this name.
+    pub(super) by_name: bool,
+}
+
+impl Tapped {
+    /// For a tap on this element of a screen, by its name. An error says why no text can
+    /// go there.
+    pub(super) fn on(element: &Element) -> Result<Self, Reason> {
+        if element.kind == Kind::PasswordField {
+            return Err(Reason::SecureField);
+        }
+        if !element.kind.is_field() {
+            return Err(Reason::FieldUnclear);
+        }
+        let field = FocusedField {
+            kind: element.kind,
+            name: element.name.clone(),
+            identifier: element.identifier.clone(),
+            across: element.frame.map(|frame| [frame.x, frame.width]),
+            value: String::new(),
+            is_hint: false,
+            is_odd: false,
+            is_only_one: false,
+        };
+        match field.is_for_a_secret() {
+            Some(true) => return Err(Reason::SecureField),
+            None => return Err(Reason::FieldUnclear),
+            Some(false) => {}
+        }
+        Ok(Self {
+            field,
+            by_name: true,
+        })
+    }
+
+    /// Whether this field, which has the keyboard now, is the same.
+    pub(super) fn is(&self, now: &FocusedField) -> bool {
+        match self.by_name {
+            true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
+            false => now.is_tapped(&self.field) || now.is_only_one_like(&self.field),
+        }
+    }
+
+    /// Whether another field with this name came after the tap. Then nobody can tell which
+    /// one has the keyboard.
+    pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
+        let fields = tree
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let same = fields.filter(|e| self.is(&FocusedField::from((*e).clone())));
+        self.by_name && same.count() > 1
+    }
+}
+
+impl FocusedField {
+    /// Before anything is typed, a value like the name counts as empty.
+    pub(super) fn before_typing(mut self) -> Self {
+        if self.is_hint {
+            self.value.clear();
+        }
+        self
+    }
+
+    /// Whether what it held at first may have been a hint: some iPhones give a search field no
+    /// name, and what it says while it is empty as its value. A hint goes with the first
+    /// letter.
+    pub(super) fn may_hold_a_hint(&self) -> bool {
+        let is_nameless = self.name.as_deref().is_none_or(str::is_empty);
+        self.kind == Kind::SearchField && is_nameless && !self.value.is_empty()
+    }
+
+    /// What it holds later. `None` when it started with a hint and `text` is the same as
+    /// that, so that nobody can tell whether the text is there.
+    pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
+        let is_name = |text: &str| self.is_hint && self.name.as_deref() == Some(text);
+        match is_name(value) {
+            true if is_name(text) => None,
+            true => Some(""),
+            false => Some(value),
+        }
+    }
+
+    pub(super) fn is_same_field(&self, other: &Self) -> bool {
+        (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
+    }
+
+    /// Whether this is the only field with this name, as the other one was on its screen.
+    /// Then it may be anywhere: the keyboard moves the address bar of Safari and makes it
+    /// narrower.
+    pub(super) fn is_only_one_like(&self, other: &Self) -> bool {
+        let is_like = (self.kind, &self.name) == (other.kind, &other.name);
+        is_like && self.is_only_one && other.is_only_one
+    }
+
+    /// The same before anything was typed, so it has to hold the same too.
+    pub(super) fn is_still(&self, other: &Self) -> bool {
+        let value = |field: &Self| match field.is_hint {
+            true => String::new(),
+            false => field.value.clone(),
+        };
+        self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
+    }
+
+    /// The same, but it may be anywhere on the screen.
+    pub(super) fn may_have_moved_from(&self, other: &Self) -> bool {
+        (self.kind, &self.name) == (other.kind, &other.name)
+    }
+
+    /// Whether this one, which has the keyboard now, is the one that was tapped. A field
+    /// for a search gets narrower when "Cancel" appears beside it.
+    pub(super) fn is_tapped(&self, tapped: &Self) -> bool {
+        let left = |field: &Self| field.across.map(|[x, _]| x);
+        (self.kind, &self.name, left(self)) == (tapped.kind, &tapped.name, left(tapped))
+    }
+
+    /// Whether it may be for a password, going by its name, its identifier and what it
+    /// shows. `None` when its name does not say what it is for. A search field says that
+    /// by its type.
+    pub(super) fn is_for_a_secret(&self) -> Option<bool> {
+        let name = self.name.as_deref();
+        let mut says = [name, self.identifier.as_deref(), Some(&*self.value)]
+            .into_iter()
+            .flatten();
+        if has_dots(self.kind, &self.value) || says.any(|text| names_a_secret(text) == Some(true)) {
+            return Some(true);
+        }
+        if self.is_odd {
+            return None;
+        }
+        match self.kind {
+            Kind::SearchField => name.map_or(Some(false), names_a_secret),
+            _ => name
+                .filter(|name| says_a_purpose(name))
+                .and_then(names_a_secret),
+        }
+    }
+}
+
+impl From<RawElement> for FocusedField {
+    fn from(field: RawElement) -> Self {
+        let value = field.value.unwrap_or_default();
+        Self {
+            kind: Kind::of(field.traits.unwrap_or_default()),
+            is_hint: field.name.as_ref() == Some(&value),
+            name: field.name,
+            identifier: field.identifier,
+            across: field.frame.map(|[x, _, width, _]| [x, width]),
+            is_odd: field.is_odd,
+            is_only_one: false,
+            value,
+        }
+    }
+}
+
+impl std::fmt::Debug for FocusedField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusedField")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RawTree {
+    /// Where letters go, and the keyboard that is up, when no caller has looked. So
+    /// everything has to be certain that a caller would see in a picture.
+    pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        let has_keys = self.has_keys();
+        let keyboard = self.keyboard();
+        match self.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(field) if has_keys => match field.is_for_a_secret() {
+                Some(false) => Ok((field, keyboard)),
+                Some(true) => Err(Reason::SecureField),
+                None => Err(Reason::FieldUnclear),
+            },
+            Focus::Field(_) | Focus::Unclear => Err(Reason::NoField),
+        }
+    }
+
+    /// The one field that is at this point. Not when a text could not tell it from
+    /// another one on this screen.
+    pub(super) fn field_at(&self, point: Point) -> Result<FocusedField, Reason> {
+        let (width, height) = self.size.ok_or(Reason::FieldUnclear)?;
+        let (px, py) = (point.x() * width, point.y() * height);
+        let is_hit = |e: &&RawElement| {
+            let is_on =
+                |[x, y, w, h]: [f64; 4]| (x..=x + w).contains(&px) && (y..=y + h).contains(&py);
+            Kind::of(e.traits.unwrap_or_default()).is_field() && e.frame.is_some_and(is_on)
+        };
+        let mut hit = self.elements.iter().filter(is_hit);
+        let (Some(field), None) = (hit.next(), hit.next()) else {
+            return Err(Reason::FieldUnclear);
+        };
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
+        let fields = self
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let twins = fields.filter(|e| field.is_tapped(&FocusedField::from((*e).clone())));
+        match twins.count() {
+            1 => Ok(field),
+            _ => Err(Reason::SameFields),
+        }
+    }
+
+    /// Whether a name belongs to one field only. What did not arrive may have another.
+    fn has_one_like(&self, field: &FocusedField) -> bool {
+        let is_like = |e: &&RawElement| {
+            Kind::of(e.traits.unwrap_or_default()) == field.kind && e.name == field.name
+        };
+        let has_name = field.name.as_deref().is_some_and(|name| !name.is_empty());
+        has_name && !self.has_gaps && self.elements.iter().filter(is_like).count() == 1
+    }
+
+    pub(super) fn focus(self) -> Focus {
+        let is_focused = |e: &&RawElement| {
+            let traits = e.traits.unwrap_or_default();
+            traits & FOCUSED != 0 && Kind::of(traits).is_field()
+        };
+        let mut focused = self.elements.iter().filter(is_focused);
+        let (Some(field), None) = (focused.next(), focused.next()) else {
+            return Focus::Unclear;
+        };
+        let kind = Kind::of(field.traits.unwrap_or_default());
+        if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
+            return Focus::Password;
+        }
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
+        Focus::Field(field)
+    }
+
+    /// Whether a keyboard is on the screen.
+    pub(super) fn has_keys(&self) -> bool {
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        self.elements.iter().any(is_key)
+    }
+
+    /// Which keyboard is up, going by the letters on its keys.
+    pub(super) fn keyboard(&self) -> Option<Layout> {
+        Layout::with_keys(|letter| {
+            self.elements.iter().any(|e| {
+                Kind::of(e.traits.unwrap_or_default()) == Kind::Key
+                    && e.name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(letter))
+            })
+        })
+    }
+}
+
+/// What a reading says about the screen as a whole, without anything that is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Surface {
+    /// See [`Tree::is_of_an_app`].
+    pub is_of_an_app: bool,
+    /// `None` when the reading may have left it out.
+    pub keyboard: Option<Keys>,
+}
+
+/// The keyboard on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// There is none.
+    None,
+    Known(Layout),
+    /// Another one, such as numbers.
+    Other,
+}
+
+impl RawTree {
+    /// `None` when it has nothing, as some readings do for no known reason.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let keyboard = match self.elements.iter().any(is_key) {
+            true => Some(self.keyboard().map_or(Keys::Other, Keys::Known)),
+            false => (!self.has_gaps).then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: names_an_app(self.app_name.as_deref()),
+            keyboard,
+        })
+    }
+}
+
+impl Tree {
+    /// The same for what a caller got.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
+        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let layout = Layout::with_keys(|letter| {
+            let mut names = keys().filter_map(|e| e.name.as_deref());
+            names.any(|name| name.eq_ignore_ascii_case(letter))
+        });
+        let keyboard = match (layout, keys().next()) {
+            (Some(layout), _) => Some(Keys::Known(layout)),
+            (None, Some(_)) => has_all.then_some(Keys::Other),
+            (None, None) => has_all.then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: self.is_of_an_app(),
+            keyboard,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct RawElement {
     pub name: Option<String>,
@@ -116,6 +492,29 @@ pub struct RawElement {
     /// Where the phone says to press.
     pub point: Option<[f64; 2]>,
     pub traits: Option<u64>,
+    /// The name or the identifier came in a form that is not known.
+    pub is_odd: bool,
+}
+
+/// Whether the reader got to know what was read.
+#[derive(Debug, Clone, Default)]
+pub struct Told(Arc<AtomicBool>);
+
+impl Told {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// It says nothing about the screen.
+impl PartialEq for Told {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -134,6 +533,12 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    /// What was in front all the time while this was read, as the phone said right before
+    /// and after. `None` when that changed.
+    #[serde(skip)]
+    pub front: Option<Front>,
+    #[serde(skip)]
+    pub told: Told,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -147,7 +552,8 @@ pub struct App {
 pub struct Size {
     pub width: Option<f64>,
     pub height: Option<f64>,
-    /// Not known yet.
+    /// Which way the screen was turned when it was read, or `None` when the phone did
+    /// not say.
     pub orientation: Option<Orientation>,
 }
 
@@ -176,10 +582,20 @@ pub struct Element {
     pub tap: Option<Place>,
     pub parent: Option<String>,
     pub identifier: Option<String>,
+    /// Which of `name` and `identifier` are left out, because they contain the value
+    /// that is withheld here, or a password from elsewhere on the screen.
+    pub withheld: Vec<&'static str>,
     pub raw: Bits,
+    /// How far along a slider is, from 0 to 100. Only for moving it, because the value
+    /// of what has no known type is withheld.
+    #[serde(skip)]
+    pub(crate) percent: Option<f64>,
+    /// Made by [`sealed`], also of what is hidden from callers.
+    #[serde(skip)]
+    says: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Switch,
@@ -211,6 +627,58 @@ pub struct Frame {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// What is in the same place as something to tap. It says nothing of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overlap {
+    pub kind: Kind,
+    /// X, y, width and height in whole points.
+    pub frame: [i32; 4],
+}
+
+impl std::fmt::Display for Overlap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, width, height] = self.frame;
+        write!(
+            f,
+            "{} at {x},{y}, {width} wide and {height} high",
+            self.kind
+        )
+    }
+}
+
+/// A field is under a button only if it is this many times as large.
+const LARGER: f64 = 2.0;
+/// So many keys make a keyboard.
+const KEYBOARD: usize = 10;
+/// The most points above the first row of keys.
+const SUGGESTIONS: f64 = 80.0;
+/// So many points of a list have to be off the screen. An effect may go a little over it.
+const CUT_OFF: f64 = 20.0;
+
+impl Frame {
+    fn area(self) -> f64 {
+        self.width * self.height
+    }
+
+    /// Whether all of `other` is in it.
+    fn holds(self, other: Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "it is only shown")]
+    fn rounded(self) -> [i32; 4] {
+        [self.x, self.y, self.width, self.height].map(|n| n.round() as i32)
+    }
+
+    fn has(&self, place: Place) -> bool {
+        (self.x..=self.x + self.width).contains(&place.x)
+            && (self.y..=self.y + self.height).contains(&place.y)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -251,6 +719,48 @@ impl fmt::Debug for RawTree {
     }
 }
 
+/// What a screen says. It is kept for a while, so there is no text in it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Says(Vec<u64>);
+
+/// Nobody can try out texts against a hash, because this is new each time this program
+/// starts.
+static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+fn names_an_app(name: Option<&str>) -> bool {
+    let name = name.unwrap_or_default();
+    !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+}
+
+fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
+    // A clock goes on by itself. What is in a field does not.
+    let value = value.map(|text| match kind {
+        _ if kind.is_field() => text,
+        _ => without_time(text),
+    });
+    KEY.hash_one((kind, name.map(without_time), value))
+}
+
+/// The same for every time and every percentage that stands alone, such as 9:59, 오후
+/// 3:05 or 87%. Any other number may be an amount to pay.
+fn without_time(text: &str) -> &str {
+    let mut rest = text.to_owned();
+    for half in ["오전", "오후", "AM", "PM"] {
+        rest = rest.replacen(half, "", 1);
+    }
+    let is_time = rest.contains(':') || rest != text;
+    let is_plain =
+        |c: char| c.is_ascii_digit() || c.is_whitespace() || matches!(c, ':' | '.' | '%');
+    if !rest.chars().all(is_plain) || !rest.contains(|c: char| c.is_ascii_digit()) {
+        return text;
+    }
+    match (is_time, rest.contains('%')) {
+        (true, false) => "0:00",
+        (false, true) => "0%",
+        _ => text,
+    }
+}
+
 /// Never the same for two readings, also when this program starts again.
 fn next_screen() -> String {
     static START: LazyLock<String> =
@@ -272,9 +782,28 @@ impl Tree {
         if raw.has_gaps || raw.elements.is_empty() || raw.elements.len() > MOST_ELEMENTS {
             missing.push("elements");
         }
-        let elements = raw.elements.into_iter().take(MOST_ELEMENTS).enumerate();
+        let mut elements = Vec::with_capacity(raw.elements.len());
+        let mut secrets = Vec::new();
+        for (i, element) in raw.elements.into_iter().enumerate() {
+            let (element, password) = Element::new(i + 1, element, raw.size, raw.has_ids);
+            elements.push(element);
+            secrets.extend(password);
+        }
+        elements.truncate(MOST_ELEMENTS);
+        if let Some(secrets) = Secrets::of(&secrets) {
+            for element in &mut elements {
+                let is_key = element.kind == Kind::Key;
+                element.leave_out(|what, text| {
+                    // A key that lost its name would tell what was typed.
+                    let is_known = is_key && what != "value" && is_name_of_a_key(text);
+                    !is_known && secrets.are_in(text)
+                });
+            }
+        }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            front: front.cloned(),
+            told: Told::default(),
             format: FORMAT,
             version: VERSION,
             screen_id: next_screen(),
@@ -286,7 +815,7 @@ impl Tree {
             warnings: if raw.has_ended {
                 Vec::new()
             } else {
-                vec!["cleanup_unconfirmed"]
+                vec![UNCONFIRMED]
             },
             app: App {
                 name: raw.app_name,
@@ -298,12 +827,155 @@ impl Tree {
             screen: Size {
                 width: raw.size.map(|(width, _)| width),
                 height: raw.size.map(|(_, height)| height),
-                orientation: None,
+                orientation: raw.orientation,
             },
-            elements: elements
-                .map(|(i, e)| Element::new(i + 1, e, raw.size))
-                .collect(),
+            elements,
         }
+    }
+
+    pub fn has_all_elements(&self) -> bool {
+        !self.missing.contains(&"elements")
+    }
+
+    /// Keeps only what an earlier reading also had, and says whether that was all.
+    pub(super) fn keep_shared(&mut self, earlier: &Self) -> bool {
+        let all = self.elements.len();
+        if self.app.name == earlier.app.name {
+            let seen: HashSet<_> = earlier.elements.iter().map(Element::shown).collect();
+            self.elements.retain(|e| seen.contains(&e.shown()));
+        } else {
+            self.elements.clear();
+        }
+        if self.elements.len() == all {
+            return true;
+        }
+        let left: HashSet<_> = self.elements.iter().map(|e| e.id.clone()).collect();
+        for element in &mut self.elements {
+            element.parent.take_if(|parent| !left.contains(parent));
+        }
+        self.warnings.push(LEFT_OUT);
+        false
+    }
+
+    /// The phone confirmed that it stopped reading its screen.
+    pub(super) fn has_ended(&self) -> bool {
+        !self.warnings.contains(&UNCONFIRMED)
+    }
+
+    /// Whether this shows an app. For the Home Screen, Control Center, Notification
+    /// Center and the app switcher, a phone gave a name of only a space, also while it
+    /// still said that the app below was in front.
+    pub(crate) fn is_of_an_app(&self) -> bool {
+        names_an_app(self.app.name.as_deref())
+    }
+
+    /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
+    /// screen, wherever its elements are.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.says() == other.says()
+    }
+
+    /// Two readings that say the same are equal, also when a clock, a timer or a
+    /// percentage went on.
+    pub(super) fn says(&self) -> Says {
+        Says(self.elements.iter().map(|e| e.says).collect())
+    }
+
+    /// The same for what callers get, so that no answer depends on the rest.
+    pub(super) fn shows(&self) -> Says {
+        let shows = |e: &Element| {
+            let says = sealed(e.kind, e.name.as_deref(), e.value.as_deref());
+            let is_withheld = e.value_status == ValueStatus::Withheld;
+            KEY.hash_one((says, is_withheld, e.withheld.contains(&"name")))
+        };
+        Says(self.elements.iter().map(shows).collect())
+    }
+
+    pub(super) fn is_quick(&self) -> bool {
+        self.not_requested.contains(&"identifier")
+    }
+
+    /// Where to tap this element. The list does not say what is on top, so nothing
+    /// else may be there, but for what is [`Self::is_under`] it.
+    pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
+        if element.enabled == Some(false) {
+            return Err(Reason::Disabled);
+        }
+        let tap = element.tap.ok_or(Reason::OffScreen)?;
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return Err(Reason::OffScreen);
+        };
+        match self.screen.orientation {
+            Some(Orientation::Portrait) if width <= height => {}
+            None => return Err(Reason::OrientationUnknown),
+            _ => return Err(Reason::Landscape),
+        }
+        let over = self.elements.iter().find(|e| {
+            let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
+            is_there && !self.is_under(e, element)
+        });
+        if let Some(over) = over {
+            return Err(Reason::Overlapped(Overlap {
+                kind: over.kind,
+                frame: over.frame.map(Frame::rounded).unwrap_or_default(),
+            }));
+        }
+        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
+    }
+
+    /// Whether `other` is surely below something that is tapped, although both are in the
+    /// same place.
+    fn is_under(&self, other: &Element, tapped: &Element) -> bool {
+        let is_control = matches!(tapped.kind, Kind::Button | Kind::Key);
+        let (Some(below), Some(above)) = (other.frame, tapped.frame) else {
+            return false;
+        };
+        if !is_control || !below.holds(above) {
+            return false;
+        }
+        match other.kind {
+            // A bar lies over a long text, and a button to clear it lies in a field. Under a
+            // field, no one could reach them.
+            Kind::TextField | Kind::SearchField => below.area() >= LARGER * above.area(),
+            // What groups the keys of the keyboard, or a part of a list that was scrolled
+            // under a bar.
+            Kind::Unknown => self.is_keyboard(other, below) || self.is_cut_off(below, above),
+            _ => false,
+        }
+    }
+
+    /// Whether this is a part of a list, narrower than the screen, that goes on above it or
+    /// below it, while the button is all on the screen.
+    fn is_cut_off(&self, part: Frame, button: Frame) -> bool {
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return false;
+        };
+        let goes_on_above = part.y <= -CUT_OFF;
+        let goes_on_below = part.y + part.height >= height + CUT_OFF;
+        let is_on_screen = button.y >= 0.0 && button.y + button.height <= height;
+        is_on_screen && part.width < width && goes_on_above != goes_on_below
+    }
+
+    /// Whether this has no text of its own, and is around all keys and nothing else but
+    /// a few buttons.
+    fn is_keyboard(&self, group: &Element, frame: Frame) -> bool {
+        let is_empty = |text: &Option<String>| text.as_deref().is_none_or(str::is_empty);
+        let is_nameless = is_empty(&group.name) && is_empty(&group.value);
+        if !is_nameless || !group.withheld.is_empty() || group.value_status != ValueStatus::Absent {
+            return false;
+        }
+        let mut keys = 0;
+        let mut top = f64::INFINITY;
+        for key in self.elements.iter().filter(|e| e.kind == Kind::Key) {
+            let Some(key) = key.frame.filter(|key| frame.holds(*key)) else {
+                return false;
+            };
+            keys += 1;
+            top = top.min(key.y);
+        }
+        // Something larger is not only for the keys. There can be a row of suggestions above
+        // them.
+        keys >= KEYBOARD && top - frame.y <= SUGGESTIONS
     }
 
     pub fn json(&self) -> String {
@@ -346,22 +1018,48 @@ impl Tree {
 }
 
 impl Element {
-    fn new(number: usize, raw: RawElement, size: Option<(f64, f64)>) -> Self {
+    /// All of its text, but for a time or a percentage that goes on by itself.
+    fn shown(&self) -> (u64, Option<&str>) {
+        let says = sealed(self.kind, self.name.as_deref(), self.value.as_deref());
+        (says, self.identifier.as_deref())
+    }
+
+    /// Whether this is the same as in an earlier reading, in the same place.
+    pub(super) fn is_still(&self, old: &Self) -> bool {
+        (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
+            && (self.frame, self.tap) == (old.frame, old.tap)
+            && (self.on, self.enabled) == (old.on, old.enabled)
+    }
+
+    /// Also gives the value if it is surely a password or a code. It must not leave
+    /// this module.
+    fn new(
+        number: usize,
+        raw: RawElement,
+        size: Option<(f64, f64)>,
+        has_ids: bool,
+    ) -> (Self, Option<String>) {
         let traits = raw.traits.unwrap_or_default();
         let kind = Kind::of(traits);
-        let is_named_secret = [&raw.name, &raw.identifier]
-            .into_iter()
-            .flatten()
-            .any(|text| names_a_secret(text));
+        let is_web = traits & WEB != 0;
+        let says = || [&raw.name, &raw.identifier].into_iter().flatten();
+        let is_password =
+            kind == Kind::PasswordField || says().any(|text| names_a_secret(text) == Some(true));
+        let is_named_secret = raw.is_odd || says().any(|text| names_a_secret(text) != Some(false));
+        let is_nameless = says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
         let is_private = match kind {
             Kind::Unknown | Kind::PasswordField => true,
             // In an app, no password field was seen yet that says it is one.
-            Kind::TextField => traits & WEB == 0 || is_named_secret,
-            Kind::SearchField => is_named_secret,
+            Kind::TextField => !is_web || !has_ids || is_nameless || is_named_secret,
+            Kind::SearchField => is_web && !has_ids || is_named_secret,
             _ => false,
         };
-        let (value, value_status) = shown(kind, is_private, raw.value);
-        Self {
+        let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
+        let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
+        let percent = raw.value.as_deref().filter(|_| is_slider);
+        let percent = percent.and_then(percent_of);
+        let (value, value_status, secret) = shown(kind, is_private, raw.value);
+        let mut element = Self {
             id: format!("e{number}"),
             kind,
             name: raw.name,
@@ -387,17 +1085,58 @@ impl Element {
             tap: place(raw.point, raw.frame, size),
             parent: None,
             identifier: raw.identifier,
+            withheld: Vec::new(),
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            percent,
+            says,
+        };
+        let secret = secret.filter(|secret| {
+            // One character is on keys, switches and badges too. Whatever lost it would
+            // tell what was typed.
+            let is_nothing =
+                || is_one_character(secret) || is_hint(secret, element.name.as_deref());
+            !is_only_dots(secret) && !(is_password && is_nothing())
+        });
+        if let Some(secret) = &secret {
+            // Without the name, a person does not know what the field is.
+            let name = element
+                .name
+                .take_if(|name| !is_password && !takes_name(name, secret));
+            element.leave_out(|_, text| repeats(text, secret));
+            element.name = name.or(element.name);
+        }
+        (element, secret.filter(|_| is_password))
+    }
+
+    /// Leaves out the texts that contain something secret. `is_secret` hears which
+    /// text it is, and the text.
+    fn leave_out(&mut self, is_secret: impl Fn(&str, &str) -> bool) {
+        for (what, text) in [
+            ("name", &mut self.name),
+            ("identifier", &mut self.identifier),
+        ] {
+            if text.take_if(|text| is_secret(what, text)).is_some() {
+                self.withheld.push(what);
+            }
+        }
+        if self
+            .value
+            .take_if(|value| is_secret("value", value))
+            .is_some()
+        {
+            self.value_status = ValueStatus::Withheld;
         }
     }
 
     fn line(&self) -> String {
         let name = self.name.as_deref().unwrap_or_default();
-        let kind = serde_json::to_value(self.kind).unwrap_or_default();
-        let kind = kind.as_str().unwrap_or("unknown");
+        let kind = self.kind;
         let mut line = format!("[{}] {kind} {}", self.id, quoted(name));
+        if self.withheld.contains(&"name") {
+            line += " name=withheld";
+        }
         if name.is_empty()
             && let Some(id) = &self.identifier
         {
@@ -448,12 +1187,40 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
+/// Languages put the sign before or after the number, some with a space between.
+fn percent_of(text: &str) -> Option<f64> {
+    let is_left_out = |c: &char| c.is_whitespace() || is_hidden(*c);
+    let text: String = text.nfkc().filter(|c| !is_left_out(c)).collect();
+    let signs = ['%', '٪'];
+    let number = text
+        .strip_prefix(signs)
+        .or_else(|| text.strip_suffix(signs))?;
+    let is_part = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    // With three digits after it, the sign may stand between thousands.
+    let mut parts = number.splitn(2, ['.', ',']);
+    if !parts.next().is_some_and(is_part)
+        || parts.next().is_some_and(|p| !is_part(p) || p.len() > 2)
+    {
+        return None;
+    }
+    let number: f64 = number.replace(',', ".").parse().ok()?;
+    (0.0..=100.0).contains(&number).then_some(number)
+}
+
 const DISABLED: u64 = 1 << 8;
+const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
 
+/// As in the JSON.
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.serialize(f)
+    }
+}
+
 impl Kind {
-    fn is_field(self) -> bool {
+    pub(crate) fn is_field(self) -> bool {
         matches!(
             self,
             Self::PasswordField | Self::SearchField | Self::TextField
@@ -480,49 +1247,600 @@ impl Kind {
     }
 }
 
-/// Whether a field with this name or identifier takes a password or a code.
-fn names_a_secret(text: &str) -> bool {
-    let text = text.to_lowercase();
-    let is_word = |word: &str| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == word)
+/// Whether a text of an element contains the value that is withheld there.
+fn repeats(text: &str, secret: &str) -> bool {
+    let (Some(same), Some(secret)) = (comparable(text), comparable(secret)) else {
+        // Too long to look closer.
+        let secret = secret.trim();
+        return !secret.is_empty() && text.contains(secret);
     };
-    [
-        "암호",
-        "비밀번호",
-        "비번",
-        "인증번호",
-        "인증 번호",
-        "보안 코드",
-        "password",
-        "passcode",
-        "passphrase",
-        "passwd",
-        "secure",
-        "secret",
-        "security code",
-        "verification code",
-    ]
-    .iter()
-    .any(|part| text.contains(part))
-        || ["pin", "cvc", "cvv", "otp"].into_iter().any(is_word)
+    let has_number = number(&secret).is_some_and(|number| match number.chars().count() {
+        4..LONG_NUMBER => evenly_divided(text).contains(&number),
+        LONG_NUMBER.. => without_signs(&same).contains(&number),
+        _ => false,
+    });
+    has_number || !secret.is_empty() && !is_short_number(&secret) && same.contains(&secret)
 }
 
-/// The only place that decides whether a value may be passed on.
-fn shown(kind: Kind, is_private: bool, value: Option<String>) -> (Option<String>, ValueStatus) {
-    let Some(value) = value else {
-        return (None, ValueStatus::Absent);
+fn is_same(text: &str, secret: &str) -> bool {
+    match (comparable(text), comparable(secret)) {
+        (Some(text), Some(secret)) => text == secret,
+        _ => text == secret,
+    }
+}
+
+/// Whether a value that is only withheld to be careful has to be left out of the
+/// name of its element. One letter in it does not matter, and an empty field may
+/// give its name as the value.
+fn takes_name(name: &str, value: &str) -> bool {
+    if is_same(name, value) {
+        return value.contains(char::is_numeric);
+    }
+    comparable(value).is_none_or(|value| is_long(&value))
+}
+
+/// Whether the value of a password field only says what to type there, as an empty
+/// one may do. Then the same words elsewhere are no secret.
+fn is_hint(value: &str, name: Option<&str>) -> bool {
+    let Some(same) = comparable(value) else {
+        return false;
     };
-    let is_dots = |text: &str| !text.is_empty() && text.chars().all(|c| "•●*".contains(c));
-    if is_private || is_dots(value.trim()) {
-        return (None, ValueStatus::Withheld);
+    let word = same.trim_end_matches([':', '…']);
+    if PARTS.contains(&word) || WORDS.contains(&word) || HINTS.contains(&word) {
+        return true;
+    }
+    // An app can also put a typed password into the name. So the name has to speak
+    // of one, and a digit is more likely typed.
+    name.is_some_and(|name| is_same(name, value))
+        && names_a_secret(value) == Some(true)
+        && !value.contains(char::is_numeric)
+}
+
+/// Other whole texts that an empty field for a secret may show.
+const HINTS: [&str; 6] = ["required", "optional", "code", "필수", "선택", "코드"];
+
+/// A shorter password is only looked for as a whole text, or as a whole word with
+/// three characters. That one letter of it is inside of a name tells nobody anything,
+/// and would take most names away.
+const FOUND_INSIDE: usize = 4;
+const FOUND_AS_WORD: usize = 3;
+/// A shorter number is not looked for across all signs. Otherwise the code 1234 would
+/// take `12:34` and `₩1,234` away.
+const LONG_NUMBER: usize = 6;
+
+/// What a key of the keyboard is called when it is not one character.
+const KEYS: [&str; 6] = ["123", "abc", "space", "shift", "return", "delete"];
+
+fn is_name_of_a_key(text: &str) -> bool {
+    comparable(text).is_some_and(|text| KEYS.contains(&&*text))
+}
+
+fn is_one_character(text: &str) -> bool {
+    comparable(text).is_some_and(|text| text.chars().count() == 1)
+}
+
+fn is_long(text: &str) -> bool {
+    text.chars().count() >= FOUND_INSIDE
+}
+
+fn without_signs(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// The digits of a text that has nothing else but signs, like the number of a card.
+fn number(text: &str) -> Option<String> {
+    let digits = without_signs(text);
+    (!digits.is_empty() && digits.chars().all(char::is_numeric)).then_some(digits)
+}
+
+/// Only digits, and too few to look for them across all signs.
+fn is_short_number(same: &str) -> bool {
+    let count = same.chars().count();
+    (FOUND_INSIDE..LONG_NUMBER).contains(&count) && same.chars().all(char::is_numeric)
+}
+
+fn without_hidden(text: &str) -> String {
+    text.chars().filter(|c| !is_hidden(*c)).nfkc().collect()
+}
+
+/// The digits of a text that have nothing or the same signs between each two of them,
+/// one such row per line. `1-2-3-4` gives `1234`, and `12:34` gives `12`, `23` and `34`.
+fn evenly_divided(text: &str) -> String {
+    let mut rows = String::new();
+    // The digit before, and what is between it and the next one.
+    let mut last: Option<char> = None;
+    let (mut gap, mut gap_before) = (String::new(), None);
+    for c in without_hidden(text).chars() {
+        if !c.is_numeric() {
+            if c.is_alphanumeric() {
+                (last, gap_before) = (None, None);
+            }
+            gap.push(c);
+            continue;
+        }
+        let gap = std::mem::take(&mut gap);
+        match last {
+            None => rows.push('\n'),
+            Some(last) => {
+                if gap_before.as_ref().is_some_and(|before| *before != gap) {
+                    rows.extend(['\n', last]);
+                }
+                gap_before = Some(gap);
+            }
+        }
+        rows.push(c);
+        last = Some(c);
+    }
+    rows
+}
+
+/// Whether one word of a text is one of these. `CVC737` has the word `737` too.
+fn has_word(text: &str, wanted: &HashSet<String>) -> bool {
+    let text = without_hidden(text);
+    let text = text.to_lowercase();
+    text.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        wanted.contains(word)
+            || word
+                .split(|c: char| !c.is_numeric())
+                .any(|digits| wanted.contains(digits))
+    })
+}
+
+/// The passwords and codes on one screen. An app can repeat them in the texts of
+/// other elements.
+struct Secrets {
+    whole: HashSet<String>,
+    words: HashSet<String>,
+    inside: Option<AhoCorasick>,
+    /// Compared without signs, because an app can divide a number in its own way.
+    numbers: Option<AhoCorasick>,
+    /// Those that are too short for that, see [`evenly_divided`].
+    short_numbers: Option<AhoCorasick>,
+}
+
+impl Secrets {
+    /// `None` when there is nothing to look for.
+    fn of(passwords: &[String]) -> Option<Self> {
+        let same: Vec<_> = passwords
+            .iter()
+            .map(|password| comparable(password))
+            .filter(|password| password.as_deref() != Some(""))
+            .collect();
+        if same.is_empty() {
+            return None;
+        }
+        // One that is too long to compare can only be in a text that is too.
+        let mut whole: HashSet<_> = same.into_iter().flatten().collect();
+        let numbers: HashSet<_> = whole.iter().filter_map(|text| number(text)).collect();
+        let (short, long): (Vec<_>, Vec<_>) = (numbers.iter().filter(|text| is_long(text)))
+            .partition(|number| is_short_number(number));
+        whole.retain(|text| !is_short_number(text));
+        let as_word = |text: &&String| text.chars().count() == FOUND_AS_WORD;
+        Some(Self {
+            words: (whole.iter().chain(&numbers).filter(as_word).cloned()).collect(),
+            numbers: AhoCorasick::new(long).ok(),
+            short_numbers: AhoCorasick::new(short).ok(),
+            inside: AhoCorasick::new(whole.iter().filter(|text| is_long(text))).ok(),
+            whole,
+        })
+    }
+
+    /// Also when nobody can tell.
+    fn are_in(&self, text: &str) -> bool {
+        let (Some(inside), Some(numbers), Some(short_numbers), Some(same)) = (
+            &self.inside,
+            &self.numbers,
+            &self.short_numbers,
+            comparable(text),
+        ) else {
+            return true;
+        };
+        self.whole.contains(&same)
+            || inside.is_match(&same)
+            || numbers.is_match(&without_signs(&same))
+            || short_numbers.is_match(&evenly_divided(text))
+            || !self.words.is_empty() && has_word(text, &self.words)
+    }
+}
+
+/// Whether a field with this name or identifier takes a password or a code, or
+/// something else that should not be passed on. `None` if it is too long to tell.
+pub(crate) fn names_a_secret(text: &str) -> Option<bool> {
+    let same = comparable(text)?;
+    let letters = without_signs(&same);
+    let field = without_field(&letters);
+    let is_whole = |text: &str| WHOLE.contains(&text) || WORDS.contains(&text);
+    let is_named = PARTS.iter().any(|part| letters.contains(part))
+        || is_whole(&letters)
+        || field.is_some_and(is_whole)
+        || words(text).any(|word| {
+            // `2fa` is a word, but the 1 in `otp1pin` is not part of one.
+            let bare = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            WORDS.contains(&word.as_str()) || WORDS.contains(&bare) || ends_like_a_secret(bare)
+        })
+        || ends_like_a_secret(&letters)
+        || is_one_of_a_code(&letters);
+    Some(is_named)
+}
+
+/// Whether the name of a field says what to type there, and not only that it is one.
+fn says_a_purpose(name: &str) -> bool {
+    let Some(same) = comparable(name) else {
+        return true;
+    };
+    let mut rest = without_signs(&same).replace(char::is_numeric, "");
+    // `Enter text here` is made of nothing else.
+    while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
+        rest.drain(..word.len());
+    }
+    let mut rest = rest.chars();
+    match (rest.next(), rest.next()) {
+        // `성` asks for a family name.
+        (Some(only), None) => ('가'..='힣').contains(&only),
+        (first, _) => first.is_some(),
+    }
+}
+
+/// Longer ones before those that they begin with.
+const NO_PURPOSE: [&str; 52] = [
+    "uitextfield",
+    "uitextview",
+    "toedit",
+    "totype",
+    "toenter",
+    "something",
+    "write",
+    "add",
+    "unnamed",
+    "noname",
+    "빈칸",
+    "편집",
+    "해주십시오",
+    "하십시오",
+    "란",
+    "칸",
+    "창",
+    "를",
+    "을",
+    "textfield",
+    "textbox",
+    "textarea",
+    "textinput",
+    "textview",
+    "text",
+    "field",
+    "inputfield",
+    "input",
+    "edittext",
+    "edit",
+    "editbox",
+    "entry",
+    "enter",
+    "typehere",
+    "type",
+    "tap",
+    "here",
+    "placeholder",
+    "required",
+    "optional",
+    "value",
+    "label",
+    "untitled",
+    "텍스트",
+    "필드",
+    "입력",
+    "하세요",
+    "해주세요",
+    "여기에",
+    "필수",
+    "선택",
+    "값",
+];
+
+fn without_field(letters: &str) -> Option<&str> {
+    let mut ends = ["field", "input", "text", "box"].iter();
+    ends.find_map(|end| letters.strip_suffix(end))
+}
+
+fn ends_like_a_secret(word: &str) -> bool {
+    let is_pin = |word: &str| BEFORE_PIN.contains(&word);
+    LAST.iter().any(|last| word.ends_with(last)) || word.strip_suffix("pin").is_some_and(is_pin)
+}
+
+/// Whether a field takes one character of a code, like `Digit 1` or `First digit`.
+fn is_one_of_a_code(letters: &str) -> bool {
+    let rest = letters.replace(char::is_numeric, "");
+    let rest = without_field(&rest).unwrap_or(&rest);
+    letters.contains(char::is_numeric) && BOXES.contains(&rest)
+        || ORDINALS.iter().any(|ordinal| {
+            let what = rest.strip_prefix(ordinal);
+            what.is_some_and(|what| ["digit", "번째숫자", "번째자리"].contains(&what))
+        })
+}
+
+/// With a number.
+const BOXES: [&str; 9] = [
+    "digit",
+    "digitof",
+    "enterdigit",
+    "code",
+    "codeof",
+    "characterof",
+    "숫자",
+    "번째숫자",
+    "번째자리",
+];
+
+/// Before `digit` or its Korean words. The first four follow a number, like `1st`.
+const ORDINALS: [&str; 20] = [
+    "st", "nd", "rd", "th", "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+    "eighth", "첫", "두", "세", "네", "다섯", "여섯", "일곱", "여덟",
+];
+
+/// Without spaces, and compared without signs like `-` and `_`.
+const PARTS: [&str; 105] = [
+    "암호",
+    "비밀번호",
+    "비번",
+    "패스워드",
+    "패스코드",
+    "인증번호",
+    "인증코드",
+    "확인코드",
+    "보안코드",
+    "보안번호",
+    "보안문자",
+    "승인번호",
+    "일회용",
+    "핀번호",
+    "핀코드",
+    "카드번호",
+    "계좌번호",
+    "주민등록번호",
+    "주민번호",
+    "외국인등록번호",
+    "여권번호",
+    "면허번호",
+    "토큰",
+    "비밀키",
+    "개인키",
+    "복구코드",
+    "복구키",
+    "api키",
+    "password",
+    "passcode",
+    "passphrase",
+    "passwd",
+    "secure",
+    "secret",
+    "securitycode",
+    "verificationcode",
+    "verifycode",
+    "authcode",
+    "authenticationcode",
+    "confirmationcode",
+    "approvalcode",
+    "accesscode",
+    "recoverycode",
+    "onetimecode",
+    "onetimepass",
+    "otpcode",
+    "pincode",
+    "pinnumber",
+    "cardnumber",
+    "ccnumber",
+    "creditcard",
+    "accountnumber",
+    "socialsecurity",
+    "residentregistration",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+    "확인번호",
+    "인증키",
+    "복구문구",
+    "니모닉",
+    "pwd",
+    "mnemonic",
+    "seedphrase",
+    "recoveryphrase",
+    "backupcode",
+    "smscode",
+    "보안답변",
+    "비밀문구",
+    "시드문구",
+    "securityanswer",
+    "digitcode",
+    "logincode",
+    "licensekey",
+    "authkey",
+    "유효기간",
+    "유효기한",
+    "만료일",
+    "인증문자",
+    "expirationdate",
+    "expirydate",
+    "expirymonth",
+    "expiryyear",
+    "expirationmonth",
+    "expirationyear",
+    "cardexpir",
+    "mmyy",
+    "パスワード",
+    "暗証番号",
+    "認証番号",
+    "認証コード",
+    "確認コード",
+    "ワンタイム",
+    "密码",
+    "密碼",
+    "口令",
+    "验证码",
+    "驗證碼",
+    "contraseña",
+    "contrasena",
+    "passwort",
+    "kennwort",
+    "motdepasse",
+];
+
+/// Only as whole words, because they are also inside of others, like `shipping`.
+const WORDS: [&str; 22] = [
+    "clave",
+    "pin",
+    "pins",
+    "cvc",
+    "cvv",
+    "cvn",
+    "csc",
+    "otp",
+    "totp",
+    "pw",
+    "pwd",
+    "pass",
+    "passkey",
+    "ssn",
+    "rrn",
+    "2fa",
+    "mfa",
+    "iban",
+    "expiry",
+    "expiration",
+    "senha",
+    "senhas",
+];
+
+/// At the end of a word that is written in one, like `loginpw`.
+const LAST: [&str; 9] = [
+    "pw",
+    "otp",
+    "cvc",
+    "cvv",
+    "cardno",
+    "accountno",
+    "juminno",
+    "sessionid",
+    "보안키",
+];
+
+/// `pin` is also at the end of others, like `spin`. So only after these.
+const BEFORE_PIN: [&str; 12] = [
+    "user", "login", "new", "old", "my", "your", "card", "sms", "enter", "current", "confirm",
+    "reset",
+];
+
+/// Only when nothing else is said, because of others like `Postal code`.
+const WHOLE: [&str; 11] = [
+    "mmjj",
+    "mmaa",
+    "code",
+    "vcode",
+    "entercode",
+    "enterthecode",
+    "enteryourcode",
+    "inputcode",
+    "코드",
+    "코드입력",
+    "코드를입력하세요",
+];
+
+/// What names of fields often end with, also without a sign or upper case between.
+const ENDINGS: [&str; 9] = [
+    "field", "input", "entry", "text", "box", "view", "code", "number", "value",
+];
+
+/// The words of a name, also of one like `cardPin2`, `PINEntry` or `PIN번호`.
+fn words(text: &str) -> impl Iterator<Item = String> {
+    let text: Vec<char> = text.chars().filter(|c| !is_hidden(*c)).nfkc().collect();
+    let mut words = vec![String::new()];
+    let mut last = ' ';
+    for (i, &c) in text.iter().enumerate() {
+        let ends_capitals = || text.get(i + 1).is_some_and(|next| next.is_lowercase());
+        let starts = !c.is_alphanumeric()
+            || c.is_uppercase() && last.is_lowercase()
+            || c.is_uppercase() && last.is_uppercase() && ends_capitals()
+            || c.is_numeric() && last.is_alphabetic()
+            || last.is_ascii() != c.is_ascii();
+        if starts {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut()
+            && c.is_alphanumeric()
+        {
+            word.extend(c.to_lowercase());
+        }
+        last = c;
+    }
+    words.into_iter().map(|word| {
+        let mut word = word.as_str();
+        loop {
+            let digits = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            let shorter = ENDINGS.iter().find_map(|end| digits.strip_suffix(end));
+            word = match shorter {
+                Some(shorter) => shorter,
+                None => return digits.to_owned(),
+            };
+        }
+    })
+}
+
+/// What stands in for the characters of a password.
+const DOTS: &str = "•●*∙⋅·・･⦁⬤⚫⏺◦○◯‧﹡＊∗✱✻";
+
+fn is_only_dots(value: &str) -> bool {
+    let mut seen = value
+        .chars()
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
+    let is_empty = seen.clone().next().is_none();
+    !is_empty && seen.all(|c| DOTS.contains(c))
+}
+
+/// A password that is partly hidden, like when its last character still shows.
+fn has_dots(kind: Kind, value: &str) -> bool {
+    let is_dot = |c: &char| DOTS.contains(*c);
+    if kind.is_field() {
+        return value.chars().any(|c| is_dot(&c));
+    }
+    // Elsewhere, a single one may separate words.
+    let seen: Vec<char> = value.chars().filter(|c| !is_hidden(*c)).collect();
+    seen.windows(2).any(|two| two.iter().all(is_dot))
+}
+
+/// Four to eight digits and nothing else, like a code from a message.
+fn may_be_code(value: &str) -> bool {
+    let Some(same) = comparable(value) else {
+        return false;
+    };
+    let mut rest = same.chars().filter(|c| c.is_alphanumeric());
+    let digits = rest.clone().count();
+    (4..=8).contains(&digits) && rest.all(char::is_numeric)
+}
+
+/// The only place that decides whether a value may be passed on. The last part is
+/// the value if it may not.
+fn shown(
+    kind: Kind,
+    is_private: bool,
+    value: Option<String>,
+) -> (Option<String>, ValueStatus, Option<String>) {
+    let Some(value) = value else {
+        return (None, ValueStatus::Absent, None);
+    };
+    if is_private
+        || is_only_dots(&value)
+        || has_dots(kind, &value)
+        || kind.is_field() && may_be_code(&value)
+    {
+        return (None, ValueStatus::Withheld, Some(value));
     }
     let status = if kind == Kind::SearchField {
         ValueStatus::MaybePlaceholder
     } else {
         ValueStatus::Read
     };
-    (Some(value), status)
+    (Some(value), status, None)
 }
 
 fn place(
@@ -584,7 +1902,138 @@ mod tests {
         Tree::new(raw(elements), false, None)
     }
 
+    const BUTTON: u32 = 0;
+    const KEY: u32 = 5;
+    const FIELD: u32 = 18;
+
+    /// Whether the last of these can be tapped on the screen of an iPhone 13 Pro Max.
+    fn taps_last(elements: Vec<RawElement>) -> Result<(), Reason> {
+        let tree = Tree::new(
+            RawTree {
+                size: Some((428.0, 926.0)),
+                orientation: Some(Orientation::Portrait),
+                ..raw(elements)
+            },
+            false,
+            None,
+        );
+        tree.point_of(tree.elements.last().unwrap()).map(|_| ())
+    }
+
+    fn placed(bits: &[u32], name: Option<&str>, frame: [f64; 4]) -> RawElement {
+        RawElement {
+            frame: Some(frame),
+            ..element(bits, name, None)
+        }
+    }
+
+    fn keyboard(top: f64) -> Vec<RawElement> {
+        let key = |i: u32| {
+            let (x, y) = (f64::from(i % 10) * 42.0, f64::from(i / 10) * 54.0);
+            placed(&[KEY], Some("a"), [x, top + y, 40.0, 50.0])
+        };
+        (0..30).map(key).collect()
+    }
+
+    #[test]
+    fn what_is_surely_on_top_can_be_tapped() {
+        let back = || placed(&[BUTTON], Some("뒤로"), [20.0, 51.0, 44.0, 36.0]);
+        let note = |bits: &[u32]| placed(bits, None, [0.0, 0.0, 428.0, 926.0]);
+        // A note goes on below the bar at the top.
+        assert_eq!(taps_last(vec![note(&[FIELD]), back()]), Ok(()));
+        // Anything else of that size may be in front of everything.
+        for bits in [&[][..], &[BUTTON], &[6]] {
+            let what = taps_last(vec![note(bits), back()]).unwrap_err();
+            let Reason::Overlapped(what) = what else {
+                panic!("{what:?}")
+            };
+            assert_eq!(what.frame, [0, 0, 428, 926]);
+        }
+        // A field that is hardly larger may lie over the button.
+        let small = placed(&[FIELD], None, [16.0, 47.0, 52.0, 44.0]);
+        assert!(taps_last(vec![small, back()]).is_err());
+        // A text is not tapped for what is under it.
+        let text = placed(&[6], Some("뒤로"), [20.0, 51.0, 44.0, 36.0]);
+        assert!(taps_last(vec![note(&[FIELD]), text]).is_err());
+    }
+
+    #[test]
+    fn a_key_can_be_tapped_in_the_group_around_the_keyboard() {
+        let enter = || placed(&[BUTTON], Some("Return"), [320.0, 801.0, 106.0, 50.0]);
+        let with = |group: RawElement| {
+            let mut all = keyboard(640.0);
+            all.extend([group, enter()]);
+            taps_last(all)
+        };
+        let around = [0.0, 622.0, 428.0, 304.0];
+        assert_eq!(with(placed(&[], None, around)), Ok(()));
+        // Not something with a name, or that covers the app too, or only some keys.
+        for (name, frame) in [
+            (Some("닫기"), around),
+            (None, [0.0, 0.0, 428.0, 926.0]),
+            (None, [0.0, 700.0, 428.0, 226.0]),
+        ] {
+            assert!(with(placed(&[], name, frame)).is_err(), "{frame:?}");
+        }
+        assert!(taps_last(vec![placed(&[], None, around), enter()]).is_err());
+    }
+
+    /// As measured in the list of tabs in Safari.
+    #[test]
+    fn a_button_of_a_bar_can_be_tapped_over_a_list_that_goes_on_off_the_screen() {
+        let search = || placed(&[BUTTON], Some("검색"), [24.0, 51.0, 36.0, 36.0]);
+        let tab = |frame| taps_last(vec![placed(&[], Some("탭"), frame), search()]);
+        assert_eq!(tab([16.0, -76.0, 190.0, 291.0]), Ok(()));
+        for frame in [
+            // All on the screen, or as wide as it, or larger than it.
+            [16.0, 40.0, 190.0, 291.0],
+            [0.0, -76.0, 428.0, 291.0],
+            [16.0, -76.0, 190.0, 1100.0],
+        ] {
+            assert!(tab(frame).is_err(), "{frame:?}");
+        }
+        let two = placed(&[BUTTON], Some("완료"), [26.0, 51.0, 36.0, 36.0]);
+        assert!(taps_last(vec![two, search()]).is_err());
+    }
+
     /// The part of the document's first example that has to come out the same.
+    #[test]
+    fn a_percentage_is_read_as_languages_write_it() {
+        for (text, percent) in [
+            ("40%", 40.0),
+            ("40 %", 40.0),
+            ("40\u{a0}%", 40.0),
+            ("%40", 40.0),
+            ("% 40", 40.0),
+            ("\u{200f}40\u{66a}", 40.0),
+            ("40％", 40.0),
+            ("0%", 0.0),
+            ("100%", 100.0),
+            ("37.5%", 37.5),
+            ("37,5 %", 37.5),
+        ] {
+            assert_eq!(percent_of(text), Some(percent), "{text}");
+        }
+        for text in [
+            "",
+            "%",
+            "40",
+            "%40%",
+            "101%",
+            "-1%",
+            "1,000%",
+            "1.2.3%",
+            ".5%",
+            "5.%",
+            "about 40%",
+            "40% of 3",
+            "NaN%",
+            "1e1%",
+        ] {
+            assert_eq!(percent_of(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn the_settings_example_of_the_format_comes_out_as_written() {
         // Git may have written the file with the line ends of Windows.
@@ -724,7 +2173,7 @@ mod tests {
     #[test]
     fn fields_are_told_apart_as_a_phone_marks_them() {
         let tree = tree(vec![
-            element(&[17, 18, 21, 33, 37], None, Some("abc")),
+            element(&[17, 18, 21, 33, 37], Some("City"), Some("abc")),
             element(&[17, 18, 24, 33, 37], None, Some("xyz")),
             element(&[10, 17, 18, 33, 37], None, Some("find")),
             element(&[17, 18, 33, 37], None, Some("•••")),
@@ -745,7 +2194,7 @@ mod tests {
         );
         assert!(
             tree.short()
-                .contains("text_field \"\" focused value=\"abc\"")
+                .contains("text_field \"City\" focused value=\"abc\"")
         );
         assert!(!tree.json().contains("xyz"));
     }
@@ -764,11 +2213,583 @@ mod tests {
             assert_eq!(field(&web, name, None), ValueStatus::Withheld, "{name}");
             assert_eq!(field(&[10], name, None), ValueStatus::Withheld, "{name}");
         }
-        assert_eq!(field(&web, "", Some("login-pin")), ValueStatus::Withheld);
-        assert_eq!(field(&web, "", Some("userPassword")), ValueStatus::Withheld);
+        for name in [
+            "비밀 번호",
+            "비\u{200b}밀번호",
+            "\u{1107}\u{1175}번",
+            "ＰＩＮ",
+            "PIN번호",
+            "인증 번호 입력",
+            "카드 번호",
+            "계좌번호",
+            "주민등록번호 앞자리",
+            "승인번호",
+            "Security-Code",
+            "one time code",
+            "API Key",
+        ] {
+            assert_eq!(field(&web, name, None), ValueStatus::Withheld, "{name}");
+            assert_eq!(field(&[10], name, None), ValueStatus::Withheld, "{name}");
+        }
+        for id in [
+            "login-pin",
+            "userPassword",
+            "cardPin2",
+            "otp_1",
+            "api_key",
+            "accessToken",
+            "cc-number",
+            "MyOTPField",
+            "PINEntryView",
+            "CVVInput",
+            "otpinput",
+            "pinTextField",
+            "OTP1Field",
+            "PINs",
+            "use2FA",
+            "2FACode",
+            "row1PIN",
+            "2fa",
+        ] {
+            assert_eq!(field(&web, "", Some(id)), ValueStatus::Withheld, "{id}");
+        }
+        for name in [
+            "Spinner",
+            "Shopping",
+            "도시",
+            "PINEAPPLE",
+            "Passenger",
+            "text field",
+        ] {
+            assert_eq!(field(&web, name, None), ValueStatus::Read, "{name}");
+        }
+        // Nobody says what it is.
+        assert_eq!(field(&web, " ", None), ValueStatus::Withheld);
         // Not on a web page.
         assert_eq!(field(&[18, 33], "메모", None), ValueStatus::Withheld);
         assert_eq!(field(&[10, 33], "", None), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn a_web_field_is_only_shown_when_its_identifier_could_be_read() {
+        let status = |bits: &[u32], has_ids, is_odd| {
+            let mut raw = raw(vec![element(bits, Some("City"), Some("Seoul"))]);
+            raw.has_ids = has_ids;
+            raw.elements[0].is_odd = is_odd;
+            Tree::new(raw, !has_ids, None).elements[0].value_status
+        };
+        let (web, web_search) = ([17, 18], [10, 17, 18]);
+        assert_eq!(status(&web, true, false), ValueStatus::Read);
+        for (has_ids, is_odd) in [(false, false), (true, true)] {
+            assert_eq!(status(&web, has_ids, is_odd), ValueStatus::Withheld);
+            assert_eq!(status(&web_search, has_ids, is_odd), ValueStatus::Withheld);
+        }
+        // In an app, a search field says what it is.
+        assert_eq!(status(&[10], false, false), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn a_name_of_a_secret_is_known_in_several_languages() {
+        for name in [
+            "유효 기간",
+            "카드 유효기간",
+            "MM/YY",
+            "MM / YYYY",
+            "Expiry date",
+            "Expiration",
+            "인증 문자",
+            "パスワード",
+            "ﾊﾟｽﾜｰﾄﾞ",
+            "暗証番号",
+            "密码",
+            "請輸入密碼",
+            "Contraseña",
+            "Clave",
+            "Passwort",
+            "Kennwort eingeben",
+            "Mot de passe",
+            "Senha",
+        ] {
+            assert_eq!(names_a_secret(name), Some(true), "{name}");
+        }
+        for name in [
+            "기간",
+            "Expired orders",
+            "Enclave",
+            "名前",
+            "Dirección",
+            "Desenhar",
+            "Passt",
+            "Comma",
+        ] {
+            assert_eq!(names_a_secret(name), Some(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_name_with_a_purpose_says_what_a_field_is_for() {
+        for name in [
+            "Text field",
+            "텍스트 필드",
+            "입력",
+            "입력란",
+            "텍스트를 입력하세요",
+            "Enter text here",
+            "*",
+            "-",
+            "1",
+            "",
+            " ",
+            "Field 2",
+            "Type something",
+            "Tap to edit",
+            "Write here",
+            "Add text",
+            "UITextField",
+            "입력해 주십시오",
+            "빈 칸",
+            "편집",
+            "Unnamed",
+        ] {
+            assert!(!says_a_purpose(name), "{name}");
+        }
+        for name in [
+            "메시지",
+            "제목",
+            "Enterprise",
+            "Editor",
+            "Typeface",
+            "To",
+            "성",
+            "Address",
+            "Something else",
+            "이름 입력",
+            "검색",
+        ] {
+            assert!(says_a_purpose(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_looks_like_a_code_or_is_partly_hidden_is_not_shown() {
+        let status = |bits: &[u32], value| {
+            let tree = tree(vec![element(bits, Some("City"), Some(value))]);
+            tree.elements[0].value_status
+        };
+        let web = [17, 18];
+        for value in ["1234", "123 456", "123-456", "１２３４５６", "12345678"] {
+            assert_eq!(status(&web, value), ValueStatus::Withheld, "{value}");
+            assert_eq!(status(&[10], value), ValueStatus::Withheld, "{value}");
+            assert_eq!(status(&[6], value), ValueStatus::Read, "{value}");
+        }
+        for value in ["123", "123456789", "1234 A"] {
+            assert_eq!(status(&web, value), ValueStatus::Read, "{value}");
+        }
+        for value in ["••••••a", "∙∙∙7", "⬤⬤⬤⬤", "a*"] {
+            assert_eq!(status(&web, value), ValueStatus::Withheld, "{value}");
+        }
+        for value in ["••••••a", "**** 4242", "◦◦◦"] {
+            assert_eq!(status(&[6], value), ValueStatus::Withheld, "{value}");
+        }
+        assert_eq!(status(&[6], "뉴스 • 3시간 전"), ValueStatus::Read);
+    }
+
+    /// The name, the identifier and the value of every element.
+    fn texts(tree: &Tree) -> Vec<[Option<&str>; 3]> {
+        let texts = |e| {
+            let e: &Element = e;
+            [&e.name, &e.identifier, &e.value].map(|text| text.as_deref())
+        };
+        tree.elements.iter().map(texts).collect()
+    }
+
+    #[test]
+    fn what_is_shown_tells_a_withheld_name_from_none() {
+        let shows = |password, name| {
+            let password = element(&[17, 18, 24], Some("Password"), password);
+            let tree = tree(vec![password, element(&[6], name, None)]);
+            (tree.elements[1].name.clone(), tree.shows())
+        };
+        let withheld = shows(Some("hunter22"), Some("hunter22"));
+        assert!(withheld == shows(Some("other words"), Some("other words")));
+        let none = shows(Some("hunter22"), None);
+        assert_eq!((&withheld.0, &none.0), (&None, &None));
+        assert!(withheld.1 != none.1);
+    }
+
+    #[test]
+    fn a_password_is_left_out_of_every_other_text() {
+        for (bits, name) in [(&[17, 18, 24][..], "hunter22"), (&[17, 18], "Password")] {
+            let mut elements = vec![
+                element(bits, Some(name), Some("hunter22")),
+                element(&[6], Some("You typed H\u{200b}UNTER 22!"), Some("ok")),
+                element(&[6], Some("Hint"), Some("not hunter22")),
+                element(&[0], Some("Sign in"), Some("again")),
+            ];
+            elements[3].identifier = Some("button-hunter22".into());
+            let tree = tree(elements);
+            assert_eq!(
+                texts(&tree)[1..],
+                [
+                    [None, None, Some("ok")],
+                    [Some("Hint"), None, None],
+                    [Some("Sign in"), None, Some("again")],
+                ]
+            );
+            assert_eq!(tree.elements[1].withheld, ["name"]);
+            assert_eq!(tree.elements[2].value_status, ValueStatus::Withheld);
+            assert_eq!(tree.elements[3].withheld, ["identifier"]);
+            for text in [tree.json(), tree.short(), format!("{tree:?}")] {
+                assert!(!text.to_lowercase().contains("hunter"), "{text}");
+            }
+            assert!(tree.short().contains("[e2] text \"\" name=withheld"));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_withheld_to_be_careful_only_takes_texts_of_its_own_element() {
+        let mut display = element(&[33], Some("Total"), Some("56"));
+        display.identifier = Some("StandardInputView;value:56".into());
+        let mut elements = vec![display, element(&[33], Some("Row 7007"), Some("7007"))];
+        let others: Vec<_> = (0..10)
+            .map(|n| element(&[5], Some(&format!("{n}56")), None))
+            .collect();
+        elements.extend(others);
+        let tree = tree(elements);
+        assert_eq!(texts(&tree)[0], [Some("Total"), None, None]);
+        assert_eq!(tree.elements[0].withheld, ["identifier"]);
+        assert_eq!(texts(&tree)[1], [None, None, None]);
+        assert!(tree.elements[2..].iter().all(|e| e.name.is_some()));
+    }
+
+    #[test]
+    fn a_few_typed_letters_do_not_take_the_name_of_their_own_field() {
+        let of = |bits: &[u32], name, value| {
+            let mut field = element(bits, Some(name), Some(value));
+            field.identifier = Some(format!("field-{value}"));
+            let tree = tree(vec![field]);
+            let e = &tree.elements[0];
+            assert_eq!(
+                (&e.identifier, e.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            e.name.is_some()
+        };
+        assert!(of(&[18], "Name", "a") && of(&[18], "이름", "이") && of(&[33], "Name", "nam"));
+        assert!(!of(&[18], "Names", "Name") && !of(&[33], "Row 7007", "7007"));
+        // An empty field may give its name. With a digit, it was more likely typed.
+        assert!(of(&[18], "City name", "City name") && of(&[18], "메모", "메모"));
+        assert!(!of(&[18], "Room 12", "Room 12") && !of(&[33], "7", "7"));
+    }
+
+    #[test]
+    fn names_of_fields_for_codes_are_known() {
+        let field = |name: &str, id: Option<&str>| {
+            let mut field = element(&[17, 18], Some(name), Some("ab12cd"));
+            field.identifier = id.map(Into::into);
+            tree(vec![field]).elements[0].value_status
+        };
+        for id in [
+            "userpwd",
+            "loginpwd",
+            "newpwd",
+            "userpw",
+            "loginpw",
+            "userpin",
+            "newpin",
+            "smsotp",
+            "cardcvc",
+            "backupcode",
+            "smscode",
+            "cardno",
+            "juminno",
+            "newpin2",
+            "codeField",
+            "code-1",
+            "codeInput1",
+            "digit_1_input",
+            "digitInput1",
+            "logincode",
+            "vcode",
+            "vcodeInput",
+            "sessionid",
+            "sessionId",
+            "authkey",
+        ] {
+            assert_eq!(field("", Some(id)), ValueStatus::Withheld, "{id}");
+        }
+        for name in [
+            "Code",
+            "Enter code",
+            "Enter the code",
+            "코드",
+            "코드 입력",
+            "확인번호",
+            "SMS code",
+            "Backup code",
+            "인증키",
+            "복구 문구",
+            "니모닉",
+            "Digit 1",
+            "Digit 2 of 6",
+            "숫자 1",
+            "1번째 숫자",
+            "Login code",
+            "6-digit code",
+            "Code 1",
+            "Character 1 of 6",
+            "1번째 자리",
+            "첫 번째 숫자",
+            "두 번째 자리",
+            "First digit",
+            "Second digit",
+            "1st digit",
+            "Enter digit 1",
+            "보안 답변",
+            "Security answer",
+            "비밀 문구",
+            "시드 문구",
+            "보안키",
+            "License key",
+        ] {
+            assert_eq!(field(name, None), ValueStatus::Withheld, "{name}");
+        }
+        for name in [
+            "Country code",
+            "Postal code",
+            "Discard notes",
+            "Spin",
+            "Topping",
+            "Digital",
+            "숫자",
+            "First name",
+            "Session ideas",
+            "Dev code",
+            "보안 키보드",
+            "1번째 항목",
+        ] {
+            assert_eq!(field(name, None), ValueStatus::Read, "{name}");
+        }
+    }
+
+    /// Whatever lost a text would say what was typed.
+    #[test]
+    fn one_character_is_not_looked_for_anywhere() {
+        let screen = |fields: Vec<RawElement>, texts: &[&str]| {
+            let mut all: Vec<_> = texts
+                .iter()
+                .flat_map(|text| {
+                    [(5, None), (0, None), (6, Some(*text)), (5, Some(*text))].map(
+                        |(bit, value)| {
+                            let mut e = element(&[bit], Some(text), value);
+                            e.identifier = Some((*text).to_owned());
+                            e
+                        },
+                    )
+                })
+                .collect();
+            all.push(element(&[53], Some("Wi-Fi"), Some("1")));
+            let count = all.len();
+            all.extend(fields);
+            let tree = tree(all);
+            assert!(tree.elements[count..].iter().all(|e| {
+                (e.value.as_ref(), e.value_status) == (None, ValueStatus::Withheld)
+                    && e.name.is_some()
+                    && e.identifier.is_some()
+            }));
+            let lines: Vec<_> = tree.elements.iter().map(Element::line).collect();
+            (serde_json::to_string(&tree.elements).unwrap(), lines)
+        };
+        let texts = ["1", "2", "a", "ㅎ", "0", "123", "ABC"];
+        let field = |bits: &[u32], name: &str, typed: &str| {
+            let mut field = element(bits, Some(name), Some(typed));
+            field.identifier = Some(format!("{name}-input"));
+            field
+        };
+        let password = |typed| screen(vec![field(&[17, 18, 24], "PIN 1a", typed)], &texts);
+        let boxes = |typed: &str| {
+            let boxes = (1..=6).map(|n| field(&[17, 18], &format!("Digit {n}"), typed));
+            screen(boxes.collect(), &texts)
+        };
+        for typed in ["2", "a", "A", "ㅎ", "１", "0"] {
+            assert_eq!(password(typed), password("1"), "{typed}");
+            assert_eq!(boxes(typed), boxes("1"), "{typed}");
+        }
+        assert!(!password("1").0.contains("withheld\":[\""));
+    }
+
+    #[test]
+    fn only_known_names_of_keys_stay_when_they_are_the_password() {
+        let left = |bit, name: &str| {
+            let mut e = element(&[bit], Some(name), Some(name));
+            e.identifier = Some(name.into());
+            let tree = tree(vec![element(&[24], None, Some(name)), e]);
+            let e = &tree.elements[1];
+            [&e.name, &e.identifier, &e.value].map(Option::is_some)
+        };
+        for name in ["123", "ABC", "space", "Shift", "return", "delete"] {
+            assert_eq!(left(5, name), [true, true, false], "{name}");
+            assert_eq!(left(0, name), [false; 3], "{name}");
+        }
+        for name in ["12", "hunter22", "456"] {
+            assert_eq!(left(5, name), [false; 3], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_found_however_it_is_divided() {
+        let is_left = |bits: &[u32], secret, text| {
+            let field = element(bits, None, Some(secret));
+            let tree = tree(vec![field, element(&[6], Some(text), None)]);
+            tree.elements[1].name.is_some()
+        };
+        for (secret, text) in [
+            ("4242424242424242", "Pay with 4242-4242-4242-4242"),
+            ("4242-4242-4242-4242", "4242 4242 4242 4242"),
+            ("4242 4242 4242 4242", "4242.4242.4242.4242!"),
+            ("900101-1234567", "9001011234567"),
+            ("9001011234567", "주민번호 900101-1234567"),
+            ("737", "CVC 737"),
+            ("737", "(737)"),
+            ("737", "CVC737"),
+            ("a1b", "Code: A1B."),
+            ("1234", "Code 1234"),
+            ("1234", "code:1234."),
+            ("1234", "1 2 3 4"),
+            ("1234", "Code 1-2-3-4"),
+            ("1-2-3-4", "1234"),
+            ("12:34", "At 12:34"),
+            ("12345", "1 - 2 - 3 - 4 - 5"),
+            ("１２３４", "1234"),
+            ("123456", "12:34:56"),
+            ("123456", "₩123,456"),
+        ] {
+            assert!(!is_left(&[24], secret, text), "{secret}: {text}");
+        }
+        for (secret, text) in [
+            ("4242424242424242", "Card that ends in 4242"),
+            ("737", "1737"),
+            ("737", "Boeing 7370"),
+            ("73", "Row 73"),
+            ("7", "Item 7"),
+            ("a1b", "a1b2"),
+            ("1234", "12:34"),
+            ("1234", "₩1,234"),
+            ("1234", "12 34"),
+            ("1234", "1-2 3-4"),
+            ("1234", "1a2a3a4"),
+            ("12345", "₩12,345"),
+            ("12345", "1:23:45"),
+        ] {
+            assert!(is_left(&[24], secret, text), "{secret}: {text}");
+        }
+        // Withheld to be careful, it only takes the texts of its own element.
+        let own = |name: &str, secret| {
+            let tree = tree(vec![element(&[18], Some(name), Some(secret))]);
+            tree.elements[0].name.is_some()
+        };
+        assert!(!own("Card 4242 4242 4242 4242", "4242-4242-4242-4242"));
+        assert!(is_left(&[18], "4242-4242-4242-4242", "4242 4242 4242 4242"));
+        assert!(!own("Row 1234", "1234") && own("At 12:34", "1234"));
+    }
+
+    #[test]
+    fn the_hint_of_a_password_field_takes_no_other_text() {
+        let left = |name, value| {
+            let password = element(&[17, 18, 24], Some(name), Some(value));
+            let text = format!("Forgot? {value}");
+            let tree = tree(vec![password, element(&[0], Some(&text), None)]);
+            let [field, button] = &tree.elements[..] else {
+                unreachable!()
+            };
+            assert_eq!(
+                (&field.value, field.value_status),
+                (&None, ValueStatus::Withheld)
+            );
+            assert!(!tree.short().contains("value=\""));
+            (field.name.is_some(), button.name.is_some())
+        };
+        for (name, value) in [
+            ("Password", "Password"),
+            ("Sign in", "passcode"),
+            ("암호", "암호"),
+            ("비밀번호", "비밀 번호"),
+            ("", "인증번호"),
+            ("Password", "Required"),
+            ("Enter your password", "Enter your password"),
+            ("비밀번호를 입력하세요", "비밀번호를 입력하세요"),
+            ("Password", "••••••••"),
+        ] {
+            assert_eq!(left(name, value), (true, true), "{value}");
+        }
+        // These may have been typed, also where the app repeats them as the name.
+        for value in ["hunter22", "Password123", "mypassword!7"] {
+            assert_eq!(left(value, value), (false, false), "{value}");
+            assert_eq!(left("Password", value), (true, false), "{value}");
+        }
+    }
+
+    #[test]
+    fn one_typed_letter_takes_no_name_from_another_element() {
+        let names = ["Save", "Cancel", "Search", "이름", "이", "a", "취소"];
+        let left = |bits: &[u32], name, value, has_ids| {
+            let mut all = vec![element(bits, name, Some(value))];
+            all.extend(names.map(|name| element(&[0], Some(name), Some("a이"))));
+            let mut raw = raw(all);
+            raw.has_ids = has_ids;
+            let tree = Tree::new(raw, !has_ids, None);
+            let left = tree.elements[1..].iter();
+            left.filter(|e| e.name.is_some() && e.value.is_some())
+                .count()
+        };
+        for value in ["a", "이"] {
+            // A search field, one on a web page, and text fields in both.
+            for bits in [&[10][..], &[10, 17, 18], &[18], &[17, 18]] {
+                for has_ids in [true, false] {
+                    for name in [None, Some("Search")] {
+                        assert_eq!(left(bits, name, value, has_ids), names.len(), "{bits:?}");
+                    }
+                }
+            }
+            // Nor when it is a password.
+            for (bits, name) in [(&[24][..], None), (&[18], Some("PIN"))] {
+                assert_eq!(left(bits, name, value, true), names.len(), "{bits:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_is_looked_for_inside_of_texts_from_four_characters_on() {
+        let name = |password| {
+            let field = element(&[24], None, Some(password));
+            let tree = tree(vec![field, element(&[0], Some("Row 1234 가나다라"), None)]);
+            tree.elements[1].name.is_some()
+        };
+        for password in ["", " ", "\u{200b}", "••••", "123", "가나다", "9999"] {
+            assert!(name(password), "{password:?}");
+        }
+        for password in ["1234", "가나다라", "1 2 3 4"] {
+            assert!(!name(password), "{password:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_to_compare_is_only_left_out_next_to_a_password() {
+        let long = "long ".repeat(300);
+        let name = |bits: &[u32], value| {
+            let field = element(bits, None, value);
+            let tree = tree(vec![field, element(&[0], Some(&long), None)]);
+            tree.elements[1].name.is_some()
+        };
+        assert!(name(&[24], None) && name(&[24], Some("•••")));
+        assert!(name(&[18], Some("hunter22")) && name(&[33], Some("1")));
+        assert!(!name(&[24], Some("hunter22")) && !name(&[24], Some(&long)));
+        // In the element itself, a long text is left out when it has the value.
+        let own = |value: &str| {
+            let tree = tree(vec![element(&[18], Some(&long), Some(value))]);
+            tree.elements[0].name.is_some()
+        };
+        assert!(own("hunter22") && !own("long") && own(&long));
     }
 
     #[test]
@@ -840,5 +2861,32 @@ mod tests {
         let message = json["error"]["message"].as_str().unwrap();
         assert_eq!(message, "the iPhone sent no screen data in 8 seconds");
         assert_eq!(json["version"], 1);
+    }
+
+    #[test]
+    fn only_a_time_or_a_percentage_alone_may_change() {
+        for (a, b) in [
+            ("9:59", "10:00"),
+            ("오전 11:59", "오후 12:00"),
+            ("11:59 AM", "1:00 PM"),
+            ("59:59", "1:00:00"),
+            ("0:03.2", "0:04.1"),
+            ("99%", "100 %"),
+        ] {
+            assert_eq!(without_time(a), without_time(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("$1", "$900"),
+            ("1,000원", "900,000원"),
+            ("1,000", "900,000"),
+            ("5000", "9000"),
+            ("1.50", "9.50"),
+            ("Pay at 9:59", "Pay at 10:00"),
+            ("5%", "9:59"),
+            ("50% off", "10% off"),
+            ("AM", "PM"),
+        ] {
+            assert_ne!(without_time(a), without_time(b), "{a} {b}");
+        }
     }
 }

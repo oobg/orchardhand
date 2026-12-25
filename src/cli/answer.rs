@@ -1,10 +1,15 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code};
-use crate::control::{self, Front, Outcome, Reason};
+use crate::{
+    check::{Language, Refusal},
+    control::{self, Front, Outcome, Reason, tree::Unread},
+    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit},
+};
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -13,6 +18,59 @@ use crate::control::{self, Front, Outcome, Reason};
 pub enum Request {
     Apps,
     Screen,
+    /// The elements on the screen as text, one per line, or as `ohand.tree` JSON.
+    Read {
+        json: bool,
+        /// Wait for the identifiers, which some apps never send.
+        ids: bool,
+        /// Only as text.
+        part: Part,
+    },
+    /// A short list of what can be tapped.
+    Choices {
+        goal: String,
+    },
+    /// Taps what has this number in such a list.
+    Pick {
+        screen: String,
+        number: usize,
+        press: Press,
+        /// Come back with the next list.
+        look: bool,
+        /// For the next list. Without it, the goal of this one.
+        goal: Option<String>,
+    },
+    /// Accessibility problems on the screen, without the names on it.
+    Check {
+        json: bool,
+    },
+    /// Reads the screen right before it, so it needs no picture.
+    TapNamed {
+        named: Named,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
+    /// What would find this again later. Nothing is tapped.
+    Spot {
+        named: Named,
+    },
+    /// Like [`Request::TapNamed`], for what [`Request::Spot`] found.
+    TapSpot {
+        spot: Spot,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
+    /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
+    TapBeside {
+        spot: Spot,
+        by: (f64, f64),
+        press: Press,
+        wait: Wait,
+        capture: Option<String>,
+        show: bool,
+    },
     Tap {
         x: f64,
         y: f64,
@@ -20,6 +78,12 @@ pub enum Request {
         wait: Wait,
         capture: Option<String>,
         show: bool,
+    },
+    /// Moves a slider and reads its value again.
+    Slide {
+        named: Named,
+        /// In percent.
+        to: u8,
     },
     Swipe {
         path: Path,
@@ -63,12 +127,25 @@ pub enum Move {
         y: f64,
         press: Press,
     },
+    /// What has this name on the screen right before it.
+    TapNamed {
+        name: String,
+        kind: Option<Kind>,
+        press: Press,
+    },
+    /// The same for a saved place.
+    TapSpot {
+        spot: Spot,
+        press: Press,
+    },
     Swipe {
         way: Way,
     },
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        /// Only into the field with this name.
+        into: Option<Named>,
     },
     Open {
         app: String,
@@ -83,7 +160,27 @@ pub enum Move {
 
 impl Request {
     pub fn is_input(&self) -> bool {
-        !matches!(self, Self::Apps | Self::Screen)
+        !matches!(
+            self,
+            Self::Apps
+                | Self::Screen
+                | Self::Read { .. }
+                | Self::Choices { .. }
+                | Self::Spot { .. }
+                | Self::Check { .. }
+        )
+    }
+
+    /// What can be refused before it waits for the iPhone.
+    pub fn check_size(&self) -> Result<(), Why> {
+        let goal = match self {
+            Self::Choices { goal } => goal,
+            Self::Pick {
+                goal: Some(goal), ..
+            } => goal,
+            _ => return Ok(()),
+        };
+        elements::check_goal(goal).map_err(|why| Why::new(Code::Invalid, why))
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
@@ -161,6 +258,9 @@ pub enum Path {
         from: (f64, f64),
         to: (f64, f64),
         seconds: f64,
+        /// How many seconds the finger rests before it moves.
+        #[serde(default)]
+        hold: f64,
     },
 }
 
@@ -253,7 +353,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -265,6 +365,82 @@ impl Why {
             code: code.as_str().into(),
             message: message.into(),
         }
+    }
+}
+
+impl From<&Refusal> for Why {
+    fn from(refusal: &Refusal) -> Self {
+        let code = match refusal {
+            Refusal::Protected => Code::Protected,
+            Refusal::BadProtectedList => Code::RulesUnreadable,
+            Refusal::AppUnknown => Code::AppUnclear,
+            _ => Code::BadData,
+        };
+        Self::new(code, refusal.plain(Language::English))
+    }
+}
+
+impl From<&Unread> for Why {
+    fn from(unread: &Unread) -> Self {
+        let code = match unread {
+            Unread::Refused(reason) => return Self::from(reason),
+            Unread::Locked => Code::Locked,
+            Unread::Disconnected(_) => Code::NotConnected,
+            Unread::ServiceMissing => Code::ServiceMissing,
+            Unread::NoData(_) => Code::NoData,
+            Unread::BadData(_) => Code::BadData,
+            Unread::CleanupUnconfirmed => Code::CleanupUnconfirmed,
+        };
+        Self::new(code, unread.to_string())
+    }
+}
+
+impl From<NoPick> for Why {
+    fn from(none: NoPick) -> Self {
+        let (code, why) = match none {
+            NoPick::NoneOfThese => (
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ),
+            NoPick::OldScreen => (
+                Code::OldScreen,
+                "no list of this screen is known any more; ask for a new one with `ohand choices`",
+            ),
+            NoPick::NoSuchNumber => (Code::NotFound, "that list does not have this number"),
+            NoPick::NeedsName => (
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ),
+        };
+        Self::new(code, why)
+    }
+}
+
+impl From<&Unclear> for Why {
+    fn from(unclear: &Unclear) -> Self {
+        let code = match unclear {
+            Unclear::NoName => Code::Invalid,
+            Unclear::NoApp => Code::Covered,
+            Unclear::Incomplete => Code::Incomplete,
+            Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
+            Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
+            Unclear::NotTappable => Code::NotTappable,
+            Unclear::OtherApp => Code::WrongApp,
+            Unclear::Risky => Code::Risky,
+        };
+        Self::new(code, unclear.to_string())
+    }
+}
+
+impl From<&Unfit> for Why {
+    fn from(unfit: &Unfit) -> Self {
+        let code = match unfit {
+            Unfit::Unclear(unclear) => return Self::from(unclear),
+            Unfit::NoSlider => Code::NoSlider,
+            Unfit::Settings | Unfit::Question | Unfit::Risky => Code::OwnersSlider,
+            Unfit::Another => Code::ScreenChanged,
+        };
+        Self::new(code, unfit.to_string())
     }
 }
 
@@ -294,11 +470,14 @@ impl From<&Reason> for Why {
             Reason::WrongApp { .. } => {
                 return Self::new(
                     Code::WrongApp,
-                    "the app in front is not the one in that picture",
+                    "the app in front is not the one that you looked at",
                 );
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            Reason::NoField => Code::NoField,
+            Reason::SecureField => Code::SecretField,
+            Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
             Reason::Invalid(_) => Code::Invalid,
@@ -317,6 +496,12 @@ impl From<&Reason> for Why {
             }
             Reason::NotInFront(_) => Code::NotInFront,
             Reason::NotConfirmed => Code::NotConfirmed,
+            Reason::OtherText => Code::OtherText,
+            Reason::SpacesMissing => Code::SpacesMissing,
+            Reason::Restyled => Code::Restyled,
+            Reason::WordsChanged(_) => Code::WordsChanged,
+            Reason::FieldChanged => Code::FieldChanged,
+            Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
             Reason::NoEarlierApp => Code::NoEarlierApp,
             Reason::OutdatedPicture(_) => {
@@ -352,6 +537,14 @@ impl From<&Reason> for Why {
             }
             Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
+            Reason::Disabled | Reason::OffScreen => Code::NotTappable,
+            Reason::OrientationUnknown => Code::OrientationUnknown,
+            Reason::CoveredBySystem => Code::Covered,
+            Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
+            Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
+            Reason::OldMark => Code::OldScreen,
+            Reason::Incomplete => Code::Incomplete,
+            Reason::AppsSilent => Code::AppsSilent,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -373,13 +566,20 @@ pub struct Installed {
     pub bundle_id: String,
 }
 
+/// How many cells a grid has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub columns: u16,
+    pub rows: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub step: String,
     pub ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub outcome: Ending,
     pub reason: Option<Why>,
@@ -397,11 +597,29 @@ pub struct Answer {
     pub found_by_sound: Option<String>,
     /// Names the picture in `png` for the next input.
     pub capture: Option<String>,
+    /// The grid that names the cells, for `ohand grid`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub grid: Option<Size>,
     /// For several steps: how many were done.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub done: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub apps: Option<Vec<Installed>>,
+    /// Those that have the wanted name.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub choices: Vec<Choice>,
+    /// What the screen says now, when it changed before a tap by name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub screen: Option<String>,
+    /// What can be tapped now.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub list: Option<List>,
+    /// What a slider says now, in percent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub value: Option<f64>,
+    /// For [`Request::Spot`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spot: Option<Spot>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// What a preset relied on without being able to check it.
@@ -413,9 +631,18 @@ pub struct Answer {
     /// Travels beside the rest.
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
+    /// What was read. Travels beside the rest too.
+    #[serde(skip)]
+    pub text: Option<String>,
 }
 
 impl Answer {
+    /// Takes out what travels beside the rest: the picture or the text.
+    pub(crate) fn attachment(&mut self) -> Vec<u8> {
+        let text = self.text.take().map(String::into_bytes);
+        self.png.take().or(text).unwrap_or_default()
+    }
+
     pub fn new(outcome: Ending, reason: Option<Why>) -> Self {
         Self {
             outcome,
@@ -424,13 +651,20 @@ impl Answer {
             state: None,
             app: None,
             capture: None,
+            grid: None,
             done: None,
             apps: None,
+            choices: Vec::new(),
+            screen: None,
+            list: None,
+            value: None,
+            spot: None,
             timing: Vec::new(),
             calls: Vec::new(),
             unchecked: Vec::new(),
             found_by_sound: None,
             png: None,
+            text: None,
         }
     }
 

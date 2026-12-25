@@ -17,7 +17,13 @@ use super::{
     access::Caller,
     desk::{Answer, Order, for_owner},
 };
-use crate::control::{App, Outcome};
+use crate::{
+    cli::{
+        answer::{self, Ending, Request},
+        reason::Code,
+    },
+    control::{App, Outcome},
+};
 
 const KEPT: usize = 60;
 /// How many kinds of refusals are kept.
@@ -45,8 +51,10 @@ pub struct Event {
     pub app: Option<String>,
     pub point: Option<Place>,
     pub reason: Option<String>,
-    /// Who asked for it.
+    /// Who asked for it. Any app can choose any name.
     pub agent: Option<String>,
+    /// It was a command on this computer, and no agent.
+    pub is_command: bool,
     /// How many characters were typed.
     pub length: Option<usize>,
     /// How many steps a batch has.
@@ -65,6 +73,8 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Working {
     pub agent: String,
+    /// As in [`Event::is_command`].
+    pub is_command: bool,
     /// `None` while it only looks.
     pub input: Option<u64>,
 }
@@ -148,6 +158,7 @@ fn event(kind: &'static str) -> Event {
         point: None,
         reason: None,
         agent: None,
+        is_command: false,
         length: None,
         steps: None,
     }
@@ -161,10 +172,59 @@ impl Live {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The same as [`Self::queued`] for a command of the person at this computer.
+    pub fn command_queued(&self, request: &Request, name: &str) -> Option<u64> {
+        if !request.is_input() {
+            return None;
+        }
+        let event = match request {
+            // Not its name, which is on the screen.
+            Request::TapNamed { .. }
+            | Request::TapSpot { .. }
+            | Request::TapBeside { .. }
+            | Request::Pick { .. } => event("input.tap"),
+            Request::Tap { x, y, .. } => Event {
+                point: Some(Place {
+                    x: *x,
+                    y: *y,
+                    unit: "fraction",
+                }),
+                ..event("input.tap")
+            },
+            Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
+            Request::Key { .. } | Request::Go { .. } => event("input.key"),
+            Request::Open { .. } => event("input.open"),
+            Request::Type { text, .. } => Event {
+                length: Some(text.chars().count()),
+                ..event("input.text")
+            },
+            Request::Batch { steps, .. } => Event {
+                steps: Some(steps.len()),
+                ..event("input.batch")
+            },
+            Request::Apps
+            | Request::Screen
+            | Request::Read { .. }
+            | Request::Choices { .. }
+            | Request::Check { .. }
+            | Request::Spot { .. } => event("input.other"),
+        };
+        let is_command = true;
+        Some(self.queue(
+            Event {
+                is_command,
+                ..event
+            },
+            name,
+        ))
+    }
+
     /// A new input. `None` for a request that only looks.
     pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
-        let mut event = match order {
-            Order::Status | Order::Screenshot => return None,
+        let event = match order {
+            Order::Status | Order::Screenshot | Order::Read { .. } | Order::Choices { .. } => {
+                return None;
+            }
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
                     x: at.x(),
@@ -173,6 +233,8 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
+            // Not its name, which is on the screen.
+            Order::TapNamed { .. } | Order::Pick { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } => Event {
@@ -184,16 +246,47 @@ impl Live {
                 ..event("input.batch")
             },
         };
+        Some(self.queue(event, &caller.app))
+    }
+
+    fn queue(&self, mut event: Event, name: &str) -> u64 {
         let mut inner = self.inner();
         inner.inputs += 1;
         let input = inner.inputs;
         event.input = Some(input);
         event.state = Some("queued");
-        event.agent = Some(caller.app.clone());
+        event.agent = Some(name.to_owned());
         inner.stamp(&mut event);
         event.began = Some(event.seq);
         inner.open.insert(input, event);
-        Some(input)
+        input
+    }
+
+    pub fn command_ended(&self, input: Option<u64>, answer: &answer::Answer) {
+        let mut inner = self.inner();
+        let Some(mut event) = input.and_then(|input| inner.open.remove(&input)) else {
+            return;
+        };
+        let state = match answer.outcome {
+            Ending::Ok | Ending::Sent => "sent",
+            Ending::Failed | Ending::NotSent => "not_sent",
+            Ending::Unknown => "unknown",
+            Ending::Partial => "partly_sent",
+        };
+        event.state = Some(state);
+        event.app = answer.app.clone();
+        // The message can quote the text, the name of an app or an address.
+        event.reason = answer.reason.as_ref().map(|why| {
+            let known = Code::ALL.iter().find(|known| known.as_str() == why.code);
+            match known {
+                Some(Code::TakenOver) | None => why.code.clone(),
+                Some(known) => known.means().into(),
+            }
+        });
+        match state {
+            "not_sent" => inner.refuse(event),
+            _ => inner.send(event),
+        }
     }
 
     /// Where it goes, once that is known.
@@ -217,9 +310,13 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(_) | Answer::View(_) => return,
+            Answer::Status(..) | Answer::View(_) | Answer::Text(_) => return,
         };
-        let is_cut = matches!(answer, Answer::Batch(batch) if batch.stopped.is_some());
+        let is_cut = match answer {
+            Answer::Batch(batch) => batch.stopped.is_some(),
+            Answer::Acted(acted) => acted.is_partial,
+            _ => false,
+        };
         event.state = Some(match outcome {
             Outcome::Sent if is_cut => "partly_sent",
             Outcome::Sent => "sent",

@@ -42,7 +42,7 @@ const UNPROVEN: &str = "whatever answered refused the connection before it prove
     iPhone";
 
 /// The iPhone has proved itself by then, but this answer is not signed.
-const FORGOTTEN: &str = "this pairing was refused. Only if you removed it on the iPhone, pair \
+pub(crate) const FORGOTTEN: &str = "this pairing was refused. Only if you removed it on the iPhone, pair \
     again with `ohand pair`";
 
 /// The parts of a pairing message, by their numbers.
@@ -75,6 +75,12 @@ impl Pairing {
             .and_then(public_key)
             .ok_or_else(|| bad("the iPhone's key is damaged"))?;
         Ok(Self { ours, iphone })
+    }
+
+    /// Tells iPhones apart, and is no secret. The iPhone proves this key at every
+    /// connection.
+    pub fn iphone(&self) -> String {
+        crate::serve::state::hash(&format!("{:?}", self.iphone.to_bytes()))
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -409,6 +415,14 @@ pub(crate) mod tests {
         Pairing {
             ours: RpPairingFile::generate("test"),
             iphone: key(1).verifying_key(),
+        }
+    }
+
+    /// Of another iPhone.
+    pub(crate) fn another_pairing() -> Pairing {
+        Pairing {
+            iphone: key(2).verifying_key(),
+            ..pairing()
         }
     }
 

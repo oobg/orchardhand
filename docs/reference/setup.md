@@ -1,0 +1,106 @@
+# `ohand setup`
+
+Connects your iPhone, one step at a time. Run it again at any time: it looks at how things are and does only what is
+missing.
+
+```sh
+ohand setup
+```
+
+This page has every detail. [First start](../start/first-start.md) has only what you do. After the first [installation](../start/install.md#install) in a terminal it begins by itself.
+
+It goes through these steps:
+
+1. Tailscale is on, on this computer.
+2. Your iPhone is in Tailscale and online.
+3. The iPhone is paired. If not, you choose **Pair with orchardhand** on the iPhone, type its passcode there, and then the
+   6 digits from the computer. Both have to be on the same Wi-Fi for this.
+4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
+   are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
+   when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
+   is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
+   in advance. If another one is saved already, setup says so and stops. The same check finds a saved iPhone that came back with a new address.
+5. Developer Mode is on and Apple's developer image is there.
+6. It looks at the screen once. The picture is not kept.
+7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
+   You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
+   The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
+   on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An
+   invitation from `ohand invite` never does that.
+8. When your agent has used the iPhone for the first time, it asks whether the server should start by itself when you log in.
+   The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
+
+When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
+computer: it notices when that is done, and goes on. Press Return to hear the present thing again, for example the digits.
+Press Control-C to stop.
+
+While it waits, it reads the state of Tailscale on this computer every 2 seconds. That sends nothing to the iPhone. It
+asks the iPhone itself, for example if it is still locked, after 5 seconds and then less and less often, up to every 40
+seconds.
+
+For the pairing it waits until you stop it. **Type the passcode of the iPhone only on the iPhone.** `ohand` never asks for
+it. There are 5 minutes for the passcode, and then 5 minutes for the digits. After wrong or old digits, choose **Pair with
+orchardhand** on the iPhone again and new ones appear. If no iPhone comes, setup says what can be the reason. After 3 minutes
+it also looks for an iPhone on the cable and asks it to show Developer Mode, as `ohand pair --show-developer-mode` does.
+
+- After three wrong tries it waits 30 seconds, then 1 minute, 2, 4 and 8. After that it goes on only when you press Return.
+- If a pairing stops again and again before anybody types digits, it no longer says every new number. Press Return to hear
+  the present one.
+- **If it says "Paired" and you typed no digits**, press Control-C and run `ohand setup --pair-again`. Somebody else on the
+  Wi-Fi may have typed them. They cannot control your iPhone with that.
+
+Without a terminal it does not wait. It ends with exit code 1, and you run it again afterwards. Only for the pairing it
+waits up to 5 minutes.
+
+It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
+Reasons that come from other parts of `ohand` are in English in both.
+
+If a server for this iPhone runs already, setup uses that one and does not ask about the login. `--at-login` changes
+nothing then, and setup says so. If an agent was let in before, it invites no other one. Use `ohand invite` for that.
+Control-C then ends only the setup: an agent that is connected stays connected, and setup says how to disconnect it.
+
+Agents that were let in before `ohand` noted for which iPhone may use this one only if you say so. Setup asks once, and the
+answer is no unless you type `y`. For an iPhone that was paired just now, or without a terminal, it does not ask and
+disconnects them.
+
+While the server runs in this window, setup also says what you have to know about it, in your language. For example, an
+invitation that came a second time, or a finger that may still be down on the iPhone.
+
+Without a terminal it starts no server and invites nobody. `ohand setup --at-login` starts the server now and at every
+login without asking, also without a terminal. `ohand setup --not-at-login` ends that. It installs nothing and leaves
+`ohand` as it is.
+
+## What it keeps
+
+The pairing is a file named `pairing-1.plist` in the folder of `ohand`, readable only by you. **Anyone with this file can
+control the iPhone.** It is never shown and never written over. If setup ends after the pairing and before the
+iPhone was found, the next run uses that file, so you type the code only once.
+
+If the iPhone proves to be the paired one and then refuses the pairing, setup says so and makes a new one by itself, once.
+It never does that because another device answered, or for an iPhone that is saved with a proxy.
+
+If the iPhone of the newest pairing is not in Tailscale, the next run goes on with the saved iPhone from before, once that
+one has proved itself. It keeps the newest pairing and looks for its iPhone first every time.
+
+`ohand setup --pair-again` makes a new pairing in a new file, for example after the iPhone was erased. The old file stays.
+If the file with the saved iPhone is damaged, this repairs it. `ohand` then cannot tell if you had set up a proxy, says so,
+and connects without one. If that ends before the iPhone was found, the next run asks first. Without a terminal it stops
+there.
+
+It needs no administrator rights and changes no settings. Only after your `y`, or with `--at-login`, the server starts with
+your login. For that, setup installs `ohand` as [the install script](../serve.md#install) does. It first
+looks whether that will work. If not, for example because `cargo install` put `ohand` there, the server in the window goes
+on and setup says why.
+
+## What it cannot do
+
+- If Developer Mode is missing in Settings, the cable is needed once.
+- It does not take `--host`, `--pairing-file`, `--runner` or `--proxy`, or their environment variables. Use [`ohand pair` and `ohand
+  use`](../start/connect.md) for those. An iPhone that is saved with a proxy is only checked.
+- While `ohand serve` runs, it checks nothing and pairs nothing. For a new pairing it waits until you stop the server.
+- It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
+
+**How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
+to the end with a real iPhone, or with a screen reader. The way to the passcode was followed on one iPhone in Korean (iOS
+27.2.1). What follows the passcode was not seen, and neither were the English names
+of the two lists and of the button to confirm.

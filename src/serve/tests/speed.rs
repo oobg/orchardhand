@@ -2,8 +2,17 @@
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 
-use super::*;
-use crate::fake::Pace;
+use super::{
+    commands::{address, both, folder},
+    *,
+};
+use crate::{
+    cli::{
+        answer::{Ending, Request},
+        keeper,
+    },
+    fake::Pace,
+};
 
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -20,7 +29,7 @@ const SLOW_LINK: Pace = Pace {
     settle: ms(400),
 };
 /// The same iPhone when it answers quickly.
-const FAST_LINK: Pace = Pace {
+pub(super) const FAST_LINK: Pace = Pace {
     front: ms(250),
     ready: ms(700),
     ..SLOW_LINK
@@ -60,6 +69,7 @@ async fn table(title: &str, pace: Pace, protects: bool) -> String {
         "status",
         "open",
         "screenshot",
+        "small",
         "batch",
         "batch again",
         "tap",
@@ -68,6 +78,7 @@ async fn table(title: &str, pace: Pace, protects: bool) -> String {
             "status" => ("iphone_status", json!({})),
             "open" => ("iphone_open_app", open_app()),
             "screenshot" => ("iphone_screenshot", json!({})),
+            "small" => ("iphone_screenshot", json!({ "small": true })),
             "tap" => {
                 let capture = server.look().await;
                 let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture });
@@ -118,7 +129,8 @@ async fn an_answer_says_where_the_time_went_and_nothing_else() {
         "{line}"
     );
     let status = result(server.call("iphone_status", json!({}))).await;
-    let line = status["content"][1]["text"].as_str().unwrap();
+    let line = status["content"].as_array().unwrap().last().unwrap();
+    let line = line["text"].as_str().unwrap();
     assert!(
         line.starts_with("Time: ") && line.contains("front "),
         "{line}"
@@ -152,6 +164,98 @@ async fn a_picture_is_small_enough_to_send_quickly() {
     let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     assert_eq!((number(16), number(20)), (603, 1311));
     assert!(png.len() < crate::fake::full_size().len());
+    // One pixel for each point.
+    let small = result(server.call("iphone_screenshot", json!({ "small": true }))).await;
+    let small = small["content"][0]["data"].as_str().unwrap();
+    assert!(small.len() < BASE64_STANDARD.encode(&png).len() * 2 / 3);
+    let png = BASE64_STANDARD.decode(small).unwrap();
+    let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+}
+
+/// Only then the desk looks at the rules for the last time.
+#[tokio::test]
+async fn the_desk_makes_pictures_smaller() {
+    let desk = desk_for(&Fake::at_pace(AT_ONCE), Switch::default());
+    let look = desk.submit_timed(caller(), Order::Screenshot, Some(960), None);
+    let (Answer::View(view), times) = look.await else {
+        panic!()
+    };
+    let number = |at: usize| u32::from_be_bytes(view.png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+    assert!(times.shrink > 0, "{times:?}");
+}
+
+/// What comes after an app was opened does not have to wait for it.
+#[tokio::test]
+async fn gets_ready_while_an_app_opens() {
+    let pace = Pace {
+        front: ms(300),
+        ready: ms(300),
+        ..AT_ONCE
+    };
+    for is_protecting in [true, false] {
+        let server = start(Fake::at_pace(pace)).await;
+        if !is_protecting {
+            server.store.update(|s| s.protected.clear()).unwrap();
+        }
+        let open = result(server.call("iphone_open_app", open_app())).await;
+        assert_eq!(server.phone.preparations(), 1);
+        assert!(server.phone.asked_while_getting_ready() > 0);
+        let capture = open["structuredContent"]["capture"].as_u64().unwrap();
+        let batch = result(server.call("iphone_batch", seven_taps(capture, false))).await;
+        assert_eq!(batch["structuredContent"]["outcome"], "sent");
+        assert_eq!(server.phone.preparations(), 1, "it was ready already");
+    }
+}
+
+/// The same as for a picture: not while the screen still changes.
+#[tokio::test]
+async fn text_after_a_tap_is_read_when_the_screen_is_still() {
+    let pace = Pace {
+        change: ms(300),
+        settle: ms(300),
+        ..AT_ONCE
+    };
+    let phone = Fake::at_pace(pace);
+    phone.shows(keypad_tree());
+    let server = start(phone).await;
+    let screen = read_now(&server).await;
+    // What it says once it is drawn.
+    let mut later = keypad_tree();
+    later.elements[2].name = Some("Later".into());
+    let (tap, ()) = tokio::join!(
+        result(server.call(
+            "iphone_tap",
+            json!({ "name": "Secret plan", "screen": screen, "answer": "text" })
+        )),
+        async {
+            wait_while!(!server.phone.actions().iter().any(|a| a.starts_with("up")));
+            sleep(ms(350)).await;
+            server.phone.shows(later);
+        }
+    );
+    let text = read_after(&tap).unwrap_or_else(|| panic!("{tap}"));
+    assert!(text.contains("Later"), "{text}");
+    // Also when it was read a second time.
+    assert_belongs_to_who_asked(&server, &tap, "Later").await;
+}
+
+/// Getting ready shows on the iPhone, so it only happens for something.
+#[tokio::test]
+async fn an_app_at_the_end_of_a_batch_is_opened_without_getting_ready() {
+    for (show, more) in [(false, false), (true, false), (false, true)] {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.protected.clear()).unwrap();
+        let mut steps = vec![json!({ "action": "open_app", "app": APP })];
+        if more {
+            steps.push(json!({ "action": "pause", "seconds": 0.1 }));
+        }
+        let batch = json!({ "steps": steps, "show": show });
+        let done = result(server.call("iphone_batch", batch)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(server.phone.is_ready(), show || more, "{show} {more}");
+    }
 }
 
 /// Each of these takes about a second on a real iPhone.
@@ -184,6 +288,49 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     // Nobody has seen the screen since.
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture + 1 });
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+}
+
+#[tokio::test]
+async fn a_reading_asks_what_is_in_front_only_by_itself() {
+    let server = start(keypad()).await;
+    server.look().await;
+    let before = server.phone.questions();
+    read_now(&server).await;
+    // Right before it and right after it.
+    assert_eq!(server.phone.questions() - before, 2);
+}
+
+/// The iPhone tells about another app much sooner than it answers.
+#[tokio::test]
+async fn news_of_another_app_stops_a_batch_through_the_server() {
+    let slow = Pace {
+        front: ms(1500),
+        ..AT_ONCE
+    };
+    let taps_after = async |tells: bool| {
+        let server = start(Fake::at_pace(slow)).await;
+        if tells {
+            server.phone.tells();
+        }
+        let capture = server.look().await;
+        let lifts = || {
+            let actions = server.phone.actions();
+            actions.iter().filter(|a| a.starts_with("up")).count()
+        };
+        let other = async {
+            while lifts() < 1 {
+                tokio::time::sleep(ms(5)).await;
+            }
+            server.phone.show(app_in_front("com.example.other"));
+        };
+        let batch = result(server.call("iphone_batch", seven_taps(capture, false)));
+        let (done, ()) = tokio::join!(batch, other);
+        let text = done.to_string();
+        assert!(text.contains("no longer the one"), "{text}");
+        lifts() - 1
+    };
+    assert_eq!(taps_after(true).await, 0);
+    assert_eq!(taps_after(false).await, 2);
 }
 
 #[tokio::test]
@@ -224,4 +371,37 @@ async fn a_batch_that_opens_an_app_first_does_not_leave_a_protected_one() {
     let batch = result(server.call("iphone_batch", batch)).await;
     assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
     server.assert_untouched();
+}
+
+/// The way through the queue of the server may not be felt.
+#[tokio::test]
+async fn the_queue_adds_less_than_20_ms() {
+    let both = both(Fake::default()).await;
+    let alone = folder();
+    let keeping = {
+        let (dir, address) = (alone.clone(), address(&alone));
+        let idle = Duration::from_secs(60);
+        tokio::spawn(async move { keeper::keep(&dir, address, Fake::default(), idle).await })
+    };
+    wait_while!(keeper::describe(&alone).await.is_none());
+    let (first, second) = (address(&alone), both.address.clone());
+    let mut times = [Vec::new(), Vec::new()];
+    // In turns, so that both meet the same load.
+    for _ in 0..21 {
+        for (at, (dir, address)) in [(&alone, &first), (&both.dir, &second)].iter().enumerate() {
+            let began = std::time::Instant::now();
+            let answer = keeper::ask(dir, address, &Request::Apps, &|_| {}, &|| {}).await;
+            times[at].push(began.elapsed());
+            assert_eq!(answer.unwrap().outcome, Ending::Ok);
+        }
+    }
+    keeping.abort();
+    let _ = std::fs::remove_dir_all(&alone);
+    times.iter_mut().for_each(|times| times.sort());
+    let [without, with] = times.map(|times| times[10]);
+    println!("without the server {without:?}, with it {with:?}");
+    assert!(
+        with < without + Duration::from_millis(20),
+        "{without:?} {with:?}"
+    );
 }

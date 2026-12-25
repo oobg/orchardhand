@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use crate::control::Scene;
 
 /// The type of the video packets.
-const VIDEO: u8 = 100;
+pub const VIDEO: u8 = 100;
 /// This many frames of the same size in a row are a still screen.
 const STILL_FRAMES: u32 = 5;
 /// Sizes this close are the same. Seen on a still screen: 646 to 657 bytes.
@@ -107,6 +107,15 @@ impl Motion {
             self.fitting = 0;
         }
         (self.scene != before).then_some(self.scene)
+    }
+
+    /// The frames of a still screen are not all about the same size, so a small
+    /// change does not stand out.
+    pub fn is_flickering(&self) -> bool {
+        let smallest = self.last.iter().min();
+        let largest = self.last.iter().max();
+        let spread = smallest.zip(largest).map(|(small, large)| large - small);
+        self.pulse.is_some() || spread.is_some_and(|spread| spread > PULSE_SPREAD)
     }
 
     fn stands_out(&self, bytes: usize) -> bool {
@@ -233,6 +242,7 @@ mod tests {
         count(&mut motion, &STILL);
         let sizes = [717, 669, 648, 743, 648, 726, 717, 649];
         assert_eq!(count(&mut motion, &sizes), (0, true));
+        assert!(!motion.is_flickering());
         assert_eq!(count(&mut motion, &TAP), (1, false));
     }
 
@@ -284,6 +294,7 @@ mod tests {
         for _ in 0..3 {
             for _ in 0..5 {
                 assert_eq!(count(&mut motion, &PILL), (0, true));
+                assert!(motion.is_flickering());
             }
             assert_eq!(count(&mut motion, &PILL_TAP), (1, false));
         }
@@ -328,6 +339,7 @@ mod tests {
             count(&mut motion, &STILL);
         }
         assert_eq!(motion.pulse, None);
+        assert!(!motion.is_flickering());
         assert_eq!(count(&mut motion, &[1100]), (1, false));
     }
 

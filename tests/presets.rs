@@ -184,20 +184,25 @@ async fn nothing_is_pressed_when_the_screen_differs_or_the_value_is_wrong() {
 
 /// How places look tells large digits apart, but not Save and Delete.
 #[tokio::test(flavor = "multi_thread")]
-async fn there_are_only_built_in_presets() {
-    let folder = Folder::new();
+async fn only_built_in_presets_press_places() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
     let calc = include_str!("../src/cli/presets/calc.json");
     std::fs::create_dir(folder.0.join("presets")).unwrap();
     std::fs::write(folder.0.join("presets/mine.json"), calc).unwrap();
     let list = text(&run(&folder, &["preset", "list"]).await.stdout);
-    assert!(list.contains("calc") && !list.contains("mine"), "{list}");
-    assert!(!run(&folder, &["do", "mine", "1"]).await.status.success());
-    for gone in [
-        &["preset", "save", "x", "-"][..],
+    assert!(list.contains("mine  damaged"), "{list}");
+    for command in [
+        &["do", "mine", "1"][..],
+        &["preset", "show", "mine"],
+        &["preset", "measure", "mine", "--image", "x.png"],
         &["preset", "remove", "calc"],
     ] {
-        assert_eq!(run(&folder, gone).await.status.code(), Some(2));
+        let out = run(&folder, command).await;
+        assert_eq!(out.status.code(), Some(1), "{command:?}");
     }
+    assert!(phone.at().launched.is_empty());
+    assert_eq!(phone.taps(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -265,14 +270,25 @@ async fn a_suspended_process_holds_up_no_command() {
     let lock = folder.0.join("aliases.json.lock");
     let lock = std::fs::File::options().write(true).open(lock).unwrap();
     lock.lock().unwrap();
-    let began = std::time::Instant::now();
-    assert!(run(&folder, &["open", "memo"]).await.status.success());
-    assert_eq!(run(&folder, &["nothing"]).await.status.code(), Some(2));
-    assert!(run(&folder, &["alias", "list"]).await.status.success());
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    let mut times = Vec::new();
+    for (command, code) in [
+        (&["open", "memo"][..], 0),
+        (&["nothing"], 2),
+        (&["alias", "list"], 0),
+    ] {
+        let began = std::time::Instant::now();
+        assert_eq!(run(&folder, command).await.status.code(), Some(code));
+        times.push(began.elapsed());
+    }
 
+    let began = std::time::Instant::now();
     let add = run(&folder, &["alias", "add", "b", BANK]).await;
+    // This one waits, and the others did not.
+    let waited = began.elapsed();
+    assert!(
+        times.iter().all(|took| *took < waited),
+        "{times:?} {waited:?}"
+    );
     let why = text(&add.stderr);
     assert_eq!(add.status.code(), Some(1), "{why}");
     assert!(

@@ -33,9 +33,16 @@ scripts/install.sh               # macOS and Linux
 scripts\install.ps1              # Windows
 ```
 
-This builds `ohand` and puts it in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no
-administrator rights and does not change your `PATH`. Add that folder to your `PATH` to call it as `ohand`, as the other
-pages do.
+This builds `ohand` and puts it in `.local/bin`, `bin` or `.cargo/bin` in your home folder, the first of them that is in
+your `PATH` already. Then you can call it as `ohand`, as the other pages do. If none is, it goes to `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
+end it shows one line to copy that adds the folder.
+
+After the first installation in a terminal, [`ohand setup`](first-start.md#2-do-what-the-setup-says) begins by itself and
+connects your iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
+
+An agent that installs `ohand` always needs `--no-setup` (`-NoSetup`). Setup waits for a person at the iPhone, so the
+command of the agent might never end.
 
 `--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
 when you log in. Read [Login and access control](../access.md) before you use that.
@@ -63,6 +70,9 @@ The files are not signed by Apple or Microsoft. The commands above are not affec
 - **macOS** says that it cannot check the program. Allow it in System Settings > Privacy & Security > Open Anyway.
 - **Windows** says that it protected your PC. Choose More info > Run anyway. Smart App Control can block it completely.
 
+`ohand` [says when there is a new version](../cli.md#new-versions). To install it, answer `ohand update` in a
+terminal, or run the same command again.
+
 To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 
-Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.
+Next: [`ohand setup`](first-start.md#2-do-what-the-setup-says), or [connect an iPhone by hand](connect.md).

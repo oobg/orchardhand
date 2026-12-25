@@ -6,6 +6,7 @@
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{
@@ -13,12 +14,13 @@ use super::{
     devices::Found,
     net::Ask,
     saved::Address,
+    screen_state::ScreenState,
+    steps::{Draft, Kept},
 };
 
-/// Changes with these messages, so that an updated `ohand` replaces an old
-/// process instead of misunderstanding it. Also when that process learns to do more
-/// by itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-8");
+/// Changes with the source, so that another build of `ohand` replaces the process in the
+/// background instead of misunderstanding it. `build.rs` makes the second part.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-", env!("OHAND_BUILD"));
 
 const LONGEST_TEXT: usize = 4 * 1024 * 1024;
 const LONGEST_ATTACHMENT: usize = 64 * 1024 * 1024;
@@ -30,9 +32,20 @@ pub enum ToKeeper {
         version: String,
         address: Address,
         request: Request,
+        /// How often the owner had taken control when this was asked for, if that is known.
+        asked: Option<u64>,
+    },
+    /// The server wants the iPhone. What runs may end first.
+    HandOver {
+        version: String,
     },
     /// Asks for everything that happens to inputs from now on.
     Watch {
+        version: String,
+        address: Address,
+    },
+    /// Asks what is known about the screen. Nothing is asked of the iPhone.
+    State {
         version: String,
         address: Address,
     },
@@ -50,8 +63,29 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// Makes a draft with this name of the steps so far. Works without the iPhone.
+    Draft {
+        version: String,
+        name: String,
+    },
+    /// The names that this draft left out. Only for the owner at a terminal.
+    LeftOut {
+        version: String,
+        name: String,
+    },
     /// Must stay the same in every version.
     Stop,
+}
+
+/// `None` when it comes from another version, which may ask for something that is not
+/// known here.
+pub(crate) fn understood(message: Value) -> Option<ToKeeper> {
+    let mut parts = message.as_object().into_iter().flat_map(|m| m.values());
+    let version = parts.find_map(|part| part.get("version"));
+    if version.is_some_and(|version| version != VERSION) {
+        return None;
+    }
+    serde_json::from_value(message).ok()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,15 +95,23 @@ pub enum FromKeeper {
     Started,
     /// For the person at the terminal.
     Say(String),
-    /// The attachment is the picture.
-    Done(Answer),
+    /// The attachment is the picture, or the text that was read.
+    Done(Box<Answer>),
     /// As the control module made it, so that new kinds pass through.
     Event(serde_json::Value),
     /// The attachment is the result, unless there is a reason why not.
     Net(Option<Why>),
     OtherVersion,
     OtherIphone,
+    /// Nothing was begun, and the server takes over. For a request, how often the owner
+    /// had taken control when it came, so that a take ends it there too.
+    HandingOver(Option<u64>),
+    /// Trying again does not help. Says what the person can do.
+    Refused(String),
     Described(Found),
+    State(Box<ScreenState>),
+    Drafted(Draft),
+    LeftOut(Option<Kept>),
     Stopping,
 }
 
@@ -85,6 +127,12 @@ pub async fn send(
         to.write_all(part).await?;
     }
     to.flush().await
+}
+
+/// Waits until the other end has everything and leaves. On Windows, [`send`] returns
+/// while a long message is still on its way, and the rest is lost if this process ends.
+pub async fn until_left(from: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    from.read(&mut [0]).await.map(|_| ())
 }
 
 pub async fn receive<T: DeserializeOwned>(

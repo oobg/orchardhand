@@ -4,13 +4,20 @@
 #   scripts/install.sh                        build from this checkout and install
 #   scripts/install.sh --download             install the newest release instead
 #   scripts/install.sh --from FILE            install an ohand that is already built
-#   scripts/install.sh --autostart [-- ARGS]  also run "ohand serve ARGS" at login
+#   scripts/install.sh --autostart [-- ARGS]  also run "ohand serve ARGS" at login.
+#                                             Without "--", earlier ARGS stay
 #   scripts/install.sh --no-autostart         install, and stop running it at login
+#   scripts/install.sh --remove-autostart     only stop running it at login
 #   scripts/install.sh --uninstall            remove ohand and its autostart
+#   scripts/install.sh --no-setup             never begin "ohand setup" afterwards
+#   scripts/install.sh --check ...            only say why the rest would not work
 #
+# After the first installation in a terminal, "ohand setup" begins by itself.
 # Needs no administrator rights and does not change PATH. Running it again
-# updates ohand and keeps the autostart as it was. OHAND_INSTALL_DIR changes
-# where it goes (default: ~/.local/bin). A file in ~/.config/orchardhand records
+# updates ohand and keeps the autostart as it was. It goes to ~/.local/bin, ~/bin or
+# ~/.cargo/bin, whichever is in PATH already and only yours to change, and otherwise
+# to ~/.local/bin.
+# OHAND_INSTALL_DIR names another folder. A file in ~/.config/orchardhand records
 # what was installed, and nothing else is replaced or removed.
 #
 # Without a checkout around it, it downloads too:
@@ -35,9 +42,9 @@ UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 die() { echo "error: $*" >&2; exit 1; }
 usage() {
   if [ -f "$SCRIPT" ]; then
-    sed -n '4,9p' "$SCRIPT" | cut -c3-
+    sed -n '4,13p' "$SCRIPT" | cut -c3-
   else
-    echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --uninstall"
+    echo "options: --download, --from FILE, --autostart [-- ARGS], --no-autostart, --remove-autostart, --uninstall, --no-setup, --check"
   fi
   exit 2
 }
@@ -68,6 +75,104 @@ record() {
     rm -f "$new" "$RECORD"
     rmdir "$(dirname "$RECORD")" 2>/dev/null || true
   fi
+}
+
+# --- Calling it by name -----------------------------------------------------
+
+in_path() { [[ ":$PATH:" == *":$1:"* || ":$PATH:" == *":$1/:"* ]]; }
+
+# Whether the access list of this folder on macOS lets someone else change it.
+is_listed() {
+  [ "$OS" = macos ] || return 1
+  /bin/ls -lde "$1/." | awk -v me="user:$(id -un)" -v place="$2" '
+    NR > 1 && sub(/^ [0-9]+: /, "") && match($0, / allow [a-z_,]+$/) {
+      can = "," substr($0, RSTART + 7) ","
+      who = substr($0, 1, RSTART - 1)
+      sub(/ inherited$/, "", who)
+      if (who == me || who == "user:root") next
+      # Some are only for what is made in it later.
+      if (place == "above" && can ~ /,only_inherit,/) next
+      if (can ~ /,(write|add_file|append|add_subdirectory|delete|delete_child|writesecurity|chown),/) found = 1
+    }
+    END { exit !found }'
+}
+
+# Whether other users can change what is in this folder, also through a folder above it
+# or where a link points. What is above the home folder is not looked at.
+is_shared() {
+  local dir=$1 place=${2:-last} mode uid gid target
+  while :; do
+    # With a slash at the end, a link does not look like one.
+    while [[ "$dir" == ?*/ ]]; do dir=${dir%/}; done
+    if [ -d "$dir" ]; then
+      # shellcheck disable=SC2012 # the name is not read
+      read -r mode _ uid gid _ < <(ls -ldn "$dir/.")
+      [ "$uid" = 0 ] || [ "$uid" = "$(id -u)" ] || return 0
+      # In a folder like /tmp, nobody can replace the folder of someone else.
+      if [ "$place" = last ] || [[ "$mode" != ?????????[tT]* ]]; then
+        [[ "$mode" != ????????w* ]] || return 0
+        # On some systems every user has a group of their own.
+        [[ "$mode" != ?????w* ]] ||
+          { [ "$gid" = "$(id -g)" ] && [ "$(id -gn)" = "$(id -un)" ]; } || return 0
+      fi
+      ! is_listed "$dir" "$place" || return 0
+      if [ "$dir" -ef "$HOME" ] || [ "$dir" -ef / ]; then return 1; fi
+      if [ -L "$dir" ]; then
+        target=$(readlink "$dir")
+        [[ "$target" == /* ]] || target="$(dirname "$dir")/$target"
+        ! is_shared "$target" "$place" || return 0
+      fi
+    fi
+    place=above
+    dir=$(dirname "$dir")
+  done
+}
+not_shared() {
+  ! is_shared "$1" ||
+    die "other users can change $1 or a folder above it, so ohand is not safe there. Look at it with: $LOOK"
+}
+
+# Folders of tools that come and go with a version or a project are not for this.
+usual_folder() {
+  local dir
+  for dir in "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
+    if in_path "$dir" && [ -d "$dir" ] && [ -w "$dir" ] && [ -O "$dir" ] && ! is_shared "$dir"; then
+      echo "$dir"
+      return
+    fi
+  done
+  dir="$HOME/.local/bin"
+  not_shared "$dir"
+  echo "$dir"
+}
+
+# One line for the shell of the owner, who decides whether to run it.
+path_hint() {
+  local dir file
+  dir=$(printf %q "$BIN_DIR")
+  # shellcheck disable=SC2088 # to be read, and for the shell of the owner
+  case "${SHELL##*/}" in
+    fish) echo "To run it by name, copy this line:"; echo "  fish_add_path $dir"; return ;;
+    zsh) file='~/.zshrc' ;;
+    bash)
+      file='~/.bashrc'
+      # The terminal of macOS opens login shells, which read only the first of these.
+      if [ "$OS" = macos ]; then
+        file='~/.bash_profile'
+        if [ ! -e "$HOME/.bash_profile" ] && [ -e "$HOME/.profile" ]; then file='~/.profile'; fi
+      fi
+      ;;
+    *) echo "To run it by name, add $BIN_DIR to your PATH."; return ;;
+  esac
+  echo "To run it by name, copy this line, and then open a new terminal:"
+  # Begins with an empty line, because the file may not end with one.
+  # shellcheck disable=SC2016 # $PATH is for later
+  printf "  printf '\\\\n%%s\\\\n' %s >> %s\n" "$(quoted "export PATH=$dir:\"\$PATH\"")" "$file"
+}
+
+quoted() {
+  local quote="'\\''"
+  printf "'%s'" "${1//\'/$quote}"
 }
 
 # --- Downloading ------------------------------------------------------------
@@ -115,7 +220,10 @@ download() {
 
 # --- Autostart on macOS: a launchd agent ------------------------------------
 
-macos_check() { :; }
+macos_check() {
+  launchctl print "gui/$(id -u)" >/dev/null 2>&1 ||
+    die "autostart needs you to be logged in at the screen of this computer"
+}
 
 macos_write() {
   local new arg
@@ -214,22 +322,29 @@ linux_hint() {
 # -----------------------------------------------------------------------------
 
 case "$(uname -s)" in
-  Darwin) OS=macos AUTOSTART=$PLIST ;;
-  Linux) OS=linux AUTOSTART=$UNIT_FILE ;;
+  Darwin) OS=macos AUTOSTART=$PLIST LOOK='ls -lde' ;;
+  Linux) OS=linux AUTOSTART=$UNIT_FILE LOOK='ls -ld' ;;
   *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" ;;
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no
+# What `ohand update` uses: --replaces FILE goes on only when this script installed that
+# program, and --has-autostart fails when it does not start at login.
+action=install replaces='' from='' autostart=keep download=no given=no setup=yes check=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift ;;
+    --replaces) [ $# -ge 2 ] || usage; replaces=$2; shift ;;
+    --has-autostart) action=has_autostart ;;
     --download) download=yes ;;
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
+    --remove-autostart) action=remove_autostart ;;
     --uninstall) action=uninstall ;;
-    --) shift; serve_args=("$@"); break ;;
+    --check) check=yes ;;
+    --no-setup) setup=no ;;
+    --) shift; given=yes serve_args=("$@"); break ;;
     *) usage ;;
   esac
   shift
@@ -240,10 +355,34 @@ for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
 done
 
+if [ "$action" = has_autostart ]; then
+  is_ours autostart "$AUTOSTART" || die "ohand does not start at login"
+  exit
+fi
+
+if [ "$action" = remove_autostart ]; then
+  [ "$check" = no ] || usage
+  if is_ours autostart "$AUTOSTART"; then
+    "${OS}_stop"
+    "${OS}_remove"
+    record autostart
+    echo "ohand does not start at login any more."
+  elif [ -e "$AUTOSTART" ] || [ -L "$AUTOSTART" ]; then
+    die "$AUTOSTART was not made by this script, or was changed since. Remove it yourself if it is not needed"
+  else
+    echo "ohand does not start at login."
+  fi
+  exit
+fi
+
 installed=$(recorded program)
+if [ -n "$replaces" ]; then
+  [ -n "$installed" ] && [ "$installed" -ef "$replaces" ] ||
+    die "$replaces was not installed by this script"
+fi
 BIN_DIR=${OHAND_INSTALL_DIR:-}
 if [ -z "$BIN_DIR" ]; then
-  if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR="$HOME/.local/bin"; fi
+  if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR=$(usual_folder); fi
 fi
 [[ "$BIN_DIR" == /* && "$BIN_DIR" != *$'\n'* ]] ||
   die "OHAND_INSTALL_DIR must be a full path that starts with /"
@@ -269,6 +408,7 @@ remove_autostart() {
 }
 
 if [ "$action" = uninstall ]; then
+  [ "$check" = no ] || usage
   remove_autostart
   if [ -e "$BIN" ]; then
     rm -f "$BIN"
@@ -280,10 +420,34 @@ if [ "$action" = uninstall ]; then
   exit
 fi
 
+runs_at_login=$autostart
 if [ "$autostart" = on ]; then
+  # Also when it was installed there before, or the owner named the folder.
+  not_shared "$BIN_DIR"
   ! foreign_autostart ||
     die "$AUTOSTART was not made by this script, or was changed since. Move it away first"
   "${OS}_check"
+  if [ "$given" = no ] && is_ours autostart "$AUTOSTART"; then
+    [ "$installed" = "$BIN" ] ||
+      die "the autostart is for ${installed:-a program} that is gone. Give its arguments again after --autostart --"
+    autostart=keep
+    echo "Keeping the arguments of the autostart that is there."
+  fi
+elif [ "$autostart" = keep ] && is_ours autostart "$AUTOSTART" && is_shared "$BIN_DIR"; then
+  echo "warning: ohand starts by itself from $BIN_DIR, but other users can change that folder or one above it. Look at it with: $LOOK" >&2
+fi
+# Whether this user can make FILE.
+can_make() {
+  local dir
+  dir=$(dirname "$1")
+  while [ ! -e "$dir" ]; do dir=$(dirname "$dir"); done
+  [ -d "$dir" ] && [ -w "$dir" ] || die "you cannot write to $dir"
+}
+if [ "$check" = yes ]; then
+  can_make "$BIN"
+  can_make "$RECORD"
+  [ "$autostart" = keep ] || can_make "$AUTOSTART"
+  exit
 fi
 new='' work=''
 trap 'rm -rf "$new" "$work"' EXIT
@@ -305,6 +469,7 @@ fi
 # Copy, check, then swap in one step: a running ohand keeps its old file, and a
 # failure leaves the old version in place.
 mkdir -p "$BIN_DIR"
+[ "$runs_at_login" != on ] || not_shared "$BIN_DIR"
 new=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
 cp "$from" "$new"
 chmod 755 "$new"
@@ -331,9 +496,21 @@ if is_ours autostart "$AUTOSTART"; then
   echo "ohand serve starts at login and is starting now."
   "${OS}_hint"
 fi
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) echo "To run it by name, add $BIN_DIR to your PATH." ;;
-esac
+
+# An update leaves everything as it is, and whoever wants the autostart has an iPhone.
+if [ "$setup" = no ] || [ -n "$installed" ] || is_ours autostart "$AUTOSTART"; then
+  :
+# The input can be this script itself, so the keyboard is asked for by its own name.
+elif [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
+  rm -rf "$work"
+  # The installation is done, however this ends, also with Control-C. A program that
+  # this starts does not get the trap.
+  trap : INT
+  "$BIN" setup < /dev/tty || true
+else
+  echo "To connect your iPhone, run: $(printf %q "$BIN") setup"
+fi
+# Last, where it is still seen after a long setup.
+in_path "${BIN_DIR%/}" || path_hint
 exit
 }

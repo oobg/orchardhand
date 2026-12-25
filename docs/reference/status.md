@@ -19,6 +19,10 @@ and the way get 0.15 seconds after the rest is there, and then stay unknown.
 An iPhone that does not say within 10 seconds what is in front counts as `no_answer`, even with a connection. The wait for
 other requests does not count: while a command or batch is running, the answer is `connected` with `in_use`.
 
+`apps_silent` is only known after `ohand apps` or `ohand open` got no answer in time over the connection that is still
+open. `status` does not ask for the apps itself, and any later answer about apps ends it. This was seen on one iPhone, and
+restarting it helped that one time. Why it happens is not known.
+
 When there is no connection or no answer, the exit code is 1 and the text goes to standard error. `--json` always prints one object
 to standard output.
 
@@ -30,7 +34,7 @@ its battery this way is not checked yet.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `connected` | boolean | Whether there is a connection. The iPhone can still be locked |
-| `way` | string or null | `direct`, `relay` (slower), `proxy`, `cable` or `runner` |
+| `way` | string or null | `direct`, `relay` ([slower](#through-a-relay)), `proxy`, `cable` or `runner` |
 | `online` | boolean or null | What Tailscale on this computer says about the iPhone. `false` also when no device has the saved address |
 | `locked` | boolean or null | |
 | `battery` | integer or null | In percent |
@@ -40,8 +44,19 @@ its battery this way is not checked yet.
 | `reason` | object or null | `code` from the list below, and a `message` for people |
 | `next` | string or null | One thing to do |
 | `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
+| `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
+| `new_version` | string or null | A [newer version](../cli.md#new-versions) of `ohand`, when one is known and `ohand update` is not off. `status` does not ask for it |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
+
+### Through a relay
+
+When Tailscale finds no direct way between the computer and the iPhone, everything goes through a relay server and is
+slower. It may help to put the iPhone on the same Wi-Fi as the computer, or to let
+[UDP of Tailscale](https://tailscale.com/docs/reference/faq/firewall-ports) through the firewall.
+
+A command that waits 10 seconds without a word from the iPhone asks Tailscale on this computer once, and says so if there is
+a relay. With `--json` that goes to standard error too. `ohand setup` says it as well.
 
 ## Causes
 
@@ -60,9 +75,10 @@ its battery this way is not checked yet.
 | `pairing_file` | The pairing file is missing, damaged, too old, or open to other users. | Do what the message says about the pairing file. |
 | `developer_mode_off` | Developer Mode is off on the iPhone. | Turn on Developer Mode in Settings > Privacy & Security on the iPhone. |
 | `locked` | The iPhone is locked. | Ask the owner to unlock it, because ohand never does. |
+| `apps_silent` | The iPhone answers, but not when it is asked for its apps or to open one. | Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen. |
 | `developer_image` | The developer services of the iPhone did not start. | Keep the iPhone unlocked and try again, and restart it if that does not help. |
 | `preparing` | The developer services are being started, as after every restart. | Keep the iPhone unlocked and ask again in a minute. |
 | `connecting` | The connection is being made. | Ask again in a few seconds. |
-| `in_use` | Another ohand has the iPhone, for example `ohand serve`. | Wait until it is done, or stop it. |
+| `in_use` | Another request is running, or another ohand has the iPhone. | Wait until it is done, or stop it. |
 | `no_cable` | No iPhone was saved, and there is not exactly one on the cable. | Connect one iPhone by cable, or save one with `ohand use`. |
 | `unknown` | Nobody can tell why. The message says which step failed. | Do what the message says, or run `ohand stop` and then `ohand status --verbose` to see the last step. |

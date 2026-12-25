@@ -20,7 +20,7 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     tunnel::CdTunnel,
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{Connection, UsbmuxdAddr},
 };
 use tokio::{io::BufWriter, net::TcpStream, time::timeout};
 
@@ -116,7 +116,7 @@ fn is_closed(e: &std::io::Error) -> bool {
     )
 }
 
-fn connect_error(e: IdeviceError) -> Error {
+pub(crate) fn connect_error(e: IdeviceError) -> Error {
     Error::Connect(explain(e))
 }
 
@@ -149,9 +149,15 @@ fn uncertain(e: IdeviceError) -> Error {
     Error::Uncertain(e.to_string())
 }
 
+/// Where this computer lists and reaches what is on the cable.
+pub(crate) fn usbmuxd() -> Result<UsbmuxdAddr> {
+    UsbmuxdAddr::from_env_var().map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))
+}
+
 /// The only iPhone connected by cable.
 pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
-    let mut mux = UsbmuxdConnection::default().await.map_err(|_| {
+    let addr = usbmuxd()?;
+    let mut mux = addr.connect(0).await.map_err(|_| {
         Error::Connect(
             "usbmuxd is not running. Windows needs the Apple Devices app, Linux needs usbmuxd"
                 .into(),
@@ -160,11 +166,7 @@ pub async fn usb_provider() -> Result<Box<dyn IdeviceProvider>> {
     let mut devices = mux.get_devices().await.map_err(connect_error)?;
     devices.retain(|d| d.connection_type == Connection::Usb);
     match devices.as_slice() {
-        [device] => {
-            let addr = UsbmuxdAddr::from_env_var()
-                .map_err(|e| Error::Invalid(format!("USBMUXD_SOCKET_ADDRESS: {e}")))?;
-            Ok(Box::new(device.to_provider(addr, LABEL)))
-        }
+        [device] => Ok(Box::new(device.to_provider(addr, LABEL))),
         [] => Err(Error::Connect("no iPhone is connected by cable".into())),
         _ => Err(Error::Invalid("connect only one iPhone by cable".into())),
     }
@@ -177,8 +179,7 @@ impl Native {
             .await
             .map_err(connect_error)?;
         let port = proxy.tunnel_info().server_rsd_port;
-        let adapter = proxy.create_software_tunnel().map_err(connect_error)?;
-        Self::handshake(adapter, port).await
+        Self::handshake(cable_tunnel(proxy)?, port).await
     }
 
     /// Connect without a cable, using a pairing file made by [`Native::pair`].
@@ -263,7 +264,7 @@ impl Native {
         let ours: IpAddr = tunnel.info.client_address.parse().map_err(bad)?;
         let theirs: IpAddr = tunnel.info.server_address.parse().map_err(bad)?;
         let port = tunnel.info.server_rsd_port;
-        let adapter = Adapter::new(Box::new(tunnel.into_inner().into_inner()), ours, theirs);
+        let adapter = network_tunnel(tunnel.into_inner().into_inner(), ours, theirs);
         steps
             .take(
                 "listing the services in the tunnel",
@@ -272,8 +273,7 @@ impl Native {
             .await
     }
 
-    async fn handshake(adapter: Adapter, port: u16) -> Result<Self> {
-        let mut adapter = adapter.to_async_handle();
+    async fn handshake(mut adapter: AdapterHandle, port: u16) -> Result<Self> {
         let rsd = discover(&mut adapter, port).await?;
         Ok(Self {
             adapter,
@@ -370,6 +370,18 @@ pub(crate) async fn stream(
     Ok(Box::new(
         stream.map_err(|e| Error::Connect(e.kind().to_string()))?,
     ))
+}
+
+// An `Adapter` is 64 KiB large. A future that had one in it would take several times
+// that from the stack, and so would every future around it. So only these two see it.
+
+fn cable_tunnel(proxy: CoreDeviceProxy) -> Result<AdapterHandle> {
+    let tunnel = proxy.create_software_tunnel();
+    tunnel.map(Adapter::to_async_handle).map_err(connect_error)
+}
+
+fn network_tunnel(stream: impl ReadWrite + 'static, ours: IpAddr, theirs: IpAddr) -> AdapterHandle {
+    Adapter::new(Box::new(stream), ours, theirs).to_async_handle()
 }
 
 async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake> {
@@ -538,7 +550,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::identity::tests::{PORT as TUNNEL, Trick, answer, pairing};
+    use crate::{
+        control::{Control, Limits, Link, iphone::Tailscale},
+        identity::tests::{PORT as TUNNEL, Trick, answer, pairing},
+    };
 
     /// What the proxy does with the second connection.
     #[derive(Clone, Copy)]
@@ -734,6 +749,50 @@ mod tests {
                 "{last}"
             );
         }
+    }
+
+    /// Tokio gives its threads 2 MiB, and builds for tests need the most. This leaves
+    /// half of that for what the pretend iPhone does not have.
+    #[test]
+    fn connecting_and_working_need_little_stack() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_stack_size(1024 * 1024)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (listener, address) = runtime.block_on(listen());
+        let pairing = pairing();
+        let file =
+            std::env::temp_dir().join(format!("ohand-native-{}.plist", uuid::Uuid::new_v4()));
+        std::fs::write(&file, pairing.to_bytes()).unwrap();
+        // The other side does not have to be small.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let iphone = proxy_with_iphone(listener, Second::CloseOnTls, Trick::None, pairing.ours);
+            runtime.unwrap().block_on(Box::pin(iphone));
+        });
+        let host = "100.64.0.1".parse().unwrap();
+        let reach = Tailscale::new(host, file.clone()).proxy(LocalProxy::http(address).unwrap());
+        runtime.block_on(async {
+            let control = Control::start(reach, Limits::default());
+            let why = async {
+                loop {
+                    if let Link::Down { error, .. } = control.link() {
+                        break error;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let why = timeout(Duration::from_secs(20), why).await.unwrap();
+            assert!(why.contains("closed when the encryption started"), "{why}");
+
+            let control = Control::start(crate::fake::Fake::default(), Limits::default());
+            control.front().await.unwrap();
+        });
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[tokio::test]

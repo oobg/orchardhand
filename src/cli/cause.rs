@@ -17,6 +17,7 @@ use super::{
     saved,
     way::{Peer, Way},
 };
+use crate::control::APPS_SILENT;
 
 macro_rules! causes {
     ($($name:ident $code:literal $means:literal $next:literal;)*) => {
@@ -83,6 +84,9 @@ causes! {
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it, because ohand never does.";
+    AppsSilent "apps_silent"
+        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen.";
     DeveloperImage "developer_image"
         "The developer services of the iPhone did not start."
         "Keep the iPhone unlocked and try again, and restart it if that does not help.";
@@ -93,7 +97,7 @@ causes! {
         "The connection is being made."
         "Ask again in a few seconds.";
     InUse "in_use"
-        "Another ohand has the iPhone, for example `ohand serve`."
+        "Another request is running, or another ohand has the iPhone."
         "Wait until it is done, or stop it.";
     NoCable "no_cable"
         "No iPhone was saved, and there is not exactly one on the cable."
@@ -111,6 +115,7 @@ impl Cause {
             ("another ohand", Cause::InUse),
             ("in use right now", Cause::InUse),
             ("a connection to another iPhone", Cause::InUse),
+            (APPS_SILENT, Cause::AppsSilent),
             ("Tailscale is not running here", Cause::NoTailscale),
             ("is not the iPhone that was paired", Cause::OtherDevice),
             ("before it proved that it is your", Cause::OtherDevice),
@@ -247,6 +252,7 @@ mod tests {
             ),
             ("the connection was lost: timed out", Cause::Lost),
             ("connecting", Cause::Connecting),
+            (APPS_SILENT, Cause::AppsSilent),
             ("something new", Cause::Unknown),
         ] {
             assert_eq!(Cause::of(said), cause, "{said}");

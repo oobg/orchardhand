@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
+use super::times::Observer;
 use crate::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Powering, Reading, Say,
-    Touch, TreeReading,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -31,9 +32,14 @@ struct Done {
 }
 
 #[derive(Clone, Default)]
-pub struct Calls(Arc<Mutex<Vec<Done>>>);
+pub struct Calls(Arc<Mutex<Vec<Done>>>, Observer);
 
 impl Calls {
+    /// Learns from the same calls how long an app takes.
+    pub fn observer(&self) -> &Observer {
+        &self.1
+    }
+
     fn list(&self) -> MutexGuard<'_, Vec<Done>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -116,6 +122,10 @@ impl<C: Connect> Connect for Measured<C> {
         let inner = self.inner.connect(say).await?;
         Ok(Measured::new(inner, self.calls.clone()))
     }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
+    }
 }
 
 impl<D: Device> Device for Measured<D> {
@@ -123,8 +133,11 @@ impl<D: Device> Device for Measured<D> {
         let running = self.calls.begin("app in front");
         let asking = self.inner.ask_front();
         Box::pin(async move {
-            let _running = running;
-            asking.await
+            let front = asking.await;
+            if let Ok(front) = &front {
+                running.calls.observer().front(front);
+            }
+            front
         })
     }
 
@@ -159,14 +172,23 @@ impl<D: Device> Device for Measured<D> {
         self.inner.capture().await
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        let _running = self.calls.begin("apps");
-        self.inner.apps().await
+    fn apps(&mut self) -> Listing {
+        let running = self.calls.begin("apps");
+        let listing = self.inner.apps();
+        Box::pin(async move {
+            let _running = running;
+            listing.await
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let _running = self.calls.begin("launch");
-        self.inner.launch(app).await
+        self.calls.observer().opens(&app.app);
+        let launched = self.inner.launch(app).await;
+        if launched.is_err() {
+            self.calls.observer().input();
+        }
+        launched
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
@@ -180,22 +202,35 @@ impl<D: Device> Device for Measured<D> {
     }
 
     fn changes(&mut self) -> Option<Changes> {
-        self.inner.changes()
+        let changes = self.inner.changes();
+        self.calls.observer().changes(changes.as_ref());
+        changes
+    }
+
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let _running = self.calls.begin("touch");
+        self.calls.observer().input();
         self.inner.touch(touch).await
     }
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
         let _running = self.calls.begin("key");
+        self.calls.observer().input();
         self.inner.key(usage, down).await
     }
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         let _running = self.calls.begin("key");
+        self.calls.observer().input();
         self.inner.keys(down).await
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -204,6 +239,7 @@ impl<D: Device> Device for Measured<D> {
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
         let _running = self.calls.begin("button");
+        self.calls.observer().input();
         self.inner.button(button, down).await
     }
 

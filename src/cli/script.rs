@@ -7,8 +7,12 @@ use clap::{Parser, Subcommand};
 use super::{
     Command,
     answer::{Go, Keyboard, Move, Press, Way},
+    points::Target,
 };
-use crate::phone::{Error, Result};
+use crate::{
+    elements::{Kind as ElementKind, Named, Spot},
+    phone::{Error, Result},
+};
 
 /// Splits a line like a shell does, with quotes and backslashes, and nothing
 /// else: no variables, no patterns and no programs.
@@ -103,10 +107,16 @@ pub fn step_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum StepCommand {
-    /// Tap a point
+    /// Tap a point, a saved place such as @calc.7, or what has exactly this name in `ohand screen`
     Tap {
-        x: f64,
-        y: f64,
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
+        at: Option<Target>,
+        y: Option<f64>,
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y"])]
+        name: Option<String>,
+        /// Only something of this type. Without a name, the only search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y"])]
+        kind: Option<ElementKind>,
         #[arg(long, conflicts_with = "hold")]
         double: bool,
         #[arg(long, value_name = "SECONDS")]
@@ -114,11 +124,17 @@ enum StepCommand {
     },
     /// Move a finger by about a third of the screen
     Swipe { way: Way },
-    /// Type into the field that has the keyboard. Only as the first step
+    /// Type into the field that the step before it tapped, or that has the keyboard already
     Type {
         text: String,
         #[arg(long)]
         keyboard: Option<Keyboard>,
+        /// Only if the field with this name has the cursor
+        #[arg(long, value_name = "NAME", conflicts_with = "keyboard")]
+        name: Option<String>,
+        /// Only a field of this type. Without a name, the only one there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with = "keyboard")]
+        kind: Option<ElementKind>,
     },
     /// Bring an app to the front
     Open { app: String },
@@ -133,8 +149,12 @@ enum StepCommand {
 }
 
 /// Reads all lines before anything is done, so that a mistake in the last one
-/// does not stop halfway. Every step comes with the number of its line.
-pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
+/// does not stop halfway. Every step comes with the number of its line. `place` finds
+/// what a saved place stands for.
+pub fn steps(
+    text: &str,
+    mut place: impl FnMut(&str) -> Result<Spot>,
+) -> Result<Vec<(usize, Move)>> {
     let mut steps = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let number = i + 1;
@@ -143,14 +163,61 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
         let Some(StepLine { step }) = step else {
             continue;
         };
+        let chosen = |name, kind| {
+            Named::chosen(name, kind).map_err(|why| Error::Invalid(format!("line {number}: {why}")))
+        };
         let step = match step {
-            StepCommand::Tap { x, y, double, hold } => Move::Tap {
-                x,
+            StepCommand::Tap {
+                at,
                 y,
-                press: Press::from_options(double, hold),
-            },
+                name,
+                kind,
+                double,
+                hold,
+            } => {
+                let press = Press::from_options(double, hold);
+                match (at, y) {
+                    (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
+                    (Some(Target::Center), None) => Move::Tap {
+                        x: 0.5,
+                        y: 0.5,
+                        press,
+                    },
+                    (Some(Target::Place(name)), None) => Move::TapSpot {
+                        spot: place(&name)
+                            .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+                        press,
+                    },
+                    (None, None) => {
+                        let Named { name, kind, .. } = chosen(name, kind)?;
+                        Move::TapNamed { name, kind, press }
+                    }
+                    (Some(Target::Beside(..)), None) => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: a point beside a place does not work in run yet"
+                        )));
+                    }
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: give a point, a place or a name"
+                        )));
+                    }
+                }
+            }
             StepCommand::Swipe { way } => Move::Swipe { way },
-            StepCommand::Type { text, keyboard } => Move::Type { text, keyboard },
+            StepCommand::Type {
+                text,
+                keyboard,
+                name,
+                kind,
+            } => Move::Type {
+                text,
+                keyboard,
+                into: match (&name, kind) {
+                    (None, None) => None,
+                    _ => Some(chosen(name, kind)?),
+                },
+            },
             StepCommand::Open { app } => Move::Open { app },
             StepCommand::Home => Move::Go { to: Go::Home },
             StepCommand::Back => Move::Go { to: Go::Back },
@@ -176,6 +243,12 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
 mod tests {
     use super::*;
 
+    fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
+        super::steps(text, |_| {
+            Err(Error::Invalid("there is no such place".into()))
+        })
+    }
+
     #[test]
     fn lines_are_split_like_in_a_shell() {
         let split = |line: &str| words(line).unwrap();
@@ -197,7 +270,27 @@ mod tests {
         let found = steps("open com.example.notes\n\n# then\nwait 0.5\ntap 0.5 0.5 --double\n");
         let numbers: Vec<usize> = found.unwrap().iter().map(|(n, _)| *n).collect();
         assert_eq!(numbers, [1, 4, 5]);
-        for bad in ["tap 0.5", "wait -1", "stop", "tap 0.5 0.5 --image x"] {
+        let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
+        assert!(steps(named).is_ok());
+        assert!(steps("tap @screen.center").is_ok());
+        for bad in [
+            "tap 0.5",
+            "wait -1",
+            "stop",
+            "tap 0.5 0.5 --image x",
+            "tap",
+            "tap 0.5 0.5 --name Save",
+            "tap --type button",
+            "tap --name 7 --number 2",
+            "tap @a.b",
+            "tap @a.b 0.5",
+            "tap @a.b --name Save",
+            "tap @screen.center 0.5",
+            "tap @screen.top",
+            "type hi --name To --keyboard english",
+            "type hi --type button",
+            "type hi --type text_field --keyboard english",
+        ] {
             let error = steps(&format!("swipe up\n{bad}"))
                 .err()
                 .unwrap()
@@ -210,15 +303,22 @@ mod tests {
     #[test]
     fn a_swipe_takes_a_direction_or_two_points() {
         let path = |line: &str| match command(line).unwrap() {
-            Some(Command::Swipe { path, time, .. }) => super::super::swipe_path(&path, time),
+            Some(Command::Swipe {
+                path, time, hold, ..
+            }) => super::super::swipe_path(&path, time, hold),
             _ => panic!("not a swipe"),
         };
-        for good in ["swipe up", "swipe 0.9 0.5 0.1 0.5 --time 1"] {
+        for good in [
+            "swipe up",
+            "swipe 0.9 0.5 0.1 0.5 --time 1",
+            "swipe 0.9 0.5 0.1 0.5 --hold 1",
+        ] {
             assert!(path(good).is_ok(), "{good}");
         }
         for bad in [
             "swipe left",
             "swipe up --time 1",
+            "swipe up --hold 1",
             "swipe 0.1 0.2",
             "swipe 0.1 0.2 0.3 x",
         ] {

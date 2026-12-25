@@ -1,6 +1,9 @@
 //! Checks made-up screens. No text here comes from a real app.
 
-use orchardhand::check::{Language, Level, Refusal, Report, Rule, Why, check};
+use orchardhand::check::{
+    Language, Level, Refusal, Report, Rule, Why, check,
+    compare::{self, Comparison, Unlike},
+};
 use serde_json::{Value, json};
 
 const APP: &str = "com.example.shop";
@@ -48,7 +51,7 @@ fn open(report: &Report) -> Vec<(Why, Vec<&str>)> {
     report
         .not_judged
         .iter()
-        .map(|n| (n.why, n.elements.iter().map(String::as_str).collect()))
+        .map(|n| (n.why, n.elements.iter().map(|e| e.id.as_str()).collect()))
         .collect()
 }
 
@@ -65,37 +68,558 @@ fn says_the_result_first_and_the_most_serious_first() {
     assert_eq!(
         plain(&screen),
         "\"Shop\", 6 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
-         1. Possible problem. Button without a name, e5. Give it a name that says what it does. WCAG 4.1.2.\n\
-         2. Possible problem. Button \"Less\", e6. Small, 24 by 24 points. Apple's minimum is 28 by 28.\n\
-         3. To confirm. 2 elements are called \"삭제\", e3, e4. Can they be told apart by ear?\n\
-         4. Recommendation. Button \"Help\", e2. Small, 40 by 44 points. Apple recommends 44 by 44.\n\
-         Not checked: contrast, cut-off text, pictures without a description, \
-         elements that a screen reader does not get.\n"
+         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. Where: e5, without a place.\n\
+         2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6, without a place.\n\
+         3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
+         4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
+         Not checked: contrast, cut-off text, \
+         whether names that look fine make sense, elements that a screen reader does not get.\n"
     );
 }
 
 #[test]
 fn json_has_the_same_findings_without_sentences() {
     let screen = tree(vec![element("e1", "button", json!(""), 20.0, 50.0)]);
-    let found = json!([{ "ref": "e1", "type": "button", "name": "", "size": { "width": 20.0, "height": 50.0 } }]);
+    let found = json!([{ "ref": "e1", "type": "button", "name": "", "size": { "width": 20.0, "height": 50.0 }, "at": null }]);
     assert_eq!(
         serde_json::to_value(run(&screen)).unwrap(),
         json!({
             "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
-            "complete": true, "elements": 1,
+            "complete": true, "elements": 1, "controls": 1, "pictures": 0, "placed": 1,
+            "rules": ["no_name", "small_target", "same_name", "reading_order", "unclear_name", "picture_without_name"],
+            "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
                 { "level": "problem", "rule": "small_target", "elements": found },
             ],
             "not_judged": [],
             "not_checked": [
-                "contrast", "cut_off_text", "pictures_without_description",
-                "elements_missing_from_tree",
+                "contrast", "cut_off_text",
+                "meaning_of_names", "elements_missing_from_tree",
             ],
-            "warnings": []
+            "names_left_out": false, "warnings": []
         })
+    );
+}
+
+/// Elements with a name and a frame, in the order in which they are read.
+fn placed(elements: &[(&str, [i32; 4])]) -> Value {
+    let elements = elements.iter().enumerate();
+    let elements = elements.map(|(i, (name, [x, y, width, height]))| {
+        let mut new = element(&format!("e{}", i + 1), "text", json!(name), 0.0, 0.0);
+        new["frame"] = json!({ "x": x, "y": y, "width": width, "height": height });
+        new["tap"] = json!({ "x": x + width / 2, "y": y + height / 2, "source": "center" });
+        new
+    });
+    tree(elements.collect())
+}
+
+fn jumps(elements: &[(&str, [i32; 4])]) -> Vec<String> {
+    let findings = run(&placed(elements)).findings;
+    let jumps = findings.iter().filter(|f| f.rule == Rule::ReadingOrder);
+    jumps.map(|f| f.elements[0].id.clone()).collect()
+}
+
+#[test]
+fn finds_what_is_read_after_something_further_down() {
+    let title = ("Title", [20, 60, 350, 40]);
+    let text = ("Text", [20, 300, 350, 40]);
+    let pay = ("Pay", [20, 700, 350, 50]);
+    assert_eq!(jumps(&[title, text, pay]), NONE);
+    assert_eq!(jumps(&[title, pay, text]), ["e3"]);
+    // Only the jump counts, and not everything that follows.
+    assert_eq!(jumps(&[pay, title, text]), ["e2"]);
+
+    let report = run(&placed(&[title, pay, text])).without_names();
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains(
+            "1. To confirm. Text is read after something further down. Does this order make sense \
+             by ear? Where: e3 in the middle, 195 across and 320 down. \
+             It comes right after e2 at the bottom, 195 across and 725 down.\n"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_jump_on_a_screen_without_buttons_does_not_hide_that_there_are_none() {
+    let said = plain(&placed(&[
+        ("a", [20, 700, 40, 40]),
+        ("b", [20, 60, 40, 40]),
+    ]));
+    let first = "\"Shop\", 2 elements. 1 to confirm. No buttons or fields found.";
+    assert_eq!(said.lines().next(), Some(first));
+}
+
+/// Otherwise nobody could look for them.
+#[test]
+fn says_where_the_elements_are_that_were_not_judged() {
+    let mut hidden = element("e1", "button", Value::Null, 50.0, 50.0);
+    hidden["withheld"] = json!(["name"]);
+    let mut unknown = element("e2", "unknown", json!("Mina: see you at 8"), 50.0, 50.0);
+    for (element, y) in [(&mut hidden, 80), (&mut unknown, 800)] {
+        element["tap"] = json!({ "x": 350, "y": y, "source": "device" });
+    }
+    let report = run(&tree(vec![hidden, unknown]));
+    let whys = [
+        (Why::TypeUnknown, vec!["e2"]),
+        (Why::NameWithheld, vec!["e1"]),
+    ];
+    assert_eq!(open(&report), whys);
+    let json: Value = serde_json::from_str(&report.json()).unwrap();
+    assert_eq!(json["not_judged"][0]["elements"][0]["at"]["y"], 800.0);
+    assert!(report.json().contains("Mina"));
+    let report = report.without_names();
+    assert!(!report.json().contains("Mina"));
+    let said = report.plain(Language::English);
+    assert!(said.contains(
+        "\nNot judged: the name of 1 element, because it was left out, as it may have something \
+         secret in it. Check it by ear. Where: e1 at the top right, 350 across and 80 down.\n"
+    ), "{said}");
+    assert!(said.contains(" Where: e2 at the bottom right, 350 across and 800 down.\n"));
+}
+
+#[test]
+fn columns_and_rows_are_a_normal_order() {
+    let (left, right) = ([20, 100, 160, 40], [200, 100, 160, 40]);
+    let (left2, right2) = ([20, 400, 160, 40], [200, 400, 160, 40]);
+    assert_eq!(
+        jumps(&[("a", left), ("b", left2), ("c", right), ("d", right2)]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", left), ("b", right), ("c", left2), ("d", right2)]),
+        NONE
+    );
+    // The second column is on the left in these languages.
+    assert_eq!(
+        jumps(&[("א", right), ("ب", right2), ("ג", left), ("ד", left2)]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", right), ("b", right2), ("c", left), ("d", left2)]),
+        ["e3"]
+    );
+    // A label a little above an icon, and a group around what was read.
+    assert_eq!(
+        jumps(&[("a", [20, 100, 40, 40]), ("b", [20, 80, 40, 16])]),
+        NONE
+    );
+    assert_eq!(
+        jumps(&[("a", [20, 700, 40, 40]), ("b", [0, 0, 390, 844])]),
+        NONE
+    );
+}
+
+/// A list goes on above and below the screen.
+#[test]
+fn what_is_not_on_the_screen_has_no_place_in_the_order() {
+    let row = |name, y| (name, [20, y, 350, 60]);
+    // Its rows come before the tabs at the bottom.
+    let below = [
+        row("a", 700),
+        row("b", 900),
+        row("c", 1500),
+        row("Tab", 780),
+    ];
+    assert_eq!(jumps(&below), NONE);
+    // The title stays, and the first rows went up.
+    let above = [
+        row("Title", 60),
+        row("a", -900),
+        row("b", -80),
+        row("c", 140),
+    ];
+    assert_eq!(jumps(&above), NONE);
+    // Half of a row still counts.
+    let half = [row("Title", 200), row("a", -30)];
+    assert_eq!(jumps(&half), ["e2"]);
+    // Next to the screen, like the next page.
+    let beside = [("a", [20, 700, 350, 60]), ("b", [-370, 60, 350, 60])];
+    assert_eq!(jumps(&beside), NONE);
+    let said = plain(&placed(&[row("Title", 60), row("a", 900)]));
+    assert!(said.contains(" so nothing was checked.\n"), "{said}");
+}
+
+/// A program that makes such a tree has a mistake.
+#[test]
+fn a_name_that_should_have_been_left_out_is_left_out() {
+    let mut hidden = element("e1", "text_field", json!("hunter2"), 20.0, 20.0);
+    hidden["withheld"] = json!(["name"]);
+    let other = element("e2", "button", json!("Show hunter2"), 20.0, 20.0);
+    let report = run(&tree(vec![hidden, other]));
+    assert_eq!(open(&report), [(Why::NameWithheld, vec!["e1"])]);
+    let said = report.plain(Language::English) + &report.json();
+    assert!(!said.contains("hunter2"), "{said}");
+}
+
+/// Nobody can look at a table or a sign when listening.
+#[test]
+fn the_report_can_be_read_by_ear() {
+    let mut elements = vec![element("e1", "unknown", json!(null), 10.0, 10.0)];
+    for i in 2..40 {
+        let mut same = element(&format!("e{i}"), "button", json!("Delete"), 20.0, 40.0);
+        same["tap"] = json!({ "x": 380, "y": i * 50, "source": "device" });
+        elements.push(same);
+    }
+    let said = run(&tree(elements)).plain(Language::English);
+    let lines: Vec<_> = said.lines().collect();
+    assert!(lines[0].ends_with("38 possible problems, 1 to confirm, 1 not fully judged."));
+    assert!(lines[1].starts_with("1. Possible problem. "));
+    for line in &lines {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || " .,:;?'\"-".contains(c);
+        assert!(line.chars().all(is_plain), "{line}");
+        assert!(line.len() < 400, "{line}");
+        assert!(line.ends_with('.'), "{line}");
+    }
+    assert!(said.contains("; and 35 more.\n"), "{said}");
+    assert!(said.contains("e17, not on the screen"), "{said}");
+}
+
+#[test]
+fn without_names_it_says_where_things_are() {
+    let mut elements = vec![
+        element("e1", "button", json!("Mina: see you at 8"), 40.0, 40.0),
+        element("e2", "link", json!("Delete"), 44.0, 44.0),
+        element("e3", "button", json!("Delete"), 44.0, 44.0),
+        element("e4", "button", json!("\u{e0073}\u{200b}"), 44.0, 44.0),
+        element("e5", "password_field", json!("hunter2"), 20.0, 20.0),
+    ];
+    for (i, element) in elements.iter_mut().enumerate() {
+        element["tap"] = json!({ "x": 194.96, "y": 100 * i, "source": "device" });
+    }
+    let report = run(&tree(elements)).without_names();
+    assert_eq!(
+        report.plain(Language::English),
+        "\"Shop\", 5 elements. 2 possible problems, 1 to confirm, 1 recommendation.\n\
+         1. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. \
+         Where: e4 in the middle, 195 across and 300 down.\n\
+         2. Possible problem. Password field is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e5 in the middle, 195 across and 400 down.\n\
+         3. To confirm. 2 elements have the same name. Can they be told apart by ear? \
+         Where: e2 at the top, 195 across and 100 down; e3 at the top, 195 across and 200 down.\n\
+         4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
+         Where: e1 at the top, 195 across and 0 down.\n\
+         Not checked: contrast, cut-off text, \
+         whether names that look fine make sense, elements that a screen reader does not get.\n\
+         Names are left out, because they can be private.\n"
+    );
+    let json: Value = serde_json::from_str(&report.json()).unwrap();
+    assert_eq!(json["names_left_out"], true);
+    for finding in json["findings"].as_array().unwrap() {
+        for element in finding["elements"].as_array().unwrap() {
+            assert_eq!(element["name"], Value::Null);
+            assert_eq!(element["at"]["x"], 195.0);
+        }
+    }
+    for name in ["Mina", "Delete", "hunter2", "e0073", "200b"] {
+        assert!(!report.json().contains(name), "{name}");
+    }
+}
+
+/// Some people only hear the first line, and nobody hears 40 numbers in a row.
+#[test]
+fn it_is_short_enough_to_listen_to() {
+    let all = |kind: &str, name: &str, height: f64| {
+        let many = (1..=40).map(|i| {
+            let mut element = element(&format!("e{i}"), kind, json!(name), 44.0, height);
+            element["tap"] = json!({ "x": 350, "y": 20 * i, "source": "device" });
+            element
+        });
+        run(&tree(many.collect())).without_names()
+    };
+    let small = all("button", "Delete", 30.0);
+    let said = small.plain(Language::English);
+    assert_eq!(small.findings.len(), 41);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 40 elements. 1 to confirm, 40 recommendations in 1 line.\n\
+         1. To confirm. 40 elements have the same name. Can they be told apart by ear? \
+         Where: e1 at the top right, 350 across and 20 down; \
+         e2 at the top right, 350 across and 40 down; \
+         e3 at the top right, 350 across and 60 down; and 37 more.\n\
+         2. Recommendation. 40 buttons are small, 44 by 30 points. Apple recommends 44 by 44. \
+         Where: e1 at the top right, "
+        ),
+        "{said}"
+    );
+    let said = all("button", "", 50.0).plain(Language::English);
+    assert!(
+        said.contains("1. Possible problem. 40 buttons without a name. Give each a name"),
+        "{said}"
+    );
+
+    let unknown = all("unknown", "x", 50.0);
+    assert_eq!(unknown.not_fully_judged(), 40);
+    let said = unknown.plain(Language::English);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 40 elements. None of the 40 elements was fully judged.\n\
+         Not judged: 40 elements, because the iPhone did not say what kind of \
+         element it is. Where: e1 at the top right, 350 across and 20 down; "
+        ),
+        "{said}"
+    );
+}
+
+/// An app that announces none of its buttons looks like this.
+#[test]
+fn nothing_found_does_not_sound_as_if_all_is_well() {
+    let text = |id| element(id, "text", json!("Hello"), 10.0, 10.0);
+    let button = |id| element(id, "button", json!(id), 44.0, 44.0);
+    let unknown = |id| element(id, "unknown", json!("x"), 44.0, 44.0);
+    let key = |id| element(id, "key", json!(id), 30.0, 40.0);
+    let nothing = || {
+        let mut element = element("e2", "button", Value::Null, 1.0, 1.0);
+        element["frame"] = Value::Null;
+        element
+    };
+    for (elements, said) in [
+        (
+            vec![text("e1"), text("e2")],
+            "2 elements. No buttons or fields found, so only the reading order was checked, and nothing was found there.",
+        ),
+        (
+            vec![
+                text("e1"),
+                element("e2", "image", json!("A red shoe"), 9.0, 9.0),
+            ],
+            "2 elements. No buttons or fields found, so only the reading order and the names of pictures were checked, and nothing was found there.",
+        ),
+        (
+            vec![element("e1", "image", json!("A red shoe"), 9.0, 9.0)],
+            "1 element. No buttons or fields found, so only the names of pictures were checked, and nothing was found there.",
+        ),
+        (
+            vec![element("e1", "image", Value::Null, 9.0, 9.0)],
+            "1 element. The only element was not judged.",
+        ),
+        (
+            vec![text("e1"), unknown("e2")],
+            "2 elements. No buttons or fields found, and 1 element was not fully judged.",
+        ),
+        (
+            vec![text("e1")],
+            "1 element. No buttons or fields found, so nothing was checked.",
+        ),
+        (
+            vec![unknown("e1"), nothing()],
+            "2 elements. None of the 2 elements was judged.",
+        ),
+        (
+            vec![unknown("e1"), key("e2")],
+            "2 elements. None of the 2 elements was fully judged.",
+        ),
+        (
+            vec![unknown("e1")],
+            "1 element. The only element was not judged.",
+        ),
+        (
+            vec![button("e1"), key("e2")],
+            "2 elements. Nothing found by the checks that ran, but 1 element was not fully judged.",
+        ),
+        (
+            vec![button("e1"), text("e2")],
+            "2 elements. Nothing found by the checks that ran.",
+        ),
+    ] {
+        let all = plain(&tree(elements));
+        assert_eq!(all.lines().next(), Some(&*format!("\"Shop\", {said}")));
+    }
+}
+
+/// Otherwise the numbers of the first line and of the lines do not fit.
+#[test]
+fn says_in_how_many_lines_the_findings_are() {
+    let mut elements = Vec::new();
+    for (i, size) in [20.0, 20.0, 21.0, 21.0, 22.0, 40.0].iter().enumerate() {
+        elements.push(element(
+            &format!("e{}", i + 1),
+            "button",
+            json!(format!("n{i}")),
+            *size,
+            *size,
+        ));
+    }
+    let report = run(&tree(elements)).without_names();
+    let said = report.plain(Language::English);
+    let first = "\"Shop\", 6 elements. 5 possible problems in 3 lines, 1 recommendation.\n1. ";
+    assert!(said.starts_with(first), "{said}");
+}
+
+#[test]
+fn elements_that_differ_are_not_put_together() {
+    let report = run(&tree(vec![
+        element("e1", "button", json!("a"), 20.0, 20.0),
+        element("e2", "tab", json!("b"), 20.0, 20.0),
+        element("e3", "button", json!("c"), 20.0, 21.0),
+        element("e4", "button", json!("d"), 30.0, 30.0),
+        element("e5", "button", json!("e"), 20.0, 20.0),
+    ]));
+    let lines = |report: &Report| report.plain(Language::English).lines().count() - 2;
+    // Every name is worth a line.
+    assert_eq!(lines(&report), 5);
+    // One more says that the names are left out.
+    let report = report.without_names();
+    assert_eq!(lines(&report), 4 + 1);
+    let said = report.plain(Language::English);
+    assert!(said.contains("1. Possible problem. 2 buttons are small, 20 by 20"));
+    assert!(said.contains(" Where: e1, without a place; e5, without a place.\n"));
+}
+
+/// The name itself stays out, as it does for everything else.
+#[test]
+fn asks_about_a_name_that_says_nothing() {
+    let mut elements = vec![
+        element("e1", "button", json!("ic_close"), 44.0, 44.0),
+        element("e2", "button", json!("Button 3"), 50.0, 50.0),
+        element("e3", "link", json!("btn_more"), 44.0, 44.0),
+        element("e4", "button", json!("Close"), 44.0, 44.0),
+        // Neither the text of the app nor the keyboard of iOS.
+        element("e5", "text", json!("ic_open"), 44.0, 44.0),
+        element("e6", "key", json!("button"), 44.0, 44.0),
+        // It could be what somebody typed.
+        element("e7", "password_field", json!("img_02"), 44.0, 44.0),
+    ];
+    elements[0]["tap"] = json!({ "x": 350, "y": 80, "source": "device" });
+    let report = run(&tree(elements));
+    let one = |id| (Level::Confirm, Rule::UnclearName, vec![id]);
+    assert_eq!(found(&report), [one("e1"), one("e2"), one("e3")]);
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains("1. To confirm. Button \"ic_close\" has a name that seems"),
+        "{said}"
+    );
+
+    let report = report.without_names();
+    let said = report.plain(Language::English);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 7 elements. 3 to confirm in 2 lines, 1 not fully judged.\n\
+             1. To confirm. 2 buttons have a name that seems to say nothing, like the name of a \
+             file or only \"button\". Is it clear by ear what they do? WCAG 2.4.6. \
+             Where: e1 at the top right, 350 across and 80 down; e2, without a place.\n\
+             2. To confirm. Link has a name that seems to say nothing, "
+        ),
+        "{said}"
+    );
+    for name in ["ic_close", "Button 3", "btn_more", "img_02"] {
+        assert!(!(said.clone() + &report.json()).contains(name), "{name}");
+    }
+}
+
+/// It can be there only for looks, so a person has to judge it.
+#[test]
+fn asks_about_a_picture_without_a_name() {
+    let at = |id, kind, name: Value, [x, y, width, height]: [i32; 4]| {
+        let mut new = element(id, kind, name, 0.0, 0.0);
+        new["frame"] = json!({ "x": x, "y": y, "width": width, "height": height });
+        new["tap"] = json!({ "x": x + width / 2, "y": y + height / 2, "source": "center" });
+        new
+    };
+    let mut hidden = at("e9", "image", Value::Null, [20, 700, 60, 60]);
+    hidden["withheld"] = json!(["name"]);
+    let report = run(&tree(vec![
+        at("e1", "image", json!(""), [20, 60, 350, 100]),
+        at("e2", "image", json!("\u{200b} "), [20, 200, 60, 60]),
+        at("e3", "image", json!("A red shoe"), [100, 200, 60, 60]),
+        at("e4", "image", json!("img_02"), [200, 200, 60, 60]),
+        // It is read together with its button, also when it is a little larger.
+        at("e5", "button", json!("Cart"), [20, 300, 60, 60]),
+        at("e6", "image", json!(""), [30, 299, 40, 40]),
+        // Only next to it.
+        at("e7", "image", json!(""), [70, 300, 60, 60]),
+        // The iPhone did not say that it has none.
+        at("e8", "image", Value::Null, [20, 500, 60, 60]),
+        hidden,
+    ]));
+    let one = |rule, id| (Level::Confirm, rule, vec![id]);
+    assert_eq!(
+        found(&report),
+        [
+            one(Rule::PictureWithoutName, "e1"),
+            one(Rule::PictureWithoutName, "e2"),
+            one(Rule::UnclearName, "e4"),
+            one(Rule::PictureWithoutName, "e7"),
+        ]
+    );
+    let whys = [
+        (Why::NameUnknown, vec!["e8"]),
+        (Why::NameWithheld, vec!["e9"]),
+    ];
+    assert_eq!((open(&report), report.pictures), (whys.to_vec(), 7));
+
+    let said = report.without_names().plain(Language::English);
+    assert!(
+        said.contains(
+            "1. To confirm. 3 pictures without a name. Hide those that are only for looks from \
+             screen readers. Give the others a name that says what they show. WCAG 1.1.1. \
+             Where: e1 at the top, 195 across and 110 down; "
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("Is it clear by ear what it shows? WCAG 2.4.6."),
+        "{said}"
+    );
+    let alone = tree(vec![element("e1", "image", json!(""), 60.0, 60.0)]);
+    let said = plain(&alone);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 1 element. 1 to confirm. No buttons or fields found.\n\
+             1. To confirm. Picture without a name. If it is only for looks, hide it from screen \
+             readers. Otherwise give it a name that says what it shows. WCAG 1.1.1. "
+        ),
+        "{said}"
+    );
+}
+
+/// A report from before these rules can still be compared.
+#[test]
+fn new_rules_are_not_compared_with_an_older_report() {
+    let screen = tree(vec![element("e1", "button", json!("ic_close"), 44.0, 44.0)]);
+    let mut old: Value = serde_json::from_str(&run(&screen).json()).unwrap();
+    old["findings"] = json!([]);
+    // Neither did it count the pictures.
+    old.as_object_mut().unwrap().remove("pictures");
+    old["not_checked"] = json!(["contrast", "pictures_without_description"]);
+    let rules = old["rules"].as_array_mut().unwrap();
+    rules.truncate(4);
+    let old = compare::read(&old.to_string()).unwrap();
+    let it = compare::compare(old, run(&screen)).unwrap();
+    assert_eq!(
+        it.rules_not_compared,
+        [Rule::UnclearName, Rule::PictureWithoutName]
+    );
+    assert!(it.new.is_empty());
+    let said = it.plain(Language::English);
+    let line = "Not compared, because only one report has them: names that say nothing, pictures without a name.\n";
+    assert!(said.contains(line), "{said}");
+}
+
+#[test]
+fn a_small_link_may_be_inside_of_a_text() {
+    let report = run(&tree(vec![
+        element("e1", "link", json!("terms"), 60.0, 17.0),
+        element("e2", "link", json!("Help"), 60.0, 30.0),
+    ]));
+    assert_eq!(
+        found(&report),
+        [
+            (Level::Confirm, Rule::SmallTarget, vec!["e1"]),
+            (Level::Advice, Rule::SmallTarget, vec!["e2"]),
+        ]
+    );
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains(
+            "1. To confirm. Link \"terms\" is small, 60 by 17 points. Apple's minimum is 28 by 28. \
+         A link inside of a text may be smaller. Where: e1, without a place.\n"
+        ),
+        "{said}"
     );
 }
 
@@ -105,7 +629,7 @@ fn sizes_have_two_limits() {
     let screen = tree(
         (1..)
             .zip(sizes)
-            .map(|(i, s)| element(&format!("e{i}"), "link", json!(format!("n{i}")), 100.0, s))
+            .map(|(i, s)| element(&format!("e{i}"), "tab", json!(format!("n{i}")), 100.0, s))
             .collect(),
     );
     assert_eq!(
@@ -143,8 +667,9 @@ fn does_not_judge_what_the_iphone_did_not_say() {
         ]
     );
     let text = report.plain(Language::English);
-    assert!(text.starts_with("\"Shop\", 7 elements. Nothing found by the checks that ran.\n"));
-    assert!(text.contains("\nNot judged: e1, e6, because no name arrived. Check it by ear.\n"));
+    assert!(text.starts_with("\"Shop\", 7 elements. None of the 7 elements was fully judged.\n"));
+    assert!(text.contains("\nNot judged: the name of 2 elements, because none arrived. Check it by ear. Where: e1, without a place; e6, without a place.\n"));
+    assert!(text.contains("\nNot judged: the size of 1 key, because keys are not measured.\n"));
 }
 
 #[test]
@@ -230,15 +755,15 @@ fn never_shows_the_name_of_a_password_field() {
     ]));
     let text = report.plain(Language::English);
     assert!(
-        text.contains("1. Possible problem. Password field, e1. Small, 20 by 20 points."),
+        text.contains("1. Possible problem. Password field is small, 20 by 20 points."),
         "{text}"
     );
     assert!(
-        text.contains("2. To confirm. 2 elements have the same name, e1, e2."),
+        text.contains("2. To confirm. 2 elements have the same name. Can they be told apart by ear? Where: e1, without a place; e2, without a place."),
         "{text}"
     );
     assert!(
-        text.contains("3. Recommendation. Button, e2. Small"),
+        text.contains("3. Recommendation. Button is small"),
         "{text}"
     );
     assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
@@ -252,7 +777,7 @@ fn never_shows_the_name_of_an_element_with_a_withheld_value() {
     field["value_status"] = json!("withheld");
     let report = run(&tree(vec![field]));
     let text = report.plain(Language::English);
-    assert!(text.contains("Text field, e1. Small"), "{text}");
+    assert!(text.contains("Text field is small"), "{text}");
     assert!(!text.contains("hunter2") && !report.json().contains("hunter2"));
 }
 
@@ -403,7 +928,7 @@ fn a_name_that_cannot_be_seen_is_no_name() {
     );
     assert_eq!(open(&report), [(Why::NameUnknown, vec!["e3"])]);
     let text = report.plain(Language::English);
-    assert!(text.contains("Button without a name, e1."), "{text}");
+    assert!(text.contains("Button without a name."), "{text}");
 }
 
 #[test]
@@ -428,7 +953,7 @@ fn many_names_do_not_take_long() {
                 "password_field"
             };
             element(
-                &format!("e{i}"),
+                &format!("e{}", i + 1),
                 kind,
                 json!(format!("name {i}")),
                 20.0,
@@ -471,6 +996,14 @@ fn shows_characters_that_cannot_be_seen() {
         '\u{3164}',
         '\u{fe0f}',
         '\u{e0100}',
+        '\u{70f}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{1107f}',
+        '\u{13430}',
+        '\u{1343f}',
+        '\u{16fe4}',
+        '\u{1d159}',
     ];
     for c in hidden {
         let name = format!("a{c}b\\");
@@ -510,7 +1043,7 @@ fn a_name_stays_on_its_line() {
     ]));
     assert_eq!(text.lines().count(), 4);
     assert!(text.contains(r#""ok\"\n9. Possible problem.\u{2028}\u{202e}\u{1b}[2J""#));
-    assert!(text.contains(&format!("\"{}\"…(+10), e2", "가".repeat(200))));
+    assert!(text.contains(&format!("\"{}\"…(+10) is small", "가".repeat(200))));
 }
 
 #[test]
@@ -564,4 +1097,241 @@ fn reads_the_examples_of_the_format() {
         read += 1;
     }
     assert_eq!(read, 2);
+}
+
+/// A button without a problem of its own, except the ones that a test gives it.
+fn button(name: &str, at: [i32; 2], side: i32) -> Value {
+    let [x, y] = at;
+    let mut new = element("e1", "button", json!(name), side.into(), side.into());
+    new["frame"]["x"] = json!(x - side / 2);
+    new["frame"]["y"] = json!(y - side / 2);
+    new["tap"] = json!({ "x": x, "y": y, "source": "device" });
+    new
+}
+
+/// Saves a report of each screen like a file, and compares them.
+fn compared(before: &[Value], now: &[Value]) -> Comparison {
+    let [before, now] = [before, now].map(|elements| {
+        let mut elements = elements.to_vec();
+        for (i, element) in elements.iter_mut().enumerate() {
+            element["ref"] = json!(format!("e{}", i + 1));
+        }
+        let saved = run(&tree(elements)).without_names().json();
+        compare::read(&saved).unwrap()
+    });
+    compare::compare(before, now).unwrap()
+}
+
+fn counts(it: &Comparison) -> [usize; 3] {
+    [it.new.len(), it.still_there.len(), it.not_found.len()]
+}
+
+#[test]
+fn says_what_is_new_still_there_and_not_found() {
+    let fine = button("Pay", [195, 100], 60);
+    let stays = button("Help", [40, 300], 20);
+    let goes = button("Less", [350, 400], 20);
+    let comes = button("", [195, 700], 60);
+    let it = compared(&[fine.clone(), stays.clone(), goes], &[fine, stays, comes]);
+    assert_eq!(
+        it.plain(Language::English),
+        "\"Shop\", compared with the report of 2026-01-02. 1 new, 1 still there, 1 not found any more.\n\
+         1. New. Possible problem. Button without a name. Give it a name that says what it does. WCAG 4.1.2. \
+         Where: e3 at the bottom, 195 across and 700 down.\n\
+         2. Still there. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e2 on the left, 40 across and 300 down.\n\
+         3. Not found any more. Possible problem. Button is small, 20 by 20 points. Apple's minimum is 28 by 28. \
+         Where: e3 on the right, 350 across and 400 down.\n\
+         New can also mean that it was outside the screen or not judged before.\n\
+         Not found any more can mean fixed, outside the screen, or not judged this time.\n\
+         Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
+         Not checked: contrast, cut-off text, \
+         whether names that look fine make sense, elements that a screen reader does not get.\n"
+    );
+    let json: Value = serde_json::from_str(&it.json()).unwrap();
+    assert_eq!(json["format"], "ohand.check_comparison");
+    assert_eq!(json["not_found"][0]["elements"][0]["at"]["x"], 350.0);
+}
+
+#[test]
+fn finds_a_problem_again_that_moved_or_got_better() {
+    let small = button("Help", [40, 300], 20);
+    // Further down, because something came above it.
+    assert_eq!(
+        counts(&compared(
+            std::slice::from_ref(&small),
+            &[button("Help", [40, 380], 20)]
+        )),
+        [0, 1, 0]
+    );
+    // Larger, and still under what Apple recommends.
+    let better = compared(
+        std::slice::from_ref(&small),
+        &[button("Help", [40, 300], 36)],
+    );
+    assert_eq!(counts(&better), [0, 1, 0]);
+    assert_eq!(better.still_there[0].level, Level::Advice);
+    // Another column is another button.
+    assert_eq!(
+        counts(&compared(
+            std::slice::from_ref(&small),
+            &[button("Help", [200, 300], 20)]
+        )),
+        [1, 0, 1]
+    );
+    // One like it above it is the new one.
+    let above = button("More", [40, 200], 20);
+    let it = compared(std::slice::from_ref(&small), &[above, small.clone()]);
+    assert_eq!(counts(&it), [1, 1, 0]);
+    assert_eq!(it.new[0].elements[0].at.unwrap().y, 200.0);
+    // One more with the same name is not a new problem.
+    let named = |y| button("Delete", [195, y], 60);
+    assert_eq!(
+        counts(&compared(
+            &[named(100), named(200)],
+            &[named(100), named(200), named(300)]
+        )),
+        [0, 1, 0]
+    );
+    // Neither is one more, or one less, after the screen moved a little.
+    let three = [named(100), named(200), named(300)];
+    let four = [named(80), named(180), named(280), named(380)];
+    assert_eq!(counts(&compared(&three, &four)), [0, 1, 0]);
+    assert_eq!(counts(&compared(&four, &three)), [0, 1, 0]);
+    // In another column they are others.
+    let others = [button("Edit", [40, 80], 60), button("Edit", [40, 180], 60)];
+    assert_eq!(counts(&compared(&three, &others)), [1, 0, 1]);
+}
+
+#[test]
+fn does_not_compare_what_is_not_alike() {
+    let screen = tree(vec![button("Mina: see you at 8", [40, 300], 20)]);
+    let report = |change: &dyn Fn(&mut Value)| {
+        let mut screen = screen.clone();
+        change(&mut screen);
+        let report = check(&screen.to_string(), NONE).unwrap();
+        compare::read(&report.json()).unwrap()
+    };
+    let same = || report(&|_| {});
+    // Also the names of a report that had them.
+    assert!(!same().json().contains("Mina"));
+    for (why, other) in [
+        (
+            Unlike::Incomplete,
+            report(&|s| s["complete"] = json!(false)),
+        ),
+        (
+            Unlike::OtherApp,
+            report(&|s| s["app"]["bundle_id"] = json!("com.example.other")),
+        ),
+        (
+            Unlike::OtherSize,
+            report(&|s| s["screen"]["width"] = json!(400)),
+        ),
+    ] {
+        assert_eq!(compare::compare(other.clone(), same()), Err(why));
+        assert_eq!(compare::compare(same(), other), Err(why));
+    }
+
+    let mut older: Value = serde_json::from_str(&same().json()).unwrap();
+    older["rules"] = json!(["no_name"]);
+    let it = compare::compare(compare::read(&older.to_string()).unwrap(), same()).unwrap();
+    assert_eq!(counts(&it), [0, 0, 0]);
+    assert!(
+        it.plain(Language::English)
+            .contains("only one report has them: small touch areas, ")
+    );
+
+    for (key, bad) in [
+        ("format", json!("ohand.tree")),
+        ("version", json!(2)),
+        ("captured_at", json!("\n1. New.")),
+        (
+            "findings",
+            json!([{ "level": "problem", "rule": "no_name", "elements": [] }]),
+        ),
+    ] {
+        let mut file: Value = serde_json::from_str(&same().json()).unwrap();
+        file[key] = bad;
+        assert_eq!(
+            compare::read(&file.to_string()),
+            Err(Unlike::NotAReport),
+            "{key}"
+        );
+    }
+    assert_eq!(compare::read(""), Err(Unlike::NotAReport));
+}
+
+/// Without a place, or with a name that did not come this time.
+#[test]
+fn an_unchanged_screen_has_nothing_new() {
+    let mut nowhere = button("Help", [40, 300], 20);
+    nowhere["tap"] = Value::Null;
+    let mut nameless = button("Pay", [195, 600], 60);
+    nameless["name"] = Value::Null;
+    nameless["withheld"] = json!(["name"]);
+    let screen = [nowhere, nameless];
+    let it = compared(&screen, &screen);
+    assert_eq!(counts(&it), [0, 1, 0]);
+    let said = it.plain(Language::English);
+    let first = " 0 new, 1 still there, 0 not found any more, 1 not fully judged before, 1 not fully judged now.\n";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains("Where: e2 at the bottom, 195 across and 600 down.\n"),
+        "{said}"
+    );
+}
+
+/// What is not found any more is not fixed when the buttons are gone.
+#[test]
+fn a_comparison_says_when_there_are_no_buttons() {
+    let small: Vec<_> = (1..=4).map(|i| button("a", [40, 100 * i], 20)).collect();
+    let mut text = button("Hello", [195, 600], 60);
+    text["type"] = json!("text");
+    let first = |before: &[Value], now: &[Value]| {
+        let said = compared(before, now).plain(Language::English);
+        let line = said.lines().next().unwrap().to_owned();
+        line.split_once(". ").unwrap().1.to_owned()
+    };
+    let text = [text];
+    assert_eq!(
+        first(&small, &text),
+        "0 new, 0 still there, 5 not found any more in 2 lines. Buttons and fields: 4 before, 0 now."
+    );
+    assert_eq!(
+        first(&text, &small),
+        "5 new in 2 lines, 0 still there, 0 not found any more. \
+         Buttons and fields: 0 before, 4 now."
+    );
+    assert_eq!(
+        first(&text, &text),
+        "0 new, 0 still there, 0 not found any more. No buttons or fields found, before or now."
+    );
+}
+
+/// It may not sound as if the app became worse.
+#[test]
+fn what_was_not_judged_before_is_not_simply_new() {
+    let named = button("", [195, 600], 60);
+    let mut unknown = named.clone();
+    unknown["name"] = Value::Null;
+    unknown["withheld"] = json!(["name"]);
+    let said = compared(&[unknown], &[named]).plain(Language::English);
+    let first = " 1 new, 0 still there, 0 not found any more, 1 not fully judged before.\n";
+    assert!(said.contains(first), "{said}");
+    assert!(
+        said.contains("\nNew can also mean that it was outside the screen or not judged before.\n"),
+        "{said}"
+    );
+}
+
+/// `--save` prints the report from what it saved.
+#[test]
+fn a_saved_report_says_the_same() {
+    let text = element("e1", "text", json!("a"), 10.0, 10.0);
+    let mut other = text.clone();
+    other["ref"] = json!("e2");
+    let report = run(&tree(vec![text, other])).without_names();
+    let saved = compare::read(&report.json()).unwrap();
+    assert_eq!(saved, report);
 }

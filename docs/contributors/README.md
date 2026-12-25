@@ -9,7 +9,11 @@ cargo test --locked
 python3 scripts/check-docs.py
 ```
 
-No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS.
+No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS. For a draft pull request it only uses Linux, and does the rest once the draft is marked as ready.
+
+`build.rs` gives every build a version from the content of `src` and `Cargo.lock`, so there is no number to raise. A
+command from another build waits until the background process has done its request, and then replaces it. If you use two
+builds in turns, each change connects to the iPhone again.
 
 To try the control module on your own iPhone, use the [example](../guides/open-connection.md#try-it). Read
 [Safety](../safety.md) first.
@@ -21,7 +25,8 @@ Do not read the source, tests, commits or diffs of similar tools. If you already
 
 ## Change the documentation
 
-- Write in English, in plain Markdown, with relative links.
+- Write in English, in plain Markdown, with relative links. The exception is `README.ko.md`, which
+  changes together with `README.md` when a fact there changes.
 - Describe only what is in `main`. Link planned work to its issue.
 - Say what was tried on a real iPhone and what only on a pretend one.
 - A pull request that adds a feature changes the page for it. Change the main README only when the first steps change.
@@ -30,6 +35,23 @@ Do not read the source, tests, commits or diffs of similar tools. If you already
 
 `scripts/check-docs.py` finds broken relative links and headings, and pages that the index does not lead to. It does not
 open other websites.
+
+## Make a release
+
+1. Change the version in `Cargo.toml` and `Cargo.lock` with a pull request.
+2. Wait until every check of that commit on `main` has passed. **Only tag such a commit**, because the release builds run no
+   tests.
+3. Push a tag with the same version, such as `v0.1.0`. This builds the files and makes a draft release with them.
+4. Look at the draft and publish it. **Do not mark it as a pre-release.** The install scripts get the latest release, and
+   GitHub leaves pre-releases out of that.
+
+Every `ohand` that is out there looks for a new version by itself, so some things have to stay as they are:
+
+- The repository, the name `.github/workflows/release.yml`, tags such as `v0.1.0`, the names of the files, and
+  `attestation.json`. An older version refuses anything else.
+- `ohand --version`, and `connected` and `reason` in `ohand status --json`. The old version asks the new one with them.
+- The settings. **A new version must not write a field that the old one cannot read before it has reached the iPhone
+  once**, because the old one may come back.
 
 ## Where to write what
 

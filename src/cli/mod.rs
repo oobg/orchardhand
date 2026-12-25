@@ -5,25 +5,39 @@
 
 pub(crate) mod alias;
 pub mod answer;
+mod attested;
 pub mod calls;
 pub mod cause;
 pub mod devices;
+mod grid;
 pub mod help;
 mod history;
 pub mod keeper;
 pub mod labs;
+pub mod named;
 mod names;
 pub mod net;
+pub mod own;
 pub(crate) mod picture;
+mod points;
 pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
 pub mod runs;
 pub mod saved;
+pub mod screen_state;
 mod script;
 pub mod session;
+pub mod setup;
+pub mod skill;
+pub mod speak;
 pub mod status;
+pub(crate) mod steps;
 pub(crate) mod switcher;
+pub mod terminal;
+pub(crate) mod times;
+pub mod update;
+pub mod versions;
 pub mod way;
 pub mod wire;
 
@@ -40,17 +54,25 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    check::{
+        Language, Report,
+        compare::{self, Unlike},
+    },
+    elements::{Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
 };
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use grid::Grid;
+use points::{Points, Target};
 use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use speak::{News, Speaker};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -64,26 +86,65 @@ pub enum Command {
     },
     /// Save an iPhone, so later commands need no options. Needs --pairing-file
     Use {
-        /// The iPhone's Tailscale IP address
-        address: std::net::IpAddr,
+        /// The iPhone's Tailscale IP address, or its name in Tailscale
+        iphone: String,
         /// Forget the proxy that was saved for this iPhone
         #[arg(long)]
         direct: bool,
     },
-    /// Take a picture of the screen. Inputs rely on the last one you took
-    Screen {
-        /// Save it as a PNG, or use - for standard output
+    /// Look for accessibility problems on the screen, such as buttons without a name
+    Check {
+        /// Also save the report as JSON in a new file, for --compare. It has no names
         #[arg(long, value_name = "FILE")]
-        image: Option<PathBuf>,
+        save: Option<PathBuf>,
+        /// Say what is new, still there or not found any more since this report
+        #[arg(long, value_name = "FILE")]
+        compare: Option<PathBuf>,
         #[command(flatten)]
         out: Out,
     },
-    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center)
+    /// Read the texts and buttons on the screen, or take a picture of it with --image.
+    /// Inputs rely on the last picture you took
+    Screen {
+        /// Take a picture and save it as a PNG, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        /// Also wait for the identifiers that an app gave its elements. This can take 3
+        /// seconds, and some apps send none
+        #[arg(long, conflicts_with = "image")]
+        ids: bool,
+        /// Only list the sections, which begin at headings
+        #[arg(long, conflicts_with_all = ["image", "json"])]
+        outline: bool,
+        /// Only read the section with this name, as in --outline
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "json", "outline"])]
+        section: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap a point, given as fractions of the screen (0.5 0.5 is the center), or
+    /// something by its name
     Tap {
-        /// How far from the left, from 0 to 1
-        x: f64,
+        /// How far from the left, from 0 to 1, or a place such as @calc.7
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
+        at: Option<Target>,
         /// How far from the top, from 0 to 1
-        y: f64,
+        y: Option<f64>,
+        /// Tap what has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y", "capture"])]
+        name: Option<String>,
+        /// Only something of this type, like in `ohand screen`. Without a name, the only
+        /// search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y", "capture"])]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["at", "y"], value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        /// The number after "screen" in what `ohand screen` printed. Taps only if the
+        /// screen still says the same. Without it, the same name in another dialog that
+        /// opened since is tapped
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
+        screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -103,6 +164,28 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// A short numbered list of what can be tapped on the screen
+    Choices {
+        /// What you want to do. Names with the same words come first
+        #[arg(long, value_name = "TEXT", default_value = "", value_parser = goal)]
+        goal: String,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap what has this number in `ohand choices`
+    Pick {
+        /// The screen and the number, like 7f3a9c21-12:1
+        #[arg(value_name = "SCREEN:NUMBER", value_parser = choice)]
+        choice: (String, usize),
+        /// Come back with the next list
+        #[arg(long)]
+        look: bool,
+        /// What you want to do next, for that list. Without it, the same as before
+        #[arg(long, value_name = "TEXT", requires = "look", value_parser = goal)]
+        goal: Option<String>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Move a finger: up or down by about a third of the screen, or X1 Y1 X2 Y2
     Swipe {
         /// A direction, or where it starts and ends
@@ -111,8 +194,25 @@ pub enum Command {
         /// Between two points: how long it takes, up to 10. A short one lets a list glide on
         #[arg(long, value_name = "SECONDS")]
         time: Option<f64>,
+        /// Between two points: rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
         #[command(flatten)]
         look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a slider to a value, found by its name, and read the value again
+    Slide {
+        /// What has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Where it has to go, from 0 to 100
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
+        to: u8,
+        /// Which slider, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
         #[command(flatten)]
         out: Out,
     },
@@ -196,11 +296,26 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Show how long the apps of the saved iPhone usually take
+    Stats {
+        #[command(subcommand)]
+        action: Option<StatsAction>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete the times that `ohand stats` shows
+    Forget,
     /// List the runs that have a name: waiting, running and recent ones
     Runs {
         /// Print JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Name buttons, to tap them as @calc.7
+    Point {
+        #[command(subcommand)]
+        action: PointAction,
     },
     /// Short names for apps and commands
     Alias {
@@ -224,6 +339,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PresetAction,
     },
+    /// Keep a task that worked, for the next time
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
     /// What a Safari tab sends and receives, for listening. Shows no values
     Net {
         #[command(subcommand)]
@@ -232,6 +352,17 @@ pub enum Command {
     /// Show what happens to every tap, as it happens. Ends with Ctrl-C
     Events {
         /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
+        /// Also say aloud on this computer when commands start, end or are refused
+        /// and who has control. Never says the name of an app or typed text
+        #[arg(long)]
+        speak: bool,
+    },
+    /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
+    /// hint, because it may have changed since
+    State {
+        /// Print JSON
         #[arg(long)]
         json: bool,
     },
@@ -251,6 +382,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<LabsAction>,
     },
+    /// Say whether there is a new version of ohand
+    Update {
+        #[command(subcommand)]
+        action: Option<UpdateAction>,
+    },
     /// Show which commands ran, how they ended and how long they took
     History {
         #[command(subcommand)]
@@ -262,10 +398,76 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Tap and swipe by the cells of a grid, on screens that only a picture shows
+    Grid {
+        #[command(subcommand)]
+        action: GridAction,
+    },
     /// Close the connection that is kept open between commands
     Stop,
     #[command(name = keeper::COMMAND, hide = true)]
     Keep,
+}
+
+#[derive(Subcommand)]
+pub enum GridAction {
+    /// Take a picture with a grid and the name of every cell on it
+    Screen {
+        /// Save it as a PNG, or use - for standard output
+        #[arg(long, value_name = "FILE")]
+        image: PathBuf,
+        /// How many columns. More of them make smaller cells
+        #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = clap::value_parser!(u16).range(2..=i64::from(grid::MOST)))]
+        size: u16,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Tap the middle of a cell
+    Tap {
+        /// Like H12, or H12.3 for one ninth of it: 1 is its top left, 9 its bottom right
+        cell: String,
+        /// Tap twice
+        #[arg(long, conflicts_with = "hold")]
+        double: bool,
+        /// Keep the finger down for this long
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+        /// When to come back
+        #[arg(
+            long,
+            value_name = "STATE",
+            default_value = "seen",
+            conflicts_with = "image"
+        )]
+        wait: Wait,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a finger from the middle of one cell to another
+    Swipe {
+        /// Where it starts
+        from: String,
+        /// Where it ends
+        to: String,
+        /// How long it takes, up to 10. A short one lets a list glide on
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        /// Rest the finger this long before it moves, as for an icon
+        #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
+        hold: f64,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
 }
 
 #[derive(Subcommand)]
@@ -283,6 +485,22 @@ pub enum LabsAction {
 }
 
 #[derive(Subcommand)]
+pub enum StatsAction {
+    /// Delete the times and measure nothing any more
+    Off,
+    /// Measure again
+    On,
+}
+
+#[derive(Subcommand)]
+pub enum UpdateAction {
+    /// Do not look for new versions any more, unless you run ohand update
+    Off,
+    /// Look for a new version once a day again
+    On,
+}
+
+#[derive(Subcommand)]
 pub enum HistoryAction {
     /// Delete it
     Clear,
@@ -290,6 +508,31 @@ pub enum HistoryAction {
     Off,
     /// Note commands again
     On,
+}
+
+#[derive(Subcommand)]
+pub enum PointAction {
+    /// Give a name to something in the app in front, such as: set calc.7 --name 7
+    Set {
+        /// The new name: a group, a dot and a place
+        place: String,
+        /// What it is called in `ohand screen`
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Only something of this type, like in `ohand screen`
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+    },
+    /// List the places on this iPhone
+    List,
+    /// Remove a place
+    Remove {
+        /// Its name, with or without @
+        place: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -322,6 +565,21 @@ pub enum PresetAction {
         /// From `ohand preset list`
         name: String,
     },
+    /// Make one of your own, from steps that name buttons. Only the owner does this
+    Save {
+        /// The new name
+        name: String,
+        /// One step per line, such as: tap --type button --name New
+        file: PathBuf,
+        /// The bundle ID of the app, from `ohand apps`
+        #[arg(long, value_name = "BUNDLE_ID")]
+        app: String,
+    },
+    /// Remove one of your own. Only the owner does this
+    Remove {
+        /// From `ohand preset list`
+        name: String,
+    },
     /// Find out where its places are on this iPhone. Opens the app, presses nothing
     Measure {
         /// From `ohand preset list`
@@ -343,6 +601,33 @@ pub enum PresetAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum SkillAction {
+    /// Make a draft of the steps since the last `ohand open`. Nothing uses it before the owner
+    /// accepts it
+    Draft {
+        /// The new name
+        name: String,
+    },
+    /// List the drafts, and the presets that can be used
+    List,
+    /// Show the steps
+    Show {
+        /// From `ohand skill list`
+        name: String,
+    },
+    /// Make a draft a preset, for `ohand do`. Only the owner does this
+    Accept {
+        /// From `ohand skill list`
+        name: String,
+    },
+    /// Remove a draft or a preset. Only the owner removes a preset
+    Remove {
+        /// From `ohand skill list`
+        name: String,
+    },
+}
+
 fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     // A place can be named = itself.
     let parsed = text.rsplit_once('=').and_then(|(name, at)| {
@@ -352,10 +637,55 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
+fn goal(text: &str) -> std::result::Result<String, String> {
+    crate::elements::check_goal(text).map(|()| text.to_owned())
+}
+
+fn choice(text: &str) -> std::result::Result<(String, usize), String> {
+    let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
+        let number = number.parse().ok()?;
+        (!screen.trim().is_empty()).then(|| (screen.to_owned(), number))
+    });
+    parsed.ok_or_else(|| "write it like 7f3a9c21-12:1".into())
+}
+
 impl Command {
+    /// What clap cannot tell: whether a number or a place needs a second word.
+    pub fn check(&self) -> std::result::Result<(), &'static str> {
+        match self {
+            Self::Tap {
+                at: Some(Target::Across(_)),
+                y: None,
+                ..
+            } => Err("a point has two numbers, such as 0.5 0.25"),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
-        matches!(self, Self::Shell | Self::Use { .. } | Self::Net { .. })
+        matches!(
+            self,
+            Self::Shell
+                | Self::Use { .. }
+                | Self::Net { .. }
+                | Self::Check { .. }
+                | Self::Screen { ids: true, .. }
+                | Self::Choices { .. }
+                | Self::Pick { .. }
+                | Self::Screen { outline: true, .. }
+                | Self::Screen {
+                    section: Some(_),
+                    ..
+                }
+                | Self::Tap { name: Some(_), .. }
+                | Self::Tap {
+                    at: Some(Target::Place(_) | Target::Beside(..)),
+                    ..
+                }
+                | Self::Point { .. }
+                | Self::Slide { .. }
+        )
     }
 
     /// Whether it is about this computer and not about a runner.
@@ -367,10 +697,13 @@ impl Command {
                 | Self::Shell
                 | Self::Labs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Runs { .. }
         )
     }
@@ -383,9 +716,12 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Stats { .. }
+                | Self::Forget
                 | Self::Labs { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
         )
     }
 
@@ -404,6 +740,18 @@ impl Command {
     fn reads_input(&self) -> bool {
         match self {
             Self::Shell | Self::Keep => true,
+            // They may ask a person.
+            Self::Do { name, .. } => !preset::is_built_in(name),
+            Self::Preset { action } => {
+                matches!(
+                    action,
+                    PresetAction::Save { .. } | PresetAction::Remove { .. }
+                )
+            }
+            Self::Skill { action } => matches!(
+                action,
+                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+            ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
             _ => false,
@@ -463,13 +811,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     let (request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            // It may be connected to the iPhone that was saved before.
-            keeper::stop(&dir).await?;
-            if !address.is_saved_in(&dir) {
-                cause::LastFailure::forget(&dir);
-            }
-            address.save(&dir)?;
+            let is_served = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
+            if is_served {
+                println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
                 println!("They reach it through the proxy at {proxy}{word}.");
@@ -521,6 +867,24 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             limit,
             json,
         } => return show_history(&dir, action, limit, json),
+        Command::Update { action } => {
+            let said: &str = match action {
+                Some(UpdateAction::Off) => {
+                    versions::switch(&dir, false)?;
+                    "ohand does not look for new versions any more. `ohand update` still does."
+                }
+                Some(UpdateAction::On) => {
+                    versions::switch(&dir, true)?;
+                    "ohand looks for a new version once a day."
+                }
+                None => {
+                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+            };
+            println!("{said}");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -530,8 +894,24 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::Events { json } => {
+        Command::State { json: as_json } => {
+            let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
+            match &state.reason {
+                _ if as_json => println!("{}", json(&state)?),
+                Some(why) => eprintln!("error: {}", why.message),
+                None => println!("{}", state.text()),
+            }
+            return Ok(match state.reason {
+                Some(_) => ExitCode::FAILURE,
+                None => ExitCode::SUCCESS,
+            });
+        }
+        Command::Events { json, speak } => {
+            let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
+                if let Some(speaker) = &speaker {
+                    speaker.hear(event);
+                }
                 let line = if json {
                     event.to_string()
                 } else {
@@ -553,6 +933,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 ended = keeper::watch(&dir, &address, each) => {
                     ended?;
                     eprintln!("The connection was closed.");
+                    if let Some(speaker) = speaker {
+                        speaker.finish(News::Control("The connection was closed.")).await;
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {}
             }
@@ -570,10 +953,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             }
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Stats { action, json } => return show_times(&dir, action, json),
+        Command::Forget => {
+            drop(times::forget(&dir)?);
+            println!("The times were deleted.");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Net { action } => {
             return net::run(&dir, action, || saved_or(find(given)?)).await;
         }
         Command::Alias { action } => return change_aliases(&dir, action),
+        Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
+        Command::Skill { action } => return use_skill(&dir, action).await,
+        Command::Point { action } => return use_points(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -586,6 +978,93 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             let began = Instant::now();
             let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
             return finish(&dir, "do", answer, image.as_deref(), out, began);
+        }
+        Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
+            // Before anything is asked.
+            if let Some(file) = save.as_deref().filter(|file| file.exists()) {
+                return Err(Error::Invalid(format!(
+                    "{} is there already. Choose a new name",
+                    file.display()
+                )));
+            }
+            let before = compare.as_deref().map(read_report).transpose()?;
+            let address = saved_or(find(given)?)?;
+            let began = Instant::now();
+            let request = Request::Check { json: true };
+            let answer = ask(&dir, &address, &request).await.and_then(|mut answer| {
+                // It is empty when nothing was checked.
+                if let Some(text) = answer.text.take().filter(|text| !text.is_empty()) {
+                    answer.text = Some(use_report(&text, save.as_deref(), before, out.json)?);
+                }
+                Ok(answer)
+            });
+            let kind = history::kind(&request);
+            return finish(&dir, kind, answer, None, out, began);
+        }
+        Command::Tap {
+            at: Some(Target::Beside(place, by)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapBeside {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                by,
+                press: Press::from_options(double, hold),
+                wait,
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Tap {
+            at: Some(Target::Place(place)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            if look.capture.is_some() {
+                return Err(Error::Invalid(
+                    "a place needs no picture, so leave out --capture".into(),
+                ));
+            }
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapSpot {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                press: Press::from_options(double, hold),
+                wait,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Run {
+            file, look, out, ..
+        } => {
+            let mut places = None;
+            let place = |name: &str| {
+                let (points, address) = match &mut places {
+                    Some(known) => known,
+                    none => {
+                        let address = saved_or(find(given.clone())?)?;
+                        none.insert((Points::load(&dir)?, address))
+                    }
+                };
+                points.get(address, name)
+            };
+            let (mut request, image) = batch(&file, look, place)?;
+            use_aliases(&dir, &mut request)?;
+            (request, image, out)
         }
         command => {
             let mut asked = request(command)?;
@@ -603,6 +1082,22 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     };
     let kind = history::kind(&request);
     finish(&dir, kind, answer, image.as_deref(), out, began)
+}
+
+/// From now on, commands without options use this iPhone. True when a running server
+/// goes on with its own.
+async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+    // It may be connected to the iPhone that was saved before.
+    let stopped = keeper::stop_unless_served(dir).await?;
+    // The server can go on measuring the one from before, so nothing may be noted
+    // until the new one is saved.
+    let mut _unnoted = None;
+    if !address.is_saved_in(dir) {
+        _unnoted = Some(times::forget(dir)?);
+        cause::LastFailure::forget(dir);
+    }
+    address.save(dir)?;
+    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
 }
 
 /// Notes the command in the history while its answer is printed.
@@ -648,6 +1143,34 @@ fn show_history(
                 eprintln!("The history is off. `ohand history on` turns it on.");
             } else if entries.is_empty() {
                 eprintln!("Nothing is noted yet.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<ExitCode> {
+    match action {
+        Some(StatsAction::Off) => {
+            times::switch(dir, false)?;
+            println!("The times were deleted, and nothing is measured any more.");
+        }
+        Some(StatsAction::On) => {
+            times::switch(dir, true)?;
+            println!("Times are measured from now on.");
+        }
+        None => {
+            let apps = times::list(dir)?;
+            if as_json {
+                println!("{}", json(&apps)?);
+            }
+            for app in apps.iter().filter(|_| !as_json) {
+                app.lines().for_each(|line| println!("{line}"));
+            }
+            if !times::is_on(dir) {
+                eprintln!("Measuring is off. `ohand stats on` turns it on.");
+            } else if apps.is_empty() {
+                eprintln!("Nothing was measured yet.");
             }
         }
     }
@@ -741,6 +1264,53 @@ fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     Ok(())
 }
 
+async fn use_points(
+    dir: &Path,
+    action: PointAction,
+    address: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let address = saved_or(address()?)?;
+    match action {
+        PointAction::Set {
+            place,
+            name,
+            kind,
+            number,
+        } => {
+            let place = place.trim_start_matches('@');
+            // Before the iPhone is asked.
+            if !matches!(format!("@{place}").parse()?, Target::Place(_)) {
+                return Err(Error::Invalid("this place always is the center".into()));
+            }
+            let named = Named {
+                name,
+                kind,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            let answer = ask(dir, &address, &Request::Spot { named }).await?;
+            let Some(spot) = answer.spot.clone() else {
+                let out = Out::default();
+                return finish(dir, "point", Ok(answer), None, out, Instant::now());
+            };
+            let app = spot.app.clone();
+            Points::change(dir, |points| points.add(&address, place, spot))?;
+            println!("Saved @{place} for {app}. Use it like this: ohand tap @{place}");
+        }
+        PointAction::List => {
+            for (place, spot) in Points::load(dir)?.list(&address) {
+                println!("@{place}  {}", spot.app);
+            }
+        }
+        PointAction::Remove { place } => {
+            let place = place.trim_start_matches('@');
+            Points::change(dir, |points| points.remove(&address, place))?;
+            println!("Removed.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
     match action {
         AliasAction::Add {
@@ -781,6 +1351,121 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Turns cells into points. Everything after that is the same as for other inputs.
+async fn use_grid(
+    dir: &Path,
+    action: GridAction,
+    find: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let began = Instant::now();
+    let (made, image, out, kind) = match action {
+        GridAction::Screen { image, size, out } => (
+            Ok((Request::Screen, size, None)),
+            Some(image),
+            out,
+            "screen",
+        ),
+        GridAction::Tap {
+            cell,
+            double,
+            hold,
+            wait,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let (x, y) = grid.point(&cell)?;
+                let request = Request::Tap {
+                    x,
+                    y,
+                    press: Press::from_options(double, hold),
+                    wait,
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "tap")
+        }
+        GridAction::Swipe {
+            from,
+            to,
+            time,
+            hold,
+            size,
+            look,
+            out,
+        } => {
+            let made = Grid::wanted(dir, size, look.capture.as_deref()).and_then(|grid| {
+                let request = Request::Swipe {
+                    path: answer::Path::Points {
+                        from: grid.point(&from)?,
+                        to: grid.point(&to)?,
+                        seconds: time,
+                        hold,
+                    },
+                    capture: Some(grid.capture),
+                    show: look.image.is_some(),
+                };
+                Ok((request, grid.size.columns, Some(grid.size)))
+            });
+            (made, look.image, out, "swipe")
+        }
+    };
+    refuse_terminal(image.as_deref())?;
+    let address = saved_or(find()?)?;
+    let answer = match made {
+        Ok((request, columns, size)) => ask(dir, &address, &request).await.map(|mut answer| {
+            answer.grid = size;
+            grid::put_on(dir, &mut answer, columns);
+            answer
+        }),
+        Err(why) => Ok(Answer::new(Ending::NotSent, Some(why))),
+    };
+    finish(dir, kind, answer, image.as_deref(), out, began)
+}
+
+async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
+    match action {
+        SkillAction::Draft { name } => {
+            skill::check_new(dir, &name)?;
+            skill::save(dir, &name, &keeper::draft(dir, &name).await?)?;
+            println!("{}", skill::show(dir, &name)?);
+            println!("The owner can accept it at a terminal: ohand skill accept {name}");
+        }
+        SkillAction::List => {
+            for (name, about) in skill::list(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        SkillAction::Show { name } => println!("{}", skill::show(dir, &name)?),
+        SkillAction::Accept { name } => {
+            let person = own::person();
+            // Nobody else may hear the names that were left out.
+            let kept = match person {
+                Some(_) => keeper::left_out(dir, &name).await,
+                None => None,
+            };
+            use setup::words::{Language, Line, Words};
+            let language = Language::of_this_computer();
+            let words = match skill::accept(dir, &name, kept, person.as_deref(), language).await? {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::DraftNotSaved.into(),
+            };
+            println!("{}", words.told_in(language, &setup::words::this_program()));
+        }
+        SkillAction::Remove { name } => {
+            if skill::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn use_preset(
     dir: &Path,
     action: PresetAction,
@@ -791,8 +1476,29 @@ async fn use_preset(
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
+            for (name, about) in own::list(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Show { name } if !preset::is_built_in(&name) => {
+            println!("{}", own::Own::load(dir, &name)?.describe());
         }
         PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Save { name, file, app } => {
+            let made = own::Own::read(&app, &read_file(&file)?)?;
+            if own::save(dir, &name, made, own::person().as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was saved.");
+            }
+        }
+        PresetAction::Remove { name } => {
+            if own::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
         PresetAction::Measure {
             name,
             accept: Some(number),
@@ -826,6 +1532,16 @@ async fn use_preset(
                  ohand preset measure {name} --accept {number}",
                 number = measured.number()
             );
+        }
+        PresetAction::Check { name } if !preset::is_built_in(&name) => {
+            let began = Instant::now();
+            let preset = own::Own::load(dir, &name)?;
+            let looked = own::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, steps)| {
+                print!("{}", steps.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
         }
         PresetAction::Check { name } => {
             let began = Instant::now();
@@ -889,6 +1605,10 @@ async fn run_preset(
     values: &[String],
     show: bool,
 ) -> Result<Answer> {
+    if !preset::is_built_in(name) {
+        let own = own::Own::load(dir, name)?;
+        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+    }
     let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;
     // Before anything is sent.
@@ -924,7 +1644,7 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     let (lines, mut typed) = tokio::sync::mpsc::channel(1);
     // Waiting for a line cannot be stopped, so it gets a thread of its own.
     std::thread::spawn(move || {
-        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+        for line in terminal::typed_lines(std::io::stdin().lock()) {
             if lines.blocking_send(line).is_err() {
                 break;
             }
@@ -1011,7 +1731,9 @@ async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<Exi
     }
     let (name, why) = (kind.name(), told.reason.unwrap_or_default());
     let (line, code) = match (told.outcome, &told.event) {
-        (notices::Outcome::Came, event) => (event_line(&serde_json::json!(event)), 0),
+        (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
+        // Nobody saw when.
+        (notices::Outcome::Came, None) => (name.to_owned(), 0),
         (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
         (notices::Outcome::TimedOut, _) => (
             format!("timed_out: no {name} was noticed in {seconds} s"),
@@ -1095,48 +1817,143 @@ fn permit() -> Result<()> {
         .map_err(|why| Error::Invalid(why.message))
 }
 
+/// The steps of a file. `place` finds what a saved place stands for.
+fn batch(
+    file: &Path,
+    look: Look,
+    place: impl FnMut(&str) -> Result<Spot>,
+) -> Result<(Request, Option<PathBuf>)> {
+    let steps = script::steps(&read_file(file)?, place)?;
+    let request = Request::Batch {
+        steps: steps.into_iter().map(|(_, step)| step).collect(),
+        capture: look.capture,
+        show: look.image.is_some(),
+    };
+    Ok((request, look.image))
+}
+
 type Asked = (Request, Option<PathBuf>, Out);
 
 fn request(command: Command) -> Result<Asked> {
     Ok(match command {
         Command::Apps { out } => (Request::Apps, None, out),
-        Command::Screen { image: None, .. } => {
-            return Err(Error::Invalid(
-                "the screen cannot be read as text yet; use --image FILE".into(),
-            ));
+        Command::Screen {
+            image: None,
+            ids,
+            outline,
+            section,
+            out,
+        } => (
+            Request::Read {
+                json: out.json,
+                ids,
+                part: match section {
+                    Some(name) => Part::Section(name),
+                    None if outline => Part::Outline,
+                    None => Part::All,
+                },
+            },
+            None,
+            out,
+        ),
+        Command::Screen { image, out, .. } => (Request::Screen, image, out),
+        Command::Choices { goal, out } => (Request::Choices { goal }, None, out),
+        Command::Pick {
+            choice: (screen, number),
+            look,
+            goal,
+            out,
+        } => {
+            let request = Request::Pick {
+                screen,
+                number,
+                press: Press::Once,
+                look,
+                goal,
+            };
+            (request, None, out)
         }
-        Command::Screen { image, out } => (Request::Screen, image, out),
+        Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
-            x,
+            at,
             y,
+            name,
+            kind,
+            number,
+            screen,
             double,
             hold,
             wait,
             look,
             out,
         } => {
-            let request = Request::Tap {
-                x,
-                y,
-                press: Press::from_options(double, hold),
-                wait,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let press = Press::from_options(double, hold);
+            let show = look.image.is_some();
+            let request = match (at, y, name) {
+                (None, _, name) => Request::TapNamed {
+                    named: Named {
+                        number: number.map(usize::from),
+                        screen,
+                        ..Named::chosen(name, kind).map_err(|why| Error::Invalid(why.into()))?
+                    },
+                    press,
+                    wait,
+                    show,
+                },
+                (Some(Target::Across(x)), Some(y), _) => Request::Tap {
+                    x,
+                    y,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                (Some(Target::Center), None, _) => Request::Tap {
+                    x: 0.5,
+                    y: 0.5,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                (Some(Target::Place(_) | Target::Beside(..)), None, _) => {
+                    return Err(Error::Invalid("a place does not work here".into()));
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "give two numbers, a place such as @calc.7, or --name".into(),
+                    ));
+                }
             };
             (request, look.image, out)
         }
         Command::Swipe {
             path,
             time,
+            hold,
             look,
             out,
         } => {
             let request = Request::Swipe {
-                path: swipe_path(&path, time)?,
+                path: swipe_path(&path, time, hold)?,
                 capture: look.capture,
                 show: look.image.is_some(),
             };
             (request, look.image, out)
+        }
+        Command::Slide {
+            name,
+            to,
+            number,
+            out,
+        } => {
+            let named = Named {
+                name,
+                kind: None,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            (Request::Slide { named, to }, None, out)
         }
         Command::Key { key, look, out } => {
             let request = Request::Key {
@@ -1188,27 +2005,29 @@ fn request(command: Command) -> Result<Asked> {
         Command::Run {
             file, look, out, ..
         } => {
-            let text = read_file(&file)?;
-            let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
-            let request = Request::Batch {
-                steps: steps.collect(),
-                capture: look.capture,
-                show: look.image.is_some(),
-            };
-            (request, look.image, out)
+            let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
+            let (request, image) = batch(&file, look, no_place)?;
+            (request, image, out)
         }
         Command::Devices { .. }
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::State { .. }
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
         | Command::History { .. }
+        | Command::Update { .. }
         | Command::Alias { .. }
+        | Command::Point { .. }
+        | Command::Stats { .. }
+        | Command::Forget
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }
+        | Command::Skill { .. }
+        | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {
             return Err(Error::Invalid("this command does not work here".into()));
@@ -1216,13 +2035,15 @@ fn request(command: Command) -> Result<Asked> {
     })
 }
 
-fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
+fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {
     let wrong = |text: &str| Error::Invalid(text.into());
     if let [way] = words {
         let way = <Way as clap::ValueEnum>::from_str(way, false)
             .map_err(|_| wrong("swipe up, down, or from X1 Y1 to X2 Y2"))?;
-        if seconds.is_some() {
-            return Err(wrong("--time is only for a swipe between two points"));
+        if seconds.is_some() || hold.is_some() {
+            return Err(wrong(
+                "--time and --hold are only for a swipe between two points",
+            ));
         }
         return Ok(answer::Path::Way(way));
     }
@@ -1234,6 +2055,7 @@ fn swipe_path(words: &[String], seconds: Option<f64>) -> Result<answer::Path> {
         from: (x1, y1),
         to: (x2, y2),
         seconds: seconds.unwrap_or(SWIPE_SECONDS),
+        hold: hold.unwrap_or(0.0),
     })
 }
 
@@ -1243,6 +2065,59 @@ fn read_file(file: &Path) -> Result<String> {
     }
     std::fs::read_to_string(file)
         .map_err(|e| Error::Invalid(format!("cannot read {}: {e}", file.display())))
+}
+
+/// A report that `ohand check --save` made.
+fn read_report(file: &Path) -> Result<Report> {
+    // Far more than any screen needs.
+    const MOST: u64 = 16 * 1024 * 1024;
+    let broken = |why: String| Error::Invalid(format!("cannot use {}: {why}", file.display()));
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(MOST).read_to_string(&mut text))
+        .map_err(|e| broken(e.to_string()))?;
+    compare::read(&text).map_err(|why| broken(why.plain(Language::English).into()))
+}
+
+/// Saves the report in `text`, and says what to print.
+fn use_report(
+    text: &str,
+    save: Option<&Path>,
+    before: Option<Report>,
+    json: bool,
+) -> Result<String> {
+    let unlike = |why: Unlike| {
+        let why = why.plain(Language::English);
+        Error::Invalid(format!("nothing was compared: {why}"))
+    };
+    let now = compare::read(text).map_err(unlike)?;
+    if let Some(file) = save {
+        if !now.complete {
+            return Err(Error::Invalid(
+                "nothing was saved, because part of the screen did not arrive. Try again".into(),
+            ));
+        }
+        saved::write_new(file, text.as_bytes())
+            .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
+    }
+    Ok(match before {
+        Some(before) => {
+            let compared = compare::compare(before, now).map_err(|why| match save {
+                Some(file) => {
+                    let saved = format!("The new report was saved in {}", file.display());
+                    Error::Invalid(format!("{}. {saved}", unlike(why)))
+                }
+                None => unlike(why),
+            })?;
+            if json {
+                compared.json()
+            } else {
+                compared.plain(Language::English)
+            }
+        }
+        None if json => text.to_owned(),
+        None => now.plain(Language::English),
+    })
 }
 
 /// Without the line break that `echo` and most editors add at the end.
@@ -1278,7 +2153,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     {
         eprintln!("The old picture was removed, because it does not show the screen any more.");
     }
-    let text = if out.json {
+    let read = answer.text.as_ref().filter(|text| !text.is_empty());
+    let text = if let Some(text) = read {
+        text.trim_end().to_owned()
+    } else if out.json {
         let mut value = serde_json::to_value(answer).map_err(|e| Error::Invalid(e.to_string()))?;
         if let Some(next) = next_of(answer) {
             value["next"] = next.into();
@@ -1306,9 +2184,20 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     Ok(ExitCode::from(answer.outcome.exit_code()))
 }
 
-fn next_of(answer: &Answer) -> Option<&'static str> {
+fn next_of(answer: &Answer) -> Option<String> {
+    if answer.screen.is_some() {
+        return Some(reason::CHOOSE_AGAIN.into());
+    }
+    if answer.list.is_some() && answer.outcome == Ending::NotSent {
+        return Some(reason::PICK_AGAIN.into());
+    }
     let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    reason::next(answer.outcome, code)
+    let next = reason::next(answer.outcome, code)?;
+    // Cells only count in a picture with a grid.
+    Some(match answer.grid {
+        Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
+        None => next.into(),
+    })
 }
 
 /// Someone could take an old picture for the result, and repeat what they did.
@@ -1321,7 +2210,7 @@ fn forget_picture(file: &Path) -> bool {
     is_picture && std::fs::remove_file(file).is_ok()
 }
 
-fn describe(answer: &Answer) -> String {
+pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
         let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
         return lines.collect::<Vec<_>>().join("\n");
@@ -1343,11 +2232,17 @@ fn describe(answer: &Answer) -> String {
         Some(Noticed::NoChange) => text += "  no change was noticed",
         None => {}
     }
+    if let Some(value) = answer.value {
+        text += &format!("  value: {value}%");
+    }
     if let Some(app) = &answer.app {
         text += &format!("  app: {app}");
     }
     if let Some(capture) = &answer.capture {
         text += &format!("  capture: {capture}");
+    }
+    if let Some(answer::Size { columns, rows }) = answer.grid {
+        text += &format!("  grid: {columns} x {rows}");
     }
     if let Some(why) = &answer.reason {
         text += &format!("  {}: {}", why.code, why.message);
@@ -1360,6 +2255,19 @@ fn describe(answer: &Answer) -> String {
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {next}");
+    }
+    if let Some(screen) = &answer.screen {
+        text += &format!("\nThe screen now: {}", screen.trim_end());
+    }
+    if let Some(list) = &answer.list {
+        text += &format!(
+            "\n{}",
+            list.text(
+                "`ohand screen`",
+                "`ohand tap --name`, or `--type` for a field without a name",
+            )
+            .trim_end()
+        );
     }
     text
 }
