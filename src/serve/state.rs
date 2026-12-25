@@ -76,7 +76,7 @@ pub(crate) fn is_guided(guided: &BTreeSet<String>, bundle_id: &str) -> bool {
 }
 
 /// Apps that are protected until the owner removes them.
-const RECOMMENDED: &[&str] = &[
+pub(crate) const RECOMMENDED: &[&str] = &[
     // Passwords and settings
     "com.apple.Passwords",
     SETTINGS,

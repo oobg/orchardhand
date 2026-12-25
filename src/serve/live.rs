@@ -202,6 +202,8 @@ impl Live {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
+            // Not even how long it is.
+            Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
                 ..event("input.batch")
