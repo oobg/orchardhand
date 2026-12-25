@@ -124,3 +124,22 @@ async fn the_owners_rules_count_here_too() {
     assert_eq!(parts(&now), unknown().each_ref());
     assert_eq!(now["reason"]["code"], "taken_over");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_does_not_wait_for_a_command_that_runs() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    assert!(run(&folder, &["screen"]).await.status.success());
+    let steps = folder.0.join("steps");
+    std::fs::write(&steps, "open com.example.web\nwait 60\n").unwrap();
+    let args = ["run", steps.to_str().unwrap()];
+    let answered = async {
+        while state(&folder).await["app"] != "com.example.web" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        out = run(&folder, &args) => panic!("it ended first: {}", text(&out.stderr)),
+        done = tokio::time::timeout(Duration::from_secs(30), answered) => done.unwrap(),
+    }
+}

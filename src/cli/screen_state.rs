@@ -195,13 +195,12 @@ impl Shown {
 
     pub(crate) fn is_in_front(&self, front: &Front, asked: When) {
         let mut inner = self.inner();
-        if let Some((before, at)) = &inner.front {
-            if at.at > asked.at {
-                return;
-            }
-            if before != front {
-                inner.read = None;
-            }
+        let before = inner.front.as_ref();
+        if before.is_some_and(|(_, at)| at.at > asked.at) {
+            return;
+        }
+        if before.is_none_or(|(before, _)| before != front) {
+            inner.read = None;
         }
         if let (Some(switcher), Front::App(id)) = (&mut inner.switcher, front)
             && switcher.opened.is_none_or(|opened| opened < asked.at)
@@ -288,6 +287,11 @@ impl Inner {
         let mut state = ScreenState::nothing(None);
         let is_after = |change: Option<Instant>, at: When| change.is_none_or(|c| c <= at.at);
         let read = self.read.filter(|(_, at)| is_after(self.sent, *at));
+        // The same was in front before and after it. Otherwise it may be of another app.
+        let read = read.filter(|(_, at)| {
+            let front = self.front.as_ref();
+            front.is_some_and(|(_, asked)| at.at <= asked.at)
+        });
         let mut oldest: Option<When> = None;
         let mut uses = |at: When| {
             if oldest.is_none_or(|oldest| at.at < oldest.at) {
@@ -295,14 +299,11 @@ impl Inner {
             }
         };
         if let Some((front, asked)) = &self.front {
-            // The two belong together when both were asked for after the last input, and
-            // the same was in front before and after the reading.
-            let covered = read.filter(|(_, at)| at.at <= asked.at);
-            let is_system = covered.is_some_and(|(surface, _)| !surface.is_of_an_app);
+            let is_system = read.is_some_and(|(surface, _)| !surface.is_of_an_app);
             let switcher = self.switcher.as_ref().filter(|_| !has_left);
             let is_opened = switcher.is_some_and(|s| {
                 let opened = s.opened;
-                opened.is_some_and(|opened| covered.is_some_and(|(_, at)| at.at > opened))
+                opened.is_some_and(|opened| read.is_some_and(|(_, at)| at.at > opened))
             });
             state.place = match front {
                 Front::Locked => Place::Locked,
@@ -318,12 +319,12 @@ impl Inner {
             }
             if let (Place::App, Front::App(id)) = (state.place, front) {
                 state.app = Some(id.clone());
-                if let Some((surface, at)) = covered {
+                if let Some((surface, at)) = read {
                     state.covered_by = (!surface.is_of_an_app).then_some(Cover::System);
                     uses(at);
                 }
             }
-            if let (Place::AppSwitcher, Some((_, at))) = (state.place, covered) {
+            if let (Place::AppSwitcher, Some((_, at))) = (state.place, read) {
                 uses(at);
             }
         }
@@ -498,6 +499,22 @@ mod tests {
         // An answer that comes late.
         shown.is_in_front(&app(NOTES), before);
         assert_eq!(now(&shown).app.as_deref(), Some("com.example.other"));
+
+        // Another app may have come before the reading, until the next answer says no.
+        sleep(Duration::from_millis(1)).await;
+        for is_answered in [false, true] {
+            let surface = Surface {
+                keyboard: Some(Keys::Other),
+                ..APP
+            };
+            shown.was_read(surface, When::now());
+            sleep(Duration::from_millis(1)).await;
+            if is_answered {
+                shown.is_in_front(&app("com.example.other"), When::now());
+            }
+            let wanted = [Keyboard::Unknown, Keyboard::Other][usize::from(is_answered)];
+            assert_eq!(now(&shown).keyboard, Some(wanted));
+        }
 
         // Ours hides the keyboard on the screen.
         look(&shown, &app(NOTES), APP);
