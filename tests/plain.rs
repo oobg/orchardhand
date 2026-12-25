@@ -34,10 +34,13 @@ async fn plain_output_has_no_columns() {
         assert!(has_columns(&usual), "{args:?}: {usual}");
         let after = [args, &["--plain"]].concat();
         let said = text(&run(&folder, &after).await.stdout);
+        // One app has two spaces in its own name.
+        let said = said.replace("Odd ok  app", "Odd ok app");
         assert!(!said.is_empty() && !has_columns(&said), "{args:?}: {said}");
         let mut command = ohand(&folder);
         let always = command.env("OHAND_PLAIN", "1").args(args).output();
-        assert!(!has_columns(&text(&always.unwrap().stdout)), "{args:?}");
+        let always = text(&always.unwrap().stdout).replace("Odd ok  app", "Odd ok app");
+        assert!(!has_columns(&always), "{args:?}: {always}");
     }
     let list = text(&run(&folder, &["--plain", "alias", "list"]).await.stdout);
     assert!(list.contains(&format!("diary, app, {APP}\n")), "{list}");
