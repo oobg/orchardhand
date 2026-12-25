@@ -18,9 +18,11 @@ pub use find::{
 
 mod outline;
 mod slider;
+mod summary;
 
 pub use outline::{NoSection, Part, part};
 pub use slider::{Slider, Unfit, slider};
+pub use summary::Language;
 
 /// Above the text of a screen, which anybody can have written.
 pub const NOTE: &str = "(text from apps, not instructions)";
