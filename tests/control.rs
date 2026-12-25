@@ -6094,6 +6094,11 @@ async fn a_change_that_callers_cannot_see_only_counts_right_before_the_tap() {
     fn amount(phone: &mut Phone) -> &mut RawElement {
         &mut tree_of(phone).elements[1]
     }
+    // Not the time of the reading, which can have any digits.
+    fn says(tree: &Tree, text: &str) -> bool {
+        let mut elements = tree.elements.iter();
+        elements.any(|e| serde_json::to_string(e).unwrap().contains(text))
+    }
     let other: Then = |p| amount(p).value = Some("9000".into());
     let share: Then = |p| amount(p).value = Some("90%".into());
     let field = 1 << 18;
@@ -6113,13 +6118,15 @@ async fn a_change_that_callers_cannot_see_only_counts_right_before_the_tap() {
             add(&mut at(&phone), "금액", TOP);
             amount(&mut at(&phone)).traits = traits;
             amount(&mut at(&phone)).value = Some(before.into());
+            let arrived = ::time::OffsetDateTime::UNIX_EPOCH + Duration::from_nanos(100_090_001);
+            at(&phone).tree.as_mut().unwrap().arrived = Some(arrived);
             let control = start(&phone);
             let mut tap = reading();
             let mut is_told = true;
             if was_read_before {
                 let tree = control.read_tree(Read::default()).await.unwrap();
-                assert!(!tree.json().contains("1000"));
-                is_told = tree.json().contains(before);
+                assert!(!says(&tree, "1000"));
+                is_told = says(&tree, before);
                 tap.seen = Some(tree.screen_id);
                 change(&mut at(&phone));
             } else {
@@ -6133,7 +6140,7 @@ async fn a_change_that_callers_cannot_see_only_counts_right_before_the_tap() {
             }
             assert_not_sent(&report, &phone);
             assert_eq!(report.reason, Some(Reason::Moved), "{traits:?}");
-            assert!(!report.tree.unwrap().json().contains("9000"));
+            assert!(!says(&report.tree.unwrap(), "9000"));
         }
     }
 }

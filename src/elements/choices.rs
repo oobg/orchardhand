@@ -199,17 +199,17 @@ fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
 }
 
 /// Every name and value.
-fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
+pub(super) fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
     tree.elements.iter().flat_map(texts_of)
 }
 
-fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
+pub(super) fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
     let both = [element.name.as_deref(), element.value.as_deref()];
     both.into_iter().flatten()
 }
 
 /// No button, field or picture.
-fn is_plain(element: &Element) -> bool {
+pub(super) fn is_plain(element: &Element) -> bool {
     use tree::Kind::{Heading, Text, Unknown};
     matches!(element.kind, Heading | Text | Unknown)
 }

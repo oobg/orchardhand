@@ -255,6 +255,39 @@ const TITLE: usize = 40;
 const UNSURE: [&str; 3] = ["sure", "really", "certain"];
 const UNSURE_KOREAN: [&str; 3] = ["정말", "진행", "계속"];
 
+/// Names that end something, besides those in [`LEAVES`]. Beginnings of words.
+const STOPS: [&str; 7] = [
+    "abort",
+    "cancel",
+    "clos",
+    "discontinu",
+    "dismiss",
+    "quit",
+    "stop",
+];
+const STOPS_KOREAN: [&str; 6] = ["취소", "닫기", "중지", "중단", "그만", "끝내"];
+
+/// Keys that send no text and no form, besides those for one character.
+const KEYS: [&str; 6] = ["123", "abc", "search", "shift", "space", "검색"];
+/// Some iPhones may give these keys as buttons.
+const SUBMITS: [&str; 15] = [
+    "enter",
+    "go",
+    "join",
+    "return",
+    "route",
+    "send",
+    "가입",
+    "경로",
+    "리턴",
+    "보내기",
+    "엔터",
+    "연결",
+    "이동",
+    "전송",
+    "참여",
+];
+
 /// The answer to a question that the name does not say. Beginnings of words.
 const AGREES: [&str; 2] = ["confirm", "proceed"];
 const AGREES_WORDS: [&str; 5] = ["ok", "okay", "yes", "예", "네"];
@@ -714,6 +747,32 @@ pub fn asks_on<'a>(name: &str, screen: impl IntoIterator<Item = &'a str>) -> boo
     }
 }
 
+/// Whether a button ends something, such as "Cancel", and one of the dangerous questions
+/// on the screen may be about just that. See [`dangerous_texts`] for the texts.
+pub fn ends_what_is_asked(name: &str, texts: &[&str], plain: &[&str]) -> bool {
+    let words = Words::of(name);
+    let ends = LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
+        || words.begin(&STOPS)
+        || words.contain(&STOPS_KOREAN);
+    if !ends {
+        return false;
+    }
+    let dangerous = dangerous_texts(texts, plain);
+    !dangerous.is_empty() && !only_leaves(name, &[plain, &dangerous].concat())
+}
+
+/// Whether a key of the keyboard may send the text or the form. One that is not known
+/// may do so.
+pub fn key_submits(name: &str) -> bool {
+    let is_one_character = name.trim().chars().count() == 1;
+    !is_one_character && !KEYS.contains(&&*Words::of(name).joined)
+}
+
+/// Whether a button is called like a key that sends the text or the form.
+pub fn is_like_submit(name: &str) -> bool {
+    SUBMITS.contains(&&*Words::of(name).joined)
+}
+
 /// The App Store writes only the price on the button that buys.
 fn has_price(text: &str) -> bool {
     let text: String = text.nfkc().filter(|c| !c.is_whitespace()).collect();
@@ -769,6 +828,44 @@ pub fn is_vague(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_ends_something_counts_when_a_question_is_about_that() {
+        for (name, text, is_asked) in [
+            ("Cancel", "Cancel your subscription?", true),
+            ("Cancel plan", "Cancel your subscription?", true),
+            ("취소", "구독을 취소할까요?", true),
+            ("닫기", "계좌를 닫을까요?", true),
+            ("Close", "Close your account?", true),
+            ("Stop", "Stop the recording?", true),
+            ("중지", "녹음을 중지할까요?", true),
+            ("Cancel", "Delete this chat?", false),
+            ("취소", "이 대화를 삭제할까요?", false),
+            ("Cancel", "This cannot be cancelled. Delete it?", false),
+            ("Cancel", "Notes", false),
+            ("Family", "Cancel your subscription?", false),
+        ] {
+            let found = ends_what_is_asked(name, &[name, text], &[text]);
+            assert_eq!(found, is_asked, "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn only_keys_that_send_nothing_are_known_as_such() {
+        for name in [
+            "a", "ㅁ", "7", ".", "space", "shift", "123", "Search", "검색",
+        ] {
+            assert!(!key_submits(name), "{name}");
+        }
+        for name in SUBMITS
+            .into_iter()
+            .chain(["Next", "Done", "Emergency", "완료"])
+        {
+            assert!(key_submits(name), "{name}");
+        }
+        assert!(is_like_submit("Go") && is_like_submit("보내기"));
+        assert!(!is_like_submit("Search") && !is_like_submit("Google"));
+    }
 
     #[test]
     fn names_that_may_not_be_undone_are_known() {

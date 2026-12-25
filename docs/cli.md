@@ -318,7 +318,9 @@ swipe up
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
-  and one like `Next` while such a word is on the screen. **No list knows every name**, so look at such a button yourself.
+  and one like `Next` while such a word is on the screen. `Cancel` or `Stop` stops it while the screen asks about ending
+  something, such as a subscription. Of the keyboard, `return`, `Go` and others that send a text stop it too, but not
+  `Search`. Press them after the run. **No list knows every name**, so look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps

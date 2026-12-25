@@ -51,7 +51,7 @@ codes! {
         "A step of this preset may not be undone, and nobody is at a terminal to agree."
         "Ask the owner to run it in a terminal. Do not press the button in another way.";
     Risky "risky"
-        "The button may do something that cannot be undone, so a run does not press it. Nothing after it was sent."
+        "The button or key may send something, or do something that cannot be undone, so a run does not press it. Nothing after it was sent."
         "Look with `ohand screen --image now.png`, and check what the steps before did. Then tap it with `ohand tap`, if the owner wants that.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."

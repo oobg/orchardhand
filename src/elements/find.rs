@@ -11,7 +11,7 @@ use std::{
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::written;
+use super::{choices, written};
 use crate::{
     control::{
         Picker, Unpicked,
@@ -165,7 +165,7 @@ impl fmt::Display for Unclear {
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
             Self::Risky => write!(
                 f,
-                "it may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
+                "it may send something or not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
             ),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
@@ -233,14 +233,10 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
         let found = find(tree, &wanted).and_then(|element| {
-            let texts = tree.elements.iter().flat_map(|e| [&e.name, &e.value]);
-            let texts = texts.flatten().map(String::as_str);
             let own = element.name.as_deref().unwrap_or_default();
             // It can be written in another way on the screen.
-            let is_risky = [&*wanted.name, own]
-                .iter()
-                .any(|name| risk::asks_on(name, texts.clone()));
-            match is_risky {
+            let mut names = [&*wanted.name, own].into_iter();
+            match names.any(|name| is_risky(tree, element, name)) {
                 true => Err(Unclear::Risky),
                 false => Ok(element.id.clone()),
             }
@@ -255,6 +251,21 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
         })
     });
     (pick, why)
+}
+
+/// Whether a batch leaves this to a request of its own.
+fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
+    let is_key = |e: &Element| e.kind == tree::Kind::Key;
+    let submits = match is_key(element) {
+        true => risk::key_submits(name),
+        false => risk::is_like_submit(name) && tree.elements.iter().any(is_key),
+    };
+    let texts: Vec<_> = choices::texts(tree).collect();
+    let plain = tree.elements.iter().filter(|e| choices::is_plain(e));
+    let plain: Vec<_> = plain.flat_map(choices::texts_of).collect();
+    submits
+        || risk::asks_on(name, texts.iter().copied())
+        || risk::ends_what_is_asked(name, &texts, &plain)
 }
 
 /// The field that a text of a batch is for.

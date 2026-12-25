@@ -2245,7 +2245,59 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         ok(tree);
         near(tree);
     };
-    let cases: [(Change, &str, Option<&str>); 7] = [
+    // A question, and a button or a key next to it.
+    let with = |question: &'static str, name: &'static str, traits: u64| {
+        move |tree: &mut RawTree| {
+            let mut text = tree.elements[2].clone();
+            text.name = Some(question.into());
+            text.traits = Some(1 << 6);
+            text.frame = Some([20.0, 700.0, 350.0, 40.0]);
+            tree.elements.push(text);
+            tree.elements[2].name = Some(name.into());
+            tree.elements[2].traits = Some(traits);
+        }
+    };
+    const SUBSCRIPTION: &str = "Cancel your subscription?";
+    let (button, key) = (1, 1 << 5);
+    let with_keyboard = |tree: &mut RawTree| {
+        with("Notes", "Go", button)(tree);
+        let mut key = tree.elements[2].clone();
+        key.name = Some("a".into());
+        key.traits = Some(1 << 5);
+        key.frame = Some([20.0, 760.0, 30.0, 40.0]);
+        tree.elements.push(key);
+    };
+    let cases: [(Change, &str, Option<&str>); 23] = [
+        (
+            &with(SUBSCRIPTION, "Cancel", button),
+            "Cancel",
+            Some("risky"),
+        ),
+        (
+            &with("구독을 취소할까요?", "취소", button),
+            "취소",
+            Some("risky"),
+        ),
+        (
+            &with("녹음을 중지할까요?", "중지", button),
+            "중지",
+            Some("risky"),
+        ),
+        // It only leaves the question.
+        (&with("Delete this chat?", "Cancel", button), "Cancel", None),
+        (&with("Notes", "Cancel", button), "Cancel", None),
+        // A batch is not as strict with other buttons as a pick by number.
+        (&with(SUBSCRIPTION, "Family", button), "Family", None),
+        (&with("Notes", "return", key), "return", Some("risky")),
+        (&with("Notes", "Go", key), "Go", Some("risky")),
+        (&with("Notes", "Join", key), "Join", Some("risky")),
+        (&with("Notes", "Route", key), "Route", Some("risky")),
+        (&with("Notes", "이동", key), "이동", Some("risky")),
+        (&with("Notes", "가입", key), "가입", Some("risky")),
+        (&with("Notes", "Search", key), "Search", None),
+        (&with("Notes", "검색", key), "검색", None),
+        (&with("Notes", "Go", button), "Go", None),
+        (&with_keyboard, "Go", Some("risky")),
         (&|_| {}, "Save", None),
         (&|_| {}, "7", Some("ambiguous")),
         (&|_| {}, "Nowhere", Some("not_found")),
