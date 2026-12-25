@@ -13,6 +13,7 @@ use super::{
     picture::{self, Picture},
     reason::Code,
     saved,
+    zones::Area,
 };
 
 /// The last grid that was drawn, in the folder of ohand.
@@ -29,6 +30,9 @@ pub struct Grid {
     /// The picture that shows it.
     pub capture: String,
     pub size: Size,
+    /// What was in front then.
+    #[serde(default)]
+    pub app: Option<String>,
 }
 
 impl Grid {
@@ -80,6 +84,31 @@ impl Grid {
     }
 }
 
+impl Grid {
+    /// From one cell to another, both included, like `B6:O30`.
+    pub fn area(&self, cells: &str) -> Result<Area, Why> {
+        let invalid = |text: String| Why::new(Code::Invalid, text);
+        let cell = |cell: &str| match read(cell) {
+            Some((column, row, None)) => self.point(cell).map(|_| (column, row)),
+            _ => Err(invalid(format!(
+                "`{}` is no zone; write its first and last cell like B6:O30",
+                cells.escape_debug()
+            ))),
+        };
+        let (one, other) = cells.split_once(':').unwrap_or((cells, ""));
+        let (one, other) = (cell(one)?, cell(other)?);
+        let part = |cell: u16, of: u16| f64::from(cell) / f64::from(of);
+        let Size { columns, rows } = self.size;
+        Ok(Area {
+            left: part(one.0.min(other.0), columns),
+            top: part(one.1.min(other.1), rows),
+            right: part(one.0.max(other.0) + 1, columns),
+            bottom: part(one.1.max(other.1) + 1, rows),
+            is_off_limits: false,
+        })
+    }
+}
+
 /// Column and row from 0, and the ninth from 1.
 fn read(cell: &str) -> Option<(u16, u16, Option<u16>)> {
     let number = |text: &str| {
@@ -107,8 +136,12 @@ pub fn put_on(dir: &Path, answer: &mut Answer, columns: u16) {
         return;
     };
     let drawn = draw(png, columns).and_then(|(png, size)| {
-        let capture = capture.clone();
-        let saved = saved::replace(&dir.join(FILE), &Grid { capture, size });
+        let grid = Grid {
+            capture: capture.clone(),
+            size,
+            app: answer.app.clone(),
+        };
+        let saved = saved::replace(&dir.join(FILE), &grid);
         saved.map_err(|e| e.to_string()).map(|()| (png, size))
     });
     match drawn {
@@ -269,6 +302,7 @@ mod tests {
         Grid {
             capture: "a-1".into(),
             size: Size { columns, rows },
+            app: None,
         }
     }
 
@@ -300,6 +334,26 @@ mod tests {
         // The third is at the top right, the seventh at the bottom left.
         near("H12.3", (7.0 + 2.5 / 3.0) / 16.0, (11.0 + 0.5 / 3.0) / 35.0);
         near("H12.7", (7.0 + 0.5 / 3.0) / 16.0, (11.0 + 2.5 / 3.0) / 35.0);
+    }
+
+    #[test]
+    fn a_zone_has_all_cells_between_its_corners() {
+        let grid = grid(16, 32);
+        let whole = grid.area("A1:P32").unwrap();
+        assert_eq!((whole.left, whole.top), (0.0, 0.0));
+        assert_eq!((whole.right, whole.bottom), (1.0, 1.0));
+        let part = grid.area("c9:E16").unwrap();
+        assert_eq!((part.left, part.top), (2.0 / 16.0, 0.25));
+        assert_eq!((part.right, part.bottom), (5.0 / 16.0, 0.5));
+        for same in ["E16:C9", "E9:C16", "C16:E9"] {
+            assert_eq!(grid.area(same).unwrap(), part, "{same}");
+        }
+        assert!(grid.area("B2:B2").is_ok());
+        for bad in [
+            "", "B6", "B6:", ":B6", "B6:Q1", "B6:A33", "B6.1:C9", "B6:C9:D1",
+        ] {
+            assert_eq!(grid.area(bad).unwrap_err().code, "invalid", "{bad}");
+        }
     }
 
     #[test]

@@ -69,6 +69,12 @@ pub fn serving(store: &Store) -> Option<Serving> {
     look(store).ok()
 }
 
+/// When the server that runs wrote where it is. `None` before that.
+pub fn noted(store: &Store) -> Option<std::time::SystemTime> {
+    let file = std::fs::metadata(store.dir().join(FILE)).ok()?;
+    file.modified().ok()
+}
+
 /// The server that runs, or why there is none that this program can talk about.
 pub fn look(store: &Store) -> std::result::Result<Serving, &'static str> {
     const NONE: &str = "`ohand serve` is not running. Start it first";

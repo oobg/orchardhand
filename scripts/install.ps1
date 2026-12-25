@@ -42,6 +42,10 @@ param(
     [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
     # Only say why the rest would not work.
     [Parameter(ParameterSetName = 'Install')] [switch] $Check,
+    # For "ohand update": only go on when this script installed that program.
+    [Parameter(ParameterSetName = 'Install')] [string] $Replaces,
+    # The same: fail when it does not start at sign-in.
+    [Parameter(ParameterSetName = 'HasAutostart', Mandatory)] [switch] $HasAutostart,
     # Only stop running it at sign-in.
     [Parameter(ParameterSetName = 'RemoveAutostart', Mandatory)] [switch] $RemoveAutostart,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
@@ -111,6 +115,10 @@ function Assert-NotShared([string] $Folder) {
     }
 }
 
+if ($Replaces -and (-not $Installed -or [IO.Path]::GetFullPath($Replaces) -ne [IO.Path]::GetFullPath($Installed.Program))) {
+    throw "$Replaces was not installed by this script."
+}
+
 if (-not $InstallDir) {
     $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else {
         $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) -and -not (Test-Shared $_) } |
@@ -123,6 +131,11 @@ if ($InstallDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
 }
 $Bin = Join-Path $InstallDir 'ohand.exe'
 $Old = "$Bin.old"
+# Fails for one that still runs. The next install removes it.
+function Remove-Old {
+    Get-ChildItem -LiteralPath $InstallDir -Filter 'ohand.exe*.old' -Force -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
 if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $Installed.Program)) {
     throw "ohand is installed as $($Installed.Program). Leave -InstallDir out to use that one."
 }
@@ -224,6 +237,11 @@ function Register-Autostart {
         -Description $TaskAbout | Out-Null
 }
 
+if ($HasAutostart) {
+    if (-not (Get-Autostart)) { throw 'ohand does not start when you sign in.' }
+    return
+}
+
 if ($RemoveAutostart) {
     if (Get-Autostart) {
         Remove-Autostart
@@ -271,6 +289,7 @@ if ($Uninstall) {
         Write-Output "There is no ohand in $InstallDir."
         return
     }
+    Remove-Old
     foreach ($file in $Bin, $Old, $Record) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }
@@ -288,6 +307,7 @@ if ($Check) { return }
 # version in place.
 $work = $null
 $new = $null
+$noted = $null
 try {
     $repo = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot }
     $isCheckout = $repo -and (Test-Path -LiteralPath "$repo\Cargo.toml") -and
@@ -316,24 +336,44 @@ try {
     if ($Autostart -and -not (Test-ServeLine $new)) {
         throw 'ohand serve does not accept these arguments.'
     }
-    Stop-Autostart
-    # A running program cannot be replaced, but it can be renamed.
-    if (Test-Path -LiteralPath $Bin) {
-        if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Force }
-        Move-Item -LiteralPath $Bin -Destination $Old
-    }
-    Move-Item -LiteralPath $new -Destination $Bin
-    $Installed = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $Bin).Hash }
+    # Without a record nothing could replace or remove it later. So that is written before,
+    # and when it cannot get its place, the old version comes back.
     New-Item -ItemType Directory -Force -Path $Programs | Out-Null
-    $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
+    $next = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $new).Hash }
+    $noted = "$Record.new"
+    $next | ConvertTo-Json | Set-Content -LiteralPath $noted -Encoding UTF8
+    Stop-Autostart
+    $isMoved = $false
+    try {
+        # A running program cannot be replaced, but it can be renamed.
+        if (Test-Path -LiteralPath $Bin) {
+            Remove-Old
+            # Such as "ohand update", which puts the version before it back.
+            if (Test-Path -LiteralPath $Old) { $Old = "$Bin.$([Guid]::NewGuid().ToString('N')).old" }
+            Move-Item -LiteralPath $Bin -Destination $Old
+            $isMoved = $true
+        }
+        Move-Item -LiteralPath $new -Destination $Bin
+        Move-Item -LiteralPath $noted -Destination $Record -Force
+    } catch {
+        $why = $_
+        # Only what this put there: before the old one was moved, that is still in its place.
+        if (($isMoved -or -not $replaced) -and (Test-Path -LiteralPath $Bin)) { Move-Item -LiteralPath $Bin -Destination $new }
+        if ($isMoved) { Move-Item -LiteralPath $Old -Destination $Bin }
+        if (Get-Autostart) { Start-ScheduledTask -TaskName $TaskName -TaskPath '\' }
+        throw "Nothing was installed: $why"
+    }
+    $Installed = $next
 } finally {
-    if ($new -and (Test-Path -LiteralPath $new)) { Remove-Item -LiteralPath $new -Force }
+    # Windows can hold a program for a moment after it ended.
+    for ($i = 0; $new -and $i -lt 50 -and (Test-Path -LiteralPath $new); $i++) {
+        if ($i) { Start-Sleep -Milliseconds 100 }
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    }
     if ($work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    if ($noted) { Remove-Item -LiteralPath $noted -Force -ErrorAction SilentlyContinue }
 }
-if ($replaced) {
-    # Fails while the old version still runs. The next install removes it.
-    Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
-}
+if ($replaced) { Remove-Old }
 Write-Output "Installed $(& $Bin --version) as $Bin"
 
 if ($Autostart) { Register-Autostart }
