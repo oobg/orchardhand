@@ -747,14 +747,18 @@ pub fn asks_on<'a>(name: &str, screen: impl IntoIterator<Item = &'a str>) -> boo
     }
 }
 
+/// Whether a button leaves or ends something, such as "Cancel".
+pub fn ends_something(name: &str) -> bool {
+    let words = Words::of(name);
+    LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
+        || words.begin(&STOPS)
+        || words.contain(&STOPS_KOREAN)
+}
+
 /// The dangerous question on the screen when a button ends something, such as "Cancel",
 /// and the question may be about just that. See [`dangerous_texts`] for the texts.
 pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
-    let words = Words::of(name);
-    let ends = LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
-        || words.begin(&STOPS)
-        || words.contain(&STOPS_KOREAN);
-    if !ends {
+    if !ends_something(name) {
         return None;
     }
     let dangerous = dangerous_texts(texts, plain);

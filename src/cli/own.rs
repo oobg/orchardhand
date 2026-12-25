@@ -33,7 +33,7 @@ use crate::{
     control::tree::names_a_secret,
     elements::{self, Kind, Named, Part, written},
     phone::{Error, Result},
-    risk::{Asks, asks, first_risky, is_risky, is_vague},
+    risk::{Asks, asks, ends_something, ends_what_is_asked, first_risky, is_risky, is_vague},
     serve::state::is_bundle_id,
 };
 
@@ -142,6 +142,11 @@ impl Step {
         matches!(self, Self::Tap { thing, .. } if asks(&thing.name) == Asks::NearRisk)
     }
 
+    /// Whether it asks a person when the screen asks about ending something.
+    fn asks_near_end(&self) -> bool {
+        matches!(self, Self::Tap { thing, .. } if ends_something(&thing.name))
+    }
+
     fn wants(&self) -> (Kind, &str) {
         match self {
             Self::See { thing } | Self::Tap { thing, .. } => (thing.kind, &thing.name),
@@ -170,6 +175,11 @@ impl Step {
             _ => Ok(()),
         }
     }
+}
+
+/// No button, field or picture.
+fn is_plain(kind: Kind) -> bool {
+    matches!(kind, Kind::Heading | Kind::Text | Kind::Unknown)
 }
 
 fn word(kind: Kind) -> String {
@@ -285,11 +295,17 @@ impl Own {
             return false;
         };
         let before = self.steps[..at].iter().rev();
-        let mut sees = before.map_while(|step| match step {
-            Step::See { thing } => Some(&thing.name),
+        let sees = before.map_while(|step| match step {
+            Step::See { thing } => Some(thing),
             _ => None,
         });
-        step.always_asks() || step.asks_near_risk() && sees.any(|name| is_risky(name))
+        let sees: Vec<_> = sees.collect();
+        let texts: Vec<_> = sees.iter().map(|thing| &*thing.name).collect();
+        let plain = sees.iter().filter(|thing| is_plain(thing.kind));
+        let plain: Vec<_> = plain.map(|thing| &*thing.name).collect();
+        step.always_asks()
+            || step.asks_near_risk() && texts.iter().any(|name| is_risky(name))
+            || ends_what_is_asked(step.wants().1, &texts, &plain).is_some()
     }
 
     fn asks(&self) -> bool {
@@ -344,6 +360,9 @@ impl Own {
             let asks = match self.asks_at(at) {
                 true => "   ! asks a person each time",
                 false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
+                false if step.asks_near_end() => {
+                    "   ? asks if the screen asks about ending something"
+                }
                 false => "",
             };
             text += &format!("  {}. {step}{asks}\n", at + 1);
@@ -501,6 +520,13 @@ struct Element {
     focused: Option<bool>,
 }
 
+impl Element {
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let both = [self.name.as_deref(), self.value.as_deref()];
+        both.into_iter().flatten()
+    }
+}
+
 impl Page {
     fn all(&self, (kind, name): (Kind, &str)) -> Vec<&Element> {
         let fits = |e: &&Element| e.kind == kind && e.name.as_deref() == Some(name);
@@ -530,10 +556,16 @@ impl Page {
         }
     }
 
-    /// Something on it that may not be undone.
-    fn risk(&self) -> Option<&str> {
-        let texts = self.elements.iter().flat_map(|e| [&e.name, &e.value]);
-        first_risky(texts.flatten().map(String::as_str))
+    /// What on it makes this step one that may not be undone.
+    fn risk(&self, step: &Step) -> Option<&str> {
+        let texts: Vec<_> = self.elements.iter().flat_map(Element::texts).collect();
+        let near = || first_risky(texts.iter().copied());
+        if let Some(risk) = step.asks_near_risk().then(near).flatten() {
+            return Some(risk);
+        }
+        let plain = self.elements.iter().filter(|e| is_plain(e.kind));
+        let plain: Vec<_> = plain.flat_map(Element::texts).collect();
+        ends_what_is_asked(step.wants().1, &texts, &plain)
     }
 
     /// What is there of the same type, so that somebody sees what changed.
@@ -688,7 +720,7 @@ impl Running<'_> {
         let until = Instant::now() + PATIENCE;
         loop {
             let page = self.fits(first..=at, until).await?;
-            let risk = page.risk().filter(|_| step.asks_near_risk());
+            let risk = page.risk(step);
             let asks = self.own.asks_at(at) || risk.is_some();
             if asks {
                 // Known only now, because it is about what the screen shows.
@@ -911,6 +943,9 @@ mod tests {
         assert!(asks(
             &(see("Choose a color") + "tap --type button --name OK")
         ));
+        let cancel = "tap --type button --name Cancel";
+        assert!(asks(&(see("Cancel your subscription?") + cancel)));
+        assert!(!asks(&(see("Delete this chat?") + cancel)));
     }
 
     #[test]
