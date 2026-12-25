@@ -599,10 +599,10 @@ ohand do calc "12+3" --image result.png
 ## New versions
 
 `ohand` asks GitHub at most once a day what the newest release is. When there is a newer one, it says so once at the end
-of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed.
+of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed by itself.
 
-- `ohand update` asks right now. It says what is new and how to install it. Only the owner decides that, and an agent
-  just tells them.
+- `ohand update` asks right now, says what is new and [can install it](#install-a-new-version). Only the owner decides
+  that, and an agent just tells them.
 - `ohand update off` ends the daily question and hides new versions in `ohand status`. `ohand update on` begins it again. `ohand setup` mentions this the first time.
 - **The request does not contain your version, or anything about you, the computer or the iPhone.** GitHub sees the
   address it comes from, as with any download.
@@ -610,8 +610,30 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
-**How it was tested:** with a pretend release server. The real GitHub was asked with `ohand update`, but there is no
-release yet, so a new one was never found there.
+### Install a new version
+
+In a terminal, `ohand update` asks what to do: install it, later, skip this version, or do not look any more. There is no
+option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
+otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
+`OHAND_HOST` names another one, because that may be the computer of an agent.
+
+1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
+   tell otherwise whether the new version works.
+2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
+   exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
+   of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first.
+4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
+   ended by you before.
+5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
+   reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
+the install script.
+
+**How it was tested:** with a pretend release server, and programs that only say what a test tells them. The check of the
+attestation was tried with a public release of another project, because there is no release of `ohand` yet. No new version
+was ever installed this way, and not with a real iPhone.
 
 ## The connection
 
