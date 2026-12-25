@@ -834,6 +834,12 @@ async fn a_batch_does_only_the_steps_that_fit_the_screen() {
             (&report["left_out"], &report["done"]),
             (&left_out, &done.into())
         );
+        let times = report["step_ms"].as_array().unwrap();
+        for (i, time) in times.iter().enumerate() {
+            let is_left_out = left_out.as_array().unwrap().contains(&json!(i + 1));
+            assert_eq!(time.is_null(), is_left_out, "{times:?}");
+        }
+        assert_eq!(times.len(), 8);
         let downs: Vec<_> = server.phone.actions();
         let downs = downs.iter().filter_map(|a| a.strip_prefix("down "));
         let at: Vec<_> = downs.filter_map(|at| at.strip_suffix(" 0.5")).collect();
@@ -1321,6 +1327,25 @@ async fn a_name_in_a_batch_needs_the_permission_to_look() {
         assert_eq!(why, access::NO_PERMISSION, "{answer}");
     }
     assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_batch_says_how_long_each_step_took() {
+    let server = start(keypad()).await;
+    let steps = json!([
+        name_step("Secret plan"),
+        wait_step("Nowhere", 0.5),
+        tap(0.5)
+    ]);
+    let answer = server.batch(steps).await;
+    let report = &answer["structuredContent"];
+    let times = &report["step_ms"];
+    assert!(times[0].is_u64() && times[2].is_null(), "{answer}");
+    let (waited, total) = (times[1].as_u64().unwrap(), &report["time"]["total"]);
+    assert!(
+        (500..=total.as_u64().unwrap()).contains(&waited),
+        "{answer}"
+    );
 }
 
 #[tokio::test]

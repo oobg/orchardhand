@@ -24,7 +24,9 @@ use super::{
     desk::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
+    health::Health,
     names::{self, Names},
+    notes::Notes,
     state::{Rights, Store},
     timing::Times,
 };
@@ -52,6 +54,9 @@ use crate::{
 const LONGEST_SIDE: usize = 1600;
 /// About one pixel for each point of an iPhone.
 const SMALL_SIDE: usize = 960;
+
+const NO_CAPTURE: &str = "this needs `capture`, the number of your newest screenshot. Take one with \
+iphone_screenshot, look at it, and give its number";
 
 const INSTRUCTIONS: &str = "Controls one real iPhone that belongs to the user. Every screenshot has a \
 number, its capture. Every scroll, text and tap at a point names the capture you decided on, which must be \
@@ -130,6 +135,7 @@ const UNCLEAR: &str = "It may have done all or a part of its steps, so it is not
 struct Status {
     /// `ready`, or why it cannot be controlled.
     status: String,
+    iphone: Health,
     /// Only a hint, `age_ms` old. It does not count as a look for your next input.
     screen: ScreenState,
 }
@@ -283,7 +289,8 @@ enum Direction {
 struct Scroll {
     direction: Direction,
     /// The number of your newest screenshot.
-    capture: u64,
+    #[schemars(required)]
+    capture: Option<u64>,
     /// Get a smaller picture, which arrives faster. Small text may be hard to read.
     #[serde(default)]
     small: bool,
@@ -374,7 +381,8 @@ struct Type {
     keyboard: Keyboard,
     /// The number of your newest screenshot. It must show the keyboard and the
     /// cursor in an ordinary text field, not one for a password.
-    capture: u64,
+    #[schemars(required)]
+    capture: Option<u64>,
     /// "picture" is the default, "nothing" the fastest. "text" is as from
     /// iphone_read_screen. "choices" is a short list for `pick` in iphone_tap.
     #[serde(default)]
@@ -744,6 +752,10 @@ struct BatchReport {
     /// The steps that an if_name or repeat_until_name left out, counted from 1.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<usize>,
+    /// How long each step took, in milliseconds and in order. Rounds count together, and
+    /// quick taps overlap. null when it did not begin or its end is not known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    step_ms: Vec<Option<u64>>,
     /// How often each repeat_until_name did all of its steps, if it did.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     repeated: Vec<Repeated>,
@@ -871,13 +883,15 @@ pub struct Tools {
     runs: PathBuf,
     /// Only one draft at a time, so that none replaces another one.
     drafting: Arc<Mutex<()>>,
+    notes: Notes,
 }
 
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Check whether the iPhone can be controlled right now, and what was last known \
-                       about its screen.",
+        description = "Check whether the iPhone can be controlled right now, what would stop a task \
+                       (`stops`), and what was last known about its screen. It wakes and changes \
+                       nothing. Before a task that nobody watches, call it first.",
         annotations(
             title = "iPhone status",
             read_only_hint = true,
@@ -1012,6 +1026,9 @@ impl Tools {
             small,
         }): Parameters<Scroll>,
     ) -> CallToolResult {
+        let Some(capture) = capture else {
+            return refused(NO_CAPTURE.into());
+        };
         let direction = direction.into();
         let order = Order::Scroll { direction, capture };
         self.submit(&parts, left, order, small).await
@@ -1056,6 +1073,9 @@ impl Tools {
             small,
         }): Parameters<Type>,
     ) -> CallToolResult {
+        let Some(capture) = capture else {
+            return refused(NO_CAPTURE.into());
+        };
         let keyboard = match keyboard {
             Keyboard::Korean => Layout::Korean,
             Keyboard::English => Layout::English,
@@ -1174,10 +1194,9 @@ impl Tools {
     #[tool(
         description = "Wait until something happens, instead of asking again and again. It also \
                        works while the user has control. control.returned: the user gave control \
-                       back. control.taken: the user took it. app.changed: another app came to the \
-                       front, without its name. screen.state: something else is known about the \
-                       screen, which iphone_status tells. control.lost: the connection to the iPhone was \
-                       lost. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       back. control.taken: the user took it. screen.state: something else is \
+                       known about the screen, which iphone_status tells. ohand cannot notice \
+                       app.changed and control.lost yet, so they end at once with \"unknown\". The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1276,6 +1295,7 @@ impl Tools {
             waiting: Places::default(),
             runs,
             drafting: Arc::default(),
+            notes: Notes::default(),
         }
     }
 
@@ -1389,11 +1409,20 @@ impl Tools {
         };
         times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
-        match answer {
-            Answer::Status(status, screen) => {
-                let said = [status.clone(), serde_json::json!(screen).to_string()];
+        let notes = match answer.app() {
+            Some(app) => self.notes.tell(&self.store, caller, app).await,
+            None => None,
+        };
+        let mut result = match answer {
+            Answer::Status(status, screen, iphone) => {
+                let said = [
+                    status.clone(),
+                    serde_json::json!(screen).to_string(),
+                    serde_json::json!(iphone).to_string(),
+                ];
                 let answer = Status {
                     status,
+                    iphone: *iphone,
                     screen: *screen,
                 };
                 let mut result = CallToolResult::structured(serde_json::json!(answer));
@@ -1416,7 +1445,9 @@ impl Tools {
             Answer::Batch(batch) => batch_report(*batch, None, times),
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
-        }
+        };
+        result.content.extend(notes.map(ContentBlock::text));
+        result
     }
 }
 
@@ -1438,6 +1469,7 @@ fn refused(why: String) -> CallToolResult {
         text: None,
         unchanged: None,
         taken_over: false,
+        opened: None,
     };
     report(acted, Times::default())
 }
@@ -1485,7 +1517,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         control::Outcome::Sent if !acted.is_partial => CallToolResult::structured(report),
         _ => CallToolResult::structured_error(report),
     };
-    result.content.extend(acted.view.as_ref().map(picture));
+    result.content.extend(acted.view.as_deref().map(picture));
     let text = acted.text.map(|text| ContentBlock::text(text.text));
     result.content.extend(text);
     result
@@ -1504,6 +1536,10 @@ fn batch_report(batch: Batched, reason: Option<BatchReason>, time: Times) -> Cal
         reason: reason.or(batch.taken_over.then_some(BatchReason::TakenOver)),
         done: batch.acted(),
         left_out: batch.left_out.iter().map(|step| step + 1).collect(),
+        step_ms: {
+            let ms = |took: Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+            batch.took.iter().map(|took| took.map(ms)).collect()
+        },
         repeated: {
             let rounds = batch.rounds.iter();
             rounds
