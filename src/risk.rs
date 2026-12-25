@@ -106,7 +106,7 @@ const RISKY_PAIRS: [[&str; 2]; 10] = [
     ["try", "free"],
 ];
 /// Also with spaces inside, and inside of a longer word such as "회원탈퇴".
-const RISKY_KOREAN: [&str; 75] = [
+const RISKY_KOREAN: [&str; 81] = [
     "보내",
     "전송",
     "발송",
@@ -152,6 +152,12 @@ const RISKY_KOREAN: [&str; 75] = [
     "통화",
     "답장",
     "나가기",
+    "나가시겠",
+    "나갈까",
+    "끊을까",
+    "버릴까",
+    "올릴까",
+    "받을까",
     "환불",
     "후원",
     "기부",
@@ -266,6 +272,63 @@ const UNSURE: [&str; 3] = ["sure", "really", "certain"];
 const UNSURE_WORDS: [&str; 2] = ["continu", "proceed"];
 const UNSURE_KOREAN: [&str; 3] = ["정말", "진행", "계속"];
 
+/// Names that end something, besides those in [`LEAVES`]. Beginnings of words.
+const STOPS: [&str; 7] = [
+    "abort",
+    "cancel",
+    "clos",
+    "discontinu",
+    "dismiss",
+    "quit",
+    "stop",
+];
+const STOPS_KOREAN: [&str; 6] = ["취소", "닫기", "중지", "중단", "그만", "끝내"];
+
+/// Texts that warn of something nobody can take back. Beginnings of words.
+const FOREVER: [&str; 4] = ["irreversible", "lost", "permanent", "undone"];
+const FOREVER_PAIRS: [[&str; 2]; 6] = [
+    ["cannot", "reversed"],
+    ["cannot", "undo"],
+    ["not", "reversed"],
+    ["not", "undo"],
+    ["t", "reversed"],
+    ["t", "undo"],
+];
+const FOREVER_KOREAN: [&str; 5] = ["되돌릴수", "복구할수없", "사라집", "영구", "취소할수없"];
+
+/// Whole words of an answer such as "No" and "Don't Keep".
+const REFUSES: [&str; 6] = ["don", "dont", "never", "no", "nope", "not"];
+const REFUSES_KOREAN: [&str; 5] = ["아뇨", "아니", "안하", "안함", "않"];
+/// Who refuses this ends it.
+const KEEPS: [&str; 9] = [
+    "continu", "keep", "renew", "save", "stay", "갱신", "계속", "유지", "저장",
+];
+/// With one of [`KEEPS`] in the same name, no question is needed: "Don't Save". Unlike
+/// "No, keep it".
+const NOT: [&str; 4] = ["don", "dont", "never", "not"];
+const NOT_AFTER_KOREAN: [&str; 3] = ["안하", "안함", "않"];
+
+/// Keys that send no text and no form, besides those for one character.
+const KEYS: [&str; 7] = ["123", "abc", "search", "shift", "space", "검색", "숫자"];
+/// Some iPhones may give these keys as buttons.
+const SUBMITS: [&str; 15] = [
+    "enter",
+    "go",
+    "join",
+    "return",
+    "route",
+    "send",
+    "가입",
+    "경로",
+    "리턴",
+    "보내기",
+    "엔터",
+    "연결",
+    "이동",
+    "전송",
+    "참여",
+];
+
 /// The answer to a question that the name does not say. Beginnings of words.
 const AGREES: [&str; 2] = ["confirm", "proceed"];
 const AGREES_WORDS: [&str; 5] = ["ok", "okay", "yes", "예", "네"];
@@ -352,7 +415,7 @@ const NEAR_PAIRS: [[&str; 2]; 23] = [
     ["t", "reversed"],
     ["t", "undo"],
 ];
-const NEAR_KOREAN: [&str; 41] = [
+const NEAR_KOREAN: [&str; 53] = [
     "결제",
     "지불",
     "구매",
@@ -366,11 +429,17 @@ const NEAR_KOREAN: [&str; 41] = [
     "충전",
     "환불",
     "보내",
+    "보낼",
+    "보냅",
     "전송",
     "발송",
     "삭제",
     "지우",
+    "지울",
+    "지웁",
     "비우",
+    "비울",
+    "비웁",
     "폐기",
     "초기화",
     "해지",
@@ -386,6 +455,12 @@ const NEAR_KOREAN: [&str; 41] = [
     "자동갱신",
     "멤버십취소",
     "멤버십을취소",
+    "예약취소",
+    "예약을취소",
+    "주문취소",
+    "주문을취소",
+    "구독취소",
+    "구독을취소",
     "재설정합",
     "재설정됩",
     "계약체결",
@@ -593,6 +668,14 @@ impl Words {
         })
     }
 
+    fn refuse(&self) -> bool {
+        self.have(&REFUSES) || self.contain(&REFUSES_KOREAN)
+    }
+
+    fn give_up(&self) -> bool {
+        (self.have(&NOT) || self.contain(&NOT_AFTER_KOREAN)) && self.speak_of(&KEEPS)
+    }
+
     fn depend(&self) -> bool {
         self.begin(&GOES_ON)
             || self.contain(&GOES_ON_KOREAN)
@@ -687,12 +770,14 @@ pub fn dangerous_texts<'a>(texts: &[&'a str], plain: &[&'a str]) -> Vec<&'a str>
     let ends = |words: &Words| words.speak_of(&ENDS);
     let is_title = |text: &str| {
         let words = Words::of(text);
-        let is_short = text.chars().count() <= TITLE;
-        is_short && !text.trim_end().ends_with(['.', '!']) && ends(&words) && words.are_risky()
+        is_short(text)
+            && !text.trim_end().ends_with(['.', '!'])
+            && ends(&words)
+            && words.are_risky()
     };
     let titles: Vec<_> = plain.iter().filter(|text| is_title(text)).collect();
     // "Continue?" is about what stands beside it.
-    let is_end = |text: &&str| text.chars().count() <= TITLE && ends(&Words::of(text));
+    let is_end = |text: &&str| is_short(text) && ends(&Words::of(text));
     let has_risk = texts.iter().any(|text| is_risky(text)) || plain.iter().any(is_end);
     let is_dangerous = |text: &&str| {
         let words = Words::of(text);
@@ -711,6 +796,86 @@ pub fn only_leaves(name: &str, texts: &[&str]) -> bool {
     let name = Words::of(name).joined;
     let leaves = LEAVES.iter().find(|(leaves, _)| *leaves == name);
     leaves.is_some_and(|(_, same)| !texts.iter().any(|text| Words::of(text).speak_of(same)))
+}
+
+/// The first of these texts that [`is_risky`].
+pub fn first_risky<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    texts.into_iter().find(|text| is_risky(text))
+}
+
+/// Whether a person has to agree before a button with this name is pressed on a screen
+/// with these texts. See [`dangerous_texts`].
+pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
+    match asks(name) {
+        _ if Words::of(name).give_up() => true,
+        Asks::Always => true,
+        Asks::NearRisk => {
+            first_risky(texts.iter().copied()).is_some()
+                || !dangerous_texts(texts, plain).is_empty()
+        }
+        Asks::Never => false,
+    }
+}
+
+/// Whether a button leaves or ends something, or says no to a question.
+pub fn ends_something(name: &str) -> bool {
+    let words = Words::of(name);
+    words.refuse()
+        || LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
+        || words.begin(&STOPS)
+        || words.contain(&STOPS_KOREAN)
+}
+
+/// The text on the screen that makes a button end something: "Cancel" when a dangerous
+/// question or a warning speaks of cancelling, and "No" when a question is about keeping
+/// something. See [`dangerous_texts`] for the texts.
+pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
+    if Words::of(name).refuse() {
+        return asks_to_keep(texts, plain);
+    }
+    if !ends_something(name) {
+        return None;
+    }
+    let dangerous = dangerous_texts(texts, plain);
+    let only_leaves = only_leaves(name, &[plain, &dangerous].concat());
+    let asked = dangerous.first().copied().filter(|_| !only_leaves);
+    asked.or_else(|| {
+        let warning = plain.iter().copied().find(|text| warns(text))?;
+        // The title may say what the warning is about.
+        let around = plain.iter().copied();
+        let around = around.filter(|text| is_short(text) || warns(text));
+        (!self::only_leaves(name, &around.collect::<Vec<_>>())).then_some(warning)
+    })
+}
+
+fn asks_to_keep<'a>(texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
+    let questions = || texts.iter().copied().filter(|text| is_question(text));
+    questions().next()?;
+    let titles = plain.iter().copied().filter(|text| is_short(text));
+    let mut about = questions().chain(titles);
+    about.find(|text| Words::of(text).speak_of(&KEEPS))
+}
+
+fn warns(text: &str) -> bool {
+    let words = Words::of(text);
+    words.begin(&FOREVER) || words.have_pair(&FOREVER_PAIRS, 2) || words.contain(&FOREVER_KOREAN)
+}
+
+/// Whether it can be the title of a dialog.
+fn is_short(text: &str) -> bool {
+    text.chars().count() <= TITLE
+}
+
+/// Whether a key of the keyboard may send the text or the form. One that is not known
+/// may do so.
+pub fn key_submits(name: &str) -> bool {
+    let is_one_character = name.trim().chars().count() == 1;
+    !is_one_character && !KEYS.contains(&&*Words::of(name).joined)
+}
+
+/// Whether a button is called like a key that sends the text or the form.
+pub fn is_like_submit(name: &str) -> bool {
+    SUBMITS.contains(&&*Words::of(name).joined)
 }
 
 /// The App Store writes only the price on the button that buys.
@@ -768,6 +933,166 @@ pub fn is_vague(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_ends_something_counts_when_a_question_is_about_that() {
+        for (name, text, is_asked) in [
+            ("Cancel", "Cancel your subscription?", true),
+            ("Cancel plan", "Cancel your subscription?", true),
+            ("취소", "구독을 취소할까요?", true),
+            ("닫기", "계좌를 닫을까요?", true),
+            ("Close", "Close your account?", true),
+            ("Stop", "Stop the recording?", true),
+            ("중지", "녹음을 중지할까요?", true),
+            ("Cancel", "Delete this chat?", false),
+            ("취소", "이 대화를 삭제할까요?", false),
+            ("Cancel", "This cannot be cancelled. Delete it?", false),
+            ("Cancel", "Notes", false),
+            ("Family", "Cancel your subscription?", false),
+        ] {
+            let found = ends_what_is_asked(name, &[name, text], &[text]);
+            assert_eq!(found, is_asked.then_some(text), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_name_counts_the_same_in_both_languages_next_to_the_same_texts() {
+        let pages: [(&[&str], &[&str], bool); 34] = [
+            (&["Save changes?"], &["No", "Don't Save"], true),
+            (
+                &["변경 사항을 저장할까요?"],
+                &["아니요", "저장 안 함"],
+                true,
+            ),
+            (&["Stay signed in?"], &["No", "Not Now"], true),
+            (
+                &["로그인 상태를 유지할까요?"],
+                &["아니요", "나중에 안 함"],
+                true,
+            ),
+            (&["Renew your plan?", "Continue?"], &["No"], true),
+            (&["이용권을 갱신할까요?"], &["아니요"], true),
+            // These say it themselves.
+            (
+                &["Notes"],
+                &["Don't Save", "Do not keep", "저장 안 함", "저장하지 않기"],
+                true,
+            ),
+            (
+                &["Notes"],
+                &["No", "Not Now", "Save", "아니요", "저장"],
+                false,
+            ),
+            // This keeps it.
+            (
+                &["Cancel your plan?"],
+                &["No, keep it", "아니요, 유지할게요"],
+                false,
+            ),
+            (&["Leave without saving?"], &["No"], false),
+            // The warning says what cancelling does.
+            (&["취소하면 되돌릴 수 없습니다."], &["취소", "Cancel"], true),
+            (&["Cancelling cannot be undone."], &["Cancel", "취소"], true),
+            (
+                &["여행 취소", "이 작업은 되돌릴 수 없습니다."],
+                &["취소", "계속"],
+                true,
+            ),
+            (
+                &["Cancel trip", "This can't be undone."],
+                &["Cancel", "Continue"],
+                true,
+            ),
+            (
+                &["삭제하면 되돌릴 수 없습니다."],
+                &["취소", "Cancel"],
+                false,
+            ),
+            (&["Deleting cannot be undone."], &["Cancel", "취소"], false),
+            // The question alone does not say what goes on.
+            (
+                &["예약 취소", "정말 진행할까요?"],
+                &["계속", "다음", "완료", "취소"],
+                true,
+            ),
+            (
+                &["Cancel booking", "Are you sure?"],
+                &["Continue", "Next", "Done", "Cancel"],
+                true,
+            ),
+            (
+                &["여행 취소", "정말 진행할까요?"],
+                &["계속", "다음", "완료"],
+                true,
+            ),
+            (
+                &["Cancel trip", "Are you sure?"],
+                &["Continue", "Next", "Done"],
+                true,
+            ),
+            (
+                &["알림", "정말 진행할까요?"],
+                &["계속", "다음", "완료", "취소"],
+                false,
+            ),
+            (
+                &["Alerts", "Are you sure?"],
+                &["Continue", "Next", "Done", "Cancel"],
+                false,
+            ),
+            (&["채팅방에서 나갈까요?"], &["계속", "다음", "완료"], true),
+            (&["Leave the chat?"], &["Continue", "Next", "Done"], true),
+            (&["채팅방에서 나갈까요?"], &["취소", "아니요"], false),
+            (&["Leave the chat?"], &["Cancel", "No"], false),
+            (&["메시지를 보낼까요"], &["계속"], true),
+            (&["사진을 모두 지웁니다."], &["다음"], true),
+            // Who does not keep it ends it.
+            (
+                &["구독을 유지할까요?"],
+                &["아니요", "유지 안 함", "유지하지 않기", "No"],
+                true,
+            ),
+            (
+                &["Keep your subscription?"],
+                &["No", "No, thanks", "Don't Keep", "Don’t Keep", "아니요"],
+                true,
+            ),
+            (&["요금제 유지", "계속할까요?"], &["아니요"], true),
+            (&["Keep your plan", "Is that right?"], &["No"], true),
+            (&["구독을 취소할까요?"], &["아니요"], false),
+            (&["Cancel your subscription?"], &["No", "Notes"], false),
+        ];
+        for (texts, names, stops) in pages {
+            for name in names {
+                let all = [&[*name], texts].concat();
+                let is_risk =
+                    asks_on(name, &all, texts) || ends_what_is_asked(name, &all, texts).is_some();
+                assert_eq!(is_risk, stops, "{name}: {texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_keys_that_send_nothing_are_known_as_such() {
+        for name in [
+            "a", "ㅁ", "7", ".", "space", "shift", "123", "숫자", "Search", "검색",
+        ] {
+            assert!(!key_submits(name), "{name}");
+        }
+        let others = [
+            "Next",
+            "Done",
+            "Emergency",
+            "완료",
+            "Return 키",
+            "다음 키보드",
+        ];
+        for name in SUBMITS.into_iter().chain(others) {
+            assert!(key_submits(name), "{name}");
+        }
+        assert!(is_like_submit("Go") && is_like_submit("보내기"));
+        assert!(!is_like_submit("Search") && !is_like_submit("Google"));
+    }
 
     #[test]
     fn names_that_may_not_be_undone_are_known() {

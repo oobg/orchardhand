@@ -299,6 +299,39 @@ async fn the_answer_to_a_question_needs_a_person() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_like_cancel_needs_a_person_when_the_screen_asks_about_just_that() {
+    let cases = [
+        ("Cancel your subscription?", "Cancel", true),
+        ("구독을 취소할까요?", "취소", true),
+        ("Keep your subscription?", "No", true),
+        ("Delete this chat?", "Cancel", false),
+        ("Delete this chat?", "No", false),
+        ("Notes", "Cancel", false),
+        // Other buttons are left to who saves the preset.
+        ("Cancel your subscription?", "Family", false),
+    ];
+    for (text, name, needs_person) in cases {
+        let steps = format!("tap --type button --name {name}");
+        let things = [page(&[(text, TEXT), (name, BUTTON)])];
+        let on = Setup::new(&things).await;
+        let answer = on.run(&steps, &[], None).await;
+        let ending = match needs_person {
+            true => Ending::NotSent,
+            false => Ending::Sent,
+        };
+        let got = (answer.outcome, on.phone.taps());
+        assert_eq!(got, (ending, usize::from(!needs_person)), "{text}");
+        if needs_person {
+            assert_eq!(code(&answer), "needs_person");
+            let on = Setup::new(&things).await;
+            let answer = on.run(&steps, &[], Some(true)).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+            assert!(on.last_question().contains(text));
+        }
+    }
+}
+
 /// The steps do not say it, but the screen does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_like_next_needs_a_person_when_the_screen_says_something_risky() {
