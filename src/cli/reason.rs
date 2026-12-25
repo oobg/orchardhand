@@ -153,7 +153,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For a swipe, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."

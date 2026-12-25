@@ -571,6 +571,8 @@ pub enum Reason {
     Ambiguous(Vec<Candidate>),
     #[error("that mark is from an older screen")]
     OldMark,
+    #[error("something was sent since that screen was read")]
+    UsedScreen,
     #[error("the element is no longer where it was")]
     Moved,
     #[error("something else covers the element")]
@@ -914,6 +916,17 @@ pub struct SlideRead {
     pub expect: Option<Expect>,
     /// From 0 to 100.
     pub to: f64,
+}
+
+/// For [`Control::swipe_read`].
+#[derive(Debug, Clone)]
+pub struct SwipeRead {
+    pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller has read. The screen has to
+    /// say the same still, and nothing may have been sent since.
+    pub seen: String,
+    pub direction: Direction,
+    pub wait: Wait,
 }
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
@@ -1456,6 +1469,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
+    SwipeRead(SwipeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1469,7 +1483,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
@@ -1923,6 +1937,13 @@ impl Control {
     ) -> Report {
         let pick = Box::new(pick);
         self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
+    }
+
+    /// Swipes about a third of the screen without a capture. The screen is read again
+    /// right before, and it is refused like [`Control::tap_read`] and when the screen does
+    /// not say the same any more.
+    pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
+        self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

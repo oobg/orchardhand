@@ -175,6 +175,7 @@ mod batch;
 mod checking;
 mod quick;
 mod slide;
+mod swipe;
 mod told;
 mod typing;
 
@@ -289,6 +290,18 @@ struct Known {
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
     is_quick: bool,
+    /// Something was sent since. Nobody has to see that a list did not move.
+    is_used: bool,
+}
+
+impl Known {
+    fn expect(&self) -> Result<Expect, Reason> {
+        match &self.front {
+            Some(Front::App(app)) => Ok(Expect::App(app.clone())),
+            Some(Front::Home) => Ok(Expect::Home),
+            _ => Err(Reason::NoExpectedApp),
+        }
+    }
 }
 
 /// A reading that a caller may get if `is_sure`.
@@ -935,6 +948,10 @@ impl<C: Connect> Worker<C> {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
             }
+            Ask::SwipeRead(swipe, tx) => {
+                let result = self.swipe_read(swipe).await;
+                self.finish(result, tx).await;
+            }
             Ask::Scroll(scroll, tx) => {
                 self.name(scroll.seen);
                 let result = self.scroll(scroll, After::Settled).await;
@@ -1007,6 +1024,9 @@ impl<C: Connect> Worker<C> {
         self.checking = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
+        for known in &mut self.screens {
+            known.is_used = true;
+        }
         self.last_input = Some(Instant::now());
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
@@ -2371,12 +2391,7 @@ impl<C: Connect> Worker<C> {
                     .iter()
                     .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
-                let of = match &kept.front {
-                    Some(Front::App(app)) => Expect::App(app.clone()),
-                    Some(Front::Home) => Expect::Home,
-                    _ => return Err(Reason::NoExpectedApp),
-                };
-                Some((of, kept.shows.clone(), kept.is_quick))
+                Some((kept.expect()?, kept.shows.clone(), kept.is_quick))
             }
         };
         let mut how = tap.how;
@@ -2415,14 +2430,7 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
-            let may_tap = match self.since(&shown) {
-                Since::Same => true,
-                // Two readings said the same.
-                Since::Unknown => readings > 1,
-                // Every reading had a change in it, so something keeps moving.
-                Since::Changed(at) => is_last && at < shown.arrived,
-            };
-            if may_tap {
+            if self.may_go(&shown, readings) {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
@@ -2498,6 +2506,7 @@ impl<C: Connect> Worker<C> {
             front,
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),
+            is_used: false,
         });
     }
 
@@ -2540,6 +2549,17 @@ impl<C: Connect> Worker<C> {
             changes,
             said,
         })
+    }
+
+    /// Whether the screen surely is what the last of this many readings showed.
+    fn may_go(&mut self, shown: &Shown, readings: u32) -> bool {
+        match self.since(shown) {
+            Since::Same => true,
+            // Two readings said the same.
+            Since::Unknown => readings > 1,
+            // Every reading had a change in it, so something keeps moving.
+            Since::Changed(at) => readings == TAP_READINGS && at < shown.arrived,
+        }
     }
 
     fn since(&mut self, shown: &Shown) -> Since {
@@ -2727,23 +2747,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before)?;
         self.arm_touch(expect).await?;
         self.stay_in(expect);
-        let (from, to) = match direction {
-            Direction::Down => SWIPE,
-            Direction::Up => (SWIPE.1, SWIPE.0),
-        };
-        let path = (0..=SWIPE_FRAMES)
-            .map(|i| {
-                let y = from + (to - from) * f64::from(i) / f64::from(SWIPE_FRAMES);
-                let rest = if i == SWIPE_FRAMES {
-                    SWIPE_REST
-                } else {
-                    SWIPE_FRAME
-                };
-                Point::new(0.5, y).map(|p| (p, rest))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Reason::Invalid(e.to_string()))?;
-        self.gesture(expect, &path).await?;
+        self.swipe_once(expect, direction).await?;
         self.aftermath(expect, before, after).await
     }
 

@@ -694,6 +694,49 @@ async fn a_swipe_goes_from_one_point_to_the_other() {
     assert_refused(&ask(&mut session, tap()).await, "no_capture");
 }
 
+/// The number in what a reading says.
+fn number_in(text: &str) -> String {
+    let screen = text.split("screen ").nth(1).unwrap();
+    screen.split(' ').next().unwrap().to_owned()
+}
+
+fn swipe_on(screen: &str) -> Request {
+    Request::SwipeRead {
+        way: Way::Up,
+        screen: screen.into(),
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_needs_no_picture_of_a_screen_that_was_read() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    assert_refused(&ask(&mut session, swipe_on("1-1")).await, "old_screen");
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    let sent = ask(&mut session, swipe_on(&read)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(phone.at().captures, 0);
+    let touches = phone.at().touches.len();
+    // Also when the list was at its end and everything looks the same.
+    assert_refused(&ask(&mut session, swipe_on(&read)).await, "old_screen");
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    let mut other = keypad();
+    other.elements[3].name = Some("Delete everything?".into());
+    phone.at().tree = Some(other);
+    let changed = ask(&mut session, swipe_on(&read)).await;
+    assert_refused(&changed, "screen_changed");
+    let now = changed.screen.unwrap();
+    assert!(now.contains("Delete everything?"), "{now}");
+    phone.at().front = Front::App(BANK.into());
+    let kept_out = ask(&mut session, swipe_on(&number_in(&now))).await;
+    assert_refused(&kept_out, "protected");
+    assert_eq!(phone.at().touches.len(), touches);
+    phone.at().front = Front::App("com.example.notes".into());
+    let sent = ask(&mut session, swipe_on(&number_in(&now))).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+}
+
 #[tokio::test(start_paused = true)]
 async fn keys_need_a_picture_and_buttons_do_not() {
     let (phone, folder) = (Fake::new(), Folder::new());
@@ -2102,6 +2145,9 @@ fn a_tap_has_either_a_point_or_a_name() {
         &["tap", "0.5", "0.5", "--number", "1"],
         &["tap", "--name", "7", "--number", "0"],
         &["tap", "--name", "7", "--type", "thing"],
+        &["swipe", "up", "--screen", "1-1", "--capture", "1"],
+        &["swipe", "up", "--screen", "1-1", "--in", "feed"],
+        &["swipe", "up", "--screen", "1-1", "--time", "1"],
     ] {
         assert_eq!(run(&folder, args).status.code(), Some(2), "{args:?}");
     }

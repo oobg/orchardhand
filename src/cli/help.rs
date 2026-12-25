@@ -461,12 +461,14 @@ pub const MORE: &[More] = &[
         fields: INPUT,
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
+            "Without a picture, give up or down the number from `ohand screen` with --screen. It swipes only if the screen still says the same. Afterwards read the screen again, because each number is good for one swipe.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
             "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
             "To move an icon or a row of a list, rest the finger on it first with --hold. That time and --time are up to 10 seconds together.",
         ],
         examples: &[
             "ohand swipe up --image now.png",
+            "ohand swipe up --screen 7f3a9c21-12",
             "ohand swipe up --in feed",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
