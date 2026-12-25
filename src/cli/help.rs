@@ -362,6 +362,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Reply --number 2",
             "ohand tap --type search_field",
             "ohand tap @calc.7",
+            "ohand tap \"@calc.7 + (0, 0.05)\"",
         ],
     },
     More {
@@ -492,7 +493,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
@@ -591,8 +592,9 @@ pub const MORE: &[More] = &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
-            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
+            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "tap @calc.7 taps a place from `ohand point`. It is found by its name like with tap --name, and stops the run at the same names. A place of another app than the one that the steps open is refused before the first step.",
             "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",
             "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
@@ -849,10 +851,12 @@ pub const MORE: &[More] = &[
         command: "update",
         group: "Help",
         notes: &[
-            "Asks GitHub for the newest release and installs nothing. While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
+            "Asks GitHub for the newest release. In a terminal, the owner can then install it, skip it, or end the daily question. This works for an ohand that the install script installed. Otherwise the answer says how to do it by hand.",
+            "Before anything is replaced, it proves that the release workflow of this project built exactly this file for this version. While it is replaced, agents can do nothing. When the new version does not start or no longer reaches the iPhone, the old one comes back.",
+            "While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
             "The request does not say your version, and nothing about you, this computer or the iPhone. GitHub sees your address, as with every download.",
             "`ohand update off` ends the daily question, and `ohand update on` begins it again.",
-            "Agents: only tell the owner that there is a new version. Whether to install it is up to the owner.",
+            "Agents: only tell the owner that there is a new version. Never answer the question yourself.",
         ],
         examples: &["ohand update"],
         ..NONE

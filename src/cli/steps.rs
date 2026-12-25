@@ -352,7 +352,7 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
-            Request::Tap { .. } => {
+            Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
             Request::Swipe { .. } => self.other("a preset cannot swipe"),

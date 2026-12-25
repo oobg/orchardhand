@@ -445,6 +445,8 @@ struct Page {
     strokes: Vec<keys::Stroke>,
     modifiers: Vec<u8>,
     switches: bool,
+    /// How far the app has moved the field in from the left and down.
+    moved: f64,
 }
 
 impl Page {
@@ -509,7 +511,12 @@ impl Page {
         RawElement {
             name: self.name.clone(),
             value: Some(self.text(keyboard)),
-            frame: Some([20.0, 100.0, 300.0, 40.0]),
+            frame: Some([
+                20.0 + self.moved,
+                100.0 + self.moved,
+                300.0 - self.moved,
+                40.0,
+            ]),
             traits: Some(
                 1 << if self.is_search { 10 } else { 18 }
                     | 1 << 21
@@ -2368,7 +2375,8 @@ async fn where_caps_lock_locks_the_capitals_the_text_is_right_and_they_are_unloc
 async fn what_the_app_changes_on_its_own_is_told_apart_from_wrong_text() {
     for (replaces, reason) in [
         (("...", "…"), Reason::Restyled),
-        (("wait", "salt"), Reason::OtherText),
+        (("wait", "salt"), Reason::WordsChanged(vec![1])),
+        (("wait", "I know"), Reason::OtherText),
     ] {
         let page = Page {
             replaces: Some(replaces),
@@ -2426,6 +2434,41 @@ async fn typing_stops_when_the_keyboard_goes_to_another_field() {
         assert_eq!(report.reason, Some(reason));
         assert!(report.keyboard_left);
         assert_eq!(written(&phone), "");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_moves_is_known_by_the_text_it_holds() {
+    let moves: Then = |p| p.page.as_mut().unwrap().moved = 40.0;
+    for (text, replaces, outcome, reason) in [
+        ("wait 가 and more", None, Outcome::Sent, None),
+        ("ohand", None, Outcome::Sent, None),
+        (
+            "use ohand",
+            Some(("ohand", "oh and")),
+            Outcome::Sent,
+            Some(Reason::WordsChanged(vec![2])),
+        ),
+        // Too short to tell it from another field.
+        ("ab", None, Outcome::Unknown, Some(Reason::FieldChanged)),
+        (
+            "ohand",
+            Some(("ohand", "weather")),
+            Outcome::Unknown,
+            Some(Reason::FieldChanged),
+        ),
+    ] {
+        let page = Page {
+            replaces,
+            ..Page::default()
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        at(&phone).during_second_tree = Some(moves);
+        let report = control
+            .type_text(vouched(text, Layout::English, seen))
+            .await;
+        assert_eq!((report.outcome, report.reason), (outcome, reason), "{text}");
+        assert_eq!(at(&phone).page.as_ref().unwrap().moved, 40.0);
     }
 }
 
@@ -2510,6 +2553,7 @@ async fn a_text_that_is_refused_does_not_press_caps_lock() {
 async fn return_is_held_back_unless_the_field_confirms_the_text() {
     for (after, verdict) in [
         (Some("1 더하기2는?"), Verdict::MissingSpaces(vec![5])),
+        (Some("1 더하기 2은?"), Verdict::OtherWords(vec![3])),
         (Some(""), Verdict::Empty),
     ] {
         let phone = phone();
@@ -8159,7 +8203,7 @@ async fn another_text_in_the_field_ends_the_batch_and_nothing_is_deleted() {
     let report = control.batch(batch).await;
     let stopped = report.stopped.unwrap();
     assert_eq!((stopped.step, stopped.report.outcome), (1, Outcome::Sent));
-    assert_eq!(stopped.report.reason, Some(Reason::OtherText));
+    assert_eq!(stopped.report.reason, Some(Reason::WordsChanged(vec![1])));
     assert_eq!((&*written(&phone), backspaces(&phone)), ("가너", 0));
     assert_eq!(at(&phone).front, Front::App(APP.into()));
 }

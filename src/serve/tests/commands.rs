@@ -735,6 +735,39 @@ async fn a_server_that_stops_answers_its_commands() {
     assert!(ended.is_ok(), "nobody is left");
 }
 
+/// `ohand update` relies on both: a server that starts while the owner has control
+/// connects only once agents have it, and what is running shows.
+#[tokio::test]
+async fn a_new_server_connects_once_control_is_returned() {
+    let take = |store: &Store| {
+        store.take().unwrap();
+    };
+    let both = both_with(Fake::default(), take).await;
+    let look = async || {
+        let found = keeper::check(&both.dir, &both.address).await.unwrap();
+        crate::cli::status::Status::of(found.unwrap(), Default::default())
+    };
+    let status = look().await;
+    assert!(!status.connected);
+    let store = Store::open(&both.dir).unwrap();
+    crate::serve::handover::give(&store).unwrap();
+    let connects = async {
+        while !look().await.connected {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), connects).await.unwrap();
+    assert!(look().await.reason.is_none());
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let busy = async {
+        in_use(&both.server.phone).await;
+        look().await
+    };
+    let (_, status) = tokio::join!(both.ask(long_text()), busy);
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["reason"]["code"], "in_use", "{status}");
+}
+
 /// The process ends with the last command when the iPhone did not answer. The next
 /// command can come before it let go.
 #[tokio::test]
@@ -1338,9 +1371,15 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     let phone = Fake::default();
     let both = both(phone.clone()).await;
     let status = async || result(both.server.call("iphone_status", json!({}))).await;
-    let first = status().await;
+    let mut first = status().await;
+    // The server is there before the connection to the iPhone is.
+    let began = std::time::Instant::now();
+    while first["structuredContent"]["status"] != "ready" {
+        assert!(began.elapsed() < Duration::from_secs(30), "{first}");
+        sleep(Duration::from_millis(20)).await;
+        first = status().await;
+    }
     let screen = &first["structuredContent"]["screen"];
-    assert_eq!(first["structuredContent"]["status"], "ready");
     assert_eq!(screen["app"], "com.example.orchard");
     assert_eq!(screen["covered_by"], "unknown");
     result(both.server.call("iphone_read_screen", json!({}))).await;

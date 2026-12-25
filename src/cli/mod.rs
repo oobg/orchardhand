@@ -5,6 +5,7 @@
 
 pub(crate) mod alias;
 pub mod answer;
+mod attested;
 pub mod calls;
 pub mod cause;
 pub mod devices;
@@ -35,6 +36,7 @@ pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
+pub mod update;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -56,7 +58,7 @@ use crate::{
         Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part},
+    elements::{Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -71,7 +73,6 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
-use versions::Version;
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -679,7 +680,7 @@ impl Command {
                 }
                 | Self::Tap { name: Some(_), .. }
                 | Self::Tap {
-                    at: Some(Target::Place(_)),
+                    at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
                 }
                 | Self::Point { .. }
@@ -867,17 +868,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             json,
         } => return show_history(&dir, action, limit, json),
         Command::Update { action } => {
-            let said = match action {
+            let said: &str = match action {
                 Some(UpdateAction::Off) => {
                     versions::switch(&dir, false)?;
                     "ohand does not look for new versions any more. `ohand update` still does."
-                        .into()
                 }
                 Some(UpdateAction::On) => {
                     versions::switch(&dir, true)?;
-                    "ohand looks for a new version once a day.".into()
+                    "ohand looks for a new version once a day."
                 }
-                None => versions::answer(versions::ask(&dir).await?, Version::of_this()),
+                None => {
+                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
             };
             println!("{said}");
             return Ok(ExitCode::SUCCESS);
@@ -999,6 +1002,28 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             return finish(&dir, kind, answer, None, out, began);
         }
         Command::Tap {
+            at: Some(Target::Beside(place, by)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapBeside {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                by,
+                press: Press::from_options(double, hold),
+                wait,
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Tap {
             at: Some(Target::Place(place)),
             y: None,
             name: None,
@@ -1022,6 +1047,24 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 show: look.image.is_some(),
             };
             (request, look.image, out)
+        }
+        Command::Run {
+            file, look, out, ..
+        } => {
+            let mut places = None;
+            let place = |name: &str| {
+                let (points, address) = match &mut places {
+                    Some(known) => known,
+                    none => {
+                        let address = saved_or(find(given.clone())?)?;
+                        none.insert((Points::load(&dir)?, address))
+                    }
+                };
+                points.get(address, name)
+            };
+            let (mut request, image) = batch(&file, look, place)?;
+            use_aliases(&dir, &mut request)?;
+            (request, image, out)
         }
         command => {
             let mut asked = request(command)?;
@@ -1774,6 +1817,21 @@ fn permit() -> Result<()> {
         .map_err(|why| Error::Invalid(why.message))
 }
 
+/// The steps of a file. `place` finds what a saved place stands for.
+fn batch(
+    file: &Path,
+    look: Look,
+    place: impl FnMut(&str) -> Result<Spot>,
+) -> Result<(Request, Option<PathBuf>)> {
+    let steps = script::steps(&read_file(file)?, place)?;
+    let request = Request::Batch {
+        steps: steps.into_iter().map(|(_, step)| step).collect(),
+        capture: look.capture,
+        show: look.image.is_some(),
+    };
+    Ok((request, look.image))
+}
+
 type Asked = (Request, Option<PathBuf>, Out);
 
 fn request(command: Command) -> Result<Asked> {
@@ -1858,7 +1916,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Place(_)), None, _) => {
+                (Some(Target::Place(_) | Target::Beside(..)), None, _) => {
                     return Err(Error::Invalid("a place does not work here".into()));
                 }
                 _ => {
@@ -1947,14 +2005,9 @@ fn request(command: Command) -> Result<Asked> {
         Command::Run {
             file, look, out, ..
         } => {
-            let text = read_file(&file)?;
-            let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
-            let request = Request::Batch {
-                steps: steps.collect(),
-                capture: look.capture,
-                show: look.image.is_some(),
-            };
-            (request, look.image, out)
+            let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
+            let (request, image) = batch(&file, look, no_place)?;
+            (request, image, out)
         }
         Command::Devices { .. }
         | Command::Use { .. }
