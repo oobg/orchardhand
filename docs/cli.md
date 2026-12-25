@@ -18,8 +18,9 @@
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
-`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`, which holds
-everything on one page, or with `ohand help --json`. After a refusal, the line `Next:`, or `next` in JSON, says what to do.
+`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`.
+`ohand help agent --all` holds everything on one page, and `ohand help --json` the same for programs. After a refusal, the
+line `Next:`, or `next` in JSON, says what to do.
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
@@ -205,6 +206,8 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
   not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- Read aloud, each group of text from the app begins with "App text" and ends with "Text ends", both with the same
+  number. The number is a new one for each reading. The printed text stays the same.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
   does not notice that. Other languages are not looked after.
@@ -462,6 +465,9 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
+In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+reasons for a failure are in English.
+
 **An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
 is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
 itself when the app shows it. The time that the command takes also says how long it is.
@@ -477,8 +483,9 @@ itself when the app shows it. The time that the command takes also says how long
   ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
 - **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
   item for 10 minutes, unless you allow the entry again.
-- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banking, payments, wallets,
-  passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+- **Allowing an entry again** also ends the wait for the other names of the same item. The question names them.
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banks, payments, money transfer,
+  exchanges, wallets, passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
   names, so it can miss one.
 - A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
   the app below it.
@@ -492,6 +499,8 @@ itself when the app shows it. The time that the command takes also says how long
   with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
 - The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
   after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
+  means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
 - **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
   the list, or ask `op` itself.
 
@@ -781,14 +790,35 @@ ohand note list
 ohand note remove n3f9a
 ```
 
-- **Only you write, bring back and remove notes.** Nothing is noted by itself, and nothing comes from the screen. Agents
-  cannot change them. Like for presets, this is a rule and no lock.
+- **Only you write, accept, bring back and remove notes.** Nothing is noted by itself. Agents can propose one, and cannot change
+  any. Like for presets, this is a rule and no lock.
 - **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
   service behind the agent. See [what agents get](serve.md#notes-about-an-app).
 - A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
 - You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
 - A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
   what was put away, and `ohand note restore NAME` brings one back.
+
+#### Notes of an agent
+
+An agent that uses `ohand serve` can propose a note with `iphone_propose_note`. It is a draft, and no agent gets it before you accept it:
+
+```sh
+ohand note list            # drafts come first
+ohand note accept n3f9a    # shows the whole text and asks you
+ohand note remove n3f9a    # a draft goes at once
+```
+
+- **Read the text before you accept it.** The agent wrote it, and may have copied it from a page. Other agents will read it, so do
+  not accept a note that tells somebody to do something. `ohand` refuses `@`, web addresses, a dot inside a word such as in
+  `example.com`, and numbers with 4 digits or more. It does not notice every address: one of only numbers, or one with a Chinese
+  or Japanese full stop as the dot, can get through. It also cannot tell whether a note is true, or has the name of a person,
+  a message or something that was typed. You see that, and characters that nobody can see are written out.
+- An accepted note stays marked as proposed by an agent, in `ohand note list` and for the agents that get it. They do not hear
+  which agent it was. To make it your own, remove it and add it in your words.
+- An agent can only propose a note about an app that was in front in one of its answers since the server started. It needs both
+  permissions, to see and to control. For an app that you protect, it hears the same as for one that it never used.
+- At most 8 notes of an agent wait for you, counted for each connection. It hears of no other drafts.
 
 **Only tried with a pretend iPhone.**
 

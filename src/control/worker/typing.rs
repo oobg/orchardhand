@@ -125,7 +125,7 @@ impl Schedule {
     }
 }
 
-/// Refuse keys that would take too long.
+/// Refuse keys that would take too long, or longer than there is time now.
 pub(super) fn check_length(
     strokes: &[Stroke],
     limits: &Limits,
@@ -133,10 +133,13 @@ pub(super) fn check_length(
 ) -> Result<(), Reason> {
     let time = Schedule::of(strokes, limits).time();
     let left = deadline.saturating_duration_since(Instant::now());
-    if time * 2 > limits.action || time > left {
+    if time * 2 > limits.action {
         return Err(Reason::Invalid(
             "the text is too long to type at once; split it".into(),
         ));
+    }
+    if time > left {
+        return Err(Reason::TooLittleTime);
     }
     Ok(())
 }
@@ -481,6 +484,20 @@ mod tests {
                 vec![]
             ]
         );
+    }
+
+    #[test]
+    fn too_long_a_text_is_something_else_than_too_little_time() {
+        let limits = Limits::default();
+        let in_a_second = Instant::now() + Duration::from_secs(1);
+        let later = Instant::now() + Duration::from_secs(1000);
+        let check = |keys: usize, until| check_length(&[A, B].repeat(keys / 2), &limits, until);
+        assert_eq!(check(20, in_a_second), Ok(()));
+        assert_eq!(check(100, in_a_second), Err(Reason::TooLittleTime));
+        assert_eq!(check(100, later), Ok(()));
+        for until in [in_a_second, later] {
+            assert!(matches!(check(4000, until), Err(Reason::Invalid(_))));
+        }
     }
 
     #[test]
