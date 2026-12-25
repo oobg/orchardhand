@@ -24,6 +24,7 @@ pub mod reason;
 pub mod rules;
 pub mod runs;
 pub mod saved;
+pub mod screen_state;
 mod script;
 pub mod session;
 pub mod setup;
@@ -163,7 +164,7 @@ pub enum Command {
     /// A short numbered list of what can be tapped on the screen
     Choices {
         /// What you want to do. Names with the same words come first
-        #[arg(long, value_name = "TEXT", default_value = "")]
+        #[arg(long, value_name = "TEXT", default_value = "", value_parser = goal)]
         goal: String,
         #[command(flatten)]
         out: Out,
@@ -177,7 +178,7 @@ pub enum Command {
         #[arg(long)]
         look: bool,
         /// What you want to do next, for that list. Without it, the same as before
-        #[arg(long, value_name = "TEXT", requires = "look")]
+        #[arg(long, value_name = "TEXT", requires = "look", value_parser = goal)]
         goal: Option<String>,
         #[command(flatten)]
         out: Out,
@@ -340,6 +341,13 @@ pub enum Command {
         /// and who has control. Never says the name of an app or typed text
         #[arg(long)]
         speak: bool,
+    },
+    /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
+    /// hint, because it may have changed since
+    State {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Wait until something happens
     Wait {
@@ -599,6 +607,10 @@ fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     parsed.ok_or_else(|| "write it like 7=0.15,0.56".into())
 }
 
+fn goal(text: &str) -> std::result::Result<String, String> {
+    crate::elements::check_goal(text).map(|()| text.to_owned())
+}
+
 fn choice(text: &str) -> std::result::Result<(String, usize), String> {
     let parsed = text.rsplit_once(':').and_then(|(screen, number)| {
         let number = number.parse().ok()?;
@@ -831,6 +843,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
+        Command::State { json: as_json } => {
+            let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
+            match &state.reason {
+                _ if as_json => println!("{}", json(&state)?),
+                Some(why) => eprintln!("error: {}", why.message),
+                None => println!("{}", state.text()),
+            }
+            return Ok(match state.reason {
+                Some(_) => ExitCode::FAILURE,
+                None => ExitCode::SUCCESS,
+            });
+        }
         Command::Events { json, speak } => {
             let speaker = speak.then(Speaker::start).transpose()?;
             let each = |event: &serde_json::Value| {
@@ -1874,6 +1898,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
+        | Command::State { .. }
         | Command::Wait { .. }
         | Command::Net { .. }
         | Command::Labs { .. }
@@ -2116,7 +2141,14 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     if let Some(list) = &answer.list {
-        text += &format!("\n{}", list.text().trim_end());
+        text += &format!(
+            "\n{}",
+            list.text(
+                "`ohand screen`",
+                "`ohand tap --name`, or `--type` for a field without a name",
+            )
+            .trim_end()
+        );
     }
     text
 }

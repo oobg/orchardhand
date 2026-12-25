@@ -3,7 +3,10 @@
 //! A number alone never decides about anything that is hard to undo. Which names those
 //! are cannot be known for sure, so this leaves out too much rather than too little.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, VecDeque},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +62,70 @@ pub struct Item {
     pub needs_name: bool,
 }
 
+/// The longest goal, in characters. It is only a few words.
+const LONGEST_GOAL: usize = 200;
+
+/// Asked before a goal waits for the iPhone.
+pub fn check_goal(goal: &str) -> Result<(), String> {
+    match goal.chars().nth(LONGEST_GOAL) {
+        Some(_) => Err(format!(
+            "the goal is too long: at most {LONGEST_GOAL} characters are allowed"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// As many as the screens that the control module knows of one reader.
+const LISTS_KEPT: usize = 8;
+
+/// The last lists that one reader got, and what their numbers mean.
+#[derive(Default)]
+pub struct Lists(VecDeque<Listed>);
+
+struct Listed {
+    list: List,
+    named: Vec<Named>,
+    goal: String,
+}
+
+/// Why a number does not say what to tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPick {
+    /// It is 0.
+    NoneOfThese,
+    /// No list of this screen is known any more.
+    OldScreen,
+    NoSuchNumber,
+    /// This may be hard to undo.
+    NeedsName,
+}
+
+impl Lists {
+    pub fn add(&mut self, tree: &Tree, goal: &str) -> Result<List, Unclear> {
+        let (list, named) = choices(tree, goal)?;
+        self.0.truncate(LISTS_KEPT - 1);
+        self.0.push_front(Listed {
+            list: list.clone(),
+            named,
+            goal: goal.into(),
+        });
+        Ok(list)
+    }
+
+    /// What this number means, and what the list was for.
+    pub fn pick(&self, screen: &str, number: usize) -> Result<(Named, String), NoPick> {
+        let at = number.checked_sub(1).ok_or(NoPick::NoneOfThese)?;
+        let listed = self.0.iter().find(|l| l.list.screen == screen);
+        let listed = listed.ok_or(NoPick::OldScreen)?;
+        let found = listed.list.items.get(at).zip(listed.named.get(at));
+        let (item, named) = found.ok_or(NoPick::NoSuchNumber)?;
+        if item.needs_name {
+            return Err(NoPick::NeedsName);
+        }
+        Ok((named.clone(), listed.goal.clone()))
+    }
+}
+
 /// The best for `goal` first, and otherwise in the order of the screen. The second part
 /// has what each number means.
 pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
@@ -96,7 +163,8 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         .filter(|e| takes_taps(e) || is_nameless_field(tree, e))
         .filter(|e| tree.point_of(e).is_ok())
         .collect();
-    found.sort_by_key(|e| Reverse(fit(name_of(e), goal)));
+    let goal = words(goal);
+    found.sort_by_cached_key(|e| Reverse(fit(name_of(e), &goal)));
     let mut looks: HashMap<String, usize> = HashMap::new();
     for element in &found {
         *looks.entry(short(name_of(element))).or_default() += 1;
@@ -127,15 +195,16 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
 }
 
 impl List {
-    /// One line for each.
-    pub fn text(&self) -> String {
+    /// One line for each. `read` and `tap` are how the reader gets the whole screen and
+    /// taps by a name.
+    pub fn text(&self, read: &str, tap: &str) -> String {
         let mut out = format!("{}\nscreen {}\n", super::NOTE, self.screen);
         for question in &self.questions {
             out += &format!("text \"{question}\"\n");
         }
         if self.more_questions > 0 {
             out += &format!(
-                "({} more texts like these: read them with `ohand screen`)\n",
+                "({} more texts like these: read them with {read})\n",
                 self.more_questions
             );
         }
@@ -157,12 +226,12 @@ impl List {
         out += "0 none of these\n";
         if self.more > 0 {
             out += &format!(
-                "({} elements are not in this list, such as texts and buttons without a name: see `ohand screen`)\n",
+                "({} elements are not in this list, such as texts and buttons without a name: see {read})\n",
                 self.more
             );
         }
         if self.items.iter().any(|item| item.needs_name) {
-            out += "(! a number is not enough: ask the owner, then use `ohand tap --name`, or `--type` for a field without a name)\n";
+            out += &format!("(! a number is not enough: ask the owner, then use {tap})\n");
         }
         out
     }
@@ -249,18 +318,18 @@ fn has_risk(tree: &Tree) -> bool {
 
 /// How many words of the name and the goal are the same. Korean adds endings to words,
 /// so a part is enough.
-fn fit(name: &str, goal: &str) -> usize {
-    let (name, goal) = (name.to_lowercase(), goal.to_lowercase());
-    let words = |text: &str| -> Vec<String> {
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        words.filter(|w| !w.is_empty()).map(Into::into).collect()
-    };
+fn fit(name: &str, goal: &[String]) -> usize {
     let is_same = |a: &str, b: &str| {
         a == b || (!a.is_ascii() && a.chars().count() > 1 && (b.contains(a) || a.contains(b)))
     };
-    let goal = words(&goal);
     let fits = |word: &&String| goal.iter().any(|wanted| is_same(word, wanted));
-    words(&name).iter().filter(fits).count()
+    words(name).iter().filter(fits).count()
+}
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|w| !w.is_empty()).map(Into::into).collect()
 }
 
 fn short(name: &str) -> String {
@@ -282,8 +351,17 @@ mod tests {
 
     #[test]
     fn what_has_the_words_of_the_goal_comes_first() {
+        let fit = |name, goal| fit(name, &words(goal));
         assert!(fit("레시피 보기", "레시피를 찾아줘") > fit("날씨", "레시피를 찾아줘"));
         assert!(fit("Weekly Recipes", "find recipes") > fit("Find", "open recipes"));
         assert_eq!(fit("A", ""), 0);
+    }
+
+    #[test]
+    fn a_goal_has_a_longest_length() {
+        for letter in ["a", "가"] {
+            assert_eq!(check_goal(&letter.repeat(200)), Ok(()));
+            assert!(check_goal(&letter.repeat(201)).is_err());
+        }
     }
 }

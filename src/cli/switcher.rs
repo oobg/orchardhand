@@ -20,11 +20,16 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 
-use super::saved;
+use super::{
+    rules::Rules,
+    saved,
+    screen_state::{ScreenState, Shown, When},
+};
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
     Touch, TreeReading,
+    tree::{RawTree, Tree},
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -58,15 +63,46 @@ pub struct Memory {
 impl Memory {
     pub fn new(folder: Option<PathBuf>) -> Self {
         let is_open = folder.as_deref().is_some_and(saved::in_switcher);
+        let watch = Watch {
+            shown: Shown::under(folder.clone().map(Rules::in_folder)),
+            ..Watch::default()
+        };
+        if is_open {
+            watch.shown.switcher_may_be_open();
+        }
         Self {
             folder,
             is_open: Arc::new(AtomicBool::new(is_open)),
-            watch: Watch::default(),
+            watch,
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.is_open.load(Ordering::SeqCst)
+    }
+
+    /// What is known about the screen, as far as the rules allow to say it.
+    pub fn state(&self, rules: &Rules) -> ScreenState {
+        match rules.permit() {
+            Ok(policy) => {
+                let front = self.watch.shown.front_since();
+                let has_left = front.is_some_and(|asked| self.watch.has_left_before(asked));
+                self.watch.shown.state(&policy, self.is_open(), has_left)
+            }
+            Err(why) => ScreenState::nothing(Some(why)),
+        }
+    }
+
+    /// Right before a reading that goes to [`Self::was_told`].
+    pub(crate) fn asks(&self) -> When {
+        self.watch.shown.asks()
+    }
+
+    /// A reading that nothing speaks against, for somebody who may see it.
+    pub(crate) fn was_told(&self, tree: &Tree, asked: When) {
+        if let Some(surface) = tree.surface() {
+            self.watch.shown.was_read(surface, asked);
+        }
     }
 
     /// Before an input that can open it. After an error nothing may be sent.
@@ -80,6 +116,7 @@ impl Memory {
     pub fn is_gone(&self) {
         self.is_open.store(false, Ordering::SeqCst);
         self.watch.end();
+        self.watch.shown.switcher_is_gone();
         if let Some(folder) = &self.folder {
             saved::left_switcher(folder);
         }
@@ -91,6 +128,7 @@ impl Memory {
 pub struct Watch {
     seen: Arc<Mutex<Seen>>,
     home: Arc<Mutex<Option<Pressed>>>,
+    shown: Shown,
 }
 
 /// The Home button last went down or up, or may have before this process connected.
@@ -245,6 +283,13 @@ impl Watch {
         }
     }
 
+    /// Whether it had surely left the screen at this moment.
+    fn has_left_before(&self, at: Instant) -> bool {
+        let seen = self.seen();
+        let left = seen.left.as_ref();
+        left.is_some_and(|left| *left.sign.borrow() == Some(true) && at >= left.until())
+    }
+
     /// Whether it is worth asking again if it is gone.
     pub fn is_leaving(&self) -> bool {
         self.seen().left.is_some()
@@ -359,6 +404,7 @@ impl<C: Connect> Connect for Watched<C> {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<Self::Device, Fault> {
         let inner = self.inner.connect(say).await?;
+        self.watch.shown.is_unwatched();
         // Another process may have pressed it right before.
         *self.watch.home() = Some(Pressed {
             at: Instant::now(),
@@ -382,7 +428,10 @@ impl<D: Device> Device for Watched<D> {
             }
             self.watch.leaves(changes);
         }
-        self.inner.launch(app).await
+        self.watch.shown.sending();
+        let result = self.inner.launch(app).await;
+        self.watch.shown.sending();
+        result
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
@@ -390,7 +439,12 @@ impl<D: Device> Device for Watched<D> {
             let changes = self.inner.changes();
             self.watch.leaves(changes);
         }
+        self.watch.shown.sending();
+        if button == Button::Home && down {
+            self.watch.shown.home_goes_down();
+        }
         let result = self.inner.button(button, down).await;
+        self.watch.shown.sending();
         if button == Button::Home {
             // Also after an error, because it may have arrived.
             *self.watch.home() = Some(Pressed {
@@ -403,11 +457,13 @@ impl<D: Device> Device for Watched<D> {
 
     fn ask_front(&mut self) -> Asking {
         let (watch, pressed) = (self.watch.clone(), *self.watch.home());
+        let asked = self.watch.shown.asks();
         let asking = self.inner.ask_front();
         Box::pin(async move {
             let front = asking.await;
-            if front.is_ok() {
+            if let Ok(front) = &front {
                 watch.has_arrived(pressed);
+                watch.shown.is_in_front(front, asked);
             }
             front
         })
@@ -422,7 +478,18 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        self.inner.read_tree(quick)
+        let shown = self.watch.shown.clone();
+        let asked = shown.asks();
+        let reading = self.inner.read_tree(quick);
+        Box::pin(async move {
+            let tree = reading.await;
+            if asked.is_open
+                && let Some(surface) = tree.as_ref().ok().and_then(RawTree::surface)
+            {
+                shown.was_read(surface, asked);
+            }
+            tree
+        })
     }
 
     async fn finish(&mut self) {
@@ -438,13 +505,19 @@ impl<D: Device> Device for Watched<D> {
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
+        if input == Input::Keys {
+            self.watch.shown.keyboard_changes();
+        }
         self.inner.arm(input).await?;
         self.watch.hears(|| self.inner.changes());
+        self.watch.shown.is_watched(self.inner.changes());
         Ok(())
     }
 
     async fn release(&mut self) {
+        self.watch.shown.is_unwatched();
         self.inner.release().await;
+        self.watch.shown.keyboard_changes();
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -456,15 +529,24 @@ impl<D: Device> Device for Watched<D> {
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
-        self.inner.touch(touch).await
+        self.watch.shown.sending();
+        let result = self.inner.touch(touch).await;
+        self.watch.shown.sending();
+        result
     }
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
-        self.inner.key(usage, down).await
+        self.watch.shown.sending();
+        let result = self.inner.key(usage, down).await;
+        self.watch.shown.sending();
+        result
     }
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
-        self.inner.keys(down).await
+        self.watch.shown.sending();
+        let result = self.inner.keys(down).await;
+        self.watch.shown.sending();
+        result
     }
 
     fn fronts(&mut self) -> Option<Fronts> {

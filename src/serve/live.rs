@@ -221,7 +221,9 @@ impl Live {
     /// A new input. `None` for a request that only looks.
     pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
         let event = match order {
-            Order::Status | Order::Screenshot | Order::Read { .. } => return None,
+            Order::Status | Order::Screenshot | Order::Read { .. } | Order::Choices { .. } => {
+                return None;
+            }
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
                     x: at.x(),
@@ -231,7 +233,7 @@ impl Live {
                 ..event("input.tap")
             },
             // Not its name, which is on the screen.
-            Order::TapNamed { .. } => event("input.tap"),
+            Order::TapNamed { .. } | Order::Pick { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } => Event {

@@ -172,6 +172,9 @@ impl Desk {
             self.live.command_ended(input, &answer);
             answer
         };
+        if let Err(why) = request.check_size() {
+            return refused(why);
+        }
         if let Request::Batch { steps, .. } = request {
             let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
