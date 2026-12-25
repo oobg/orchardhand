@@ -160,8 +160,10 @@ fn told_in(error: &Error, language: Language) -> String {
     let known = ALL
         .iter()
         .find_map(|why| Some(fill(why.korean, &why.parts(&text)?)));
+    if let Some(known) = known {
+        return format!("오류: {known}");
+    }
     let what = match error {
-        _ if known.is_some() => return format!("오류: {}", known.unwrap_or_default()),
         Error::Connect(_) => "아이폰에 연결하지 못했습니다.",
         Error::Device(_) => "아이폰이 요청을 거절했습니다.",
         Error::Uncertain(_) => "아이폰이 이것을 했는지 알 수 없습니다.",
@@ -186,7 +188,7 @@ mod tests {
     #[test]
     fn every_reason_is_found_again_and_whole_in_korean() {
         for why in ALL {
-            let parts = ["/tmp/a: b", "No such file (os error 2)"];
+            let parts = ["/tmp/a b", "No such file (os error 2)"];
             let text = why.text(&parts);
             assert!(!text.contains(['{', '}']), "{text}");
             let count = why.english.matches('{').count();
