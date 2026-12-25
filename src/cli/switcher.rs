@@ -464,6 +464,8 @@ impl<D: Device> Device for Watched<D> {
     fn ask_front(&mut self) -> Asking {
         let (watch, pressed) = (self.watch.clone(), *self.watch.home());
         let asked = self.watch.shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
         let asking = self.inner.ask_front();
         Box::pin(async move {
             let front = asking.await;
@@ -486,6 +488,8 @@ impl<D: Device> Device for Watched<D> {
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let shown = self.watch.shown.clone();
         let asked = shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
             let tree = reading.await;
@@ -531,7 +535,11 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn is_flickering(&mut self) -> bool {
-        self.inner.is_flickering()
+        let is_flickering = self.inner.is_flickering();
+        if is_flickering {
+            self.watch.shown.flickers();
+        }
+        is_flickering
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {

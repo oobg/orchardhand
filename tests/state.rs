@@ -107,6 +107,20 @@ async fn an_input_ends_what_was_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn it_is_not_sure_when_a_change_can_go_unnoticed() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    // The screen is watched from the first input on.
+    let opened = run(&folder, &["open", "com.example.web"]).await;
+    assert!(opened.status.success());
+    for flickers in [false, true, false] {
+        phone.at().flickers = flickers;
+        assert!(run(&folder, &["screen"]).await.status.success());
+        assert_eq!(state(&folder).await["sure"], !flickers);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_owners_rules_count_here_too() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;

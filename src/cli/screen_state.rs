@@ -193,6 +193,8 @@ struct Inner {
     keyboard_changed: Option<Instant>,
     /// Tells when the screen changes, and since when.
     watching: Option<(Changes, Instant)>,
+    /// When a change could last go unnoticed, because something small always moved.
+    flickered: Option<Instant>,
     home_went_down: Option<Instant>,
     switcher: Option<Switcher>,
 }
@@ -323,6 +325,10 @@ impl Shown {
         }
     }
 
+    pub(crate) fn flickers(&self) {
+        self.inner().flickered = Some(Instant::now());
+    }
+
     pub(crate) fn is_unwatched(&self) {
         self.inner().watching = None;
     }
@@ -428,7 +434,12 @@ impl Inner {
         self.watching.as_ref().is_some_and(|(changes, since)| {
             let scene = *changes.borrow();
             let is_on = changes.has_changed().is_ok();
-            is_on && *since <= at && scene.is_still && scene.changed.is_none_or(|c| c < at)
+            let is_before = |change: Option<Instant>| change.is_none_or(|c| c < at);
+            is_on
+                && *since <= at
+                && scene.is_still
+                && is_before(scene.changed)
+                && is_before(self.flickered)
         })
     }
 }
@@ -675,6 +686,12 @@ mod tests {
         screen.send_modify(|scene| scene.is_still = false);
         assert!(!now(&shown).sure);
         screen.send_modify(|scene| scene.is_still = true);
+        assert!(now(&shown).sure);
+
+        shown.flickers();
+        assert!(!now(&shown).sure);
+        sleep(Duration::from_millis(1)).await;
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert!(now(&shown).sure);
 
         sleep(Duration::from_millis(1)).await;

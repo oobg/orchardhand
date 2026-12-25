@@ -102,6 +102,8 @@ pub struct Phone {
     pub covered: Option<Instant>,
     /// Whether the screen changes when a finger lifts.
     pub reacts: bool,
+    /// Something small always moves, so another small change can go unnoticed.
+    pub flickers: bool,
     changes: watch::Sender<Scene>,
 }
 
@@ -175,6 +177,7 @@ impl Fake {
             plays: false,
             covered: None,
             reacts: true,
+            flickers: false,
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -420,7 +423,7 @@ impl Device for Fake {
     }
 
     fn is_flickering(&mut self) -> bool {
-        false
+        self.at().flickers
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
