@@ -763,6 +763,7 @@ mod tests {
         let list = HashMap::from([(3, shown("Notes", NOTES))]);
         // An app that came before the notifications were on may be missing.
         let early = Some((Instant::now(), HashMap::new()));
+        sleep(Duration::from_millis(1)).await;
         let s = start(Answers {
             list: list.clone(),
             last_list: early,
