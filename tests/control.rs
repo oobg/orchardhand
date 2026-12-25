@@ -8167,21 +8167,21 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
     }
 }
 
-/// The same for a swipe up or down on a reading from just before it.
+/// The same for a swipe up or down on a reading from just before it, whose finger moves for
+/// a while. So this counts when it goes down.
 async fn questions_of_a_swipe(phone: &Shared, control: &Control) -> usize {
     let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
-    let before = at(phone).questions;
-    let swipe = SwipeRead {
-        how: Read::default(),
-        seen,
-        direction: Direction::Down,
-        // Others look several times what it did.
-        wait: Wait::Sent,
-    };
-    let report = control.swipe_read(swipe).await;
+    let (before, events) = (at(phone).questions, at(phone).events.len());
+    let looks = phone.clone();
+    let counted = tokio::spawn(async move {
+        while at(&looks).events.len() == events {
+            sleep(Duration::from_millis(1)).await;
+        }
+        at(&looks).questions
+    });
+    let report = swiped(control, &seen).await;
     assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-    sleep(Duration::from_secs(3)).await;
-    at(phone).questions - before - 1
+    counted.await.unwrap() - before
 }
 
 #[tokio::test(start_paused = true)]
