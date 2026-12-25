@@ -313,6 +313,7 @@ twice. The names are in `ohand screen`, and this needs no picture either.
 - It does not work with `--runner`, nor as a step of `run`.
 
 This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
+Nor was it checked with a language that is written from right to left, where a slider may begin on the right.
 
 ## Short choices
 
