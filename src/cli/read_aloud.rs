@@ -14,7 +14,8 @@ use tokio::{
 
 use super::{
     answer::{Answer, Ending},
-    reason::Code,
+    cause::by_line,
+    reason::{Code, unreachable_by},
     speak::{Kind, Program},
 };
 use crate::{
@@ -44,8 +45,22 @@ pub fn words(answer: Option<&Answer>, language: Language) -> String {
         let text = text.trim_end();
         return text.rsplit_once('\n').map_or(text, |(rest, _)| rest).into();
     }
-    let code = answer.and_then(|answer| answer.reason.as_ref());
-    let code = code.map_or("", |why| why.code.as_str());
+    let why = answer.and_then(|answer| answer.reason.as_ref());
+    if let Some(cause) = why.and_then(unreachable_by) {
+        let said = match language {
+            Language::English => {
+                let (means, next) = cause.without_message();
+                format!("The screen was not read. {means}\n{}", by_line(next))
+            }
+            Language::Korean => {
+                let (means, next) = cause.without_message_in_korean();
+                format!("화면을 읽지 못했습니다. {means}\n{}", by_line(next))
+            }
+        };
+        // Some voices read them.
+        return said.replace('`', "");
+    }
+    let code = why.map_or("", |why| why.code.as_str());
     let (english, korean) = match code {
         c if c == Code::Protected.as_str() => (
             "The screen was not read. You protect this app.",
@@ -186,7 +201,7 @@ fn chosen(list: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::answer::Why, *};
 
     #[test]
     fn a_korean_voice_is_chosen_from_the_list() {
@@ -205,5 +220,33 @@ mod tests {
     fn a_failure_is_said_too() {
         assert_eq!(words(None, Language::English), "The screen was not read.");
         assert_eq!(words(None, Language::Korean), "화면을 읽지 못했습니다.");
+    }
+
+    #[test]
+    fn why_the_iphone_cannot_be_reached_is_said_with_what_to_do() {
+        let failed = |code: Code, message: &str| {
+            let answer = Answer::new(Ending::Failed, Some(Why::new(code, message)));
+            [Language::English, Language::Korean].map(|language| words(Some(&answer), language))
+        };
+        let far = "cannot reach the iPhone: connecting to port 1: timed out";
+        let [english, korean] = failed(Code::NotConnected, far);
+        let steps = |said: &str| said.lines().skip(1).map(str::to_owned).collect::<Vec<_>>();
+        assert!(english.starts_with("The screen was not read. The iPhone did not answer in time."));
+        assert!(korean.starts_with("화면을 읽지 못했습니다. 아이폰이 제때 답하지 않았습니다."));
+        for said in [&english, &korean] {
+            let steps = steps(said);
+            assert_eq!(steps.len(), 3, "{said}");
+            assert!(
+                steps[0].starts_with("1. ") && steps[2].starts_with("3. "),
+                "{said}"
+            );
+            assert!(!said.contains('`') && !said.contains("port"), "{said}");
+        }
+        // Nobody who listens gets the message, so nothing sends them there.
+        let [english, korean] = failed(Code::NotConnected, "the pairing file: x is damaged");
+        assert!(!english.contains("the message says") && !korean.contains("메시지"));
+        // An unknown reason is no reason.
+        let [english, _] = failed(Code::NotConnected, "something new");
+        assert_eq!(english, "The screen was not read.");
     }
 }

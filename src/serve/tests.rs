@@ -560,6 +560,18 @@ async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message(
         !status.to_string().contains("there is no iPhone"),
         "{status}"
     );
+    // An agent can pass this on. It never gets the message itself.
+    for (tool, arguments) in [
+        ("iphone_screenshot", json!({})),
+        ("iphone_open_app", open_app()),
+    ] {
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["isError"], true);
+        let said = refused.to_string();
+        assert!(said.contains("Tell the user: "), "{said}");
+        assert!(said.contains("the computer that runs ohand"), "{said}");
+        assert!(!said.contains("there is no iPhone"), "{said}");
+    }
 }
 
 #[tokio::test]

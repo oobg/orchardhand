@@ -42,6 +42,8 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    /// What the question about the app in front gets instead of an answer.
+    pub no_front: Option<Fault>,
     pub power: Power,
     /// How long it takes to say that.
     pub power_time: Duration,
@@ -149,6 +151,7 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            no_front: None,
             power: Power::default(),
             power_time: Duration::ZERO,
             front_time: Duration::ZERO,
@@ -306,11 +309,12 @@ impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
         let (front, time) = {
             let phone = self.at();
-            (phone.front.clone(), phone.front_time)
+            let front = phone.no_front.clone().map_or(Ok(phone.front.clone()), Err);
+            (front, phone.front_time)
         };
         Box::pin(async move {
             sleep(time).await;
-            Ok(front)
+            front
         })
     }
 

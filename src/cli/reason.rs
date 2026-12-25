@@ -1,7 +1,10 @@
 //! Every reason that a command can give, in one list. The help shows the same
 //! list, so a new reason cannot be left out of it.
 
-use super::answer::Ending;
+use super::{
+    answer::{Ending, Why},
+    cause::Cause,
+};
 
 macro_rules! codes {
     ($($name:ident $code:literal $means:literal $next:literal;)*) => {
@@ -106,7 +109,7 @@ codes! {
         "Tell the owner. Do not repair or delete the file yourself, even if a message says that deleting helps.";
     NotConnected "not_connected"
         "There is no connection to the iPhone."
-        "Check with `ohand devices`. The iPhone has to be on and in the same Tailscale network. On cellular data it refuses new connections.";
+        "Run `ohand status`, which says why and what to do.";
     Busy "busy"
         "Other commands are waiting for the iPhone."
         "Wait a moment, then repeat the command.";
@@ -281,7 +284,30 @@ pub const PICK_AGAIN: &str = "Choose again from the list below, with its screen 
 pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its number in --screen.";
 
 /// What to do now. How it ended counts more than why.
-pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
+/// What to do after this. Why the iPhone cannot be reached is in the message, and
+/// nothing was sent then.
+pub fn next_for(outcome: Ending, why: Option<&Why>) -> Option<&'static str> {
+    let code = why.map_or("", |why| why.code.as_str());
+    if let (Ending::Failed | Ending::NotSent, Some(why)) = (outcome, why)
+        && let Some(cause) = unreachable_by(why)
+    {
+        return Some(cause.next());
+    }
+    next(outcome, code)
+}
+
+/// Why the iPhone cannot be reached, if that is what went wrong and it is known.
+pub fn unreachable_by(why: &Why) -> Option<Cause> {
+    let cause = Cause::of(&why.message);
+    let is_known = match why.code.as_str() {
+        code if code == Code::NotConnected.as_str() => cause != Cause::Unknown,
+        code if code == Code::Iphone.as_str() => matches!(cause, Cause::NoAnswer | Cause::Lost),
+        _ => false,
+    };
+    is_known.then_some(cause)
+}
+
+fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
             "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
@@ -293,5 +319,30 @@ pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
             let code = Code::ALL.iter().find(|known| known.as_str() == code)?;
             Some(code.next())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_to_do_fits_why_the_iphone_cannot_be_reached() {
+        let next = |outcome, code, message: &str| next_for(outcome, Some(&Why::new(code, message)));
+        let off = "Tailscale is not running here";
+        let slow = "the iPhone did not answer in time";
+        for outcome in [Ending::Failed, Ending::NotSent] {
+            let off = next(outcome, Code::NotConnected, off);
+            assert_eq!(off, Some(Cause::NoTailscale.next()));
+            let slow = next(outcome, Code::Iphone, slow);
+            assert_eq!(slow, Some(Cause::NoAnswer.next()));
+        }
+        // Whatever may have been sent has to be looked at first.
+        let unclear = next(Ending::Unknown, Code::Iphone, slow).unwrap();
+        assert!(unclear.starts_with("Do not repeat"), "{unclear}");
+        let new = next(Ending::Failed, Code::NotConnected, "something new");
+        assert_eq!(new, Some(Code::NotConnected.next()));
+        let locked = next(Ending::Failed, Code::Locked, "the iPhone is locked");
+        assert_eq!(locked, Some(Code::Locked.next()));
     }
 }

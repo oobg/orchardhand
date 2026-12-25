@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
-    health::Health,
+    health::{Health, Why},
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
@@ -41,6 +41,7 @@ use crate::{
     aloud::warn,
     cli::{
         calls::{Calls, Measured},
+        cause::Cause,
         picture,
         rules::Rules,
         runs,
@@ -1816,7 +1817,7 @@ impl Hands<'_> {
         let cause = health
             .cause
             .as_ref()
-            .map_or("not connected", |why| why.message);
+            .map_or("not connected", |why| why.message.as_str());
         let status = match front {
             None if is_connected => format!("connected, but not ready: {cause}"),
             None => format!("not connected: {cause}"),
@@ -2842,6 +2843,26 @@ fn explain(reason: &Reason) -> String {
         Reason::OldMark => OLD_SCREEN.into(),
         Reason::OrientationUnknown => NO_DIRECTION.into(),
         Reason::ScreenMoved => PICTURE_MOVED.into(),
+        Reason::NotConnected(why) => {
+            let cause = Cause::of(why);
+            let why = Why::from(cause);
+            // Only the agent has to wait for the others.
+            let whose = if cause.is_failure() {
+                "Tell the user: "
+            } else {
+                ""
+            };
+            format!(
+                "not connected to the iPhone. {} {whose}{}",
+                why.message, why.next
+            )
+        }
+        // This can also be about an input that may have arrived, so nothing is said
+        // about trying again.
+        Reason::Phone(Fault::Slow) => {
+            let next = Why::from(Cause::NoAnswer).next;
+            format!("{reason}. If this stays so, tell the user: {next}")
+        }
         reason => reason.to_string(),
     }
 }

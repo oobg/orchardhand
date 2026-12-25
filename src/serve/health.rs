@@ -70,26 +70,20 @@ pub enum Stop {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Why {
     pub code: &'static str,
-    pub message: &'static str,
-    /// One step that may help. It is for the user.
-    pub next: &'static str,
+    pub message: String,
+    /// What the user can do, in words for the user. Several steps have numbers.
+    pub next: String,
 }
 
 impl From<Cause> for Why {
     fn from(cause: Cause) -> Self {
-        let (message, next) = match cause {
-            // Its words are about a message, which is not told here.
-            Cause::Unknown => (
-                "Nobody can tell why.",
-                "Run `ohand status` on the computer to see which step failed.",
-            ),
-            Cause::PairingFile => (cause.means(), "Run `ohand status` on the computer."),
-            cause => (cause.means(), cause.next()),
-        };
+        // The user may be far away from it.
+        let there = |words: &str| words.replace("this computer", "the computer that runs ohand");
+        let (message, next) = cause.without_message();
         Self {
             code: cause.as_str(),
-            message,
-            next,
+            message: there(message),
+            next: there(next),
         }
     }
 }
@@ -103,7 +97,7 @@ impl Health {
             *known.unwrap_or(&Cause::Unknown)
         });
         let image = match cause {
-            Some(Cause::Preparing | Cause::DeveloperImage) => Some(false),
+            Some(Cause::Preparing | Cause::DeveloperImage | Cause::NoInternet) => Some(false),
             _ => status.developer_image,
         };
         let is_low = status.battery.is_some_and(|percent| percent <= LOW);

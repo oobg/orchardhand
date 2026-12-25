@@ -1711,8 +1711,7 @@ const PROBLEMS: &str = "\
   permission or a payment.
 - It is slow: every command asks the iPhone which app is in front, which takes about a second. A picture of a page full
   of photos is large and can take 7 seconds, or 20 for the whole command. Add --timing to see where the time goes.
-- `not_connected`: the iPhone may be asleep, off, or outside of the Tailscale network. `ohand stop` and a new try helps
-  when only the connection is stuck.
+- `not_connected`: tell the owner what the line `Next:` says. `ohand status` says it again, and why.
 ";
 
 const FIRST_STEPS: &str = "\

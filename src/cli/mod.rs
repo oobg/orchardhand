@@ -3000,8 +3000,7 @@ fn next_of(answer: &Answer) -> Option<String> {
     if answer.list.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::PICK_AGAIN.into());
     }
-    let code = answer.reason.as_ref().map_or("", |why| &why.code);
-    let next = reason::next(answer.outcome, code)?;
+    let next = reason::next_for(answer.outcome, answer.reason.as_ref())?;
     // Cells only count in a picture with a grid.
     Some(match answer.grid {
         Some(_) => next.replace("`ohand screen ", "`ohand grid screen "),
@@ -3063,7 +3062,7 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("  not checked: {}", answer.unchecked.join(", "));
     }
     if let Some(next) = next_of(answer) {
-        text += &format!("\nNext: {next}");
+        text += &format!("\nNext: {}", cause::by_line(&next));
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());

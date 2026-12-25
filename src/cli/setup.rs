@@ -859,11 +859,15 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
         Cause::NoAnswer | Cause::Lost | Cause::Offline | Cause::NotInTailnet => Line::NoAnswer,
         Cause::Preparing | Cause::Connecting => Line::Preparing,
         Cause::DeveloperImage => Line::NotReady,
-        Cause::InUse => Line::InUse,
+        Cause::InUse | Cause::OtherOhand => Line::InUse,
         Cause::Proxy => Line::Proxy,
         Cause::Tunnel => Line::Tunnel,
         // Setup asks for no apps.
-        Cause::AppsSilent | Cause::NoCable | Cause::Unknown => Line::Unknown,
+        Cause::AppsSilent
+        | Cause::NoCable
+        | Cause::NoNetwork
+        | Cause::NoInternet
+        | Cause::Unknown => Line::Unknown,
     };
     let words = match line {
         Line::Unknown => Words::with(line, sentence(message)),
