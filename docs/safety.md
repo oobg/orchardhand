@@ -28,8 +28,9 @@ and no approval step. The MCP server has both.
   Control Center covers the app ([#17](https://github.com/oobg/orchardhand/issues/17)). A
   [tap by name](cli.md#tap-by-name) can, and is refused then.
 - **Screenshots show everything**, including notification banners. Turn off previews for private apps.
-- To stop your agents, run [`ohand take`](access.md#take-control). It stops the running input and refuses everything until
-  `ohand give`. A [shortcut on the iPhone](access.md#from-the-iphone) can do it too, but that was not tried on a real one.
+- To stop your agents, run [`ohand take`](access.md#take-control). It stops the running input and refuses every command that
+  uses the iPhone until `ohand give`, except `ohand key lock`. It cannot stop a command that already runs through a runner.
+  A [shortcut on the iPhone](access.md#from-the-iphone) can take control too, but that was not tried on a real one.
 - To stop the wireless connection, turn off Tailscale on the iPhone. A cable or the same Wi-Fi may still work. A restart
   stops everything until you unlock the iPhone. An input that has gone out cannot be taken back.
 
@@ -38,12 +39,19 @@ and no approval step. The MCP server has both.
 | Way | Blocked apps | Approval |
 | --- | --- | --- |
 | Commands | [The same list as the server](cli.md#the-owners-rules). A program that runs as your user can change it. Not through a runner | None |
-| MCP server | [Protected apps](access.md#protected-apps). Agents can neither see nor use them | Once for each agent |
-| Rust module, single inputs | None | None |
+| MCP server | [Protected apps](access.md#protected-apps). Agents cannot look or act while one is in front, with the exceptions below | Once for each agent |
+| Rust module, single inputs | `Control::keeping_out` | `Control::asking_first` is asked before every input |
 | Rust module, [batches](guides/batches.md) | `keep_out` | A `Gate` is asked before every step |
 
-Most commands were tried on a real iPhone, and the MCP server once, for a short test. The rest was only tried with a
-pretend one. On a real iPhone, the MCP server can see and control every app that is not protected.
+**Something of a protected app can still show, and a tap can reach one:**
+
+- Its notifications show over other apps.
+- `ohand` does not notice when you open the app switcher on the iPhone yourself.
+- An app that shows only for a moment while the screen is read as text can be missed. Its text can be in the answer then.
+- Up to 3 taps of a [batch](serve.md#several-steps-at-once) can reach an app that suddenly comes to the front.
+
+[Some commands](cli.md) were tried on a real iPhone, and the MCP server once, for a short test. The rest was only tried
+with a pretend one. On a real iPhone, the MCP server can see and control every app that is not protected.
 
 ## What others can see
 
@@ -51,6 +59,8 @@ pretend one. On a real iPhone, the MCP server can see and control every app that
 | --- | --- |
 | The developer image is missing on the iPhone and has no copy on the computer | A download from GitHub. A file with another SHA-256 is not used |
 | The iPhone has no saved signature for the image | A request to Apple with the iPhone's chip identifier. **It is not encrypted**, so your network can see the identifier |
+| Pairing without a cable | The name `orchardhand` and this computer's address, to every device on the same Wi-Fi |
+| An app without an invitation asks the MCP server for a login, and its ID is a web address | A request to that address, before you approve the app. Only to public addresses |
 | Using the MCP server | Screen contents and inputs, to the agent. With `--insecure-http`, only Tailscale encrypts them on the way |
 | Making a certificate with `tailscale cert`, which `ohand serve` does not need | The names of the computer and of your tailnet, in public logs for good |
 | Using a runner | Screen contents and inputs over HTTP. Only Tailscale encrypts them on the way |
