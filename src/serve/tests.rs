@@ -1786,8 +1786,9 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(!text.contains("value:56"), "{text}");
     let read = |part| result(server.call("iphone_read_screen", part));
     let outline = read(json!({ "outline": true })).await.to_string();
-    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
-    assert!(!outline.contains("Pick"), "{outline}");
+    // So short that an outline would save nothing.
+    assert!(outline.contains("this is the whole screen"), "{outline}");
+    assert!(outline.contains("Pick"), "{outline}");
     let section = read(json!({ "section": "start" })).await.to_string();
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;

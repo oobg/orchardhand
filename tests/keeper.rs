@@ -698,9 +698,10 @@ async fn the_screen_is_read_as_text() {
     );
     let outline = run(&folder, &["screen", "--outline"]).await;
     let said = text(&outline.stdout);
-    let sections: Vec<_> = said.lines().skip(2).collect();
-    let start = "start: 3 of 3 elements (1 button, 1 password_field, 1 unknown), from e1 to e3";
-    assert_eq!(sections, ["sections: 1", start]);
+    // So short that an outline would save nothing.
+    assert!(said.contains("[e3] unknown"), "{said}");
+    assert!(said.contains("this is the whole screen"), "{said}");
+    assert!(!said.contains("sections:"), "{said}");
     let section = run(&folder, &["screen", "--section", "start"]).await;
     let said = text(&section.stdout);
     assert!(
