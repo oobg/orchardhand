@@ -15,8 +15,8 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Fronts, Gate, Go, Halt, HandOver,
         Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look, Method, Next, Outcome,
-        Picker, Press, Reading, Reason, Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap,
-        TapRead, Target, Touch, TreeReading, Type, Unpicked, Wait,
+        Picker, Press, Reading, Reason, Report, Say, Scene, Scroll, ShotId, SlideRead, Step, Swipe,
+        Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -7012,6 +7012,69 @@ async fn another_app_is_neither_picked_from_nor_tapped() {
     let report = control.tap_read(reading(), |_| panic!()).await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
+}
+
+/// A phone with one slider in the middle of its way.
+fn with_slider() -> Shared {
+    let phone = phone();
+    tree_of(&mut at(&phone)).elements[0] = RawElement {
+        value: Some("50%".into()),
+        frame: Some([50.0, 380.0, 300.0, 40.0]),
+        traits: Some(1 << 12),
+        ..RawElement::default()
+    };
+    phone
+}
+
+fn sliding(keep_out: Vec<String>) -> SlideRead {
+    SlideRead {
+        how: Read {
+            keep_out,
+            ..Read::default()
+        },
+        expect: here(),
+        to: 90.0,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slider_is_not_touched_when_another_app_came_during_the_reading() {
+    for (tells, kept_out) in [(false, false), (false, true), (true, false), (true, true)] {
+        let phone = with_slider();
+        if tells {
+            telling(&phone);
+        }
+        at(&phone).during_tree = Some(|p| {
+            let web = Front::App(WEB.into());
+            p.front = web.clone();
+            if let Some(heard) = &p.heard {
+                tell(heard, web);
+            }
+        });
+        let keep_out = if kept_out { vec![WEB.into()] } else { vec![] };
+        let control = start(&phone);
+        let report = control.slide_read(sliding(keep_out), |_| panic!()).await;
+        assert_not_sent(&report, &phone);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slider_is_let_go_at_once_when_another_app_comes() {
+    let phone = with_slider();
+    telling(&phone);
+    let control = start(&phone);
+    let slide = tokio::spawn(async move { control.slide_read(sliding(vec![]), first).await });
+    while at(&phone).events.len() < 10 {
+        sleep(Duration::from_millis(1)).await;
+    }
+    let gone = switch_to(&phone, Front::Home);
+    let report = slide.await.unwrap();
+    // Nothing but the lifting came after it.
+    assert_eq!(at(&phone).events.len(), 11);
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    assert_eq!(at(&phone).times.last(), Some(&gone));
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
 }
 
 #[tokio::test(start_paused = true)]
