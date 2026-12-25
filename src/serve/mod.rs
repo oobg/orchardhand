@@ -16,6 +16,7 @@ mod clients;
 mod commands;
 mod connections;
 pub mod desk;
+mod gate;
 pub mod handover;
 pub mod invite;
 pub mod journal;
@@ -59,6 +60,7 @@ use self::{
     access::Caller,
     connections::{Claim, read_body},
     desk::Desk,
+    gate::Gate,
     invite::Trust,
     journal::Kind,
     login::Site,
@@ -76,7 +78,6 @@ use crate::{
     },
     control::{Connect, Limits},
     ending::asked_to_end,
-    hooks,
     identity::Pairing,
     notices::Feed,
     phone::{Error, Result},
@@ -203,18 +204,19 @@ pub async fn run_until<C: Connect>(
         batch: LONGEST_BATCH,
         ..Limits::default()
     };
-    let home = options
-        .commands
-        .clone()
-        .map(|address| (store.dir().to_owned(), address));
-    // What a pretend iPhone did says nothing about the real one.
-    let runs = match &home {
-        Some((folder, _)) => folder.clone(),
-        None => store.dir().join("pretend"),
-    };
+    let stop = CancellationToken::new();
+    let _stop_on_return = stop.clone().drop_guard();
     let key = iphone.clone();
-    let desk = Desk::open(move || phone(key), Arc::new(store.clone()), limits, home)
-        .map_err(|e| failed("cannot start the iPhone thread", e))?;
+    let phone = move || phone(key);
+    let gate = Gate::open(
+        phone,
+        &store,
+        limits,
+        options.commands.clone(),
+        stop.clone(),
+    )
+    .map_err(|e| failed("cannot start the iPhone thread", e))?;
+    let desk = &gate.desk;
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
@@ -255,10 +257,6 @@ pub async fn run_until<C: Connect>(
         );
     }
 
-    let stop = CancellationToken::new();
-    let _stop_on_return = stop.clone().drop_guard();
-    // Apart from what stops an input. Ends when this returns.
-    let (feed, _telling) = hooks::open_feed(store.dir(), stop.clone());
     let mut commands = JoinSet::new();
     if let Some(address) = options.commands {
         match Listener::open(store.dir()) {
@@ -273,6 +271,7 @@ pub async fn run_until<C: Connect>(
             }),
         }
     }
+    let (feed, runs) = (gate.feed.clone(), gate.runs.clone());
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
         let door = async {
@@ -302,7 +301,7 @@ pub async fn run_until<C: Connect>(
     if !has_ended {
         let _ = tokio::time::timeout(GOODBYE, server).await;
     }
-    let result = close(&desk, &store, result).await;
+    let result = close(desk, &store, result).await;
     // They have their answers now, and only have to hear them.
     let _ = tokio::time::timeout(TELLING, commands.join_next()).await;
     result
