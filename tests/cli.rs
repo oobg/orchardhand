@@ -943,7 +943,10 @@ async fn a_part_of_settings_is_only_that_part() {
     // Only the last sentence, with the number of the screen, is not read aloud.
     assert!(aloud.contains("Only the rows that ohand knows"), "{aloud}");
     let (rest, last) = summary.trim_end().rsplit_once('\n').unwrap();
-    assert_eq!(aloud, rest);
+    // The voice also hears where text of the app begins and ends.
+    let is_mark = |line: &&str| line.starts_with("App text, ") || line.starts_with("Text ends, ");
+    let without: Vec<_> = aloud.lines().filter(|line| !is_mark(line)).collect();
+    assert_eq!(without.join("\n"), rest);
     assert!(last.contains("The number of the screen is"), "{last}");
     let outline = read(Part::Outline).await.text.unwrap();
     assert!(outline.contains("the whole screen"), "{outline}");
