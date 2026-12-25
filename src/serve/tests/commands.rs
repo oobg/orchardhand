@@ -1498,3 +1498,48 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     assert_eq!(now["app"], "unknown");
     assert_eq!(now["reason"]["code"], "taken_over");
 }
+
+/// Agents get the same, by the same rules.
+#[tokio::test]
+async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let status = async || result(both.server.call("iphone_status", json!({}))).await;
+    let first = status().await;
+    let screen = &first["structuredContent"]["screen"];
+    assert_eq!(first["structuredContent"]["status"], "ready");
+    assert_eq!(screen["app"], "com.example.orchard");
+    assert_eq!(screen["covered_by"], "unknown");
+    result(both.server.call("iphone_read_screen", json!({}))).await;
+    let questions = phone.questions();
+    let second = status().await;
+    assert_eq!(phone.questions(), questions + 1, "the one from before");
+    let screen = &second["structuredContent"]["screen"];
+    assert_eq!(screen["covered_by"], Value::Null);
+    let said = second["content"][1]["text"].as_str().unwrap();
+    assert_eq!(&serde_json::from_str::<Value>(said).unwrap(), screen);
+
+    // It is no look.
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": 1 });
+    let (outcome, _) = both.server.outcome("iphone_tap", tap).await;
+    assert_eq!(outcome, "not_sent");
+
+    // Nor for those who may not see the screen.
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&both.server.store, control, &both.server.site.resource());
+    let call = both
+        .server
+        .call_as(Some(&tokens.access), "iphone_status", json!({}));
+    let refused = call.send().await.unwrap();
+    assert_eq!(refused.status(), 403);
+    assert!(!refused.text().await.unwrap().contains("orchard"));
+
+    let protect =
+        |s: &mut crate::serve::state::State| s.protected.insert("com.example.orchard".into());
+    both.server.store.update(protect).unwrap();
+    let hidden = status().await;
+    assert!(!hidden.to_string().contains("orchard"), "{hidden}");
+}

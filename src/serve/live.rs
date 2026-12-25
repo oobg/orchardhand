@@ -190,7 +190,7 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
-            Request::Swipe { .. } => event("input.swipe"),
+            Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             Request::Open { .. } => event("input.open"),
             Request::Type { text, .. } => Event {
@@ -311,7 +311,7 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(_) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => return,
+            Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => return,
         };
         let is_cut = match answer {
             Answer::Batch(batch) => batch.stopped.is_some(),

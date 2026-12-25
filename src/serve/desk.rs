@@ -38,6 +38,7 @@ use crate::{
     aloud::warn,
     cli::{
         calls::{Calls, Measured},
+        picture,
         rules::Rules,
         runs,
         saved::Address,
@@ -256,7 +257,8 @@ impl Order {
 
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    Status(String),
+    /// Whether it can be controlled, and what is known about the screen.
+    Status(String, Box<ScreenState>),
     View(View),
     /// The elements on the screen as text. No capture, so an input at a point still
     /// needs a picture.
@@ -278,7 +280,7 @@ pub struct Text {
 
 impl Answer {
     /// Every picture that goes to the agent.
-    pub fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
+    fn pictures(&mut self) -> Vec<&mut Vec<u8>> {
         match self {
             Self::View(view) => vec![&mut view.png],
             Self::Acted(acted) => acted.view.iter_mut().map(|v| &mut v.png).collect(),
@@ -288,7 +290,24 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(_) | Self::Text(_) | Self::Failed(_) | Self::Drafted(_) => Vec::new(),
+            Self::Status(..) | Self::Text(_) | Self::Failed(_) | Self::Drafted(_) => Vec::new(),
+        }
+    }
+
+    /// Makes them smaller, all at once, on threads that may be busy for a while. One that
+    /// cannot be read stays as it is.
+    async fn shrink(&mut self, longest: usize) {
+        let running: Vec<_> = self
+            .pictures()
+            .into_iter()
+            .map(|png| {
+                let from = std::mem::take(png);
+                let work = move || picture::shrink(&from, longest).unwrap_or(from);
+                (png, tokio::task::spawn_blocking(work))
+            })
+            .collect();
+        for (png, small) in running {
+            *png = small.await.unwrap_or_default();
         }
     }
 
@@ -304,7 +323,7 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(_) | Self::View(_) | Self::Text(_) | Self::Drafted(_) => true,
+            Self::Status(..) | Self::View(_) | Self::Text(_) | Self::Drafted(_) => true,
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
@@ -316,6 +335,7 @@ impl Answer {
         self.shows()
             || self.shows_text()
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+            || matches!(self, Self::Status(_, screen) if screen.says_something())
     }
 
     fn text(&self) -> Option<&Text> {
@@ -330,7 +350,7 @@ impl Answer {
     fn hide(&mut self, why: &str) {
         let has_picture;
         let (view, detail) = match self {
-            Self::View(_) | Self::Text(_) => {
+            Self::View(_) | Self::Text(_) | Self::Status(..) => {
                 *self = Self::Failed(why.into());
                 return;
             }
@@ -344,7 +364,7 @@ impl Answer {
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
-            Self::Status(_) | Self::Failed(_) | Self::Drafted(_) => return,
+            Self::Failed(_) | Self::Drafted(_) => return,
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
@@ -419,6 +439,8 @@ struct Job {
     came: Instant,
     /// Its number among the events, unless it only looks.
     input: Option<u64>,
+    /// How long a side of its pictures may be.
+    longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
     _place: Place,
@@ -787,7 +809,7 @@ impl Desk {
     }
 
     pub async fn submit(&self, caller: Caller, order: Order) -> Answer {
-        self.submit_timed(caller, order, None).await.0
+        self.submit_timed(caller, order, None, None).await.0
     }
 
     /// Also says where the time went until the answer was ready. The name of `run`
@@ -796,12 +818,13 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
+        longest: Option<usize>,
         run: Option<runs::Kept>,
     ) -> (Answer, Times) {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
         let (run, written) = run.map(|run| (run.news, run.written)).unzip();
-        let done = match self.enter(caller, order, input, run) {
+        let done = match self.enter(caller, order, (input, longest), run) {
             Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
             Err(refused) => {
                 self.live.ended(input, &refused);
@@ -820,7 +843,7 @@ impl Desk {
         &self,
         caller: Caller,
         order: Order,
-        input: Option<u64>,
+        (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
     ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
         let takes = match self.access.takes() {
@@ -843,6 +866,7 @@ impl Desk {
             takes,
             came: Instant::now(),
             input,
+            longest,
             run,
             _place: place,
         };
@@ -1340,6 +1364,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if marked.get() && is_known && !held.get() {
             access.input_ended();
         }
+        if let Some(longest) = job.longest {
+            let _shrinking = self.clock.shrinking();
+            answer.shrink(longest).await;
+        }
+        // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()
             && let Err(why) = check_allowed(&*access, caller, Need::Look, takes)
                 .and_then(|()| check_protected(&*access, &apps.borrow()))
@@ -1382,8 +1411,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 told.set();
             }
         }
-        // Only now, because writing can take a while. The answer follows right after the
-        // last look at the rules.
+        // Only now, because writing can take a while.
         access.record(&caller, action, &result);
         if held.get() {
             warn(Line::MayBeHeld, || {
@@ -1483,7 +1511,13 @@ struct Hands<'a> {
 impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &Reply) -> Answer {
         let result = match run.order {
-            Order::Status => Ok(Answer::Status(self.status(run).await)),
+            Order::Status => {
+                let status = self.status(run).await;
+                let screen = self.switcher.memory.known();
+                // Asked for once more before the answer goes out.
+                run.apps.borrow_mut().extend(screen.names().map(Into::into));
+                Ok(Answer::Status(status, Box::new(screen)))
+            }
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
             Order::Read { ids, part } => self.read(run, *ids, part).await,
             Order::Choices { goal } => self.choices(run, goal).await.map(Answer::Text),
@@ -1500,7 +1534,6 @@ impl Hands<'_> {
         result.unwrap_or_else(|why| run.order.failed(false, why))
     }
 
-    /// Says nothing about what is on the screen.
     async fn status(&mut self, run: &Run<'_>) -> String {
         let not_yet = match self.phone.link() {
             Link::Up | Link::Quiet => None,
@@ -2327,7 +2360,7 @@ pub fn for_owner(why: &str) -> String {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(_) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => "ok",
+        Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
             Outcome::Sent if acted.is_partial => "sent in part",
@@ -2352,6 +2385,8 @@ fn explain(reason: &Reason) -> String {
         Reason::NoEarlierApp => NO_EARLIER_APP.into(),
         Reason::LookFirst => LOOK_FIRST.into(),
         Reason::Moved => MOVED.into(),
+        // What it is, but nothing of its text.
+        Reason::Overlapped(what) => format!("{OVERLAPPED}. It is a {what}"),
         Reason::Covered => OVERLAPPED.into(),
         Reason::OldMark => OLD_SCREEN.into(),
         reason => reason.to_string(),
@@ -2456,6 +2491,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -2487,6 +2523,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };
@@ -2510,6 +2547,7 @@ mod tests {
             takes: 0,
             came: Instant::now(),
             input: None,
+            longest: None,
             run: None,
             _place: Places::default().take("test").unwrap(),
         };

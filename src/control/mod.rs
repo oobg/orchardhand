@@ -494,6 +494,9 @@ pub enum Reason {
     Moved,
     #[error("something else covers the element")]
     Covered,
+    /// The iPhone does not say which of the two is on top.
+    #[error("something else is in the same place: {0}")]
+    Overlapped(tree::Overlap),
     #[error("the element is turned off")]
     Disabled,
     #[error("the element is off screen")]
@@ -791,6 +794,15 @@ pub struct TapRead {
     pub expect: Option<Expect>,
     pub press: Press,
     pub wait: Wait,
+}
+
+/// For [`Control::slide_read`].
+#[derive(Debug, Clone)]
+pub struct SlideRead {
+    pub how: Read,
+    pub expect: Option<Expect>,
+    /// From 0 to 100.
+    pub to: f64,
 }
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
@@ -1251,6 +1263,7 @@ enum Ask {
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
+    SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
@@ -1263,7 +1276,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1658,7 +1671,7 @@ impl Control {
     ///
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
-    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// be tapped or another one may be on top of it, or when nobody knows that the
     /// screen is upright. `pick` runs on the worker, up to three times, so it
     /// has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
@@ -1676,6 +1689,17 @@ impl Control {
         report.input = Some(track.input);
         track.ended(&report);
         report
+    }
+
+    /// Like [`Control::tap_read`], but moves the slider that `pick` chooses, once. Where
+    /// it stands afterwards has to be read again.
+    pub async fn slide_read(
+        &self,
+        slide: SlideRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let pick = Box::new(pick);
+        self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

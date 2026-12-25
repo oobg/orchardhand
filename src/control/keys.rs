@@ -509,7 +509,10 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
     };
     let (before, after, text) = (compose(before), compose(after), compose(text));
     if after == before && !text.is_empty() {
-        return if after.is_empty() {
+        return if after == text {
+            // Nobody can tell whether it was replaced by the same.
+            Verdict::NotCompared
+        } else if after.is_empty() {
             Verdict::Empty
         } else {
             Verdict::Unchanged
@@ -518,12 +521,14 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
     if after.is_empty() && !text.is_empty() {
         return Verdict::Empty;
     }
+    let mut all: Vec<_> = added(&before, &after).collect();
+    if all.is_empty() {
+        // A field like the address bar of a browser selects what it holds when it gets the
+        // keyboard, and the first letter replaces that.
+        all.push(&after);
+    }
     let mut missing = None;
-    for at in before.char_indices().map(|(i, _)| i).chain([before.len()]) {
-        let added = after
-            .strip_prefix(&before[..at])
-            .and_then(|rest| rest.strip_suffix(&before[at..]));
-        let Some(added) = added else { continue };
+    for added in all {
         if added == text {
             return Verdict::Exact;
         }
@@ -531,6 +536,10 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
             return Verdict::Restyled;
         }
         missing = missing.or_else(|| missing_spaces(added, &text));
+    }
+    // It may have replaced what was there, or some of its letters got lost.
+    if after == text {
+        return Verdict::NotCompared;
     }
     missing.map_or(Verdict::Different, Verdict::MissingSpaces)
 }
@@ -772,6 +781,18 @@ mod tests {
         assert_eq!(judge(Some(""), Some(""), text), Verdict::Empty);
         assert_eq!(judge(Some("a"), Some("a"), text), Verdict::Unchanged);
         assert_eq!(judge(None, Some(text), text), Verdict::NotCompared);
+        // A selected address goes with the first letter.
+        let old = Some("example.com");
+        assert_eq!(judge(old, Some(text), text), Verdict::Exact);
+        assert_eq!(
+            judge(old, Some("1 더하기2는?"), text),
+            Verdict::MissingSpaces(vec![5])
+        );
+        assert_eq!(judge(old, Some("example.com 1"), text), Verdict::Different);
+        assert_eq!(judge(old, Some("example.org"), text), Verdict::Different);
+        // Replaced, or a letter that got lost.
+        assert_eq!(judge(Some("1"), Some(text), text), Verdict::NotCompared);
+        assert_eq!(judge(Some(text), Some(text), text), Verdict::NotCompared);
     }
 
     #[test]

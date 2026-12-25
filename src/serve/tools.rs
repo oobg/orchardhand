@@ -31,8 +31,8 @@ use crate::{
     cli::{
         alias::check_name,
         own::By,
-        picture,
         runs::{Agent, Kept, Run},
+        screen_state::ScreenState,
         setup::words::{Line, Words},
         skill,
         steps::Kept as Drafted,
@@ -80,6 +80,14 @@ enum Outcome {
 enum Reason {
     /// The user took control. It is not sent later.
     TakenOver,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Status {
+    /// `ready`, or why it cannot be controlled.
+    status: String,
+    /// Only a hint, `age_ms` old. It does not count as a look for your next input.
+    screen: ScreenState,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -604,12 +612,14 @@ pub struct Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Check whether the iPhone can be controlled right now.",
+        description = "Check whether the iPhone can be controlled right now, and what was last known \
+                       about its screen.",
         annotations(
             title = "iPhone status",
             read_only_hint = true,
             open_world_hint = false
-        )
+        ),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<Status>()
     )]
     async fn iphone_status(
         &self,
@@ -1067,18 +1077,28 @@ impl Tools {
             return refused(UNCHECKED.into());
         };
         let came = Instant::now();
-        let (mut answer, mut times) = tokio::select! {
+        let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
+        let (answer, mut times) = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
-            answer = self.desk.submit_timed(caller.clone(), order, run) => answer,
+            answer = self.desk.submit_timed(caller.clone(), order, Some(longest), run) => answer,
         };
-        let began = Instant::now();
-        let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
-        shrink(answer.pictures(), longest).await;
-        times.finish(began.elapsed(), came.elapsed());
+        times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
         match answer {
-            Answer::Status(text) | Answer::Text(Text { text, .. }) => {
+            Answer::Status(status, screen) => {
+                let said = [status.clone(), serde_json::json!(screen).to_string()];
+                let answer = Status {
+                    status,
+                    screen: *screen,
+                };
+                let mut result = CallToolResult::structured(serde_json::json!(answer));
+                // Not every agent gets the other form.
+                result.content = said.map(ContentBlock::text).into();
+                result.content.push(time);
+                result
+            }
+            Answer::Text(Text { text, .. }) => {
                 CallToolResult::success(vec![ContentBlock::text(text), time])
             }
             Answer::Failed(why) => CallToolResult::error(vec![ContentBlock::text(why), time]),
@@ -1093,22 +1113,6 @@ impl Tools {
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
         }
-    }
-}
-
-/// All at once, on threads that may be busy for a while. One that cannot be read
-/// stays as it is.
-async fn shrink(pictures: Vec<&mut Vec<u8>>, longest: usize) {
-    let running: Vec<_> = pictures
-        .into_iter()
-        .map(|png| {
-            let from = std::mem::take(png);
-            let work = move || picture::shrink(&from, longest).unwrap_or(from);
-            (png, tokio::task::spawn_blocking(work))
-        })
-        .collect();
-    for (png, small) in running {
-        *png = small.await.unwrap_or_default();
     }
 }
 

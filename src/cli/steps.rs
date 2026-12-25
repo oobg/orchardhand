@@ -368,6 +368,7 @@ impl Trail {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
             Request::Swipe { .. } => self.other(SWIPED),
+            Request::Slide { .. } => self.other("a preset cannot move a slider"),
             Request::Go { to: Go::Home, .. }
             | Request::Key {
                 key: Key::Home | Key::Lock,

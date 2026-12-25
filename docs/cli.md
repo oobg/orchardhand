@@ -215,7 +215,8 @@ for people who cannot.
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
-  (`overlapped`).
+  (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
+  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
@@ -223,6 +224,29 @@ for people who cannot.
 
 On a real iPhone, only the part that reads and taps was tried, with the keys of Calculator. This command was tried with a
 pretend one.
+
+## Move a slider
+
+```sh
+ohand slide --name Size --to 40
+```
+
+`ohand` finds the slider by its name, moves it to 40 percent and reads its value again. It corrects the value at most
+twice. The names are in `ohand screen`, and this needs no picture either.
+
+- **It counts as done only when the slider says the value.** When it says another one, the result is `partial` with
+  `other_value` and the `value` that it has. When it cannot be read again, the result is `unknown`.
+- When the slider says the value already, nothing is moved and the result is `ok`.
+- Only sliders with this name count. If several have it, choose one with `--number`.
+- The slider has to lie flat and say its value in percent (`no_slider`), with nothing else in its way (`overlapped`).
+- **Some sliders are left to you** (`owners_slider`): those in the Settings app, those whose name says something that cannot
+  be undone, every one while the screen asks about something like that, and every one on a screen with a text such as "Slide
+  to unlock", which says what sliding does. When something like Control Center covers the app, nothing is moved either
+  (`covered`).
+- Before every move, `ohand` asks for your rules again and checks the app in front.
+- It does not work with `--runner`, nor as a step of `run`.
+
+This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
 
 ## Short choices
 
