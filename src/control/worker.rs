@@ -1533,12 +1533,15 @@ impl<C: Connect> Worker<C> {
         } else {
             Front::Unclear("the app changed during the reading".into())
         };
+        // With apps to keep out of, nobody gets to know what one of them may show.
+        let is_unclear = matches!(front, Front::Unclear(_)) && !self.keep_out.is_empty();
+        let is_private = is_unclear || self.allowed(&front).is_err();
         Ok(Some(Screen {
             reading: pending.number,
             front,
             size: raw.size,
-            elements: raw.elements,
-            covered: raw.covered,
+            elements: raw.elements.into_iter().filter(|_| !is_private).collect(),
+            covered: raw.covered.filter(|_| !is_private),
             asked_at: pending.asked_at,
         }))
     }
@@ -1676,7 +1679,11 @@ impl<C: Connect> Worker<C> {
             Some(true) => return Err(Reason::CoveredBySystem),
             Some(false) => Some(Basis::Tree),
             None if shown.is_some() => Some(Basis::Capture),
-            None => return Err(Reason::MayBeCovered),
+            None => {
+                // A screen of an app to keep out of is empty too.
+                screen.map_or(Ok(()), |s| self.allowed(&s.front))?;
+                return Err(Reason::MayBeCovered);
+            }
         };
         Ok(())
     }
