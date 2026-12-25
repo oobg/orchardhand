@@ -632,7 +632,8 @@ impl Hands<'_> {
                 && let Some(shot) = step.capture.take()
             {
                 *self.latest = Some(shot.id);
-                if may_look && self.may_show(step.front.as_ref())? {
+                // The batch was sent, so only the picture is missing when nobody can tell.
+                if may_look && self.may_show(step.front.as_ref()).unwrap_or(false) {
                     batched.pictures.push((i, shot.png));
                 }
             }

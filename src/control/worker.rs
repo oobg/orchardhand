@@ -3731,7 +3731,7 @@ fn is_expected(front: &Front, expect: &Expect) -> bool {
     }
 }
 
-fn is_bundle_id(app: &str) -> bool {
+pub(super) fn is_bundle_id(app: &str) -> bool {
     app.contains('.')
         && app
             .chars()

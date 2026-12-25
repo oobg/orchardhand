@@ -728,7 +728,7 @@ pub const MORE: &[More] = &[
         fields: &["name", "by", "state", "began", "ended", "once_per"],
         notes: &[
             "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
-            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "by is the agent, and null for ohand run. A name is the same routine for you and for every agent.",
             "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
             "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
         ],
