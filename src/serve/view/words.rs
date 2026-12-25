@@ -107,8 +107,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("waiting", "{count} waiting", "{count}개 기다림"),
     (
         "held",
-        "A finger or key may still be held down on the iPhone. Look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back. If you cannot see the screen, restart the iPhone first.",
-        "아이폰에서 손가락이나 키가 아직 눌려 있을 수 있습니다. 아이폰을 직접 확인하세요. 눌린 것이 없으면 터미널에서 ohand take --checked 명령을 실행하고, 그다음 에이전트가 다시 쓰게 하세요. 화면을 볼 수 없으면 먼저 아이폰을 다시 시작하세요.",
+        "A finger or key may still be held down on the iPhone. If you cannot see the screen, restart the iPhone. Otherwise look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back.",
+        "아이폰에서 손가락이나 키가 아직 눌려 있을 수 있습니다. 화면을 볼 수 없으면 아이폰을 다시 시작하세요. 볼 수 있으면 아이폰을 직접 확인하세요. 눌린 것이 없으면 터미널에서 ohand take --checked 명령을 실행하고, 그다음 에이전트가 다시 쓰게 하세요.",
     ),
     // The connection to the iPhone.
     (
