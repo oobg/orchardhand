@@ -166,6 +166,10 @@ impl fmt::Display for Refused {
             Self::SignIn => {
                 f.write_str("a link that signs in, or has a user name or password, is never opened")
             }
+            Self::Never(scheme) if matches!(scheme.as_str(), "http" | "https") => f.write_str(
+                "addresses of web pages are never opened this way, except a search in Maps: \
+                 https://maps.apple.com/?q=coffee",
+            ),
             Self::Never(scheme) => write!(
                 f,
                 "{scheme} links are never opened in this app. They can start something by \

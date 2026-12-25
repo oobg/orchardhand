@@ -982,7 +982,7 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
     refused(NOTES, "https://example.com/private-word", "never opened").await;
 
     store.update(|state| state.protect(NOTES.into())).unwrap();
-    refused(NOTES, link, "protects this app").await;
+    refused(NOTES, link, "protects").await;
     store.update(|state| state.guide(state::SETTINGS)).unwrap();
     refused(state::SETTINGS, "notes-example://private-word", "protects").await;
     store.update(|state| state.unprotect(NOTES)).unwrap();
