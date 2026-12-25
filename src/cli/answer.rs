@@ -162,8 +162,9 @@ pub enum Move {
         wanted: Wanted,
         press: Press,
     },
+    /// Not inside of a zone.
     Swipe {
-        way: Way,
+        path: Path,
     },
     Type {
         text: String,

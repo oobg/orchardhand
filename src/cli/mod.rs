@@ -328,7 +328,7 @@ pub enum Command {
     },
     /// Type commands one after another. This is not a shell on the iPhone
     Shell,
-    /// Run steps from a file without a pause in between: tap, swipe, type, open,
+    /// Run steps from a file without a pause in between: tap, swipe, pinch, rotate, type, open,
     /// home, back, recents and wait SECONDS, one per line. Stops at the first surprise
     Run {
         /// The steps, one per line. Use - for standard input
@@ -2289,18 +2289,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             look,
             out,
-        } => {
-            let (from, to) = if zoom > 1.0 {
-                (WIDE / zoom, WIDE)
-            } else {
-                (WIDE, WIDE * zoom)
-            };
-            (
-                two_fingers((x, y), from, to, 0.0, time, &look),
-                look.image,
-                out,
-            )
-        }
+        } => (moving(pinch((x, y), zoom, time), &look), look.image, out),
         Command::Rotate {
             x,
             y,
@@ -2308,11 +2297,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             look,
             out,
-        } => (
-            two_fingers((x, y), WIDE, WIDE, by, time, &look),
-            look.image,
-            out,
-        ),
+        } => (moving(rotation((x, y), by, time), &look), look.image, out),
         Command::Slide {
             name,
             to,
@@ -2420,22 +2405,34 @@ fn zoom(text: &str) -> std::result::Result<f64, String> {
     }
 }
 
-fn two_fingers(
-    around: (f64, f64),
-    from: f64,
-    to: f64,
-    turn: f64,
-    seconds: f64,
-    look: &Look,
-) -> Request {
+fn pinch(around: (f64, f64), zoom: f64, seconds: f64) -> answer::Path {
+    let (from, to) = if zoom > 1.0 {
+        (WIDE / zoom, WIDE)
+    } else {
+        (WIDE, WIDE * zoom)
+    };
+    answer::Path::Two {
+        around,
+        from,
+        to,
+        turn: 0.0,
+        seconds,
+    }
+}
+
+fn rotation(around: (f64, f64), by: f64, seconds: f64) -> answer::Path {
+    answer::Path::Two {
+        around,
+        from: WIDE,
+        to: WIDE,
+        turn: by,
+        seconds,
+    }
+}
+
+fn moving(path: answer::Path, look: &Look) -> Request {
     Request::Swipe {
-        path: answer::Path::Two {
-            around,
-            from,
-            to,
-            turn,
-            seconds,
-        },
+        path,
         capture: look.capture.clone(),
         show: look.image.is_some(),
     }
