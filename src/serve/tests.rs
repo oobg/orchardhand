@@ -1997,10 +1997,22 @@ async fn an_agent_leaves_settings_without_a_look_after_the_owner_gave_control_ba
         assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
         // Every other input still needs it.
         let before = server.phone.actions();
-        let steps = json!([{ "action": "tap", "name": "Pick" }]);
-        let batch = server.batch(steps).await;
-        assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
+        let tap = json!({ "steps": [{ "action": "tap", "name": "Pick" }] });
+        for (tool, arguments) in [("iphone_batch", tap), ("iphone_open_app", open_app())] {
+            let refused = result(server.call(tool, arguments)).await;
+            let told = &refused["structuredContent"];
+            assert_eq!(told["outcome"], "not_sent", "{refused}");
+            let is_look = told
+                .to_string()
+                .contains("the user had control of the iPhone");
+            assert!(is_look, "{refused}");
+        }
         assert_eq!(server.phone.actions(), before);
+        server.look().await;
+        assert_eq!(
+            server.outcome("iphone_open_app", open_app()).await.0,
+            "sent"
+        );
     }
     // Control came back in another app.
     let server = start(Fake::default()).await;
@@ -2030,9 +2042,11 @@ async fn an_agent_that_missed_the_answer_in_settings_can_leave_it() {
     )
     .await;
     let before = server.phone.actions();
-    let tap = json!([{ "action": "tap", "name": "Pick" }]);
-    let refused = server.batch(tap.clone()).await;
-    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    let tap = json!({ "steps": [{ "action": "tap", "name": "Pick" }] });
+    assert_eq!(
+        server.outcome("iphone_batch", tap.clone()).await.0,
+        "not_sent"
+    );
     assert_eq!(server.phone.actions(), before);
     let home = json!({ "steps": [{ "action": "home" }] });
     assert_eq!(server.outcome("iphone_batch", home.clone()).await.0, "sent");
@@ -2040,10 +2054,15 @@ async fn an_agent_that_missed_the_answer_in_settings_can_leave_it() {
     let before = server.phone.actions();
     for (tool, arguments) in [
         ("iphone_batch", home),
-        ("iphone_batch", json!({ "steps": tap })),
+        ("iphone_batch", tap),
         ("iphone_open_app", open_app()),
     ] {
-        assert_eq!(server.outcome(tool, arguments).await.0, "not_sent");
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+        assert!(
+            refused.to_string().contains("Take a new screenshot"),
+            "{refused}"
+        );
     }
     assert_eq!(server.phone.actions(), before);
 }
