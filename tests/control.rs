@@ -9974,3 +9974,23 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
     });
     assert_eq!(stop(&report), (1, Outcome::NotSent, what));
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_is_not_open() {
+    let phone = phone();
+    let all = start(&phone);
+    let report = no_more_than(0, &all).go(Go::Recents, vec![]).await;
+    assert_not_sent(&report, &phone);
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(read.is_ok(), "{read:?}");
+}
+
+/// Half of the double press may have opened it.
+#[tokio::test(start_paused = true)]
+async fn an_app_switcher_that_was_refused_halfway_may_be_open() {
+    let phone = phone();
+    let all = start(&phone);
+    no_more_than(1, &all).go(Go::Recents, vec![]).await;
+    let read = all.read_tree(keep_out(WEB)).await;
+    assert!(matches!(read, Err(Unread::Refused(_))), "{read:?}");
+}
