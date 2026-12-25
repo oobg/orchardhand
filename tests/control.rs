@@ -2650,7 +2650,9 @@ async fn kept_words_go_where_the_cursor_is() {
     };
     let (phone, control, seen) = on_a_page(page(false), Layout::English).await;
     let report = control.type_text(keeping("use grep, now", seen)).await;
-    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    // The field held something before.
+    let added = Some(Reason::TextAdded);
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, added));
     assert_eq!(written(&phone), "before use grep, now after");
 
     // The rest of the text is one letter off then, and it says so.
