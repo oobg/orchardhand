@@ -13,6 +13,7 @@ pub mod iphone;
 pub mod keys;
 pub mod screen;
 pub mod tree;
+pub mod watching;
 mod worker;
 
 use std::{
@@ -40,6 +41,7 @@ use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
+use watching::{Film, Viewer};
 
 /// How many screens each reader can still name.
 const SCREENS_KEPT: usize = 8;
@@ -247,6 +249,11 @@ pub trait Connect: Send + 'static {
     -> impl Future<Output = Result<Self::Device, Fault>> + Send;
     /// Opens more services over the same connection. `None` when it cannot.
     fn services(&self) -> Option<Services> {
+        None
+    }
+    /// The video of every connection it opens. `None` when it has none. One around
+    /// another has to pass this on.
+    fn film(&self) -> Option<Film> {
         None
     }
 }
@@ -536,8 +543,15 @@ pub enum Reason {
     SpacesMissing,
     #[error("the field holds something else than the text")]
     OtherText,
-    #[error("the iPhone or the app changed quotes, dots, dashes or capitals of the text")]
+    #[error(
+        "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
+    )]
     Restyled,
+    /// Counted from 1. The text has no words in it, because it may be kept.
+    #[error(
+        "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
+    )]
+    WordsChanged(Vec<usize>),
     #[error("the keyboard went to another field")]
     FieldChanged,
     #[error("Caps Lock went up late, so typing stopped there")]
@@ -684,11 +698,28 @@ pub struct Report {
     pub opened: Option<String>,
 }
 
+/// For example "words 2, 5 and 6".
+fn words_in(numbers: &[usize]) -> String {
+    const MOST: usize = 10;
+    let mut shown: Vec<_> = numbers.iter().take(MOST).map(usize::to_string).collect();
+    if numbers.len() > MOST {
+        shown.push(format!("{} more", numbers.len() - MOST));
+    }
+    let last = shown.pop().unwrap_or_default();
+    match shown.is_empty() {
+        true => format!("word {last}"),
+        false => format!("words {} and {last}", shown.join(", ")),
+    }
+}
+
 impl Report {
     /// Whether keys went out, but the field does not hold all of the text.
     pub fn is_partial(&self) -> bool {
         self.outcome == Outcome::Sent
-            && matches!(self.reason, Some(Reason::OtherText | Reason::SpacesMissing))
+            && matches!(
+                self.reason,
+                Some(Reason::OtherText | Reason::SpacesMissing | Reason::WordsChanged(_))
+            )
     }
 
     /// What typing may have left behind when it stopped, in words.
@@ -985,6 +1016,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    /// A web address for the app. That it was told does not mean that the page is there.
+    pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.
     pub ready: bool,
@@ -1004,6 +1037,7 @@ impl fmt::Debug for Launch {
             .field("restarts", &self.restarts())
             .field("arguments", &self.arguments.len())
             .field("environment", &self.environment.keys())
+            .field("has_link", &self.link.is_some())
             .finish()
     }
 }
@@ -1467,6 +1501,7 @@ pub struct Control {
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
+    film: Option<Film>,
 }
 
 impl Control {
@@ -1478,6 +1513,7 @@ impl Control {
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
         let hub = Arc::new(Hub::new());
+        let film = connect.film();
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let apps_silent = worker.apps_silent();
@@ -1495,7 +1531,15 @@ impl Control {
             hub,
             keep_out: Vec::new(),
             permit: None,
+            film,
         }
+    }
+
+    /// The video of the screen, for as long as the iPhone is ready for input. It shows
+    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// this connection has none.
+    pub fn watch(&self) -> Option<Viewer> {
+        self.film.as_ref().map(Film::watch)
     }
 
     /// What happens to every input from now on, whoever sends it.

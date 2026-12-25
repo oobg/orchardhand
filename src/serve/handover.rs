@@ -60,6 +60,9 @@ pub struct Take {
     /// Why the settings could not be changed. The owner has control all the same, and
     /// cannot return it before that is solved.
     pub trouble: Option<Error>,
+    /// Returns only this take. `None` when the owner had control already, or when the
+    /// settings could not be changed.
+    pub returns: Option<Returns>,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -344,6 +347,7 @@ pub(super) fn take_to_invite(
     let taken = Taken {
         count: Some(count),
         is_new,
+        known: None,
         trouble: None,
     };
     Ok(Inviting {
@@ -386,6 +390,7 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
     Take {
         count: taken.count.unwrap_or_default(),
         trouble: taken.trouble,
+        returns: taken.known.map(Returns),
         earlier,
     }
 }
@@ -461,6 +466,15 @@ fn given(store: &Store, known: &Known) -> Result<bool> {
         owner_did(store, "control.returned", "ok");
     }
     Ok(given)
+}
+
+/// Returns only the control that one take gave the owner, and none that they take later.
+pub struct Returns(Known);
+
+impl Returns {
+    pub fn give(&self, store: &Store) -> Result<bool> {
+        given(store, &self.0)
+    }
 }
 
 /// Notes in the activity log what the owner changed.
@@ -543,6 +557,26 @@ mod tests {
         fs::create_dir(&marks).unwrap();
         fs::write(marks.join("one"), "").unwrap();
         assert_eq!(has_control(store.dir()), Some(true));
+    }
+
+    #[test]
+    fn a_take_returns_nothing_that_the_owner_took() {
+        let store = super::super::state::temporary();
+        let is_taken = || store.read().unwrap().is_taken();
+        let returns = take(&store).unwrap().returns.unwrap();
+        assert!(returns.give(&store).unwrap());
+        assert!(!is_taken());
+        // The owner takes it a moment later, or had it a moment before.
+        let returns = take(&store).unwrap().returns.unwrap();
+        assert!(take(&store).unwrap().returns.is_none());
+        assert!(returns.give(&store).is_err());
+        assert!(is_taken());
+        give(&store).unwrap();
+        // The same when their take could not change the settings.
+        let returns = take(&store).unwrap().returns.unwrap();
+        store.take_by_mark(Error::Invalid("busy".into())).unwrap();
+        assert!(returns.give(&store).is_err());
+        assert!(is_taken());
     }
 
     #[cfg(unix)]

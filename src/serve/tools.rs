@@ -2,6 +2,7 @@
 
 use std::{
     path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -31,9 +32,12 @@ use crate::{
     aloud::warn_once,
     cli::{
         alias::check_name,
+        own::By,
         runs::{Agent, Kept, Run},
         screen_state::ScreenState,
         setup::words::{Line, Words},
+        skill,
+        steps::Kept as Drafted,
     },
     control::{self, keys::Layout},
     elements::{Kind as ElementKind, Named, Part},
@@ -741,6 +745,13 @@ const MOST_WAITING: usize = 24;
 const STILL_THERE: Duration = Duration::from_millis(500);
 
 #[derive(Deserialize, JsonSchema)]
+struct DraftSkill {
+    /// A new name for the task, such as "add-note": up to 40 letters, digits, - and _. No name
+    /// of a person.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WaitEvent {
     event: Kind,
     /// Between 1 and 45.
@@ -795,8 +806,10 @@ pub struct Tools {
     feed: Feed,
     /// The agents that wait. Apart from the queue, which has one place at the front.
     waiting: Places,
-    /// Where the names of runs are kept.
+    /// Where the names of runs and the drafts are kept.
     runs: PathBuf,
+    /// Only one draft at a time, so that none replaces another one.
+    drafting: Arc<Mutex<()>>,
 }
 
 #[tool_router]
@@ -1039,6 +1052,54 @@ impl Tools {
     }
 
     #[tool(
+        description = "Turn the steps that you just did into a draft, so that the user can keep the \
+                       task as a preset. Only right after a task that worked: it began with \
+                       iphone_open_app, stayed in that app, and every tap was by name or with pick, \
+                       in requests of their own. Typed text is not kept, and names that may be \
+                       private are blanks like {name1}. You cannot use or accept the draft. Tell the \
+                       user that they can accept it on their computer with `ohand skill accept` and \
+                       its name. This also needs the permission to see the screen.",
+        annotations(
+            title = "Draft a skill",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn iphone_draft_skill(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+        Parameters(DraftSkill { name }): Parameters<DraftSkill>,
+    ) -> CallToolResult {
+        let failed = |why: &str| CallToolResult::error(vec![ContentBlock::text(why)]);
+        let Some(caller) = parts.extensions.get::<Caller>() else {
+            return failed(UNCHECKED);
+        };
+        if let Err(why) = check_name(&name) {
+            return failed(&why.to_string());
+        }
+        let answer = tokio::select! {
+            biased;
+            () = left.cancelled() => return failed("the agent left"),
+            answer = self.desk.submit(caller.clone(), Order::Draft) => answer,
+        };
+        let kept = match answer {
+            Answer::Drafted(kept) => *kept,
+            Answer::Failed(why) => return failed(&why),
+            _ => return failed("there is no draft"),
+        };
+        let (tools, caller) = (self.clone(), caller.clone());
+        let saving = tokio::task::spawn_blocking(move || tools.save_draft(&caller, &name, kept));
+        match saving.await {
+            Ok(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Ok(Err(why)) => failed(&why),
+            Err(_) => failed(NOT_SAVED),
+        }
+    }
+
+    #[tool(
         description = "Wait until something happens, instead of asking again and again. It also \
                        works while the user has control. control.returned: the user gave control \
                        back. control.taken: the user took it. app.changed: another app came to the \
@@ -1119,6 +1180,7 @@ impl From<control::Outcome> for Outcome {
     }
 }
 
+const NOT_SAVED: &str = "the draft could not be saved on the user's computer";
 const UNCHECKED: &str = "nobody checked who sent this";
 
 impl Tools {
@@ -1140,6 +1202,7 @@ impl Tools {
             feed,
             waiting: Places::default(),
             runs,
+            drafting: Arc::default(),
         }
     }
 
@@ -1163,6 +1226,25 @@ impl Tools {
         small: bool,
     ) -> CallToolResult {
         self.submit_run(parts, left, order, small, None).await
+    }
+
+    /// Returns what the agent may see.
+    fn save_draft(&self, caller: &Caller, name: &str, kept: Drafted) -> Result<String, String> {
+        let _one = self.drafting.lock().unwrap_or_else(PoisonError::into_inner);
+        skill::check_new_by(&self.runs, name, &caller.connection).map_err(|e| e.to_string())?;
+        let by = By {
+            connection: caller.connection.clone(),
+            agent: caller.app.clone(),
+        };
+        let steps = self.desk.steps();
+        let draft = steps.remember(name, Some(&caller.connection), kept);
+        skill::save_by(&self.runs, name, &draft, by).map_err(|e| {
+            // It can name files of this computer, which is nothing for an agent.
+            warn_once(Words::because(Line::DraftRefused, &e), || {
+                complain!("warning: a draft of an agent was not saved: {e}");
+            });
+            NOT_SAVED.into()
+        })
     }
 
     /// The same rule as for `ohand run --name`.
@@ -1238,6 +1320,8 @@ impl Tools {
             }
             Answer::Acted(acted) => report(acted, times),
             Answer::Batch(batch) => batch_report(*batch, times),
+            // Only [`Self::iphone_draft_skill`] asks for it.
+            Answer::Drafted(_) => refused("this is not for you".into()),
         }
     }
 }

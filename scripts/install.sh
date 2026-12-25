@@ -62,12 +62,20 @@ is_ours() {
     grep -qxF "$1 $(checksum "$2") $2" "$RECORD"
 }
 
-# record KIND [FILE]: remember FILE, or forget what was remembered.
-record() {
+# Writes everything that is recorded except for KIND into a new file, and prints its name.
+others() {
   local new
+  set -e # not inherited where the output is used
   mkdir -p "$(dirname "$RECORD")"
   new=$(mktemp "$RECORD.XXXXXX")
   if [ -f "$RECORD" ]; then sed "/^$1 /d" "$RECORD" > "$new"; fi
+  echo "$new"
+}
+
+# record KIND [FILE]: remember FILE, or forget what was remembered.
+record() {
+  local new
+  new=$(others "$1")
   if [ $# -gt 1 ]; then echo "$1 $(checksum "$2") $2" >> "$new"; fi
   if [ -s "$new" ]; then
     mv -f "$new" "$RECORD"
@@ -328,11 +336,15 @@ case "$(uname -s)" in
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no given=no setup=yes check=no
+# What `ohand update` uses: --replaces FILE goes on only when this script installed that
+# program, and --has-autostart fails when it does not start at login.
+action=install replaces='' from='' autostart=keep download=no given=no setup=yes check=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift ;;
+    --replaces) [ $# -ge 2 ] || usage; replaces=$2; shift ;;
+    --has-autostart) action=has_autostart ;;
     --download) download=yes ;;
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
@@ -351,6 +363,11 @@ for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
 done
 
+if [ "$action" = has_autostart ]; then
+  is_ours autostart "$AUTOSTART" || die "ohand does not start at login"
+  exit
+fi
+
 if [ "$action" = remove_autostart ]; then
   [ "$check" = no ] || usage
   if is_ours autostart "$AUTOSTART"; then
@@ -367,6 +384,10 @@ if [ "$action" = remove_autostart ]; then
 fi
 
 installed=$(recorded program)
+if [ -n "$replaces" ]; then
+  [ -n "$installed" ] && [ "$installed" -ef "$replaces" ] ||
+    die "$replaces was not installed by this script"
+fi
 BIN_DIR=${OHAND_INSTALL_DIR:-}
 if [ -z "$BIN_DIR" ]; then
   if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR=$(usual_folder); fi
@@ -436,8 +457,8 @@ if [ "$check" = yes ]; then
   [ "$autostart" = keep ] || can_make "$AUTOSTART"
   exit
 fi
-new='' work=''
-trap 'rm -rf "$new" "$work"' EXIT
+new='' work='' old='' noted=''
+trap 'rm -rf "$new" "$work" "$old" "$noted"' EXIT
 repo=''
 if [ -f "$SCRIPT" ]; then repo=$(cd "$(dirname "$SCRIPT")/.." && pwd); fi
 grep -qsxF 'name = "orchardhand"' "$repo/Cargo.toml" || download=yes
@@ -466,8 +487,24 @@ if [ "$autostart" = on ]; then
   "$new" serve ${serve_args[@]+"${serve_args[@]}"} --help >/dev/null ||
     die "ohand serve does not accept these arguments"
 fi
+# Without a record nothing could replace or remove it later. So that is written before, and
+# when it cannot get its place, the old version comes back.
+noted=$(others program)
+echo "program $(checksum "$new") $BIN" >> "$noted"
+if [ -e "$BIN" ]; then
+  old=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
+  cp -p "$BIN" "$old"
+fi
 mv -f "$new" "$BIN"
-record program "$BIN"
+if ! mv -f "$noted" "$RECORD"; then
+  if [ -z "$old" ]; then
+    rm -f "$BIN"
+  elif ! mv -f "$old" "$BIN"; then
+    kept=$old old=''
+    die "cannot write $RECORD. The version before is in $kept"
+  fi
+  die "nothing was installed, because this cannot write $RECORD"
+fi
 echo "Installed $("$BIN" --version) as $BIN"
 
 case "$autostart" in

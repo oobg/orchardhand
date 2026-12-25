@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     cli::switcher::{Apart, Watch},
     control::{Batch, Condition, Gate, Go, Next, Step},
-    elements::{Kind as ElementKind, WhyNot},
+    elements::{Kind as ElementKind, Wanted, WhyNot},
 };
 
 /// Each picture is a few megabytes.
@@ -450,6 +450,9 @@ impl Hands<'_> {
             time: None,
             steps: plan,
         };
+        let task = self
+            .tasks
+            .begin(&**self.access, run.caller, run.takes, &front);
         run.give(&**self.access);
         if self.switcher.is_open() {
             self.switcher.begins();
@@ -473,6 +476,7 @@ impl Hands<'_> {
         let stopped = report.stopped.as_ref();
         let last = stopped.map_or(Outcome::Sent, |s| s.report.outcome);
         run.ended.set(Some(last));
+        task.note(|trail| learn::batch_ended(trail, steps, &report, last));
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
@@ -628,7 +632,8 @@ impl Hands<'_> {
     async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<(Step, Option<WhyNot>), String> {
         let step = match step {
             Move::TapNamed { name, kind, press } => {
-                let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
+                let (pick, why) =
+                    elements::picker_for_batch(Wanted::Named(Named::only(name.clone(), *kind)));
                 let press = *press;
                 return Ok((Step::TapRead { pick, press }, Some(why)));
             }

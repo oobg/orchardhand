@@ -46,7 +46,7 @@ use crate::{
         screen_state::ScreenState,
         session::Session,
         setup::words::Line,
-        steps::Steps,
+        steps::{Kept, Steps},
         switcher::{Memory, Watched},
         times,
     },
@@ -63,10 +63,12 @@ use crate::{
 
 mod batch;
 mod command;
+mod learn;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
+use learn::Tasks;
 
 /// Requests that wait or run, of all agents and of one connection.
 const QUEUE: usize = 32;
@@ -157,6 +159,8 @@ pub enum Order {
         capture: Option<u64>,
         then: Then,
     },
+    /// The steps that this agent just did, for a draft. Asks the iPhone nothing.
+    Draft,
 }
 
 impl Then {
@@ -205,14 +209,17 @@ impl Order {
             Self::Open { .. } => "iphone_open_app",
             Self::Type { .. } => "iphone_enter_text",
             Self::Batch { .. } => "iphone_batch",
+            Self::Draft => "iphone_draft_skill",
         }
     }
 
     fn need(&self) -> Need {
         match self {
-            Self::Status | Self::Screenshot | Self::Read { .. } | Self::Choices { .. } => {
-                Need::Look
-            }
+            Self::Status
+            | Self::Screenshot
+            | Self::Read { .. }
+            | Self::Choices { .. }
+            | Self::Draft => Need::Look,
             _ => Need::Act,
         }
     }
@@ -224,6 +231,7 @@ impl Order {
             Self::TapNamed { .. } | Self::Pick { .. } => {
                 check_allowed(access, caller, Need::Look, takes)
             }
+            Self::Draft => check_allowed(access, caller, Need::Act, takes),
             _ => Ok(()),
         }
     }
@@ -266,6 +274,7 @@ pub enum Answer {
     Failed(String),
     Acted(Acted),
     Batch(Box<Batched>),
+    Drafted(Box<Kept>),
 }
 
 /// What the screen says.
@@ -288,7 +297,7 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(..) | Self::Text(_) | Self::Failed(_) => Vec::new(),
+            Self::Status(..) | Self::Text(_) | Self::Failed(_) | Self::Drafted(_) => Vec::new(),
         }
     }
 
@@ -321,7 +330,7 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(..) | Self::View(_) | Self::Text(_) => true,
+            Self::Status(..) | Self::View(_) | Self::Text(_) | Self::Drafted(_) => true,
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
@@ -365,7 +374,7 @@ impl Answer {
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
-            Self::Failed(_) => return,
+            Self::Failed(_) | Self::Drafted(_) => return,
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
@@ -794,6 +803,7 @@ impl Desk {
                         home,
                         session: None,
                         steps: noted,
+                        tasks: Tasks::default(),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -854,6 +864,7 @@ impl Desk {
     }
 
     /// What the commands did, for a draft.
+    /// It also remembers the names in the drafts of agents, for the owner.
     pub(super) fn steps(&self) -> &Steps {
         &self.steps
     }
@@ -1053,6 +1064,8 @@ struct Worker<F> {
     session: Option<Session>,
     /// Of the commands.
     steps: Steps,
+    /// Of the agents.
+    tasks: Tasks,
 }
 
 /// The app switcher shows other apps, also protected ones, while the app from before
@@ -1296,6 +1309,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         {
             control.hand_back();
         }
+        // It began while the owner had control. From now on it is like any other server.
+        if !taken && self.control.is_none() {
+            self.control();
+        }
     }
 
     async fn stop_for(&mut self, takes: u64, taken: bool) {
@@ -1306,6 +1323,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             &mut self.waiting,
         );
         self.captures.clear();
+        self.tasks.clear();
         self.looks.clear();
         // Without a connection nothing can be held down.
         let released = match &self.control {
@@ -1414,6 +1432,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             clock: &self.clock,
             locks: &self.locks,
             halting: &self.halting,
+            tasks: &mut self.tasks,
         };
         let mut work = Box::pin(hands.work(&run, reply));
         let answer = tokio::select! {
@@ -1474,6 +1493,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             && (sent || self.latest != latest)
         {
             session.others_were_here(sent);
+        }
+        if sent {
+            self.tasks.only(&caller.connection);
         }
         // Otherwise the next take or the end of the server tells.
         let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
@@ -1635,6 +1657,7 @@ struct Hands<'a> {
     clock: &'a Clock,
     locks: &'a mpsc::Receiver<Turn>,
     halting: &'a Halting,
+    tasks: &'a mut Tasks,
 }
 
 impl Hands<'_> {
@@ -1657,6 +1680,7 @@ impl Hands<'_> {
             } => Box::pin(self.batch(run, reply, (steps, *capture, then)))
                 .await
                 .map(|batch| Answer::Batch(Box::new(batch))),
+            Order::Draft => self.draft(run).map(|kept| Answer::Drafted(Box::new(kept))),
             _ => self.act(run, reply).await.map(Answer::Acted),
         };
         result.unwrap_or_else(|why| run.order.failed(false, why))
@@ -2154,6 +2178,9 @@ impl Hands<'_> {
         }
         let mut events = self.phone.events();
         let control = self.asking(run, &self.apart(run)?);
+        let task = self
+            .tasks
+            .begin(&**self.access, run.caller, run.takes, &front);
         run.give(&**self.access);
         let mut found = None;
         let report = match (run.order.clone(), chosen) {
@@ -2187,7 +2214,14 @@ impl Hands<'_> {
                     press,
                     wait: then.wait(Wait::Checked),
                 };
-                let (pick, why) = elements::picker(elements::Wanted::Named(named));
+                let (mut pick, why) = elements::picker(elements::Wanted::Named(named));
+                let (steps, app) = (task.clone(), learn::app_of(&front));
+                let pick = move |tree: &Tree| {
+                    let picked = pick(tree)?;
+                    let named = elements::named(tree, &picked);
+                    steps.note(|trail| trail.aims(app.clone(), named));
+                    Ok(picked)
+                };
                 let mut report = control.tap_read(tap, pick).await;
                 if report.outcome == Outcome::NotSent && report.reason == Some(Reason::ScreenMoved)
                 {
@@ -2236,7 +2270,7 @@ impl Hands<'_> {
             }
             (Order::Open { app, .. }, _) => {
                 let app = Launch {
-                    app: opened.unwrap_or(app),
+                    app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
                     ..Launch::default()
                 };
@@ -2251,6 +2285,7 @@ impl Hands<'_> {
         };
         run.ended.set(Some(report.outcome));
         run.left_behind.replace(report.left_behind().collect());
+        task.note(|trail| learn::ended(trail, run.order, &report, opened));
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
@@ -2550,7 +2585,7 @@ pub fn for_owner(why: &str) -> String {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(..) | Answer::View(_) | Answer::Text(_) => "ok",
+        Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
             Outcome::Sent if acted.is_partial => "sent in part",
@@ -2628,6 +2663,7 @@ mod tests {
             home: None,
             session: None,
             steps: Steps::default(),
+            tasks: Tasks::default(),
         };
         (worker, jobs)
     }
