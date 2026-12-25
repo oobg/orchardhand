@@ -51,6 +51,12 @@ impl Policy {
         self.protected.iter().cloned().collect()
     }
 
+    /// The protected apps, but for those that may be opened.
+    pub fn closed(&self) -> Vec<String> {
+        let closed = self.protected.iter().filter(|id| !self.may_open(id));
+        closed.cloned().collect()
+    }
+
     /// Changes whenever the owner takes control or protects other apps. `None` while the
     /// owner has control. Only to compare within one process.
     pub fn stamp(&self) -> Option<u64> {

@@ -852,6 +852,16 @@ impl Tree {
         false
     }
 
+    /// Leaves everything else out, and says so. `keep` may change what stays.
+    pub(crate) fn keep_only(&mut self, why: &'static str, keep: impl FnMut(&mut Element) -> bool) {
+        self.elements.retain_mut(keep);
+        for element in &mut self.elements {
+            // It could be one that was left out.
+            element.parent = None;
+        }
+        self.warnings.push(why);
+    }
+
     /// The phone confirmed that it stopped reading its screen.
     pub(super) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
