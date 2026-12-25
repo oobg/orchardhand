@@ -26,7 +26,7 @@ use orchardhand::{
 };
 
 use tokio::{
-    sync::watch,
+    sync::{oneshot, watch},
     task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep, timeout},
 };
@@ -54,8 +54,8 @@ pub struct Phone {
     /// The iPhone never says that a finger was lifted.
     pub keeps_finger: bool,
     pub connections: usize,
-    /// What the next connection waits for, and how long.
-    pub waits: Option<(&'static str, Duration)>,
+    /// What the next connection waits for, and what ends that.
+    pub waits: Option<(&'static str, oneshot::Receiver<()>)>,
     pub captures: usize,
     /// How often its screen was read as text.
     pub trees: usize,
@@ -275,9 +275,9 @@ impl Connect for Fake {
 
     async fn connect(&mut self, say: Say<'_>) -> Result<Self, Fault> {
         let waits = self.at().waits.take();
-        if let Some((what, time)) = waits {
+        if let Some((what, end)) = waits {
             say(what);
-            sleep(time).await;
+            let _ = end.await;
         }
         let mut phone = self.at();
         phone.connections += 1;

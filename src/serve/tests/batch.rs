@@ -74,7 +74,7 @@ async fn does_the_steps_in_order_and_shows_the_end() {
     // The picture at the end is a look for the next input.
     let next = json!({ "x": 0.5, "y": 0.5, "capture": report["capture"] });
     assert_eq!(server.outcome("iphone_tap", next).await.0, "sent");
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_tap", "sent").await;
     assert!(log.contains("iphone_batch") && log.contains("sent 10 of 10"));
     assert!(!log.contains("0.3"), "{log}");
 }
@@ -228,7 +228,7 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
             (&1.into(), &2.into())
         );
         assert_eq!(images(&answer), 0);
-        let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+        let log = logged_actions(&server.store, "iphone_batch", "unknown").await;
         assert!(log.contains("unknown after 1 of 4"), "{log}");
     }
 }
@@ -343,7 +343,7 @@ async fn a_batch_says_when_a_finger_may_still_be_down() {
     );
     let detail = answer["structuredContent"]["detail"].as_str().unwrap();
     assert!(detail.contains("did not confirm"), "{answer}");
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_batch", "unknown").await;
     assert!(log.contains("may still be pressed"), "{log}");
     assert!(!server.phone.actions().contains(&"home".to_owned()));
 }

@@ -4,6 +4,8 @@
 #[macro_use]
 mod common;
 
+#[cfg(unix)]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::{Fake, Folder, keep, ohand, text};
@@ -13,6 +15,13 @@ use orchardhand::control::{Front, Power};
 use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::oneshot,
+    time::timeout,
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -42,12 +51,17 @@ async fn status(folder: &Folder, args: &[&str]) -> std::process::Output {
     with_tailscale(folder, &[&["status"], args].concat()).await
 }
 
-async fn with_tailscale(folder: &Folder, args: &[&str]) -> std::process::Output {
+fn for_tailscale(folder: &Folder, args: &[&str]) -> std::process::Command {
     let mut command = ohand(folder);
     let path = [folder.0.join("bin"), "/bin".into()];
     command
         .env("PATH", std::env::join_paths(path).unwrap())
         .args(args);
+    command
+}
+
+async fn with_tailscale(folder: &Folder, args: &[&str]) -> std::process::Output {
+    let mut command = for_tailscale(folder, args);
     tokio::task::spawn_blocking(move || command.output().unwrap())
         .await
         .unwrap()
@@ -209,30 +223,61 @@ async fn a_slow_answer_is_an_answer() {
 }
 
 /// Only whoever waits hears of the relay, once. The owner who has to unlock the iPhone
-/// has something else to do.
+/// has something else to do. The iPhone waits until the command was heard, because a busy
+/// computer starts it late.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_waits_says_that_a_relay_is_on_the_way() {
     const MOUNTS: &str = "Mounting Apple's developer disk image";
     const LOCKED: &str = "The iPhone is locked. Unlock it to continue.";
+    const RELAY: &str = "through a Tailscale relay";
+    // Longer than the command waits before it looks for a relay.
     let long = Duration::from_secs(14);
     let wait = async |what, time, direct: &str| {
         let (phone, folder) = (Fake::new(), Folder::new());
-        phone.at().waits = Some((what, time));
+        let (end, ended) = oneshot::channel();
+        phone.at().waits = Some((what, ended));
         tailscale(&folder, &says(iphone(true, direct)));
         let _keeping = keep(&folder, &phone, LONG).await;
-        let out = with_tailscale(&folder, &["apps", "--json"]).await;
+        let mut command = Command::from(for_tailscale(&folder, &["apps", "--json"]));
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut command = command.kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(command.stderr.take().unwrap()).lines();
+        let mut said = Vec::new();
+        let mut hear = async |wanted: &str| {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                said.push(line);
+                if said.last().unwrap().contains(wanted) {
+                    return;
+                }
+            }
+        };
+        timeout(LONG, hear(what)).await.unwrap();
+        let _ = timeout(time, hear(RELAY)).await;
+        end.send(()).unwrap();
+        hear("nothing more, so up to the end").await;
+        let out = command.wait_with_output().await.unwrap();
         assert!(out.status.success());
         assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
-        let said = text(&out.stderr);
+        let said = said.join("\n");
         assert!(said.contains(what) && !said.contains("SECRET"), "{said}");
-        said.matches("through a Tailscale relay").count()
+        said.matches(RELAY).count()
+    };
+    let through_relay = async {
+        // On a busy computer `tailscale` can come too late, and the way stays unknown.
+        for _ in 0..3 {
+            match wait(MOUNTS, long, "").await {
+                0 => {}
+                times => return times,
+            }
+        }
+        0
     };
     let times = tokio::join!(
-        wait(MOUNTS, long, ""),
+        through_relay,
         wait(MOUNTS, long, "192.0.2.1:41641"),
         wait(LOCKED, long, ""),
-        wait(MOUNTS, Duration::from_secs(1), ""),
+        wait(MOUNTS, Duration::ZERO, ""),
     );
     assert_eq!(times, (1, 0, 0, 0));
 }

@@ -289,17 +289,19 @@ impl Answer {
 
     /// Leaves out every picture and text, because the agent may not see it any more.
     fn hide(&mut self, why: &str) {
+        let has_picture;
         let (view, detail) = match self {
             Self::View(_) | Self::Text(_) => {
                 *self = Self::Failed(why.into());
                 return;
             }
             Self::Acted(acted) => {
-                acted.found = None;
-                acted.text = None;
+                let had_text = acted.found.take().is_some() | acted.text.take().is_some();
+                has_picture = acted.view.is_some() || !had_text;
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
+                has_picture = true;
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
@@ -307,7 +309,8 @@ impl Answer {
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
-        *detail = Some(format!("{before}No picture: {why}"));
+        let what = if has_picture { "picture" } else { "text" };
+        *detail = Some(format!("{before}No {what}: {why}"));
     }
 
     /// Whether it says what is on the screen.
@@ -1283,11 +1286,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
-            });
         }
-        access.record(caller, order.name(), &result);
         self.live.work(None);
         // Reading everything is a look too, for agents that cannot see pictures.
         let is_read = answer.text().is_some_and(|text| text.is_complete);
@@ -1296,6 +1295,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             self.looked.insert(caller.connection.clone(), takes);
         }
         let told = told.take().filter(|_| answer.shows_text());
+        let (caller, action) = (caller.clone(), order.name());
         let connection = caller.connection.clone();
         let times = self.clock.stop(job.came, began);
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
@@ -1311,6 +1311,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             if let Some(told) = told {
                 told.set();
             }
+        }
+        // Only now, because writing can take a while. The answer follows right after the
+        // last look at the rules.
+        access.record(&caller, action, &result);
+        if held.get() {
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
         }
     }
 
@@ -2327,18 +2335,21 @@ mod tests {
                 app: None,
             })
         };
-        let mut acted = Answer::Acted(Acted {
-            outcome: Outcome::Sent,
-            is_partial: false,
-            detail: Some("Before".into()),
-            found: None,
-            view: view(),
-            text: Some(Box::new(Text {
-                text: "a".into(),
-                is_complete: true,
-            })),
-            taken_over: false,
-        });
+        let acted = |view| {
+            Answer::Acted(Acted {
+                outcome: Outcome::Sent,
+                is_partial: false,
+                detail: Some("Before".into()),
+                found: None,
+                view,
+                text: Some(Box::new(Text {
+                    text: "a".into(),
+                    is_complete: true,
+                })),
+                taken_over: false,
+            })
+        };
+        let (mut acted, mut only_text) = (acted(view()), acted(None));
         let mut batch = Answer::Batch(Box::new(Batched {
             outcome: Outcome::Sent,
             stopped: None,
@@ -2346,16 +2357,18 @@ mod tests {
             view: view(),
             ..Batched::failed(1, true, String::new())
         }));
-        for answer in [&mut acted, &mut batch] {
+        for answer in [&mut acted, &mut only_text, &mut batch] {
             assert!(answer.shows_anything());
             answer.hide("why");
             assert!(!answer.shows_anything());
             assert_eq!(answer.outcome(), Some(Outcome::Sent));
         }
-        let Answer::Acted(acted) = acted else {
-            panic!()
-        };
-        assert_eq!(acted.detail.unwrap(), "Before. No picture: why");
+        for (answer, what) in [(acted, "picture"), (only_text, "text")] {
+            let Answer::Acted(acted) = answer else {
+                panic!()
+            };
+            assert_eq!(acted.detail.unwrap(), format!("Before. No {what}: why"));
+        }
     }
 
     #[tokio::test]
