@@ -519,6 +519,24 @@ impl State {
         }
     }
 
+    /// The server may run for this iPhone soon, and whoever came before anybody noted for
+    /// which iPhone has to be invited again.
+    pub fn starts_anew(&mut self, iphone: &str) {
+        if self.iphone.is_none() {
+            self.iphone = Some(iphone.to_owned());
+            self.generation += 1;
+            self.connections.clear();
+            self.asking.clear();
+            self.end_welcome(Step::Over);
+            self.invitations.clear();
+        }
+    }
+
+    /// Whether it is noted for which iPhone the connections are.
+    pub fn knows_its_iphone(&self) -> bool {
+        self.iphone.is_some()
+    }
+
     /// Whether the server that ran last was for this iPhone.
     pub fn is_for(&self, iphone: &str) -> bool {
         self.iphone.as_deref() == Some(iphone)
@@ -638,12 +656,14 @@ impl State {
             return Err(NoAsk::Enough);
         }
         match welcome.plea(now) {
-            Some(_) => Err(NoAsk::Busy),
-            None => Ok(()),
+            // It may have missed the first answer, and with it the key.
+            Some(plea) if plea.device != device || plea.is_allowed => Err(NoAsk::Busy),
+            _ => Ok(()),
         }
     }
 
-    /// Puts it on the page. Returns a key for the answer, and the number to compare.
+    /// Puts it on the page, instead of an earlier one of the same device. Returns a key
+    /// for the answer, and the number to compare.
     pub fn ask_welcome(
         &mut self,
         now: u64,

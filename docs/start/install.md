@@ -33,9 +33,10 @@ scripts/install.sh               # macOS and Linux
 scripts\install.ps1              # Windows
 ```
 
-This builds `ohand` and puts it in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no
-administrator rights and does not change your `PATH`. Add that folder to your `PATH` to call it as `ohand`, as the other
-pages do.
+This builds `ohand` and puts it in `.local/bin`, `bin` or `.cargo/bin` in your home folder, the first of them that is in
+your `PATH` already. Then you can call it as `ohand`, as the other pages do. If none is, it goes to `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
+end it shows one line to copy that adds the folder.
 
 After the first installation in a terminal, [`ohand setup`](../reference/setup.md) begins by itself and connects your
 iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.

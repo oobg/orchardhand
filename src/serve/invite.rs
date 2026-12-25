@@ -139,7 +139,7 @@ pub(super) fn another_server() -> Error {
     )
 }
 
-pub(super) fn another_iphone() -> Error {
+pub fn another_iphone() -> Error {
     Error::Invalid(
         "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
          starts at login with its own --host or --fake, those arguments were kept. Install the \

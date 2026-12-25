@@ -76,6 +76,52 @@ unset OHAND_INSTALL_DIR
 "$install" --from "$ohand"
 [ -e "$HOME/.local/bin/ohand" ] || fail "did not use the default folder"
 "$install" --uninstall
+# In a folder of the home folder that is in PATH already.
+mkdir -p "$HOME/bin" "$HOME/.cargo/bin" "$tmp/tools"
+for found in "$HOME/bin" "$HOME/.cargo/bin/"; do
+  PATH="$tmp/tools:$HOME/some tool/bin:$found:$PATH" "$install" --from "$ohand" > "$tmp/out"
+  [ -e "${found%/}/ohand" ] || fail "did not use $found"
+  if grep -q PATH "$tmp/out"; then fail "it is in PATH already: $(cat "$tmp/out")"; fi
+  "$install" --from "$ohand"                # stays there, whatever PATH is now
+  [ ! -e "$HOME/.local/bin/ohand" ] || fail "installed it twice"
+  "$install" --uninstall
+done
+# Not where other users could put another program.
+for shared in "$HOME/bin" "$HOME/.cargo"; do
+  chmod 777 "$shared"
+  PATH="$HOME/bin:$HOME/.cargo/bin:$PATH" "$install" --from "$ohand" > "$tmp/out"
+  [ ! -e "$shared/ohand" ] && [ ! -e "$shared/bin/ohand" ] || fail "used $shared, which everyone can change"
+  "$install" --uninstall
+done
+mkdir -p "$HOME/.local/bin"
+chmod 777 "$HOME/.local"
+refused "$install" --from "$ohand"
+grep -q 'other users' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+chmod 755 "$HOME/bin" "$HOME/.cargo" "$HOME/.local"
+# Looking first changes nothing.
+before=$(find "$HOME" | sort)
+"$install" --check --from "$ohand"
+"$install" --remove-autostart && fail "removed the autostart of someone else"
+echo 'cargo put it there' > "$HOME/bin/ohand"
+refused env PATH="$HOME/bin:$PATH" "$install" --check --autostart --from "$ohand"
+grep -q 'was not installed by this script' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
+rm "$HOME/bin/ohand"
+[ "$(find "$HOME" | sort)" = "$before" ] || fail "looking changed something"
+# The line to copy works, also after a file that does not end with a line break.
+printf 'before=1' > "$HOME/.bashrc"
+printf 'before=1' > "$HOME/.profile"
+SHELL=/bin/bash "$install" --from "$ohand" > "$tmp/out"
+[ "$(cat "$HOME/.bashrc")" = 'before=1' ] || fail "changed the settings of the shell"
+line=$(tail -n 1 "$tmp/out")
+[[ "$line" == *'>> ~/'* ]] || fail "no line to copy: $line"
+bash -c "$line"
+# shellcheck disable=SC2016 # for the other bash
+[ "$(bash -c '. "$1"; echo "$before"; command -v ohand' - "$HOME/${line##*~/}")" = "1
+$HOME/.local/bin/ohand" ] || fail "the line does not work: $line"
+SHELL=/usr/bin/fish "$install" --from "$ohand" > "$tmp/out"
+grep -q '^  fish_add_path /' "$tmp/out" || fail "no line for fish: $(cat "$tmp/out")"
+"$install" --uninstall
+rm "$HOME/.bashrc" "$HOME/.profile"
 export OHAND_INSTALL_DIR="$tmp/home dir/bin"
 echo "ok: install, update, refuse, remove"
 
@@ -140,7 +186,8 @@ while True:
 sys.exit(os.waitpid(pid, 0)[1] >> 8)
 PY
 }
-"$install" --from "$tmp/pretend" | grep -qF "To connect your iPhone, run: $(printf %q "$bin") setup" || fail "did not say what is next"
+"$install" --from "$tmp/pretend" > "$tmp/out"
+grep -qF "To connect your iPhone, run: $(printf %q "$bin") setup" "$tmp/out" || fail "did not say what is next"
 "$install" --uninstall
 [ -z "$(began)" ] || fail "began setup without a terminal"
 in_terminal "$install" --from "$tmp/pretend"   # works although setup fails

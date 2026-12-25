@@ -5,13 +5,13 @@
 //! looks again and again and goes on when that is done. Without a terminal it says what
 //! is missing and ends.
 
+pub mod end;
 pub mod words;
 
 use std::{
     cell::{Cell, RefCell},
     fs,
     future::pending,
-    io::IsTerminal,
     net::IpAddr,
     path::{Path, PathBuf},
     pin::pin,
@@ -19,7 +19,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{Mutex, Notify, mpsc},
+    sync::{Notify, mpsc},
     time::{Instant, sleep, sleep_until},
 };
 
@@ -29,6 +29,7 @@ use super::{
     choose, keeper,
     rules::Rules,
     saved::{self, Address, write_new},
+    terminal::Terminal,
     way::{self, Iphone, Tailnet},
 };
 use crate::{
@@ -38,7 +39,7 @@ use crate::{
     phone::{Error, Result},
     serve::{handover, state::Store},
 };
-use words::{Language, Line, Words};
+use words::{Line, Words};
 
 /// Between two looks at what this computer knows by itself. The iPhone hears nothing
 /// of them.
@@ -121,9 +122,24 @@ fn todo<T>(line: Line, watch: Watch) -> Step<T> {
     Err(Stop::Todo(line.into(), watch))
 }
 
+/// The iPhone to go on with.
+pub struct Ready {
+    pub address: Address,
+    /// It was paired just now.
+    pub is_new: bool,
+}
+
 /// The iPhone that is ready now, or `None` when something is left to do. That was
-/// said then. `again` makes a new pairing and leaves the old file alone.
-pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<Address>> {
+/// said then.
+///
+/// With `again`, it makes a new pairing and leaves the old file alone. `iphone` is the name of the only one that it may
+/// look at when it has to find the paired one, as Tailscale calls it.
+pub async fn run(
+    dir: &Path,
+    again: bool,
+    iphone: Option<&str>,
+    world: &impl World,
+) -> Result<Option<Ready>> {
     let _only_one = saved::lock(dir, "setup")?;
     let is_damaged = saved::is_damaged(dir)?;
     if is_damaged && again {
@@ -154,10 +170,14 @@ pub async fn run(dir: &Path, again: bool, world: &impl World) -> Result<Option<A
         others: RefCell::default(),
         numbers: RefCell::default(),
         chosen: Cell::new(None),
+        wanted: iphone,
         tailnet: RefCell::default(),
         pause: Cell::new(FIRST_PAUSE),
     };
-    flow.run().await
+    Ok(flow.run().await?.map(|address| Ready {
+        address,
+        is_new: flow.is_new.get(),
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +212,8 @@ struct Flow<'a, W> {
     numbers: RefCell<Vec<IpAddr>>,
     /// Which one the owner says it is.
     chosen: Cell<Option<IpAddr>>,
+    /// The name of the one that the owner named before.
+    wanted: Option<&'a str>,
     /// What Tailscale said a moment ago.
     tailnet: RefCell<Option<Tailnet>>,
     pause: Cell<Duration>,
@@ -379,6 +401,7 @@ impl<W: World> Flow<'_, W> {
         };
         // Tailscale here knows nothing of what is behind a proxy.
         if let Some(address) = saved.as_ref().filter(|address| address.proxy.is_some()) {
+            self.unnamed()?;
             return self.look(address).await;
         }
         let fresh = self.tailnet.take();
@@ -391,11 +414,17 @@ impl<W: World> Flow<'_, W> {
             (Tailnet::On(iphones), _) => iphones,
             (Tailnet::Off, _) => return todo(Line::TailscaleOff, Watch::Tailnet),
             // It can still work, for example when only the command is missing.
-            (Tailnet::Unknown, Some(address)) => return self.look(address).await,
+            (Tailnet::Unknown, Some(address)) => {
+                self.unnamed()?;
+                return self.look(address).await;
+            }
             (Tailnet::Unknown, None) => return todo(Line::TailscaleMissing, Watch::Tailnet),
         };
         let at = saved.as_ref().map(|address| address.host);
         let known = iphones.iter().find(|iphone| Some(iphone.address) == at);
+        if let Some(iphone) = known.filter(|iphone| !self.is_wanted(iphone)) {
+            return Err(Stop::End(Words::with(Line::OtherSaved, &iphone.name)));
+        }
         if known.is_some_and(|iphone| iphone.online) {
             self.came_back();
             self.once(Line::AlreadyPaired);
@@ -488,6 +517,21 @@ impl<W: World> Flow<'_, W> {
         self.look(&address).await
     }
 
+    /// Whether the owner named this one, or none.
+    fn is_wanted(&self, iphone: &Iphone) -> bool {
+        self.wanted
+            .is_none_or(|wanted| iphone.name.eq_ignore_ascii_case(wanted))
+    }
+
+    /// Nobody can tell the name of the saved iPhone, so it may not be the one that the
+    /// owner named.
+    fn unnamed(&self) -> Step<()> {
+        match self.wanted {
+            Some(_) => Err(Stop::End(Line::SavedUnnamed.into())),
+            None => Ok(()),
+        }
+    }
+
     /// None of those in Tailscale is the paired one.
     fn not_there(&self, is_known: bool) -> Step<Address> {
         if is_known {
@@ -501,6 +545,18 @@ impl<W: World> Flow<'_, W> {
     /// other one hears of this. After that question nothing is done without an answer,
     /// also when only one is left. `None` when all of them are others.
     async fn which(&self, online: &[&Iphone]) -> Step<Option<IpAddr>> {
+        let names = || {
+            let names: Vec<_> = online.iter().map(|i| i.name.as_str()).collect();
+            names.join(", ") + "."
+        };
+        if self.wanted.is_some() {
+            let Some(iphone) = online.iter().find(|iphone| self.is_wanted(iphone)) else {
+                return Err(Stop::End(Words::with(Line::NoSuchIphone, names())));
+            };
+            return Ok(
+                Some(iphone.address).filter(|address| !self.others.borrow().contains(address))
+            );
+        }
         let left = self.left(online);
         if left.is_empty() {
             return Ok(None);
@@ -514,7 +570,7 @@ impl<W: World> Flow<'_, W> {
             return Ok(Some(chosen));
         }
         if !self.world.is_there() {
-            return Err(Stop::End(Line::ManyAlone.into()));
+            return Err(Stop::End(Words::with(Line::ManyAlone, names())));
         }
         let question = self.question(&left);
         // Only what is new to the owner is said without a Return.
@@ -529,7 +585,7 @@ impl<W: World> Flow<'_, W> {
                 biased;
                 typed = self.world.typed() => {
                     let Some(typed) = typed else {
-                        return Err(Stop::End(Line::ManyAlone.into()));
+                        return Err(Stop::End(Words::with(Line::ManyAlone, names())));
                     };
                     let number = typed.trim().parse::<usize>().ok();
                     let numbered = |n: usize| self.numbers.borrow().get(n.checked_sub(1)?).copied();
@@ -602,7 +658,14 @@ impl<W: World> Flow<'_, W> {
         let Ok(Some(saved)) = Address::load(self.dir) else {
             return Ok(None);
         };
-        if saved.proxy.is_some() || saved.pairing_file == newest {
+        let is_named = || match &*self.tailnet.borrow() {
+            Some(Tailnet::On(all)) => all
+                .iter()
+                .any(|iphone| iphone.address == saved.host && self.is_wanted(iphone)),
+            _ => false,
+        };
+        let is_wanted = self.wanted.is_none() || is_named();
+        if saved.proxy.is_some() || saved.pairing_file == newest || !is_wanted {
             return Ok(None);
         }
         let is_there = self.during(self.world.prove(&saved)).await.is_ok();
@@ -917,7 +980,8 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
     Stop::Todo(words, Watch::Iphone(address.cloned()))
 }
 
-fn sentence(text: &str) -> String {
+/// For what is only known as a part of an error.
+pub(crate) fn sentence(text: &str) -> String {
     let mut chars = text.trim().chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     let text = first.unwrap_or_default() + chars.as_str();
@@ -956,45 +1020,26 @@ fn unsaved_pairing(dir: &Path) -> Option<PathBuf> {
 
 pub struct Real<'a> {
     dir: &'a Path,
-    language: Language,
-    is_there: bool,
-    /// Every line that someone types. Reading cannot be stopped, so it has one thread
-    /// for all of setup, and no Return is lost between two questions.
-    lines: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    terminal: &'a Terminal,
 }
 
 impl<'a> Real<'a> {
-    pub fn new(dir: &'a Path) -> Self {
-        Self {
-            dir,
-            language: Language::of_this_computer(),
-            is_there: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
-            lines: Mutex::default(),
-        }
+    pub fn new(dir: &'a Path, terminal: &'a Terminal) -> Self {
+        Self { dir, terminal }
     }
-}
-
-fn read_lines() -> mpsc::UnboundedReceiver<String> {
-    let (typed, lines) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let mut read = std::io::stdin().lines().map_while(std::io::Result::ok);
-        while read.next().is_some_and(|line| typed.send(line).is_ok()) {}
-    });
-    lines
 }
 
 impl World for Real<'_> {
     fn say(&self, words: &Words) {
-        println!("{}", words.told_in(self.language));
+        self.terminal.say(words);
     }
 
     fn is_there(&self) -> bool {
-        self.is_there
+        self.terminal.is_there()
     }
 
     async fn typed(&self) -> Option<String> {
-        let mut lines = self.lines.lock().await;
-        lines.get_or_insert_with(read_lines).recv().await
+        self.terminal.line().await
     }
 
     async fn tailnet(&self) -> Tailnet {
