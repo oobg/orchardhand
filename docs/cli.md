@@ -743,16 +743,22 @@ ohand do calc "12+3" --image result.png
 ohand preset check calc   # with the Calculator open: which button each key is. It presses nothing
 ```
 
-- Before the first press, Calculator has to be in front and **every key has to be there exactly once**. The screen is read
-  again before each press. If it says something else by then, all keys are looked for again.
-- Every key is a tap by name of its own, so a sum takes a few seconds for each key.
+- Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
+  the ones to press. That reading says where they are, and they are pressed in a row, like points in a
+  [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
+- Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
+  is `unknown`, because it is not certain which keys were pressed.
+- The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press
+  clears everything.
+- `--timing` says how long each part took.
 - **Without the names, nothing is pressed.** The reason is `screen_differs`, and the answer lists the names that are
   there. There is no way back to places on the screen.
 - It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
-**Tried on one real iPhone in Korean:** all 18 keys were found, and two sums were pressed in 41 and 52 seconds. In
-English it was only tried with a pretend iPhone, and those names come from the Calculator of macOS.
+**Tried on one real iPhone in Korean:** all 18 keys were found. Two sums took 41 and 52 seconds, when each key was still
+looked for by itself. Pressing them in a row was only tried with a pretend iPhone, and so were the English names, which
+come from the Calculator of macOS.
 
 ### Pages, maps and weather
 

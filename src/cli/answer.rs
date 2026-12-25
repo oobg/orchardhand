@@ -9,7 +9,7 @@ use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
     elements::{
-        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Row, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
@@ -133,6 +133,12 @@ pub enum Request {
     },
     Go {
         to: Go,
+        show: bool,
+    },
+    /// Presses keys of a calculator one after the other, with one reading before the first
+    /// and one after the last.
+    Keys {
+        row: Row,
         show: bool,
     },
     /// Several steps without coming back in between.
@@ -559,6 +565,8 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            // The caller looks for what is different.
+            Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,

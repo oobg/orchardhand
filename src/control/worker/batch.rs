@@ -4,7 +4,7 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked,
+    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked, batch_begun,
     event::Evidence, tree::Tapped,
 };
 
@@ -107,9 +107,35 @@ pub(super) struct Run {
     /// What the last [`Step::If`] or [`Step::Until`] saw.
     holds: Option<bool>,
     turns: Option<Turns>,
+    /// Set when all steps are taps on points of one reading.
+    pub ground: Option<Ground>,
+}
+
+/// The reading that the points of a row of taps come from.
+#[derive(Clone, Copy)]
+pub(super) struct Ground {
+    /// When it began.
+    pub read: Instant,
+    /// When the right app was surely in front.
+    pub known: Instant,
 }
 
 impl Run {
+    pub fn on(ground: Ground, expect: Expect) -> Self {
+        Self {
+            expect: Some(expect),
+            at: 0,
+            last: true,
+            show: false,
+            sent: false,
+            before_text: false,
+            tapped: None,
+            holds: None,
+            turns: None,
+            ground: Some(ground),
+        }
+    }
+
     pub fn expect(&self) -> Result<Expect, Reason> {
         self.expect.clone().ok_or(Reason::NoExpectedApp)
     }
@@ -143,18 +169,10 @@ impl<C: Connect> Worker<C> {
             tapped: None,
             holds: None,
             turns: None,
+            ground: None,
         };
-        let mut report = BatchReport {
-            input: self.tracks.batch.as_ref().map(|track| track.input),
-            done: Vec::new(),
-            rounds: Vec::new(),
-            stopped: None,
-            change: Change::NotCompared,
-            front: None,
-            screen: None,
-            capture: None,
-            not_shown: None,
-        };
+        let input = self.tracks.batch.as_ref().map(|track| track.input);
+        let mut report = batch_begun(input);
         if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
             report.stopped = Some(Stopped {
                 step,
@@ -283,7 +301,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.
-    async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
+    pub(super) async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
         self.track = None;
         let tracks = std::mem::take(&mut self.tracks);
         if let Some(stopped) = &report.stopped {

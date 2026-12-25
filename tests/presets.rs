@@ -87,10 +87,12 @@ async fn the_calculator_finds_its_keys_by_their_names() {
         assert_eq!(code, Some(0), "{answer}");
         assert_eq!(
             (&answer["outcome"], &answer["done"]),
-            (&"sent".into(), &7.into())
+            (&"sent".into(), &6.into())
         );
-        // Clear twice, 1, 2, +, 3 and =.
-        let wanted = [(0, 1), (0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
+        // One before the keys and one after them.
+        assert_eq!(phone.at().trees, 2);
+        // Clear, 1, 2, +, 3 and =.
+        let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
         assert_eq!(tapped(&phone), wanted);
         let check = run(&folder, &["preset", "check", "calc"]).await;
         let said = text(&check.stdout);
@@ -205,27 +207,78 @@ async fn nothing_goes_out_for_a_wrong_value_or_in_another_app() {
     assert_eq!((phone.taps(), phone.at().launched.len()), (0, 0));
 }
 
+/// Changes the pretend iPhone as soon as it got this many taps.
+fn after(phone: &Fake, taps: usize, change: impl FnOnce(&Fake) + Send + 'static) {
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        while phone.taps() < taps {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        change(&phone);
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn it_stops_when_a_key_is_gone_in_the_middle() {
+async fn it_is_unknown_when_the_keys_are_not_in_their_places_afterwards() {
+    let gone: fn(&mut RawTree) = |page| page.elements.truncate(4);
+    let moved: fn(&mut RawTree) = |page| {
+        let keys = page.elements.iter_mut();
+        keys.for_each(|key| key.frame = key.frame.map(|[x, y, w, h]| [x, y - 100.0, w, h]));
+    };
+    let turned: fn(&mut RawTree) = |page| page.elements.swap(12, 13);
+    for change in [gone, moved, turned] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        after(&phone, 3, move |phone| {
+            let mut page = keypad(ENGLISH);
+            let frames: Vec<_> = page.elements.iter().map(|key| key.frame).collect();
+            change(&mut page);
+            // Two keys that changed places, and not only their order in the list.
+            if page.elements.len() == frames.len() && page.elements[12].name != Some("1".into()) {
+                page.elements[12].frame = frames[12];
+                page.elements[13].frame = frames[13];
+            }
+            phone.at().tree = Some(page);
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown");
+        assert_eq!(answer["reason"]["code"], "screen_differs", "{answer}");
+        assert_eq!(phone.taps(), 4);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_stops_when_another_app_comes() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     phone.at().tree = Some(keypad(ENGLISH));
-    let turning = phone.clone();
-    tokio::spawn(async move {
-        while turning.taps() < 3 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let mut page = keypad(ENGLISH);
-        page.elements.truncate(4);
-        turning.at().tree = Some(page);
+    after(&phone, 2, |phone| {
+        phone.at().front = Front::App("com.example.notes".into());
     });
-    let (answer, code) = calc(&folder, &["12"]).await;
-    assert_ne!(code, Some(0), "{answer}");
-    assert_eq!(
-        (&answer["outcome"], &answer["done"]),
-        (&"partial".into(), &3.into())
-    );
-    assert_eq!(phone.taps(), 3);
+    let (answer, code) = calc(&folder, &["1+1+1+1+1+1"]).await;
+    assert!(matches!(code, Some(4 | 5)), "{answer}");
+    let most = 2 + orchardhand::control::Limits::default().quick_taps;
+    assert!(phone.taps() <= most, "{} taps", phone.taps());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_pressed_when_something_is_over_a_key() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut page = keypad(ENGLISH);
+    page.elements.push(RawElement {
+        name: Some("Something".into()),
+        frame: Some([200.0, 600.0, 80.0, 80.0]),
+        traits: Some(BUTTON),
+        ..RawElement::default()
+    });
+    phone.at().tree = Some(page);
+    let (answer, code) = calc(&folder, &["12+3"]).await;
+    assert_eq!(code, Some(3), "{answer}");
+    assert_eq!(answer["reason"]["code"], "overlapped", "{answer}");
+    assert_eq!(phone.taps(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

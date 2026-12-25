@@ -1103,6 +1103,12 @@ impl Element {
             && (self.on, self.enabled) == (old.on, old.enabled)
     }
 
+    /// Whether it is of the same type and in the same place, whatever it is called.
+    pub(super) fn is_placed_like(&self, old: &Self) -> bool {
+        (self.kind, self.frame, self.tap, self.enabled)
+            == (old.kind, old.frame, old.tap, old.enabled)
+    }
+
     /// Also gives the value if it is surely a password or a code. It must not leave
     /// this module.
     fn new(

@@ -1453,10 +1453,11 @@ Or do the task once and keep its steps, which the owner accepts at a terminal:
 - An agent may use the presets that are there. It must not make or change any, nor answer the question.
 
 About `calc`:
-- It finds every key by its name before the first press, and each one again right before it is pressed. When one is
-  missing, or is there twice, it presses nothing and says screen_differs, with the names that are there.
-- It knows the names of the keys only in English and Korean, and no real iPhone has confirmed them yet. With the
-  Calculator open, this shows what it finds and presses nothing:
+- It finds every key by its name before the first press, and presses them in a row. When one is missing, or is there
+  twice, it presses nothing and says screen_differs, with the names that are there. When the keys are not in the same
+  places afterwards, the outcome is unknown: look at the result.
+- It knows the names of the keys only in English and Korean. On one iPhone in Korean all 18 were found. The English ones
+  were only tried with a pretend iPhone. With the Calculator open, this shows what it finds and presses nothing:
      ohand preset check calc
 ";
 

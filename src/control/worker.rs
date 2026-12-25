@@ -174,6 +174,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 mod batch;
 mod checking;
 mod quick;
+mod row;
 mod slide;
 mod swipe;
 mod told;
@@ -947,6 +948,10 @@ impl<C: Connect> Worker<C> {
             Ask::SlideRead(slide, pick, tx) => {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
+            }
+            Ask::TapRow(row, pick, tracks, tx) => {
+                self.tracks = tracks;
+                Box::pin(self.tap_row(row, pick, tx)).await;
             }
             Ask::SwipeRead(swipe, tx) => {
                 let result = self.swipe_read(swipe).await;

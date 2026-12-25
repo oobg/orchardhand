@@ -33,11 +33,12 @@ use crate::{
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
-        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead, Target,
+        Report, RowReport, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead,
+        TapRow, Target,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
+    elements::{self, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot},
     guide,
     phone::Point,
     serve::state::is_bundle_id,
@@ -154,6 +155,12 @@ impl Interrupted for BatchReport {
     }
 }
 
+impl Interrupted for RowReport {
+    fn was_interrupted(&self) -> bool {
+        self.taps.was_interrupted()
+    }
+}
+
 #[derive(Default)]
 struct Timer(Vec<Step>);
 
@@ -161,11 +168,15 @@ impl Timer {
     async fn time<T>(&mut self, step: &str, work: impl Future<Output = T>) -> T {
         let began = Instant::now();
         let result = work.await;
-        self.0.push(Step {
-            step: step.into(),
-            ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-        });
+        self.add(&[(step, began.elapsed())]);
         result
+    }
+
+    fn add(&mut self, steps: &[(&str, Duration)]) {
+        self.0.extend(steps.iter().map(|(step, time)| Step {
+            step: (*step).into(),
+            ms: u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+        }));
     }
 }
 
@@ -351,6 +362,7 @@ impl Session {
                 capture,
                 show,
             } => self.batch(steps, capture.as_deref(), *show, timer).await,
+            Request::Keys { row, show } => self.keys(row, *show, timer).await,
             Request::Key {
                 key: Key::Home,
                 show,
@@ -1461,6 +1473,71 @@ impl Session {
         self.allowed(&seen.front)?;
         expected(&seen.front)
             .ok_or_else(|| Why::new(Code::Locked, "the iPhone was locked in that picture"))
+    }
+
+    /// Presses all keys of a row, or none when they are not all there.
+    async fn keys(&mut self, row: &Row, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        if !row.is_allowed() {
+            let why = "only the keys of the Calculator can be pressed in a row";
+            return Err(Why::new(Code::Invalid, why));
+        }
+        self.recheck_switcher(timer).await;
+        let app = Front::App(row.app.clone());
+        self.allowed(&app)?;
+        let taps = TapRow {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+                reader: READER.into(),
+                ..Read::default()
+            },
+            expect: expected(&app),
+            count: row.presses.len(),
+            halt: self.halt.clone(),
+        };
+        let row = row.clone();
+        let pick = move |tree: &Tree, when| row.find(tree, when);
+        let control = self.asking();
+        let seen = self.seen.take();
+        let (report, stopped) = self.watched(control.tap_row(taps, pick)).await;
+        timer.add(&report.times);
+        let (taps, unsure) = (report.taps, report.unsure);
+        let done = taps.done.len();
+        let mut last = match (taps.stopped, unsure) {
+            (Some(stopped), _) => {
+                let mut last = stopped.report;
+                if stopped.more_sent > 0 {
+                    last.outcome = Outcome::Unknown;
+                }
+                last
+            }
+            (None, Some(reason)) => Report::new(Outcome::Unknown, Some(reason)),
+            (None, None) => Report::new(Outcome::Sent, None),
+        };
+        if done == 0 && last.outcome == Outcome::NotSent {
+            self.seen = seen;
+            if let (Some(Reason::NotPicked(_) | Reason::Incomplete), None) =
+                (&last.reason, &stopped)
+            {
+                let why = "not every key was found by its name";
+                return Err(Why::new(Code::ScreenDiffers, why));
+            }
+        }
+        let is_partial = done > 0 && last.outcome == Outcome::NotSent;
+        if is_partial {
+            // Only for the picture, which shows what the first keys did.
+            last.outcome = Outcome::Sent;
+        }
+        let show = show && last.reason != Some(Reason::Halted);
+        last.front = taps.front;
+        last.change = taps.change;
+        last.input = taps.input;
+        let mut answer = self.conclude((last, stopped), show, timer).await;
+        if is_partial {
+            answer.outcome = Ending::Partial;
+        }
+        answer.done = Some(done);
+        Ok(answer)
     }
 
     /// Stops at the first step that fails or whose result is not certain.

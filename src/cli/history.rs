@@ -104,7 +104,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Go {
             to: Go::Recents, ..
         } => "recents",
-        Request::Batch { .. } => "run",
+        Request::Batch { .. } | Request::Keys { .. } => "run",
     }
 }
 

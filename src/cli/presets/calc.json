@@ -3,7 +3,8 @@
   "about": "Calculate in the Calculator app, such as 12+3. The result is only on the screen",
   "app": "com.apple.calculator",
   "values": [{ "name": "sum", "letters": "0123456789.+-*/%" }],
-  "steps": ["press clear", "press clear", "press-each {sum}", "press ="],
+  "steps": ["clear clear", "press-each {sum}", "press ="],
+  "cleared": ["AC", "All Clear", "Clear All", "모두 지우기"],
   "keys": {
     "clear": ["AC", "C", "All Clear", "Clear All", "Clear", "모두 지우기", "지우기"],
     "0": ["0"],

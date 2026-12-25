@@ -206,6 +206,11 @@ impl Live {
                 steps: Some(steps.len()),
                 ..event("input.batch")
             },
+            // Not which ones.
+            Request::Keys { row, .. } => Event {
+                steps: Some(row.presses.len()),
+                ..event("input.batch")
+            },
             Request::Apps
             | Request::Screen
             | Request::Read { .. }
