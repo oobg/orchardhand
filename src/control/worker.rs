@@ -808,7 +808,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = Box::pin(self.type_text(text, after_keys(wait))).await;
+                let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
                 if after_keys(wait).is_shown() || !is_done {
                     // The on-screen keyboard is hidden until then, and whoever looks
@@ -2542,11 +2542,27 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn type_text(&mut self, request: Type, after: After) -> Result<Report, Reason> {
+    /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
+    async fn type_text(
+        &mut self,
+        request: Type,
+        after: After,
+        found: Option<checking::Ready>,
+    ) -> Result<Report, Reason> {
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
-        let vouched = matches!(request.field, Field::Vouched(_));
+        let vouched = request.field != Field::Read;
+        let mut focused = None;
+        let is_in_batch = found.is_some();
         let (mut before, layout) = match request.field {
+            Field::Focused => {
+                let (field, layout) = match found {
+                    Some(found) => found,
+                    None => self.find_field(&expect, &request.text, None).await?,
+                };
+                focused = Some(field);
+                (None, layout)
+            }
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
                 self.uncovered(screen.as_ref())?;
@@ -2576,16 +2592,31 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let (known, mut field) = if has_keys {
-            self.arm_and_look(&expect).await?
-        } else {
-            (self.arm_keys(&expect).await?, None)
+        let (known, mut field) = match &focused {
+            // Nobody else has seen where the letters go.
+            Some(wanted) => self.arm_for(&expect, wanted).await?,
+            None if has_keys => self.arm_and_look(&expect).await?,
+            None => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
         if has_emoji && request.method == Method::Keys && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
+        }
+        if let Some(wanted) = &focused
+            && is_in_batch
+            && planned.has_switch()
+            && self.caps_switches.is_none()
+        {
+            // Letters that show it might have to be deleted again.
+            let up = self.try_caps_lock(&expect).await?;
+            if self.caps_switches.is_none() {
+                return Err(Reason::KeyboardUnknown);
+            }
+            let (now, there) = self.arm_for(&expect, wanted).await?;
+            (known, field) = (Some(now), there);
+            planned = Planned::new(&request.text, up)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect).await?;
@@ -2912,9 +2943,14 @@ fn check_text(request: &Type) -> Result<(), Reason> {
     if request.text.is_empty() && !request.clear {
         return Err(Reason::Invalid("there is no text to type".into()));
     }
-    if matches!(request.field, Field::Vouched(_)) && (request.clear || request.submit) {
+    if request.field != Field::Read && (request.clear || request.submit) {
         return Err(Reason::Invalid(
             "emptying a field and pressing Return need the screen to be read".into(),
+        ));
+    }
+    if request.method != Method::Keys && request.field == Field::Focused {
+        return Err(Reason::Invalid(
+            "only keys go into a field that nobody has seen".into(),
         ));
     }
     if request.method == Method::Keys {
