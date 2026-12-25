@@ -29,6 +29,20 @@ pub enum Target {
     Across(f64),
     Center,
     Place(String),
+    /// Beside a place, by these fractions of the screen to the right and down.
+    Beside(String, (f64, f64)),
+}
+
+/// `@calc.7 + (0, 0.05)`, also without the spaces. The sign of a place can be a `+` itself.
+fn beside(text: &str) -> Option<(&str, (f64, f64))> {
+    let (place, by) = text.strip_suffix(')')?.rsplit_once('(')?;
+    let place = place.trim_end().strip_suffix('+')?.trim_end();
+    let (right, down) = by.split_once(',')?;
+    let part = |text: &str| -> Option<f64> {
+        let part = text.trim().parse().ok()?;
+        (-1.0..=1.0).contains(&part).then_some(part)
+    };
+    Some((place, (part(right)?, part(down)?)))
 }
 
 impl FromStr for Target {
@@ -37,6 +51,19 @@ impl FromStr for Target {
     fn from_str(text: &str) -> Result<Self> {
         match text.strip_prefix('@') {
             Some("screen.center") => Ok(Self::Center),
+            Some(text) if text.ends_with(')') => {
+                let Some((name, by)) = beside(text) else {
+                    return invalid(
+                        "write a point beside a place like \"@calc.7 + (0, 0.05)\": how far to the \
+                         right and down, as fractions of the screen",
+                    );
+                };
+                check_place(name)?;
+                if name.starts_with("screen.") {
+                    return invalid("beside the center, give the point itself, such as 0.5 0.6");
+                }
+                Ok(Self::Beside(name.into(), by))
+            }
             Some(name) => {
                 check_place(name)?;
                 Ok(Self::Place(name.into()))
@@ -170,6 +197,14 @@ mod tests {
             ("@calc.+", Target::Place("calc.+".into())),
             ("@계산기.더하기", Target::Place("계산기.더하기".into())),
             ("@screen.center", Target::Center),
+            (
+                "@calc.7 + (0, 0.05)",
+                Target::Beside("calc.7".into(), (0.0, 0.05)),
+            ),
+            (
+                "@calc.++(-0.1,0)",
+                Target::Beside("calc.+".into(), (-0.1, 0.0)),
+            ),
             ("0.25", Target::Across(0.25)),
         ] {
             assert_eq!(text.parse::<Target>().unwrap(), wanted, "{text}");
@@ -182,6 +217,14 @@ mod tests {
             "@.7",
             "@calc.",
             "@calc.7+0,1",
+            "@calc.7(0,0.1)",
+            "@calc.7+(0)",
+            "@calc.7+(0,2)",
+            "@calc.7+(0,NaN)",
+            "@calc.+(0,0.1)",
+            "@calc+(0,0.1)",
+            "@screen.center+(0,0.1)",
+            "@safe.top+(0,0.1)",
             "@../x.y",
             "@calc.a b",
             "@calc.\u{200b}",
