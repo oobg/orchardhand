@@ -13,6 +13,7 @@ pub mod iphone;
 pub mod keys;
 pub mod screen;
 pub mod tree;
+pub mod watching;
 mod worker;
 
 use std::{
@@ -40,6 +41,7 @@ use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
+use watching::{Film, Viewer};
 
 /// How many screens each reader can still name.
 const SCREENS_KEPT: usize = 8;
@@ -247,6 +249,11 @@ pub trait Connect: Send + 'static {
     -> impl Future<Output = Result<Self::Device, Fault>> + Send;
     /// Opens more services over the same connection. `None` when it cannot.
     fn services(&self) -> Option<Services> {
+        None
+    }
+    /// The video of every connection it opens. `None` when it has none. One around
+    /// another has to pass this on.
+    fn film(&self) -> Option<Film> {
         None
     }
 }
@@ -1409,6 +1416,7 @@ pub struct Control {
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
+    film: Option<Film>,
 }
 
 impl Control {
@@ -1420,6 +1428,7 @@ impl Control {
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
         let hub = Arc::new(Hub::new());
+        let film = connect.film();
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let apps_silent = worker.apps_silent();
@@ -1437,7 +1446,15 @@ impl Control {
             hub,
             keep_out: Vec::new(),
             permit: None,
+            film,
         }
+    }
+
+    /// The video of the screen, for as long as the iPhone is ready for input. It shows
+    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// this connection has none.
+    pub fn watch(&self) -> Option<Viewer> {
+        self.film.as_ref().map(Film::watch)
     }
 
     /// What happens to every input from now on, whoever sends it.

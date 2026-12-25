@@ -21,7 +21,7 @@ use super::{
 use crate::{
     aloud,
     cli::{keeper, saved::Address, setup::words::Words},
-    control::{Connect, Fault, Say, Services, iphone::Tailscale},
+    control::{Connect, Fault, Say, Services, iphone::Tailscale, watching::Film},
     ending::asked_to_end,
     identity::Pairing,
     phone::{Error, Result},
@@ -191,6 +191,10 @@ impl<C: Connect> Connect for Same<C> {
     fn services(&self) -> Option<Services> {
         self.phone.services()
     }
+
+    fn film(&self) -> Option<Film> {
+        self.phone.film()
+    }
 }
 
 pub(super) fn tailscale(iphone: Address) -> Tailscale {
@@ -317,7 +321,57 @@ async fn with_powershell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serve::state::temporary;
+    use crate::{
+        cli::{
+            calls::{Calls, Measured},
+            switcher::{Watch, Watched},
+        },
+        control::{Control, Limits, watching::VideoFrame},
+        serve::{
+            state::temporary,
+            timing::{Clock, Timed},
+        },
+    };
+
+    /// An iPhone that has video.
+    struct Filmed(crate::fake::Fake, Film);
+
+    impl Connect for Filmed {
+        type Device = crate::fake::Fake;
+
+        async fn connect(&mut self, say: Say<'_>) -> std::result::Result<Self::Device, Fault> {
+            self.0.connect(say).await
+        }
+
+        fn film(&self) -> Option<Film> {
+            Some(self.1.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_video_comes_through_everything_around_the_connection() {
+        let film = Film::default();
+        let same = Same {
+            phone: Filmed(crate::fake::Fake::default(), film.clone()),
+            file: PathBuf::new(),
+            key: String::new(),
+        };
+        let watched = Watched::new(same, Watch::default());
+        let measured = Measured::new(watched, Calls::default());
+        let timed = Timed::new(measured, Clock::default());
+        let control = Control::start(timed, Limits::default());
+        assert!(!film.is_watched());
+        let viewers = [control.watch().unwrap(), control.watch().unwrap()];
+        film.show(VideoFrame {
+            is_key: true,
+            data: [1, 2, 3].into(),
+            made: None,
+        });
+        for mut viewer in viewers {
+            assert_eq!(*viewer.frames.try_recv().unwrap().data, [1, 2, 3]);
+        }
+        assert!(!film.is_watched());
+    }
 
     #[tokio::test]
     async fn another_pairing_needs_another_server() {
