@@ -42,7 +42,7 @@ impl Gate {
         let runs = runs(store.dir(), iphone.is_some());
         let home = iphone.map(|address| (store.dir().to_owned(), address));
         let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)?;
-        let (feed, telling) = hooks::open_feed(store.dir(), stop);
+        let (feed, telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop);
         Ok(Self {
             desk,
             feed,

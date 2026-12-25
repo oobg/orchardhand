@@ -1103,7 +1103,8 @@ impl Tools {
         description = "Wait until something happens, instead of asking again and again. It also \
                        works while the user has control. control.returned: the user gave control \
                        back. control.taken: the user took it. app.changed: another app came to the \
-                       front, without its name. control.lost: the connection to the iPhone was \
+                       front, without its name. screen.state: something else is known about the \
+                       screen, which iphone_status tells. control.lost: the connection to the iPhone was \
                        lost. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
