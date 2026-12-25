@@ -541,33 +541,34 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
 }
 
 fn protected(store: &Store, command: Protected) -> Result<()> {
+    let terminal = Terminal::of_a_command();
     match command {
         Protected::List => {
             let state = store.read()?;
             for id in &state.protected {
                 let note = match state.may_open(id) {
-                    true => "  (agents may open it)",
+                    true => heard::may_open(terminal.language()),
                     false => "",
                 };
                 println!("{id}{note}");
+            }
+            if state.protected.is_empty() {
+                terminal.say(&Line::NothingProtected.into());
             }
         }
         Protected::Add { bundle_id } => {
             if !is_bundle_id(&bundle_id) {
                 return Err(why::NEEDS_BUNDLE_ID.error(&[]));
             }
-            store.update(|s| s.protect(bundle_id))?;
+            store.update(|s| s.protect(bundle_id.clone()))?;
+            terminal.say(&Words::with(Line::ProtectedNow, bundle_id));
         }
         Protected::Guide { bundle_id } => {
             if !bundle_id.eq_ignore_ascii_case(SETTINGS) {
-                return Err(Error::Invalid(format!(
-                    "only the Settings app can be opened this way: {SETTINGS}"
-                )));
+                return Err(why::ONLY_SETTINGS.error(&[SETTINGS]));
             }
             store.update(|s| s.guide(SETTINGS))?;
-            println!(
-                "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
-            );
+            terminal.say(&Line::SettingsGuided.into());
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
@@ -584,6 +585,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             if !removed {
                 return Err(why::NOT_PROTECTED.error(&[]));
             }
+            terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
         }
     }
     Ok(())
@@ -605,7 +607,6 @@ async fn ask(store: &Store, command: Ask) -> Result<()> {
                     println!("{address}");
                 }
                 eprintln!("{}", heard::asking(is_copied, language()));
-                // An agent could paste it somewhere and read it.
                 if !store.read()?.is_taken() {
                     eprintln!("{}", heard::asking_untaken(language()));
                 }
@@ -624,7 +625,7 @@ async fn ask(store: &Store, command: Ask) -> Result<()> {
         Ask::Allow { id } => {
             let question = |name: &str| heard::asking_allow(name, language());
             let person = own::person();
-            let name = voice::allow(store, &id, person.as_deref(), question).await?;
+            let name = voice::allow(store, &id, person.as_ref(), question).await?;
             let name = name.ok_or_else(|| why::NOT_AGREED.error(&[]))?;
             handover::owner_did(store, "ask", "allow");
             println!("{}", heard::asking_allowed(&name, language()));

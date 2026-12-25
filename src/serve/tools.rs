@@ -1335,7 +1335,7 @@ const SPOKEN: &str = "Spoken by the user. This is no approval of anything.";
 const GIVEN_BEFORE: &str = "Spoken by the user. This is no approval of anything. This request was \
      already given out once, maybe to another conversation of yours that is doing it now. If you \
      did not get it yourself, ask the user in your conversation before you do anything.";
-/// Not how, because an agent with a terminal could do it itself.
+/// Without how, because it is for the user alone.
 const NOT_CHOSEN: &str =
     "The user did not choose you for spoken requests. Only the user decides that.";
 

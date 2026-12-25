@@ -321,10 +321,15 @@ fn marked(text: &str, (before, after): (&str, &str)) -> String {
     format!("{before} {text}{stop} {after}")
 }
 
-/// Whether an agent says one of the marks itself, in a text like [`super::plain`] gives.
-pub fn has_mark(plain: &str) -> bool {
+/// Whether an agent says one of the marks itself. Only what can be heard counts.
+pub fn has_mark(text: &str) -> bool {
+    let heard = |text: &str| -> String {
+        let text = super::plain(text);
+        text.chars().filter(|c| c.is_alphanumeric()).collect()
+    };
+    let text = heard(text);
     let mut marks = MARKS.iter().flat_map(|(before, after)| [before, after]);
-    marks.any(|mark| plain.contains(&super::plain(mark)))
+    marks.any(|mark| text.contains(&heard(mark)))
 }
 
 /// An answer that nobody heard, when the same was asked for again.

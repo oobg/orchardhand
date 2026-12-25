@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    own::{By, Person, agrees, by_owner},
+    own::{By, Person, accept_note, agrees, by_owner, remove_note, save_note},
     room::{self, Listed, Room},
     saved,
     skill::{MOST_OF_AGENT, folder, maker},
@@ -176,8 +176,12 @@ impl Note {
 
     /// The same with who made it, which is what that agent says.
     fn drafted(&self) -> String {
-        let by = self.by.as_ref().map_or("nobody".into(), maker);
+        let by = self.maker();
         format!("by an agent that calls itself {by}\n  {}", self.shown())
+    }
+
+    fn maker(&self) -> String {
+        self.by.as_ref().map_or("nobody".into(), maker)
     }
 
     /// Everything in it can be seen.
@@ -275,9 +279,6 @@ fn new_id(notes: &Notes, others: &Notes) -> String {
     }
 }
 
-const WHO_GETS_IT: &str = "Every agent that you let see the screen gets this note when it \
-                           uses the app, and so does the service behind it.";
-
 /// Why a proposal was not kept.
 #[derive(Debug)]
 pub enum Unsaved {
@@ -335,13 +336,7 @@ pub async fn accept(dir: &Path, id: &str, person: Option<&Person>) -> Result<Opt
         ));
     }
     check_room(dir, &load(dir)?, &draft.app)?;
-    let question = format!(
-        "{}\nAn agent wrote this, and may have copied it from a page. Other agents will read \
-         it.\nDo not accept it if it tells somebody to do something, if it is not true, or if it \
-         has a name or something else that is private. ohand cannot tell.\n{WHO_GETS_IT}\nSave \
-         it? [y/N] ",
-        draft.drafted()
-    );
+    let question = accept_note(&draft.maker(), &draft.shown(), person.language());
     if !agrees(person, question).await {
         return Ok(None);
     }
@@ -386,7 +381,7 @@ pub async fn add(
     };
     check_text(text)?;
     check_room(dir, &load(dir)?, app)?;
-    let question = format!("{}\n{WHO_GETS_IT}\nSave it? [y/N] ", note.shown());
+    let question = save_note(&note.shown(), person.language());
     if !agrees(person, question).await {
         return Ok(None);
     }
@@ -407,7 +402,7 @@ pub async fn remove(dir: &Path, id: &str, person: Option<&Person>) -> Result<boo
     };
     let shown = note.shown();
     let person = by_owner(person)?;
-    if !agrees(person, format!("{shown}\nRemove this note? [y/N] ")).await {
+    if !agrees(person, remove_note(&shown, person.language())).await {
         return Ok(false);
     }
     change(dir, |notes| Ok(notes.remove(id)))?;
@@ -467,13 +462,18 @@ pub fn note_use(dir: &Path, notes: &[Told]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cli::history, serve::state::temporary};
+    use crate::{
+        cli::{history, setup::words::Language},
+        serve::state::temporary,
+    };
 
     const APP: &str = "com.example.notes";
     const DAY: u64 = 24 * 60 * 60;
 
     fn says(answer: &'static str) -> Box<Person> {
-        Box::new(move |_| Box::pin(async move { Some(answer.to_owned()) }))
+        Box::new(Person::new(Language::English, move |_| {
+            Box::pin(async move { Some(answer.to_owned()) })
+        }))
     }
 
     async fn added(dir: &Path, app: &str, text: &str) -> Result<Option<String>> {
@@ -504,6 +504,24 @@ mod tests {
         assert!(!remove(dir, &id, Some(&*says("n"))).await.unwrap());
         assert!(remove(dir, &id, Some(&*says("y"))).await.unwrap());
         assert!(show(dir, &id).is_err());
+    }
+
+    #[test]
+    fn the_owner_sees_the_note_before_deciding_in_both_languages() {
+        for (language, says) in [(Language::English, "[y/N]"), (Language::Korean, "Return만")] {
+            for ask in [save_note, remove_note] {
+                let question = ask("com.example.notes  \"a\"", language);
+                assert!(
+                    question.contains("com.example.notes  \"a\"\n"),
+                    "{question}"
+                );
+                assert!(question.contains(says), "{question}");
+            }
+            let question = accept_note("\"a helper\"", "com.example.notes  \"a\"", language);
+            for part in ["\"a helper\"", "  com.example.notes  \"a\"\n", says] {
+                assert!(question.contains(part), "{question}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -623,10 +641,10 @@ mod tests {
         let id = propose(dir, APP, "Search is on top", by("a")).unwrap();
         let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let keep = asked.clone();
-        let person: Box<Person> = Box::new(move |question| {
+        let person: Box<Person> = Box::new(Person::new(Language::English, move |question| {
             *keep.lock().unwrap() = question;
             Box::pin(async { Some("y".to_owned()) })
-        });
+        }));
         accept(dir, &id, Some(&*person)).await.unwrap().unwrap();
         let asked = asked.lock().unwrap().clone();
         for said in [

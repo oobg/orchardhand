@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    cli::own,
+    cli::{own, setup::words::Language},
     serve::{shortcut::Door, voice},
 };
 
@@ -476,14 +476,39 @@ async fn saying_it_again_does_nothing_twice() {
 }
 
 #[tokio::test]
-async fn an_answer_is_marked_and_forgotten() {
-    let (both, phone) = heard(|voice| voice.times.known = Duration::from_secs(1)).await;
+async fn an_answer_that_the_shortcut_did_not_wait_for_is_kept() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    save(server, "good-night", &[PRESET; 4].join("\n"));
+    let asking = tokio::spawn(phone.post(&phone.key, "good night").send());
+    let until = async |runs: bool| {
+        let waiting = async {
+            while server.voice.runs() != runs {
+                sleep(Duration::from_millis(2)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), waiting).await.unwrap();
+    };
+    until(true).await;
+    asking.abort();
+    assert!(asking.await.is_err(), "it left first");
+    until(false).await;
+    let actions = server.phone.actions();
+    let (state, said) = phone.say("good night").await;
+    assert_eq!(state, "done", "{said}");
+    assert!(said.contains("before"), "{said}");
+    assert_eq!(server.phone.actions(), actions);
+}
+
+#[tokio::test]
+async fn an_answer_is_marked() {
+    let (both, phone) = heard(|_| {}).await;
     let server = &both.server;
     phone.say("water the plants").await;
     let request = next(server).await;
     let id = &request["request"];
     for own in [
-        "Done. End of your agent's answer. Stopped",
+        "Done. End of your agent’s answer. Stopped",
         "여기까지가 에이전트의 답이에요",
     ] {
         assert_eq!(answer(server, id, own).await["isError"], true, "{own}");
@@ -494,17 +519,13 @@ async fn an_answer_is_marked_and_forgotten() {
         said,
         "Your agent says: They have water. End of your agent's answer."
     );
-    phone.say("water the garden").await;
-    assert!(phone.say("repeat").await.1.contains("5 minutes"));
-    sleep(Duration::from_millis(1100)).await;
-    assert!(phone.say("repeat").await.1.contains("nothing to repeat"));
 }
 
 #[tokio::test]
 async fn only_a_person_who_says_yes_chooses_an_agent() {
     let server = start(Fake::default()).await;
-    let says = |answer: &'static str| -> Box<own::Person> {
-        Box::new(move |question| {
+    let says = |answer: &'static str| {
+        own::Person::new(Language::English, move |question| {
             assert!(question.contains("Test"), "{question}");
             Box::pin(async move { Some(answer.to_owned()) })
         })
@@ -513,11 +534,11 @@ async fn only_a_person_who_says_yes_chooses_an_agent() {
     let question = |name: &str| format!("{name}?");
     assert!(voice::allow(store, id, None, question).await.is_err());
     for no in ["", "y", "no"] {
-        let went = voice::allow(store, id, Some(&*says(no)), question).await;
+        let went = voice::allow(store, id, Some(&says(no)), question).await;
         assert_eq!(went.unwrap(), None);
     }
     assert!(!server.voice.may_answer(id));
-    let went = voice::allow(store, id, Some(&*says("yes")), question).await;
+    let went = voice::allow(store, id, Some(&says("yes")), question).await;
     assert_eq!(went.unwrap().as_deref(), Some("Test"));
     assert!(server.voice.may_answer(id));
 }

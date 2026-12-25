@@ -194,7 +194,7 @@ pub async fn allow(
     let is_shown = |c: &char| !c.is_control() && !is_hidden(*c);
     let name: String = can_be_chosen(store, id)?.0;
     let name: String = name.chars().filter(is_shown).collect();
-    let answer = person(question(&name)).await;
+    let answer = person.ask(question(&name)).await;
     if answer.as_deref().map(str::trim) != Some("yes") {
         return Ok(None);
     }
@@ -307,7 +307,7 @@ struct Job {
     takes: u64,
     until: Instant,
     by: Option<Taken>,
-    /// An agent got it before.
+    /// The agent that has it got it before.
     was_given: bool,
     /// The shortcut, while it waits.
     tell: Option<oneshot::Sender<Reply>>,
@@ -534,6 +534,7 @@ impl Voice {
                     Some(Said::NobodyCame)
                 } else {
                     job.by = None;
+                    job.was_given = false;
                     waits_again = true;
                     None
                 }
@@ -636,7 +637,7 @@ impl Voice {
         if text.is_empty() || text.chars().count() > LONGEST_ANSWER {
             return Err("an answer has 1 to 400 characters");
         }
-        if words::has_mark(&plain(&text)) {
+        if words::has_mark(&text) {
             return Err("leave out the words that ohand puts around your answer");
         }
         let mut board = self.board();
@@ -1158,5 +1159,10 @@ mod tests {
         voice.answer(&id, request, "Watered").unwrap();
         assert_eq!(came.await.unwrap().state, Went::Answered);
         assert_eq!(last(&voice), Some(Went::Answered));
+
+        let mut board = voice.board();
+        board.last.as_mut().unwrap().until = Instant::now();
+        voice.tidy(&mut board);
+        assert!(board.last.is_none(), "too old");
     }
 }
