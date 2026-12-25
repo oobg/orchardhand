@@ -16,10 +16,11 @@ use std::{
 use orchardhand::{
     control::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
-        Control, Device, Direction, Expect, Fault, Field, Front, Fronts, Gate, Go, Halt, HandOver,
-        Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look, Method, Next, Outcome,
-        Picker, Press, Reading, Reason, Report, Say, Scene, Scroll, ShotId, SlideRead, Step, Swipe,
-        Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked, Wait,
+        Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
+        Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
+        Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
+        ShotId, SlideRead, Step, Swipe, Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked,
+        Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -89,6 +90,8 @@ struct Phone {
     reads: usize,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
+    /// Each moment of several fingers.
+    fingers: Vec<Fingers>,
     /// What reading the screen as text gives, and what happens meanwhile.
     tree: Result<RawTree, Unread>,
     trees_read: usize,
@@ -760,10 +763,15 @@ impl Device for Line {
         if let Touch::Down(at) = touch {
             self.0.lock().unwrap().finger = at;
         }
+        if let Touch::Several(fingers) = touch {
+            self.0.lock().unwrap().fingers.push(fingers);
+        }
         self.take(match touch {
             Touch::Down(_) => Event::Down,
             Touch::Move(_) => Event::Move,
             Touch::Up(_) => Event::Up,
+            Touch::Several(fingers) if fingers.are_down => Event::Move,
+            Touch::Several(_) => Event::Up,
         })
         .await
     }
@@ -848,6 +856,7 @@ fn phone() -> Shared {
         read_delay: Duration::from_millis(100),
         reads: 0,
         swipe_moves: 0.0,
+        fingers: Vec::new(),
         tree: Ok(RawTree {
             size: Some((400.0, 800.0)),
             orientation: Some(Orientation::Portrait),
@@ -4845,6 +4854,134 @@ fn swipe(from: (f64, f64), to: (f64, f64), ms: u64) -> Swipe {
     }
 }
 
+fn two(from: f64, to: f64, turn: f64) -> Gesture {
+    Gesture {
+        expect: here(),
+        seen: None,
+        fingers: Moves::Two {
+            around: Point::new(0.5, 0.5).unwrap(),
+            from,
+            to,
+            turn,
+        },
+        hold: Duration::ZERO,
+        time: Duration::from_millis(500),
+    }
+}
+
+/// How far two fingers are apart in points, and at which angle.
+fn apart(fingers: &Fingers, size: (f64, f64)) -> (f64, f64) {
+    let [a, b] = fingers.at() else {
+        panic!("not two fingers")
+    };
+    let (x, y) = ((b.x() - a.x()) * size.0, (b.y() - a.y()) * size.1);
+    (x.hypot(y), y.atan2(x).to_degrees())
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_fingers_open_close_and_turn_around_a_point() {
+    for (from, to, turn) in [(0.2, 0.6, 0.0), (0.6, 0.2, 0.0), (0.4, 0.4, 90.0)] {
+        let phone = phone();
+        let report = start(&phone).gesture(two(from, to, turn)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        let p = at(&phone);
+        let size = (400.0, 800.0);
+        let (last, moves) = p.fingers.split_last().unwrap();
+        assert!(!last.are_down && moves.iter().all(|f| f.are_down));
+        let ends = [(&moves[0], from, 0.0), (moves.last().unwrap(), to, turn)];
+        for (fingers, wide, angle) in ends {
+            let (far, turned) = apart(fingers, size);
+            assert!((far - wide * size.0).abs() < 0.5, "{far}");
+            assert!((turned - angle).abs() < 0.5, "{turned}");
+        }
+        // They lift where they were.
+        assert_eq!(last.at(), moves.last().unwrap().at());
+        // Turning keeps them equally far apart.
+        if from == to {
+            let same = |f: &Fingers| (apart(f, size).0 - from * size.0).abs() < 0.5;
+            assert!(moves.iter().all(same));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_finger_has_its_own_path() {
+    let phone = phone();
+    let place = |x, y| Point::new(x, y).unwrap();
+    let paths: Vec<_> = (1..=5)
+        .map(|i| {
+            (
+                place(f64::from(i) / 6.0, 0.7),
+                place(f64::from(i) / 6.0, 0.3),
+            )
+        })
+        .collect();
+    let gesture = Gesture {
+        fingers: Moves::Paths(paths.clone()),
+        ..two(0.2, 0.6, 0.0)
+    };
+    let report = start(&phone).gesture(gesture).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    let p = at(&phone);
+    let starts: Vec<_> = paths.iter().map(|path| path.0).collect();
+    let ends: Vec<_> = paths.iter().map(|path| path.1).collect();
+    assert_eq!(p.fingers[0].at(), starts);
+    assert_eq!(p.fingers.last().unwrap().at(), ends);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fingers_cut_short_are_all_lifted_and_the_result_is_unknown() {
+    for broken_at in [0, 1, 12, 25] {
+        let phone = phone();
+        at(&phone).broken = Some((broken_at, Break::Hang));
+        let report = start(&phone).gesture(two(0.2, 0.6, 0.0)).await;
+        assert_eq!(report.outcome, Outcome::Unknown);
+        let p = at(&phone);
+        let last = p.fingers.last().unwrap();
+        assert!(!last.are_down);
+        assert_eq!(last.at().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn impossible_fingers_or_ones_for_another_app_are_refused() {
+    let phone = phone();
+    let control = start(&phone);
+    let middle = Point::new(0.5, 0.5).unwrap();
+    let edge = Moves::Two {
+        around: Point::new(0.1, 0.5).unwrap(),
+        from: 0.1,
+        to: 0.6,
+        turn: 0.0,
+    };
+    let with = |fingers| Gesture {
+        fingers,
+        ..two(0.2, 0.6, 0.0)
+    };
+    for gesture in [
+        two(0.4, 0.4, 0.0),
+        two(0.0, 0.4, 0.0),
+        two(0.2, 1.1, 0.0),
+        two(0.2, f64::NAN, 0.0),
+        two(0.2, 0.4, f64::INFINITY),
+        two(0.2, 0.4, 400.0),
+        with(edge),
+        with(Moves::Paths(vec![(middle, middle)])),
+        with(Moves::Paths(vec![(middle, middle); 6])),
+        Gesture {
+            hold: Duration::from_secs(10),
+            ..two(0.2, 0.6, 0.0)
+        },
+    ] {
+        let report = control.gesture(gesture).await;
+        assert_not_sent(&report, &phone);
+        assert!(matches!(report.reason, Some(Reason::Invalid(_))));
+    }
+    at(&phone).front = Front::App("com.example.web".into());
+    let report = control.gesture(two(0.2, 0.6, 0.0)).await;
+    assert_not_sent(&report, &phone);
+}
+
 fn key(key: Key) -> KeyPress {
     KeyPress {
         key,
@@ -8351,6 +8488,61 @@ async fn the_whole_way_of_a_finger_is_asked_about_before_it_goes_down() {
         }
     }
     assert_eq!(times, [1, 2, 1, 1, 1, 1, 2]);
+}
+
+/// Two fingers with a part of the screen that nothing may touch around this place, and
+/// whether they went out. No finger may go down otherwise.
+async fn goes_past(gesture: Gesture, place: (f64, f64)) -> bool {
+    let phone = phone();
+    let control = start(&phone);
+    control.avoiding(move |front, way| {
+        assert_eq!(front.cloned(), here());
+        let is_near = |at: &Point| (at.x() - place.0).abs().max((at.y() - place.1).abs()) < 0.02;
+        match way.iter().any(is_near) {
+            true => Err(Reason::OffLimits),
+            false => Ok(()),
+        }
+    });
+    let report = control.gesture(gesture).await;
+    if report.outcome == Outcome::Sent {
+        return true;
+    }
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).fingers.is_empty());
+    false
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pinch_keeps_both_fingers_out_of_where_nothing_may_touch() {
+    // Where each finger starts, passes by and ends.
+    for x in [0.4, 0.3, 0.2, 0.6, 0.7, 0.8] {
+        assert!(!goes_past(two(0.2, 0.6, 0.0), (x, 0.5)).await, "{x}");
+        assert!(!goes_past(two(0.6, 0.2, 0.0), (x, 0.5)).await, "{x}");
+    }
+    // Between the fingers and beside their way.
+    for place in [(0.5, 0.5), (0.3, 0.6), (0.9, 0.5)] {
+        assert!(goes_past(two(0.2, 0.6, 0.0), place).await, "{place:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rotation_keeps_both_fingers_out_of_where_nothing_may_touch() {
+    // A circle on a screen that is twice as high as wide.
+    let on_circle = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (0.5 + 0.3 * cos, 0.5 + 0.15 * sin)
+    };
+    for degrees in [0.0, 45.0, 90.0] {
+        for finger in [0.0, 180.0] {
+            let place = on_circle(degrees + finger);
+            assert!(!goes_past(two(0.6, 0.6, 90.0), place).await, "{place:?}");
+        }
+    }
+    // The part of the circle that no finger comes to, and its middle.
+    for place in [on_circle(-45.0), on_circle(135.0), (0.5, 0.5)] {
+        assert!(goes_past(two(0.6, 0.6, 90.0), place).await, "{place:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

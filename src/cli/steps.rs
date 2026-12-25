@@ -373,6 +373,7 @@ impl Trail {
             Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
+            Request::TapInside { .. } => self.other("a preset does not know your zones"),
             Request::Swipe { .. } => self.other(SWIPED),
             Request::Slide { .. } => self.other("a preset cannot move a slider"),
             Request::Go { to: Go::Home, .. }

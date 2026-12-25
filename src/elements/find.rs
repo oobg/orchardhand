@@ -220,19 +220,51 @@ pub fn spot(tree: &Tree, app: &str, wanted: &Named) -> Result<Spot, Unclear> {
     }
 }
 
+/// A part of one app, from its top left to its bottom right corner, as fractions of the
+/// screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    /// A bundle ID.
+    pub app: String,
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+}
+
 /// What a tap is for.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Wanted {
     Named(Named),
     Spot(Spot),
+    /// Only when the tap goes to the one of these that belongs to the app.
+    Inside(Box<Wanted>, Vec<Bounds>),
 }
 
 impl Wanted {
-    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+    /// Without the part that it has to be in.
+    pub fn what(&self) -> &Self {
         match self {
-            Self::Named(named) => find(tree, named),
-            Self::Spot(spot) => spot.find(tree),
+            Self::Inside(wanted, _) => wanted.what(),
+            wanted => wanted,
         }
+    }
+
+    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+        let (wanted, bounds) = match self {
+            Self::Named(named) => return find(tree, named),
+            Self::Spot(spot) => return spot.find(tree),
+            Self::Inside(wanted, bounds) => (wanted, bounds),
+        };
+        let mut bounds = bounds.iter();
+        let here = bounds.find(|part| tree.app.bundle_id.as_ref() == Some(&part.app));
+        let here = here.ok_or(Unclear::NoZone)?;
+        let element = wanted.find(tree)?;
+        let (Some(at), Some((width, height))) = (element.tap, size_of(tree)) else {
+            return Err(Unclear::NotTappable);
+        };
+        let is_inside = (here.from.0..=here.to.0).contains(&(at.x / width))
+            && (here.from.1..=here.to.1).contains(&(at.y / height));
+        is_inside.then_some(element).ok_or(Unclear::Outside)
     }
 }
 
@@ -269,6 +301,9 @@ pub enum Unclear {
     Risky,
     /// Only for a [`Spot`]: this is another app.
     OtherApp,
+    /// Only for [`Wanted::Inside`]: this app has no such part, or it is not in there.
+    NoZone,
+    Outside,
 }
 
 impl Unclear {
@@ -305,6 +340,8 @@ impl fmt::Display for Unclear {
                 f,
                 "the app in front is not the one that this place was saved for"
             ),
+            Self::NoZone => write!(f, "the app in front has no zone with this name"),
+            Self::Outside => write!(f, "it is on the screen, but not in this zone"),
             Self::Risky => write!(
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
@@ -375,10 +412,12 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
         let is_other = |spot: &Spot| tree.app.bundle_id.as_ref() != Some(&spot.app);
-        let (name, found) = match &wanted {
-            Wanted::Named(named) => (&named.name, find(tree, named)),
+        let (name, found) = match wanted.what() {
             Wanted::Spot(spot) if is_other(spot) => (&spot.name, Err(Unclear::OtherApp)),
-            Wanted::Spot(spot) => (&spot.name, spot.find(tree)),
+            Wanted::Spot(Spot { name, .. }) | Wanted::Named(Named { name, .. }) => {
+                (name, wanted.find(tree))
+            }
+            Wanted::Inside(..) => unreachable!("what() goes through these"),
         };
         let found = found.and_then(|element| {
             // It can be written in another way on the screen.
@@ -393,7 +432,7 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
         found.map_err(|unclear| {
             let is_final = matches!(
                 unclear,
-                Unclear::Risky | Unclear::NoName | Unclear::OtherApp
+                Unclear::Risky | Unclear::NoName | Unclear::OtherApp | Unclear::NoZone
             );
             *kept.lock() = Some(unclear);
             match is_final {
@@ -403,6 +442,38 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
         })
     });
     (pick, why)
+}
+
+/// Only looks whether something like this is on the screen. There may be several, and it
+/// need not be something to tap.
+pub fn shown_for_batch(wanted: Named) -> (Picker, WhyNot) {
+    let why = WhyNot::default();
+    let kept = why.clone();
+    let pick = Picker::new(move |tree| {
+        shown(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+            let is_final = matches!(why, Unclear::NoName | Unclear::NoApp);
+            *kept.lock() = Some(why);
+            match is_final {
+                true => Unpicked::Never,
+                false => Unpicked::NotYet,
+            }
+        })
+    });
+    (pick, why)
+}
+
+fn shown<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    let by_type = wanted.is_by_type();
+    if wanted.name.trim().is_empty() && !by_type {
+        return Err(Unclear::NoName);
+    }
+    check(tree)?;
+    let is_shown = |e: &&Element| e.tap.is_some() && wanted.fits(e);
+    let found = tree.elements.iter().find(is_shown);
+    found.ok_or(match by_type {
+        true => Unclear::NoField,
+        false => Unclear::NotFound,
+    })
 }
 
 /// Whether a batch leaves this to a request of its own.
@@ -577,6 +648,14 @@ mod tests {
             assert_eq!(id(&named(name)), Err(Unclear::NotTappable), "{name}");
         }
         assert_eq!(id(&named(" ")), Err(Unclear::NoName));
+        // Waiting only asks whether it is there.
+        let shown = |name: &str| shown(&screen, &named(name)).map(|e| e.id.clone());
+        assert_eq!(shown("Save").unwrap(), "e3");
+        assert_eq!(shown("Send").unwrap(), "e6");
+        for name in ["Below", "save"] {
+            assert_eq!(shown(name), Err(Unclear::NotFound), "{name}");
+        }
+        assert_eq!(shown(" "), Err(Unclear::NoName));
 
         let several = id(&named("Save")).unwrap_err();
         assert!(

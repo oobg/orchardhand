@@ -111,6 +111,71 @@ pub enum Touch {
     Down(Point),
     Move(Point),
     Up(Point),
+    /// Several fingers in the same moment.
+    Several(Fingers),
+}
+
+impl Touch {
+    /// Whether nothing touches the screen after it.
+    pub fn is_up(&self) -> bool {
+        match self {
+            Self::Down(_) | Self::Move(_) => false,
+            Self::Up(_) => true,
+            Self::Several(fingers) => !fingers.are_down,
+        }
+    }
+
+    /// Where the fingers are.
+    fn places(&self) -> &[Point] {
+        match self {
+            Self::Down(at) | Self::Move(at) | Self::Up(at) => std::slice::from_ref(at),
+            Self::Several(fingers) => fingers.at(),
+        }
+    }
+
+    /// The same fingers, lifted where they are.
+    fn lifted(self) -> Self {
+        match self {
+            Self::Down(at) | Self::Move(at) | Self::Up(at) => Self::Up(at),
+            Self::Several(fingers) => Self::Several(Fingers {
+                are_down: false,
+                ..fingers
+            }),
+        }
+    }
+}
+
+/// The iPhone takes no more at once.
+pub const MAX_FINGERS: usize = 5;
+
+/// Where several fingers are. They go down and up together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fingers {
+    /// The unused ones are at the place of the last.
+    at: [Point; MAX_FINGERS],
+    count: usize,
+    pub are_down: bool,
+}
+
+impl Fingers {
+    /// `None` without a finger, and with more than [`MAX_FINGERS`].
+    pub fn down(at: &[Point]) -> Option<Self> {
+        let last = *at.last()?;
+        if at.len() > MAX_FINGERS {
+            return None;
+        }
+        let mut all = [last; MAX_FINGERS];
+        all[..at.len()].copy_from_slice(at);
+        Some(Self {
+            at: all,
+            count: at.len(),
+            are_down: true,
+        })
+    }
+
+    pub fn at(&self) -> &[Point] {
+        &self.at[..self.count]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -606,6 +671,9 @@ pub enum Reason {
         "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
     )]
     NoEarlierApp,
+    /// For the steps of a [`Step::If`] or [`Step::Until`] that did not have to be done.
+    #[error("it was left out")]
+    LeftOut,
     #[error("the owner paused control")]
     Halted,
     #[error("ran out of time")]
@@ -866,6 +934,12 @@ impl Picker {
     }
 }
 
+impl fmt::Debug for Picker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Picker")
+    }
+}
+
 /// Why a [`Picker`] chose nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unpicked {
@@ -930,6 +1004,35 @@ pub struct Swipe {
     /// How long it moves until it lifts. A short time lets a list glide on. Together with
     /// `hold` up to 10 seconds.
     pub time: Duration,
+}
+
+/// Several fingers that go down, move and lift together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gesture {
+    pub expect: Option<Expect>,
+    /// As in [`Swipe::seen`].
+    pub seen: Option<ShotId>,
+    pub fingers: Moves,
+    /// How long they rest before they move.
+    pub hold: Duration,
+    /// How long they move until they lift. Together with `hold` up to 10 seconds.
+    pub time: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Moves {
+    /// Two fingers on opposite sides of a point.
+    Two {
+        around: Point,
+        /// How far they are apart at first, as a part of the width of the screen.
+        from: f64,
+        /// How far they are apart in the end. More than `from` zooms in, less zooms out.
+        to: f64,
+        /// How far they turn meanwhile, in degrees and clockwise.
+        turn: f64,
+    },
+    /// Where each finger starts and ends, for 2 to [`MAX_FINGERS`] of them.
+    Paths(Vec<(Point, Point)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1074,6 +1177,9 @@ pub enum Condition {
     Shown(Selector),
     /// No longer on screen. Stops the batch when the screen cannot be read.
     Gone(Selector),
+    /// The screen that [`Step::TapRead`] reads has what this looks for. Only the app that
+    /// the batch expects counts.
+    Read(Picker),
     /// In front. From then on the batch expects this app.
     Front(Expect),
 }
@@ -1127,6 +1233,26 @@ pub enum Step {
     Pause(Duration),
     /// For the caller to look at later. It does not allow any further step.
     Capture,
+    /// Reads the screen like [`Condition::Read`]. When `pick` finds something within `time`,
+    /// the `then` steps right after this are done. When it surely finds nothing, the
+    /// `other` steps after those are. The rest of them is [`Reason::LeftOut`]. The batch
+    /// stops when nobody can tell. None of them can be another one of these.
+    If {
+        pick: Picker,
+        time: Duration,
+        then: usize,
+        other: usize,
+    },
+    /// Does the `body` steps right after this again and again until `pick` finds something,
+    /// and looks before each round. The batch stops when it is still not there after this
+    /// many rounds or this long. When it is there at once, they are [`Reason::LeftOut`].
+    /// None of them can be a [`Step::If`] or another one of these.
+    Until {
+        pick: Picker,
+        time: Duration,
+        times: u32,
+        body: usize,
+    },
 }
 
 impl Step {
@@ -1137,6 +1263,8 @@ impl Step {
             Self::Type { .. } | Self::Scroll { .. } => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
+            // Each of its steps is one of its own.
+            Self::If { .. } | Self::Until { .. } => false,
         }
     }
 }
@@ -1159,6 +1287,12 @@ impl fmt::Debug for Step {
             Self::Check(condition) => write!(f, "Check({condition:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Capture => write!(f, "Capture"),
+            Self::If {
+                time, then, other, ..
+            } => write!(f, "If({time:?}, {then}, {other})"),
+            Self::Until {
+                time, times, body, ..
+            } => write!(f, "Until({time:?}, {times}, {body})"),
         }
     }
 }
@@ -1192,6 +1326,7 @@ pub trait Gate: fmt::Debug + Send + Sync {
 
     /// Told how each step ended, also a refused one and also when the caller has
     /// left. For taps in quick succession this comes after later ones have begun.
+    /// The steps of a [`Step::Until`] can come again, and once more when it is over.
     /// It should return soon, because the iPhone waits meanwhile.
     fn after(&self, step: usize, report: &Report);
 }
@@ -1234,8 +1369,12 @@ impl Batch {
 pub struct BatchReport {
     /// Names the batch in the [`Control::events`]. Each tap has its own number.
     pub input: Option<u64>,
-    /// The steps that were done, in order.
+    /// The steps that were done, in order. Those that were done again are only here with
+    /// their last round.
     pub done: Vec<Report>,
+    /// How many whole rounds each [`Step::Until`] had, by its number from 0. Only those
+    /// with one.
+    pub rounds: Vec<(usize, u32)>,
     /// `None` when every step was done.
     pub stopped: Option<Stopped>,
     /// Whether the screen stream showed a change since the first tap of the batch.
@@ -1318,6 +1457,7 @@ enum Ask {
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
+    Gesture(Gesture, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
@@ -1329,6 +1469,7 @@ impl Ask {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1791,6 +1932,11 @@ impl Control {
         self.input(|tx| Ask::Swipe(swipe, tx)).await
     }
 
+    /// Several fingers at once. If it is cut short, all of them are lifted.
+    pub async fn gesture(&self, gesture: Gesture) -> Report {
+        self.input(|tx| Ask::Gesture(gesture, tx)).await
+    }
+
     /// Go home, back or to the app switcher. This needs no expected app and no look
     /// at the screen, also after an unknown input, because it does the same
     /// whatever is in front. It never goes to a locked iPhone.
@@ -1919,6 +2065,7 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
     BatchReport {
         input,
         done: Vec::new(),
+        rounds: Vec::new(),
         stopped: Some(Stopped {
             step: 0,
             more_sent: 0,

@@ -57,10 +57,10 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     check::{
-        Language, Report,
+        Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -74,11 +74,14 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use screen_state::ScreenState;
 use speak::{News, Speaker};
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
+/// How far apart two fingers are at most, as a part of the width of the screen.
+const WIDE: f64 = 0.6;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -97,7 +100,8 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
-        /// Also save the report as JSON in a new file, for --compare. It has no names
+        /// Also save the report in a new file, without names. As JSON for --compare, or to pass
+        /// on as text (.txt), a table (.html) or a bug report (.md)
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
         /// Say what is new, still there or not found any more since this report
@@ -148,6 +152,9 @@ pub enum Command {
         /// opened since is tapped
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE", conflicts_with = "y")]
+        zone: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -203,6 +210,40 @@ pub enum Command {
         /// Up or down inside of this zone from `ohand zone`
         #[arg(long = "in", value_name = "ZONE", conflicts_with_all = ["time", "hold"])]
         zone: Option<String>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Zoom with two fingers around a point
+    Pinch {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How much larger it gets, from 0.2 to 5. 2 opens the fingers to twice as far apart, 0.5 closes them to half
+        #[arg(long, value_name = "FACTOR", value_parser = zoom)]
+        zoom: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How far, clockwise. Less than 0 turns the other way
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -342,6 +383,10 @@ pub enum Command {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also say what a screen reader gets at each step, and where it cannot go on. Only for
+        /// a preset of yours. It taps like without this
+        #[arg(long, conflicts_with = "image")]
+        walk: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -376,6 +421,9 @@ pub enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+        /// Go on, with one line whenever something else is known. Ends with Ctrl-C
+        #[arg(long)]
+        watch: bool,
     },
     /// Wait until something happens
     Wait {
@@ -659,6 +707,11 @@ pub enum SkillAction {
         /// From `ohand skill list`
         name: String,
     },
+    /// Change the steps of a preset in your editor. Only the owner does this
+    Edit {
+        /// From `ohand skill list`
+        name: String,
+    },
     /// Remove a draft or a preset. Only the owner removes a preset
     Remove {
         /// From `ohand skill list`
@@ -717,6 +770,7 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Tap { zone: Some(_), .. }
                 | Self::Tap {
                     at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
@@ -790,7 +844,7 @@ impl Command {
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
-                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+                SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
             ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
@@ -838,7 +892,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
     })
 }
 
-async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode> {
+async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     let find = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
@@ -848,13 +902,24 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
         _ => None,
     };
-    let (request, image, out) = match command {
+    let inside = match &mut command {
+        Command::Tap { zone, .. } => zone.take(),
+        _ => None,
+    };
+    let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            let is_served = choose(&dir, &address).await?;
+            let chosen = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
-            if is_served {
+            if chosen.is_served {
                 println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
+            if !chosen.left_behind.is_empty() {
+                println!(
+                    "These parts were off limits at the address from before, and are not here: \
+                     {}. If this is the same iPhone, set them again with `ohand zone set`.",
+                    chosen.left_behind.join(", ")
+                );
             }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
@@ -933,8 +998,34 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             event,
             timeout,
             json,
-        } => return wait(&dir, event, timeout, json).await,
-        Command::State { json: as_json } => {
+        } => {
+            // Only the process with the connection knows.
+            let address = match event {
+                Kind::ScreenState => Some(saved_or(find(given)?)?),
+                _ => None,
+            };
+            return wait(&dir, address, event, timeout, json).await;
+        }
+        Command::State {
+            json: as_json,
+            watch: true,
+        } => {
+            let each = |state: &ScreenState| {
+                let line = match as_json {
+                    true => json(state)?,
+                    false => state.line(),
+                };
+                writeln!(std::io::stdout(), "{line}")
+                    .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
+            };
+            let address = saved_or(find(given)?)?;
+            tokio::select! {
+                ended = keeper::follow_state(&dir, &address, each) => ended?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::State { json: as_json, .. } => {
             let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
             match &state.reason {
                 _ if as_json => println!("{}", json(&state)?),
@@ -1012,12 +1103,16 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             name,
             values,
             image,
+            walk,
             out,
         } => {
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            let answer = match walk {
+                true => walk_preset(&dir, &address, &name, &values, out.json).await,
+                false => run_preset(&dir, &address, &name, &values, image.is_some()).await,
+            };
             return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
@@ -1122,7 +1217,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 };
                 points.get(address, name)
             };
-            let (mut request, image) = batch(&file, look, place)?;
+            let zone = |name: &str| {
+                let address = saved_or(find(given.clone())?)?;
+                Zones::load(&dir)?.bounds(&address, name)
+            };
+            let (mut request, image) = batch(&file, look, place, zone)?;
             use_aliases(&dir, &mut request)?;
             (request, image, out)
         }
@@ -1135,6 +1234,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
+    if let Some(zone) = inside {
+        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+    }
     let began = Instant::now();
     let answer = match named {
         Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
@@ -1144,9 +1246,18 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     finish(&dir, kind, answer, image.as_deref(), out, began)
 }
 
-/// From now on, commands without options use this iPhone. True when a running server
-/// goes on with its own.
-async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+/// What the owner should know about a newly saved iPhone.
+struct Chosen {
+    /// A running server goes on with its own.
+    is_served: bool,
+    /// From [`zones::left_behind`].
+    left_behind: Vec<String>,
+}
+
+/// From now on, commands without options use this iPhone.
+async fn choose(dir: &Path, address: &Address) -> Result<Chosen> {
+    let before = Address::load(dir).ok().flatten();
+    let left_behind = before.map(|before| zones::left_behind(dir, &before, address));
     // It may be connected to the iPhone that was saved before.
     let stopped = keeper::stop_unless_served(dir).await?;
     // The server can go on measuring the one from before, so nothing may be noted
@@ -1157,7 +1268,10 @@ async fn choose(dir: &Path, address: &Address) -> Result<bool> {
         cause::LastFailure::forget(dir);
     }
     address.save(dir)?;
-    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
+    Ok(Chosen {
+        is_served: matches!(stopped, keeper::Stopped::Refused(_)),
+        left_behind: left_behind.unwrap_or_default(),
+    })
 }
 
 /// Notes the command in the history while its answer is printed.
@@ -1592,6 +1706,14 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
             };
             println!("{}", words.told_in(language, &setup::words::this_program()));
         }
+        SkillAction::Edit { name } => {
+            let person = own::person();
+            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was changed.");
+            }
+        }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {
                 println!("Removed.");
@@ -1788,6 +1910,36 @@ async fn run_preset(
     Ok(answer)
 }
 
+async fn walk_preset(
+    dir: &Path,
+    address: &Address,
+    name: &str,
+    values: &[String],
+    as_json: bool,
+) -> Result<Answer> {
+    if preset::is_built_in(name) {
+        return Err(Error::Invalid(format!(
+            "{name} is built in and does not go by names. Make a preset of your own, see `ohand help preset`"
+        )));
+    }
+    let own = own::Own::load(dir, name)?;
+    let person = own::person();
+    let (mut answer, walked) =
+        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    answer.text = Some(if as_json {
+        let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
+        let mut value = serde_json::to_value(&answer).map_err(broken)?;
+        value["walk"] = serde_json::to_value(&walked).map_err(broken)?;
+        if let Some(next) = next_of(&answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
+    } else {
+        format!("{}\n{}", own::walk::plain(&walked), describe(&answer))
+    });
+    Ok(answer)
+}
+
 /// Reads commands until the end of the input. It ends like the last command.
 async fn shell(given: Option<Address>) -> Result<ExitCode> {
     let (lines, mut typed) = tokio::sync::mpsc::channel(1);
@@ -1871,10 +2023,40 @@ async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<(
 
 /// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
 /// out.
-async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+async fn wait(
+    dir: &Path,
+    address: Option<Address>,
+    kind: Kind,
+    seconds: u32,
+    as_json: bool,
+) -> Result<ExitCode> {
     let feed = Feed::new(dir, CancellationToken::new());
     let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
-    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    let waiting = feed.wait(kind, Duration::from_secs(seconds.into()));
+    let telling = async {
+        let Some(address) = &address else {
+            return std::future::pending().await;
+        };
+        // What was known before is no news.
+        let mut known: Option<ScreenState> = None;
+        let each = |state: &ScreenState| {
+            match &mut known {
+                Some(known) => {
+                    if known.learns(state) {
+                        feed.tell(kind);
+                    }
+                }
+                None => known = Some(state.clone()),
+            }
+            Ok(())
+        };
+        keeper::follow_state(dir, address, each).await
+    };
+    let told = tokio::select! {
+        biased;
+        told = waiting => Told::from(told),
+        ended = telling => return ended.map(|()| ExitCode::FAILURE),
+    };
     if as_json {
         println!("{}", json(&told)?);
     }
@@ -1971,8 +2153,9 @@ fn batch(
     file: &Path,
     look: Look,
     place: impl FnMut(&str) -> Result<Spot>,
+    zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<(Request, Option<PathBuf>)> {
-    let steps = script::steps(&read_file(file)?, place)?;
+    let steps = script::steps(&read_file(file)?, place, zone)?;
     let request = Request::Batch {
         steps: steps.into_iter().map(|(_, step)| step).collect(),
         capture: look.capture,
@@ -2023,6 +2206,10 @@ fn request(command: Command) -> Result<Asked> {
             (request, None, out)
         }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
+        // Whoever knows the zones has taken it out before.
+        Command::Tap { zone: Some(_), .. } => {
+            return Err(Error::Invalid("a zone does not work here".into()));
+        }
         Command::Tap {
             at,
             y,
@@ -2030,6 +2217,7 @@ fn request(command: Command) -> Result<Asked> {
             kind,
             number,
             screen,
+            zone: _,
             double,
             hold,
             wait,
@@ -2091,6 +2279,37 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Pinch {
+            x,
+            y,
+            zoom,
+            time,
+            look,
+            out,
+        } => {
+            let (from, to) = if zoom > 1.0 {
+                (WIDE / zoom, WIDE)
+            } else {
+                (WIDE, WIDE * zoom)
+            };
+            (
+                two_fingers((x, y), from, to, 0.0, time, &look),
+                look.image,
+                out,
+            )
+        }
+        Command::Rotate {
+            x,
+            y,
+            by,
+            time,
+            look,
+            out,
+        } => (
+            two_fingers((x, y), WIDE, WIDE, by, time, &look),
+            look.image,
+            out,
+        ),
         Command::Slide {
             name,
             to,
@@ -2156,7 +2375,8 @@ fn request(command: Command) -> Result<Asked> {
             file, look, out, ..
         } => {
             let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
-            let (request, image) = batch(&file, look, no_place)?;
+            let no_zone = |_: &str| Err(Error::Invalid("a zone does not work here".into()));
+            let (request, image) = batch(&file, look, no_place, no_zone)?;
             (request, image, out)
         }
         Command::Devices { .. }
@@ -2184,6 +2404,38 @@ fn request(command: Command) -> Result<Asked> {
             return Err(Error::Invalid("this command does not work here".into()));
         }
     })
+}
+
+/// At the limits, the fingers begin or end a fifth of [`WIDE`] apart. The control module
+/// takes them down to a tenth of the width.
+fn zoom(text: &str) -> std::result::Result<f64, String> {
+    let zoom: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
+    if (0.2..=5.0).contains(&zoom) && zoom != 1.0 {
+        Ok(zoom)
+    } else {
+        Err("give a number from 0.2 to 5, but not 1".into())
+    }
+}
+
+fn two_fingers(
+    around: (f64, f64),
+    from: f64,
+    to: f64,
+    turn: f64,
+    seconds: f64,
+    look: &Look,
+) -> Request {
+    Request::Swipe {
+        path: answer::Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        },
+        capture: look.capture.clone(),
+        show: look.image.is_some(),
+    }
 }
 
 fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {
@@ -2248,7 +2500,12 @@ fn use_report(
                 "nothing was saved, because part of the screen did not arrive. Try again".into(),
             ));
         }
-        saved::write_new(file, text.as_bytes())
+        let format = Format::of(file.extension().and_then(|ending| ending.to_str()));
+        let content = match format {
+            Format::Json => text.to_owned(),
+            _ => now.file(format, Language::English),
+        };
+        saved::write_new(file, content.as_bytes())
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
     }
     Ok(match before {
