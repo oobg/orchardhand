@@ -714,6 +714,7 @@ impl<'a> Telling<'a> {
             Code::Locked,
             Code::AppHidden,
             Code::AppUnclear,
+            Code::IosAsks,
             Code::AppSwitcher,
         ];
         self.has_ended = true;

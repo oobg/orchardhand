@@ -232,6 +232,10 @@ fn text(
          (umask 077; d=$(mktemp -d) && curl -sS{trust} {site}/token -o \"$d/login.json\" -w '%{{http_code}} %{{filename_effective}}' --data @- <<'END'\n\
          grant_type={INVITATION}&client_id={INVITED}&pre-authorized_code={code}\n\
          END\n)\n\n\
+         That is for a POSIX shell such as sh. Without one, send the line that begins with \
+         grant_type as the body of a POST to {site}/token, with \"Content-Type: \
+         application/x-www-form-urlencoded\", and save the answer to a file \
+         that only you can read.\n\n\
          It worked if this shows 200, and then the file with your tokens. If not, that file says \
          why. Do not run it again after a 200, because an invitation that comes back ends the login.\n",
         next()
