@@ -749,8 +749,14 @@ impl<C: Connect> Worker<C> {
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
         self.guard = None;
-        // Letters come out apart when the keyboard goes away while the phone is
-        // still writing them.
+        self.after_letters().await;
+        self.unplugged();
+        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+    }
+
+    /// Letters come out apart when the keyboard goes away while the phone is still
+    /// writing them.
+    async fn after_letters(&mut self) {
         if self.has_keyboard
             && let Some(until) = self.keys_until.take()
         {
@@ -759,8 +765,27 @@ impl<C: Connect> Worker<C> {
                 () = closed(self.closing.clone()) => {}
             }
         }
+    }
+
+    /// The keyboard on the screen hides while ours is connected. The phone stays ready for
+    /// a touch and for pictures, as after a tap. [`Self::release`] ends all of it.
+    async fn show_keyboard(&mut self) {
+        if !self.has_keyboard {
+            return;
+        }
+        self.guard = None;
+        self.after_letters().await;
         self.unplugged();
-        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+        let is_gone = match &mut self.device {
+            Some(device) if self.held.is_empty() => {
+                let gone = timeout(self.limits.call, device.unplug_keys()).await;
+                gone.is_ok()
+            }
+            _ => false,
+        };
+        if !is_gone {
+            self.release().await;
+        }
     }
 
     /// The keyboard on screen comes back and moves things, so older pictures no
@@ -945,10 +970,12 @@ impl<C: Connect> Worker<C> {
                 let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let result = self.explain(result).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
-                if after_keys(wait).is_shown() || !is_done {
+                if !is_done {
+                    self.release().await;
+                } else if after_keys(wait).is_shown() {
                     // The on-screen keyboard is hidden until then, and whoever looks
                     // next would see everything in another place.
-                    self.release().await;
+                    self.show_keyboard().await;
                 }
                 self.finish(result, tx).await;
             }
@@ -2704,8 +2731,7 @@ impl<C: Connect> Worker<C> {
         }
         .await;
         if after.is_shown() {
-            // The on-screen keyboard is hidden until then.
-            self.release().await;
+            self.show_keyboard().await;
         }
         result?;
         self.aftermath(&expect, before.as_ref(), after).await
@@ -2936,7 +2962,7 @@ impl<C: Connect> Worker<C> {
 
     /// Goes by the letters on the keys. The phone hides them while ours is connected.
     async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
-        self.release().await;
+        self.show_keyboard().await;
         self.still_wanted()?;
         let Some(device) = self.device.as_mut() else {
             return Err(Reason::Phone(Fault::Lost("not connected".into())));
@@ -2977,8 +3003,7 @@ impl<C: Connect> Worker<C> {
                 (None, Some(layout))
             }
             Field::Read => {
-                // While keys come from a computer, the on-screen keyboard hides.
-                self.release().await;
+                self.show_keyboard().await;
                 let screen = self.read_screen().await?;
                 if screen.is_landscape() {
                     return Err(Reason::Landscape);
@@ -3088,7 +3113,7 @@ impl<C: Connect> Worker<C> {
                 After::Settled
             };
             if after.is_shown() && !request.submit {
-                self.release().await;
+                self.show_keyboard().await;
             }
             self.aftermath(&expect, None, after).await?
         };
@@ -3132,7 +3157,7 @@ impl<C: Connect> Worker<C> {
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
                 self.press_all(&expect, &[Stroke::RETURN], None).await?;
-                self.release().await;
+                self.show_keyboard().await;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), After::Settled)
                     .await?;

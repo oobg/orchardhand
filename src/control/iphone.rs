@@ -957,6 +957,10 @@ impl Device for IPhone {
         );
     }
 
+    async fn unplug_keys(&mut self) {
+        self.unplug().await;
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         self.listener.as_ref()?.heard()
     }

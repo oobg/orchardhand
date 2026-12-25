@@ -132,6 +132,8 @@ struct Phone {
     /// Our keyboard is connected, which hides the one on the screen.
     has_keys: bool,
     times_armed: usize,
+    /// How often only the keyboard was let go.
+    unplugged: usize,
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
@@ -552,7 +554,7 @@ impl Device for Line {
             let mut p = phone.lock().unwrap();
             p.reads += 1;
             // A phone hides its keyboard while a computer sends the keys.
-            let armed = p.armed;
+            let has_keys = p.has_keys;
             if !p.readable {
                 return Err(Fault::Unsupported);
             }
@@ -566,7 +568,7 @@ impl Device for Line {
                 elements: p
                     .elements
                     .iter()
-                    .filter(|e| !(armed && e.kind == Kind::Key))
+                    .filter(|e| !(has_keys && e.kind == Kind::Key))
                     .cloned()
                     .collect(),
                 covered: p.covered,
@@ -710,6 +712,12 @@ impl Device for Line {
         sleep(delay).await;
         let mut p = self.0.lock().unwrap();
         (p.armed, p.has_keys) = (false, false);
+    }
+
+    async fn unplug_keys(&mut self) {
+        let mut p = self.0.lock().unwrap();
+        p.has_keys = false;
+        p.unplugged += 1;
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -859,6 +867,7 @@ fn phone() -> Shared {
         armed: false,
         has_keys: false,
         times_armed: 0,
+        unplugged: 0,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
@@ -1965,7 +1974,7 @@ async fn typed_text_is_read_back_before_return() {
     assert_eq!(typed.after.as_deref(), Some("안녕 wifi"));
     assert_eq!((typed.verdict, typed.returned), (Verdict::Exact, true));
     assert_eq!(typed.layout, Some(Layout::English));
-    assert!(!at(&phone).armed, "the keyboard is still plugged in");
+    assert!(!at(&phone).has_keys, "the keyboard is still plugged in");
     assert_eq!(
         at(&phone).events.iter().filter(|e| **e == RETURN).count(),
         1
@@ -4823,7 +4832,7 @@ async fn a_key_goes_to_the_right_app_only_and_gives_the_keyboard_back() {
             at(&phone).events,
             [Event::Key(usage, true), Event::Key(usage, false)]
         );
-        assert!(!at(&phone).armed);
+        assert!(!at(&phone).has_keys);
         at(&phone).front = Front::App("com.example.web".into());
         assert_eq!(control.press_key(key(k)).await.outcome, Outcome::NotSent);
         assert_eq!(at(&phone).events.len(), 2);
@@ -5587,7 +5596,7 @@ async fn the_keyboard_goes_when_the_screen_is_read_after_typing() {
     };
     let report = control.type_text_and(text, Wait::Drawn).await;
     assert_eq!(report.outcome, Outcome::Sent);
-    assert!(report.capture.is_none() && !at(&phone).armed);
+    assert!(report.capture.is_none() && !at(&phone).has_keys);
 }
 
 #[tokio::test(start_paused = true)]
@@ -5620,7 +5629,7 @@ async fn text_that_may_have_gone_to_another_app_is_unknown() {
         sleep(Duration::from_millis(5)).await;
         let mut p = at(&phone);
         // Right after the last key.
-        if p.events.len() > count && !p.armed {
+        if p.events.len() > count && !p.has_keys {
             p.front = Front::Home;
         }
     }
@@ -8026,8 +8035,27 @@ async fn between_a_tap_and_its_text_the_phone_stays_ready_and_one_reading_is_eno
     // Which field is tapped, whether it has the keyboard, where the letters go now, and
     // what it holds.
     assert_eq!(at(&phone).trees_read, 4);
-    // Only when the keyboard goes away.
-    assert_eq!(at(&phone).released_after.len(), released + 1);
+    // Only the keyboard goes away at the end.
+    assert_eq!(at(&phone).released_after.len(), released);
+    assert!(!at(&phone).has_keys && at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_text_the_phone_stays_ready_until_it_is_idle_or_handed_over() {
+    for hands_over in [false, true] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+        let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+        assert_eq!(control.batch(batch).await.stopped, None);
+        assert_eq!(written(&phone), "가");
+        assert!(at(&phone).armed && !at(&phone).has_keys);
+        assert!(at(&phone).unplugged > 0);
+        if hands_over {
+            control.hand_over("test").await;
+        } else {
+            sleep(Duration::from_secs(40)).await;
+        }
+        assert!(!at(&phone).armed, "{hands_over}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
