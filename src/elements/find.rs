@@ -226,6 +226,8 @@ pub enum Unclear {
     NotTappable,
     /// Only in a batch, where nobody looks before it.
     Risky,
+    /// Only for a [`Spot`]: this is another app.
+    OtherApp,
 }
 
 impl Unclear {
@@ -253,6 +255,10 @@ impl fmt::Display for Unclear {
             Self::NotFound => write!(f, "nothing on the screen has exactly this name"),
             Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
+            Self::OtherApp => write!(
+                f,
+                "the app in front is not the one that this place was saved for"
+            ),
             Self::Risky => write!(
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
@@ -318,20 +324,29 @@ impl WhyNot {
 
 /// The same for a step of a batch. Nobody looks at the screen before that, so it
 /// refuses what a person would have to agree to in a preset.
-pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
+pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
     let why = WhyNot::default();
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
-        let found = find(tree, &wanted).and_then(|element| {
+        let is_other = |spot: &Spot| tree.app.bundle_id.as_ref() != Some(&spot.app);
+        let (name, found) = match &wanted {
+            Wanted::Named(named) => (&named.name, find(tree, named)),
+            Wanted::Spot(spot) if is_other(spot) => (&spot.name, Err(Unclear::OtherApp)),
+            Wanted::Spot(spot) => (&spot.name, spot.find(tree)),
+        };
+        let found = found.and_then(|element| {
             // It can be written in another way on the screen.
-            let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
+            let mut names = std::iter::once(&**name).chain(choices::labels_of(element));
             match names.any(|name| is_risky(tree, element, name)) {
                 true => Err(Unclear::Risky),
                 false => Ok(element.id.clone()),
             }
         });
         found.map_err(|unclear| {
-            let is_final = matches!(unclear, Unclear::Risky | Unclear::NoName);
+            let is_final = matches!(
+                unclear,
+                Unclear::Risky | Unclear::NoName | Unclear::OtherApp
+            );
             *kept.lock() = Some(unclear);
             match is_final {
                 true => Unpicked::Never,

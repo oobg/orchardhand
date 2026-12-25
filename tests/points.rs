@@ -162,3 +162,154 @@ async fn the_center_is_a_point_that_needs_a_picture() {
     }
     assert_eq!(phone.taps(), 1);
 }
+
+async fn point(folder: &Folder, place: &str, name: &str) {
+    assert_ok(&run(folder, &["point", "set", place, "--name", name]).await);
+}
+
+/// Runs these steps. Gives the answer and the exit code.
+async fn steps(folder: &Folder, lines: &str) -> (serde_json::Value, Option<i32>) {
+    let file = folder.0.join("steps.txt");
+    std::fs::write(&file, lines).unwrap();
+    let output = run(folder, &["run", file.to_str().unwrap(), "--json"]).await;
+    let answer = serde_json::from_slice(&output.stdout);
+    (answer.unwrap_or_default(), output.status.code())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_taps_places_one_after_the_other() {
+    let rows = [("7", BUTTON, 180.0), ("Add", BUTTON, 380.0)];
+    let (folder, phone) = setup(&rows).await;
+    phone.at().front = Front::App(CALC.into());
+    point(&folder, "calc.7", "7").await;
+    point(&folder, "calc.+", "Add").await;
+    let (answer, code) = steps(&folder, "tap @calc.7\ntap @calc.+\ntap @calc.7 --hold 0.1").await;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!((&answer["done"], phone.taps()), (&3.into(), 3));
+    let downs: Vec<f64> = phone.at().touches.iter().filter_map(down).collect();
+    assert_eq!(downs, [0.25, 0.5, 0.25]);
+    // Where it is now, and not where it was.
+    phone.at().tree = Some(page(&[("7", BUTTON, 580.0)]));
+    let (answer, code) = steps(&folder, "tap @calc.7").await;
+    assert_eq!((code, tapped(&phone)), (Some(0), Some(0.75)), "{answer}");
+}
+
+fn down(touch: &Touch) -> Option<f64> {
+    match touch {
+        Touch::Down(at) => Some(at.y()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_stops_a_run_like_its_name_would() {
+    let names = ["Send", "보내기", "Delete", "삭제", "OK", "확인"];
+    let (folder, phone) = setup(&[("New", BUTTON, 180.0)]).await;
+    for (number, name) in names.into_iter().enumerate() {
+        phone.at().tree = Some(page(&[("New", BUTTON, 180.0), (name, BUTTON, 380.0)]));
+        let place = format!("a.p{number}");
+        point(&folder, &place, name).await;
+        point(&folder, "a.new", "New").await;
+        let before = phone.taps();
+        let (answer, code) = steps(&folder, &format!("tap @a.new\ntap @{place}")).await;
+        assert_eq!(code, Some(5), "{name}: {answer}");
+        assert_eq!(answer["reason"]["code"], "risky", "{name}");
+        assert_eq!(phone.taps(), before + 1, "{name}");
+        // The same as with the name.
+        let (named, _) = steps(&folder, &format!("tap @a.new\ntap --name {name}")).await;
+        assert_eq!(answer["reason"], named["reason"], "{name}");
+    }
+    // Harmless until the screen asks.
+    let page_with = |text| page(&[("Next", BUTTON, 180.0), (text, TEXT, 380.0)]);
+    phone.at().tree = Some(page_with("Welcome"));
+    point(&folder, "a.next", "Next").await;
+    let (answer, code) = steps(&folder, "tap @a.next").await;
+    assert_eq!(code, Some(0), "{answer}");
+    phone.at().tree = Some(page_with("Delete this chat?"));
+    let (answer, code) = steps(&folder, "tap @a.next").await;
+    assert_eq!(
+        (&answer["reason"]["code"], code),
+        (&"risky".into(), Some(3))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_of_another_app_is_refused_before_the_first_step() {
+    let (folder, phone) = setup(&[("New", BUTTON, 180.0), ("Old", BUTTON, 380.0)]).await;
+    point(&folder, "a.new", "New").await;
+    let other = "com.example.other";
+    let (answer, code) = steps(&folder, &format!("open {other}\ntap @a.new")).await;
+    assert_eq!(
+        (&answer["reason"]["code"], code),
+        (&"wrong_app".into(), Some(3))
+    );
+    phone.at().front = Front::App(other.into());
+    assert_ok(&run(&folder, &["screen"]).await);
+    let (answer, _) = steps(&folder, "tap --name Old\ntap @a.new").await;
+    assert_eq!(answer["reason"]["code"], "wrong_app", "{answer}");
+    assert!(phone.at().launched.is_empty());
+    // One that nobody saved.
+    let (answer, code) = steps(&folder, "tap --name Old\ntap @a.old").await;
+    assert_eq!((answer, code), (serde_json::Value::Null, Some(1)));
+    assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_stops_at_a_place_that_is_not_clear() {
+    let rows = [("New", BUTTON, 180.0), ("Add", BUTTON, 380.0)];
+    let (folder, phone) = setup(&rows).await;
+    point(&folder, "a.new", "New").await;
+    point(&folder, "a.add", "Add").await;
+    for (now, code) in [
+        (page(&[("New", BUTTON, 180.0)]), "not_found"),
+        (
+            page(&[("New", BUTTON, 180.0), ("Add", TEXT, 380.0)]),
+            "not_found",
+        ),
+        (
+            page(&[
+                ("New", BUTTON, 180.0),
+                ("Add", BUTTON, 80.0),
+                ("Add", BUTTON, 580.0),
+            ]),
+            "ambiguous",
+        ),
+    ] {
+        phone.at().tree = Some(now);
+        let before = phone.taps();
+        let (answer, exit) = steps(&folder, "tap @a.new\ntap @a.add").await;
+        assert_eq!(
+            (&answer["reason"]["code"], exit),
+            (&code.into(), Some(5)),
+            "{answer}"
+        );
+        assert_eq!((&answer["done"], phone.taps()), (&1.into(), before + 1));
+    }
+}
+
+/// How long it takes, for whoever wants to know:
+/// `cargo test --test points -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "only measures"]
+async fn how_often_a_run_reads_the_screen() {
+    let (folder, phone) = setup(&[("7", BUTTON, 180.0), ("Add", BUTTON, 380.0)]).await;
+    phone.at().front = Front::App(CALC.into());
+    point(&folder, "calc.7", "7").await;
+    // Made up. A real one can take longer or less.
+    phone.at().tree_time = Duration::from_millis(900);
+    for protected in [&[common::BANK][..], &[]] {
+        folder.protect(false, protected);
+        for count in [1, 4, 8] {
+            phone.at().trees = 0;
+            let began = std::time::Instant::now();
+            let (answer, code) = steps(&folder, &"tap @calc.7\n".repeat(count)).await;
+            assert_eq!(code, Some(0), "{answer}");
+            eprintln!(
+                "{} protected, {count} taps: {} readings, {} ms",
+                protected.len(),
+                phone.at().trees,
+                began.elapsed().as_millis()
+            );
+        }
+    }
+}

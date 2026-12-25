@@ -1189,7 +1189,11 @@ impl Session {
         let touches = |step: &Move| {
             matches!(
                 step,
-                Move::Tap { .. } | Move::TapNamed { .. } | Move::Swipe { .. } | Move::Type { .. }
+                Move::Tap { .. }
+                    | Move::TapNamed { .. }
+                    | Move::TapSpot { .. }
+                    | Move::Swipe { .. }
+                    | Move::Type { .. }
             )
         };
         self.recheck_switcher(timer).await;
@@ -1229,6 +1233,10 @@ impl Session {
             }
             _ => None,
         };
+        // Before the first step goes out.
+        if misplaced(&moves, expect.as_ref()) {
+            return Err(Why::from(&Unclear::OtherApp));
+        }
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
@@ -1618,17 +1626,18 @@ fn is_by_name(moves: &[Move]) -> bool {
                 }
         )
     };
-    matches!(first, Some(Move::TapNamed { .. })) && !moves.iter().any(needs_picture)
+    matches!(first, Some(Move::TapNamed { .. } | Move::TapSpot { .. }))
+        && !moves.iter().any(needs_picture)
 }
 
 /// The second says why a tap by name chose nothing.
 fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
     let step = match step {
         Move::TapNamed { name, kind, press } => {
-            let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
-            let press = press_of(*press)?;
-            return Ok((control::Step::TapRead { pick, press }, Some(why)));
+            let wanted = Wanted::Named(Named::only(name.clone(), *kind));
+            return tap_of(wanted, *press);
         }
+        Move::TapSpot { spot, press } => return tap_of(Wanted::Spot(spot.clone()), *press),
         Move::Tap { x, y, press } => control::Step::Tap {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
@@ -1657,6 +1666,32 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     };
     Ok((step, None))
+}
+
+fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {
+    let (pick, why) = elements::picker_for_batch(wanted);
+    let press = press_of(press)?;
+    Ok((control::Step::TapRead { pick, press }, Some(why)))
+}
+
+/// A place that cannot be there, because the steps before it open another app.
+fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
+    let mut app = match front {
+        Some(Expect::App(app)) => Some(app),
+        _ => None,
+    };
+    moves.iter().any(|step| match step {
+        Move::Open { app: opened } => {
+            app = Some(opened);
+            false
+        }
+        Move::Go { .. } => {
+            app = None;
+            false
+        }
+        Move::TapSpot { spot, .. } => app.is_some_and(|app| *app != spot.app),
+        _ => false,
+    })
 }
 
 /// Naming the keyboard also says that the field is not a password. Without it, the text

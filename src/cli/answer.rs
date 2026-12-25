@@ -117,6 +117,11 @@ pub enum Move {
         kind: Option<Kind>,
         press: Press,
     },
+    /// The same for a saved place.
+    TapSpot {
+        spot: Spot,
+        press: Press,
+    },
     Swipe {
         way: Way,
     },
@@ -371,6 +376,7 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
+            Unclear::OtherApp => Code::WrongApp,
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())
