@@ -48,6 +48,8 @@ and no approval step. The MCP server has both.
 
 - Its notifications show over other apps.
 - `ohand` does not notice when you open the app switcher on the iPhone yourself.
+- A video of it that plays in a small window over another app probably shows in pictures. This was not tried on a real
+  iPhone yet.
 - An app that shows only for a moment while the screen is read as text can be missed. Its text can be in the answer then.
 - Up to 3 taps of a [batch](serve.md#several-steps-at-once) can reach an app that suddenly comes to the front.
 

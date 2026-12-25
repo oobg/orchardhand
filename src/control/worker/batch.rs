@@ -72,6 +72,7 @@ impl<C: Connect> Worker<C> {
             front: None,
             screen: None,
             capture: None,
+            not_shown: None,
         };
         if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
             report.stopped = Some(Stopped {
@@ -105,6 +106,7 @@ impl<C: Connect> Worker<C> {
                 self.step(step, &mut run).await
             })
             .await;
+            let result = self.explain(result).await;
             let step = self.conclude(result);
             if let Some(gate) = &batch.gate {
                 gate.after(i, &step);
@@ -123,7 +125,11 @@ impl<C: Connect> Worker<C> {
         }
         self.end_tracks(&mut report, run.sent).await;
         if batch.show {
-            self.show_now(&mut report, run.sent).await;
+            if let Err(reason) = self.show_now(&mut report, run.sent).await {
+                report.screen = None;
+                report.capture = None;
+                report.not_shown = Some(self.why(reason));
+            }
         } else {
             let last = match &report.stopped {
                 Some(stopped) => Some(&stopped.report),
@@ -438,6 +444,7 @@ impl<C: Connect> Worker<C> {
                     _ => None,
                 };
                 let result = self.type_text(request, After::Settled, found).await;
+                let result = self.explain(result).await;
                 self.release().await;
                 result
             }
@@ -526,7 +533,7 @@ impl<C: Connect> Worker<C> {
         expect: Option<&Expect>,
         fallback: &Expect,
     ) -> Result<Front, Reason> {
-        let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+        let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
         self.belongs(&front, expect, fallback)?;
         Ok(front)
     }
@@ -743,7 +750,7 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let missing = match condition {
                 Condition::Front(wanted) => {
-                    let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+                    let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
                     self.allowed(&front)?;
                     if front == Front::Hidden {
                         return Err(Reason::AppHidden);
@@ -796,10 +803,17 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// With apps to keep out of, a reading is only for the caller when it is clear what
+    /// was in front.
+    fn is_certain(&self, screen: &Screen) -> bool {
+        self.keep_out.is_empty() || !matches!(screen.front, Front::Unclear(_))
+    }
+
     /// Show the caller where the batch ended. The last step has often done that.
-    async fn show_now(&mut self, report: &mut BatchReport, sent: bool) {
-        if self.unwanted().is_some() {
-            return;
+    /// An error says why nothing may be shown.
+    async fn show_now(&mut self, report: &mut BatchReport, sent: bool) -> Result<(), Reason> {
+        if let Some(reason) = self.unwanted() {
+            return Err(reason);
         }
         let unseen = self.look_after;
         let last = match &mut report.stopped {
@@ -811,27 +825,29 @@ impl<C: Connect> Worker<C> {
             report.capture = last.capture.take();
             last.front.clone()
         });
-        if self.may_show().is_err() {
+        report.screen = report.screen.take().filter(|s| self.is_certain(s));
+        if let Err(reason) = self.may_show() {
             report.front = shown;
-            return;
+            return Err(reason);
         }
         if report.screen.is_none() && report.capture.is_none() {
-            let Ok(front) = ask!(self, self.limits.call, ask_front()) else {
-                return;
-            };
+            let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
             report.front = Some(front.clone());
-            if front == Front::Locked || self.allowed(&front).is_err() {
-                return;
+            if front == Front::Locked {
+                return Err(Reason::OutdatedPicture(front));
             }
+            self.allowed(&front)?;
             // Whatever ended the batch, there is time for one look.
             self.halt = Halt::default();
             self.deadline = Instant::now() + self.limits.settle;
             match self.read_settled(true).await {
-                Some((screen, _)) => {
+                Some((screen, _)) if self.is_certain(&screen) => {
                     report.front = Some(screen.front.clone());
                     report.screen = Some(screen);
                 }
-                None => {
+                _ => {
+                    // A phone that answers slowly has to answer several times.
+                    self.deadline = Instant::now() + self.limits.settle * 3;
                     let picture = if sent {
                         self.picture_of_result(Instant::now() + BEFORE_CAPTURE, front)
                             .await
@@ -848,6 +864,7 @@ impl<C: Connect> Worker<C> {
                             if let Some(front) = reason.front() {
                                 report.front = Some(front.clone());
                             }
+                            return Err(reason);
                         }
                     }
                 }
@@ -864,18 +881,13 @@ impl<C: Connect> Worker<C> {
                 ))),
             };
             if let Err(reason) = shows {
-                report.capture = None;
                 report.front = reason.front().cloned();
                 self.unsee(unseen);
+                return Err(reason);
             }
         }
-        if report
-            .front
-            .as_ref()
-            .is_some_and(|f| self.allowed(f).is_err())
-        {
-            report.screen = None;
-            report.capture = None;
+        if let Some(front) = &report.front {
+            self.allowed(front)?;
         }
         if let Some(screen) = &report.screen {
             // As good as a look by the caller.
@@ -885,6 +897,7 @@ impl<C: Connect> Worker<C> {
                 _ => None,
             };
         }
+        Ok(())
     }
 }
 

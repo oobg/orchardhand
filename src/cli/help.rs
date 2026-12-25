@@ -324,6 +324,7 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "--name needs no picture. It reads the screen right before the tap, and taps only when exactly one thing there has this name, letter for letter. Take the name from `ohand screen`.",
+            "Some search fields have no name. --type search_field alone taps the only one on the screen. Its value is no name.",
             "Several have the name? Then nothing is tapped and the answer lists them. Choose with --type or --number.",
             "Add --screen with the number of the screen you chose from. Without it, an OK of another dialog that opened since you looked is tapped. After `screen_changed` the answer has the new screen, so choose again from that.",
             "It works with the iPhone upright, and does not notice a dialog for a permission that covers the app.",
@@ -337,6 +338,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Save",
             "ohand tap --name 7 --type key",
             "ohand tap --name Reply --number 2",
+            "ohand tap --type search_field",
             "ohand tap @calc.7",
         ],
     },
@@ -555,6 +557,7 @@ pub const MORE: &[More] = &[
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",
             "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
             "After a tap and a type, look before the next tap at a point or swipe, because the keyboard moves the screen. Or tap by name.",
@@ -742,7 +745,10 @@ pub const MORE: &[More] = &[
     More {
         command: "preset check",
         time: "2 to 4 s",
-        examples: &["ohand preset check calc"],
+        notes: &[
+            "Open the app first. For one of your own, this compares the steps up to the first tap or text and says for each whether it fits. The later ones cannot be told from this screen.",
+        ],
+        examples: &["ohand preset check calc", "ohand preset check note"],
         ..NONE
     },
     More {

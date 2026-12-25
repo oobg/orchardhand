@@ -129,13 +129,14 @@ struct Tap {
     /// Needs no screenshot.
     #[serde(default)]
     name: Option<String>,
-    /// Only something of this type, like in iphone_read_screen.
+    /// Only something of this type, like in iphone_read_screen. Without `name`, it is the only
+    /// search_field or text_field on the screen, for a field that has no name.
     #[serde(default, rename = "type")]
     kind: Option<ElementKind>,
     /// Which one, when several have this name. 1 is the first in the list.
     #[serde(default)]
     number: Option<usize>,
-    /// Needed with `name`: the number after "screen" in what iphone_read_screen gave, or
+    /// Needed with `name` or `type`: the number after "screen" in what iphone_read_screen gave, or
     /// in the last answer that had a new screen. It taps only if the screen still says
     /// the same.
     #[serde(default)]
@@ -162,16 +163,17 @@ impl Tap {
     fn order(self) -> Result<Order, String> {
         let press = self.press.into();
         let then = then(self.answer, self.show);
-        if self.name.is_some() && self.screen.is_none() {
+        let by_point = self.x.is_some() || self.y.is_some() || self.capture.is_some();
+        let is_named = self.name.is_some() || self.kind.is_some();
+        if is_named && !by_point && self.screen.is_none() {
             return Err(READ_FIRST.into());
         }
         match (self.name, self.x, self.y, self.capture) {
-            (Some(name), None, None, None) => Ok(Order::TapNamed {
+            (name, None, None, None) if is_named => Ok(Order::TapNamed {
                 named: Named {
-                    name,
-                    kind: self.kind,
                     number: self.number,
                     screen: self.screen,
+                    ..Named::chosen(name, self.kind)?
                 },
                 press,
                 then,
@@ -187,7 +189,7 @@ impl Tap {
                 })
             }
             _ => Err(
-                "give either x, y and capture, or name, which needs screen and can have type and number"
+                "give either x, y and capture, or name or type, which need screen. A name can have number"
                     .into(),
             ),
         }
@@ -313,7 +315,8 @@ enum Step {
         /// that it may not be undone.
         #[serde(default)]
         name: Option<String>,
-        /// Only something of this type, like in iphone_read_screen.
+        /// Only something of this type, like in iphone_read_screen. Without `name`, the only
+        /// search_field or text_field on the screen.
         #[serde(default, rename = "type")]
         kind: Option<ElementKind>,
         #[serde(default)]
@@ -331,7 +334,8 @@ enum Step {
         /// step before tapped a button that opens the field.
         #[serde(default)]
         name: Option<String>,
-        /// Only a field of this type, like in iphone_read_screen.
+        /// Only a field of this type, like in iphone_read_screen. Without `name`, the only one
+        /// on the screen.
         #[serde(default, rename = "type")]
         kind: Option<ElementKind>,
     },
@@ -384,24 +388,25 @@ impl Step {
             } => {
                 let press = press.into();
                 match (name, x, y, kind) {
-                    (Some(name), None, None, kind) => Move::TapNamed { name, kind, press },
+                    (name, None, None, kind) if name.is_some() || kind.is_some() => {
+                        let Named { name, kind, .. } = Named::chosen(name, kind)?;
+                        Move::TapNamed { name, kind, press }
+                    }
                     (None, Some(x), Some(y), None) => Move::Tap {
                         at: Point::new(x, y).map_err(|e| e.to_string())?,
                         press,
                     },
                     _ => {
-                        return Err(
-                            "a tap needs either x and y, or name, which can have type".into()
-                        );
+                        return Err("a tap needs either x and y, or name or type".into());
                     }
                 }
             }
             Self::Scroll { direction } => Move::Scroll(direction.into()),
             Self::Type { text, name, kind } => {
-                if name.is_none() && kind.is_some() {
-                    return Err("the type of a field needs its name too".into());
-                }
-                let into = name.map(|name| Named::only(name, kind));
+                let into = match (&name, kind) {
+                    (None, None) => None,
+                    _ => Some(Named::chosen(name, kind)?),
+                };
                 Move::Type { text, into }
             }
             Self::OpenApp { app } => Move::Open(app),

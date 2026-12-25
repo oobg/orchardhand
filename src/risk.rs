@@ -1086,6 +1086,8 @@ mod tests {
             "완료",
             "Return 키",
             "다음 키보드",
+            "이모지",
+            "받아쓰기",
         ];
         for name in SUBMITS.into_iter().chain(others) {
             assert!(key_submits(name), "{name}");
