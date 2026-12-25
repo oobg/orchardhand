@@ -1033,14 +1033,15 @@ impl Tools {
     }
 
     #[tool(
-        description = "Do several steps in one request, without looking in between. For keypads, \
+        description = "Do several steps in one request, without looking in between. For the keys of Calculator, \
                        for tapping a field and typing into it, and for other screens you know. It takes at most 45 seconds. It ends at the \
                        first step that fails, at an app that is not expected or is protected, at \
                        the lock screen, and when the user takes control. Nothing is repeated or taken \
                        back. The answer says how many steps were done and why it stopped. Up to 3 \
                        quick taps can still reach an app that suddenly comes to the front. Do not \
                        send, pay, delete or confirm anything in a batch: look at the screen first \
-                       and do that in a request of its own.",
+                       and do that in a request of its own. Outside of Calculator, a key \
+                       with one digit is left to the user: ask them to tap it on the iPhone.",
         annotations(title = "Several steps", read_only_hint = false, idempotent_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<BatchReport>()
     )]
