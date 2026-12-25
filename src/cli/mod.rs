@@ -864,10 +864,17 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            let is_served = choose(&dir, &address).await?;
+            let chosen = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
-            if is_served {
+            if chosen.is_served {
                 println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
+            if !chosen.left_behind.is_empty() {
+                println!(
+                    "These parts were off limits at the address from before, and are not here: \
+                     {}. If this is the same iPhone, set them again with `ohand zone set`.",
+                    chosen.left_behind.join(", ")
+                );
             }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
@@ -1168,9 +1175,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     finish(&dir, kind, answer, image.as_deref(), out, began)
 }
 
-/// From now on, commands without options use this iPhone. True when a running server
-/// goes on with its own.
-async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+/// What the owner should know about a newly saved iPhone.
+struct Chosen {
+    /// A running server goes on with its own.
+    is_served: bool,
+    /// From [`zones::left_behind`].
+    left_behind: Vec<String>,
+}
+
+/// From now on, commands without options use this iPhone.
+async fn choose(dir: &Path, address: &Address) -> Result<Chosen> {
+    let before = Address::load(dir).ok().flatten();
+    let left_behind = before.map(|before| zones::left_behind(dir, &before, address));
     // It may be connected to the iPhone that was saved before.
     let stopped = keeper::stop_unless_served(dir).await?;
     // The server can go on measuring the one from before, so nothing may be noted
@@ -1181,7 +1197,10 @@ async fn choose(dir: &Path, address: &Address) -> Result<bool> {
         cause::LastFailure::forget(dir);
     }
     address.save(dir)?;
-    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
+    Ok(Chosen {
+        is_served: matches!(stopped, keeper::Stopped::Refused(_)),
+        left_behind: left_behind.unwrap_or_default(),
+    })
 }
 
 /// Notes the command in the history while its answer is printed.
