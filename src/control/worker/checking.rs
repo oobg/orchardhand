@@ -263,7 +263,10 @@ impl<C: Connect> Worker<C> {
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
             return Ok((Verdict::NotCompared, end));
         };
-        let verdict = keys::judge(Some(&field.value), Some(value), &text);
+        let mut verdict = keys::judge(Some(&field.value), Some(value), &text);
+        if verdict == Verdict::Different && field.may_hold_a_hint() {
+            verdict = keys::judge(Some(""), Some(value), &text);
+        }
         let end = end.filter(|_| !verdict.is_other());
         Ok((verdict, end))
     }
@@ -347,7 +350,10 @@ impl<C: Connect> Worker<C> {
         field: &FocusedField,
         text: &str,
     ) -> Result<Option<String>, Reason> {
-        let is_done = |value: &str| keys::holds(&field.value, value, text);
+        let is_done = |value: &str| {
+            keys::holds(&field.value, value, text)
+                || field.may_hold_a_hint() && value != field.value && keys::holds("", value, text)
+        };
         self.wait_until(field, is_done).await
     }
 

@@ -14,6 +14,7 @@ use super::{
     devices::Found,
     net::Ask,
     saved::Address,
+    screen_state::ScreenState,
     steps::{Draft, Kept},
 };
 
@@ -40,6 +41,11 @@ pub enum ToKeeper {
     },
     /// Asks for everything that happens to inputs from now on.
     Watch {
+        version: String,
+        address: Address,
+    },
+    /// Asks what is known about the screen. Nothing is asked of the iPhone.
+    State {
         version: String,
         address: Address,
     },
@@ -103,6 +109,7 @@ pub enum FromKeeper {
     /// Trying again does not help. Says what the person can do.
     Refused(String),
     Described(Found),
+    State(Box<ScreenState>),
     Drafted(Draft),
     LeftOut(Option<Kept>),
     Stopping,

@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -44,6 +45,14 @@ impl Default for Policy {
 impl Policy {
     pub fn protected(&self) -> Vec<String> {
         self.protected.iter().cloned().collect()
+    }
+
+    /// Changes whenever the owner takes control or protects other apps. `None` while the
+    /// owner has control. Only to compare within one process.
+    pub fn stamp(&self) -> Option<u64> {
+        let mut hasher = DefaultHasher::new();
+        (self.pauses, &self.protected).hash(&mut hasher);
+        (!self.paused).then(|| hasher.finish())
     }
 
     /// Whether apps are protected that were not `before`.

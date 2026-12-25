@@ -9,7 +9,7 @@ mod choices;
 mod find;
 
 pub(crate) use choices::may_be_of_a_code;
-pub use choices::{Item, List, choices};
+pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
 pub(crate) use find::named;
 pub use find::{
     Choice, Kind, Named, Spot, Unclear, Wanted, WhyNot, field_for_batch, find, picker,
