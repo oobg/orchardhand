@@ -231,6 +231,31 @@ pub(in crate::cli) fn show_to_agents(
     }
 }
 
+/// Whether agents get this note about an app.
+pub(in crate::cli) fn save_note(note: &str, language: Language) -> String {
+    match language {
+        Language::English => format!(
+            "{note}\nEvery agent that you let see the screen gets this note when it uses the app, \
+             and so does the service behind it.\nSave it? [y/N] "
+        ),
+        Language::Korean => format!(
+            "메모는 이렇습니다.\n{note}\n화면을 보게 한 모든 에이전트가 이 앱을 쓸 때 이 메모를 \
+             받습니다. 그 뒤의 서비스도 받습니다.\n저장할까요? {}",
+            yes("저장하려면")
+        ),
+    }
+}
+
+pub(in crate::cli) fn remove_note(note: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("{note}\nRemove this note? [y/N] "),
+        Language::Korean => format!(
+            "메모는 이렇습니다.\n{note}\n이 메모를 지울까요? {}",
+            yes("지우려면")
+        ),
+    }
+}
+
 fn yes(to: &str) -> String {
     format!("{to} y를 넣고 Return을 누르세요. 아니면 Return만 누르세요. ")
 }

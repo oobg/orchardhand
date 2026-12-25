@@ -1,8 +1,9 @@
 //! Finds an app by the name that someone uses for it, also when they write an
 //! English name the way it sounds in their language, such as 노션 for Notion.
 //!
-//! Nothing is saved. Each search looks at the apps that are installed now, and
-//! what an app may do depends on its bundle ID, never on its name.
+//! Nothing is saved to disk. A search looks at the apps that are installed now, but for
+//! an exact name that an earlier list had. What an app may do depends on its bundle ID,
+//! never on its name.
 
 use crate::control::App;
 
@@ -41,6 +42,19 @@ const LONGEST: usize = 60;
 
 pub fn is_too_long(name: &str) -> bool {
     name.chars().nth(LONGEST).is_some()
+}
+
+/// The app with exactly this name in a list that may be old. Anything less sure needs a
+/// new one.
+pub fn known<'a>(apps: &'a [App], wanted: &str) -> Option<&'a App> {
+    let Found::One(app) = find(apps, wanted) else {
+        return None;
+    };
+    let is_own = LANGUAGES.iter().any(|language| {
+        let name = language.apple_app(&plain(wanted));
+        app.bundle_id.starts_with("com.apple.") && name == Some(app.name.as_str())
+    });
+    (is_own || plain(&app.name) == plain(wanted)).then_some(app)
 }
 
 pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
@@ -502,6 +516,23 @@ mod tests {
         App {
             name: name.into(),
             bundle_id: format!("com.example.{}", plain(name)),
+        }
+    }
+
+    #[test]
+    fn an_old_list_only_serves_for_the_exact_name() {
+        let mut apps = ["Maps", "Notion", "Twin", "twin", "Foo Bar"]
+            .map(app)
+            .to_vec();
+        apps.push(App {
+            name: "Notes".into(),
+            bundle_id: "com.apple.mobilenotes".into(),
+        });
+        let known = |name| known(&apps, name).map(|app| app.name.as_str());
+        assert_eq!(known("maps"), Some("Maps"));
+        assert_eq!(known("메모"), Some("Notes"));
+        for unsure in ["노션", "Foo", "TWIN", "Other", ""] {
+            assert_eq!(known(unsure), None, "{unsure}");
         }
     }
 

@@ -11,6 +11,7 @@
 pub mod event;
 pub mod iphone;
 pub mod keys;
+mod pace;
 pub mod screen;
 pub mod tree;
 pub mod watching;
@@ -219,7 +220,12 @@ pub trait Device: Send + 'static {
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
-    /// The last call. Come back once nothing is left running on the phone.
+    /// End everything that the phone does for this connection, but keep the connection
+    /// itself, which may recover. Comes back soon, also when the phone is silent. A
+    /// device around another one has to pass this on.
+    fn clear(&mut self) -> impl Future<Output = ()> + Send;
+    /// The last call. Come back once nothing is left running on the phone and it was
+    /// told so.
     fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
@@ -270,6 +276,7 @@ pub struct Power {
     pub charging: Option<bool>,
 }
 
+type KnownApps = Arc<std::sync::Mutex<Arc<Vec<App>>>>;
 pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
 pub type Listing = Pin<Box<dyn Future<Output = Result<Vec<App>, Fault>> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
@@ -352,7 +359,7 @@ pub struct Limits {
     pub ping: Duration,
     /// A connection can go quiet for a minute and recover, and on cellular a new
     /// one is refused. So only look for a new one after this long, and keep the
-    /// old one until the new one works.
+    /// old one until the new one works. Nothing runs in it meanwhile.
     pub quiet: Duration,
     /// Opening an app, listing apps, or getting ready for input.
     pub open: Duration,
@@ -571,6 +578,8 @@ pub enum Reason {
     Ambiguous(Vec<Candidate>),
     #[error("that mark is from an older screen")]
     OldMark,
+    #[error("something was sent since that screen was read")]
+    UsedScreen,
     #[error("the element is no longer where it was")]
     Moved,
     #[error("something else covers the element")]
@@ -686,14 +695,18 @@ pub enum Reason {
     NoScreen(Fault),
     #[error("{APPS_SILENT}. Restarting the iPhone helped the one time that this was seen")]
     AppsSilent,
+    /// Opening an app by its bundle ID can work all the same.
+    #[error(
+        "the iPhone does not say which apps it has; give the bundle ID of the app, such as com.apple.calculator"
+    )]
+    AppsUnlisted,
     #[error("{0}")]
     Phone(Fault),
 }
 
-/// Seen on one phone: listing and opening apps got no answer, also over a new
-/// connection, while everything else worked.
-pub const APPS_SILENT: &str =
-    "the iPhone answers, but not when it is asked for its apps or to open one";
+/// Seen on one phone: opening apps got no answer, also over a new connection, while
+/// everything else worked. The list of apps can be silent alone.
+pub const APPS_SILENT: &str = "the iPhone answers, but not when it is asked to open an app";
 
 impl Reason {
     /// What was in front instead. It may name a private app, so the text of the
@@ -924,6 +937,17 @@ pub struct SlideRead {
     pub expect: Option<Expect>,
     /// From 0 to 100.
     pub to: f64,
+}
+
+/// For [`Control::swipe_read`].
+#[derive(Debug, Clone)]
+pub struct SwipeRead {
+    pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller has read. The screen has to
+    /// say the same still, and nothing may have been sent since.
+    pub seen: String,
+    pub direction: Direction,
+    pub wait: Wait,
 }
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
@@ -1501,6 +1525,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
+    SwipeRead(SwipeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1514,7 +1539,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
@@ -1660,6 +1685,7 @@ pub struct Control {
     /// Not part of `jobs`, which may be full, and whose callers may leave.
     rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
     apps_silent: Arc<AtomicBool>,
+    known_apps: KnownApps,
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
@@ -1679,7 +1705,7 @@ impl Control {
         let film = connect.film();
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
-        let apps_silent = worker.apps_silent();
+        let (apps_silent, known_apps) = (worker.apps_silent(), worker.known_apps());
         let avoid = worker.avoid();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
@@ -1692,6 +1718,7 @@ impl Control {
             released,
             rests,
             apps_silent,
+            known_apps,
             hub,
             keep_out: Vec::new(),
             permit: None,
@@ -1730,11 +1757,19 @@ impl Control {
         self.link.borrow().clone()
     }
 
-    /// The last request about apps got no answer in time, while the iPhone still said
+    /// The last request to open an app got no answer in time, while the iPhone still said
     /// what is in front. False again after any answer about apps, and over a new
-    /// connection until it is noticed there.
+    /// connection until it is noticed there. A list of apps without an answer does not
+    /// count, because apps opened all the same.
     pub fn are_apps_silent(&self) -> bool {
         self.apps_silent.load(Ordering::Acquire)
+    }
+
+    /// The apps of the last list that came, also over an earlier connection. Empty before
+    /// the first.
+    pub fn known_apps(&self) -> Arc<Vec<App>> {
+        let known = self.known_apps.lock();
+        known.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Stop every request made so far, running or waiting, and come back once no
@@ -1968,6 +2003,13 @@ impl Control {
     ) -> Report {
         let pick = Box::new(pick);
         self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
+    }
+
+    /// Swipes about a third of the screen without a capture. The screen is read again
+    /// right before, and it is refused like [`Control::tap_read`] and when the screen does
+    /// not say the same any more.
+    pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
+        self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

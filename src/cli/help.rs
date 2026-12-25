@@ -462,6 +462,7 @@ pub const MORE: &[More] = &[
         fields: INPUT,
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
+            "Without a picture, give up or down the number from `ohand screen` with --screen. It swipes only if the screen still says the same. Afterwards read the screen again, because each number is good for one swipe.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
             "While apps are protected, begin between 0.08 and 0.95 of the height. A swipe from the top or bottom edge opens something of iOS over the app, and ohand cannot tell what that shows.",
             "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
@@ -469,6 +470,7 @@ pub const MORE: &[More] = &[
         ],
         examples: &[
             "ohand swipe up --image now.png",
+            "ohand swipe up --screen 7f3a9c21-12",
             "ohand swipe up --in feed",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
@@ -997,6 +999,44 @@ pub const MORE: &[More] = &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
         ],
         examples: &["ohand skill remove note"],
+        ..NONE
+    },
+    More {
+        command: "note",
+        group: "Your own names",
+        examples: &["ohand note list"],
+        ..NONE
+    },
+    More {
+        command: "note add",
+        notes: &[
+            "It asks a question, so it needs a person at a terminal.",
+            "At most 200 characters, 5 notes for one app and 50 in total.",
+        ],
+        examples: &[
+            "ohand note add com.apple.mobilenotes \"Search is above the list, after a swipe down\"",
+        ],
+        ..NONE
+    },
+    More {
+        command: "note list",
+        examples: &["ohand note list", "ohand note list --away"],
+        ..NONE
+    },
+    More {
+        command: "note show",
+        examples: &["ohand note show n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note restore",
+        examples: &["ohand note restore n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note remove",
+        notes: &["It asks a question, so it needs a person at a terminal."],
+        examples: &["ohand note remove n3f9a"],
         ..NONE
     },
     More {

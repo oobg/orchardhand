@@ -708,6 +708,9 @@ lines! {
     PresetHidden
         "Agents do not see it any more. What they saw before, they may remember."
         "이제 에이전트에게 보이지 않습니다. 전에 본 것은 기억하고 있을 수 있습니다.";
+    NoteSaved
+        "Saved as {detail}."
+        "{detail} 이름으로 저장했습니다.";
     NothingSaved
         "Nothing was saved."
         "아무것도 저장하지 않았습니다.";

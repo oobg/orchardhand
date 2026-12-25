@@ -47,7 +47,7 @@ mod fix;
 mod look;
 pub mod walk;
 
-pub(super) use asked::{NotAsked, show_to_agents, touch_again};
+pub(super) use asked::{NotAsked, remove_note, save_note, show_to_agents, touch_again};
 pub(super) use away::check_room;
 pub use away::{hint, in_use, is_away, list_away, list_with_uses, restore};
 pub use look::look;
