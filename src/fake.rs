@@ -111,6 +111,8 @@ struct State {
     homes: Vec<std::time::Instant>,
     /// See [`Fake::has_an_app_with_a_dot`].
     dotted: bool,
+    /// How often it was asked for its apps.
+    listings: usize,
     connections: usize,
     looks: usize,
     /// How often it began to get ready.
@@ -175,6 +177,7 @@ impl Default for Fake {
             actions: Vec::new(),
             homes: Vec::new(),
             dotted: false,
+            listings: 0,
             connections: 0,
             looks: 0,
             preparations: 0,
@@ -283,6 +286,11 @@ impl Fake {
     /// the iPhone refuses to open that.
     pub fn has_an_app_with_a_dot(&self) {
         self.state().dotted = true;
+    }
+
+    /// How often it was asked for its apps.
+    pub fn listings(&self) -> usize {
+        self.state().listings
     }
 
     /// When each press of the Home button arrived.
@@ -612,6 +620,7 @@ impl Device for Fake {
     }
 
     fn apps(&mut self) -> Listing {
+        self.state().listings += 1;
         let is_silent = self.state().trouble == Trouble::Apps;
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),

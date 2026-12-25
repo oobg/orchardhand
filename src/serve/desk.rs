@@ -73,7 +73,11 @@ use guiding::Guiding;
 use learn::Tasks;
 
 /// Requests that wait or run, of all agents and of one connection.
-const QUEUE: usize = 32;
+/// Of all together. Those that were given up stay in it until it is their turn.
+const QUEUE: usize = 128;
+/// How long the list of apps for the owner's page may take. Mostly it takes less than a
+/// second.
+const NAMES: Duration = Duration::from_secs(3);
 const QUEUE_OF_ONE: usize = 4;
 /// How often the longest wait of the control module's own queue a request waits here for
 /// its turn. That is a minute, in which a capture gets too old too.
@@ -494,6 +498,10 @@ impl Fate {
     fn decide(&self) -> bool {
         !self.0.swap(true, Ordering::SeqCst)
     }
+
+    fn is_decided(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// The answer, or `None` when its turn did not come in time.
@@ -532,8 +540,14 @@ struct Job {
     longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
-    _place: Place,
+    _place: SharedPlace,
 }
+
+/// Whoever gives a request up also frees its place, because its caller may try again.
+type SharedPlace = Arc<Mutex<Option<Place>>>;
+
+/// What a request in the queue waits for, and what it lets go of when it gives up.
+type Entered = (oneshot::Receiver<(Answer, Times)>, Fate, SharedPlace);
 
 impl Job {
     /// Gives the answer back when the agent has left. `times` is only there when it had
@@ -952,9 +966,10 @@ impl Desk {
         let late = order.failed(false, WAITED);
         let (who, action, came) = (caller.clone(), order.name(), Instant::now());
         let done = match self.enter(caller, order, (input, longest), run) {
-            Ok((answer, fate)) => match in_time(answer, &fate, self.patience()).await {
+            Ok((answer, fate, place)) => match in_time(answer, &fate, self.patience()).await {
                 Some(answer) => answer.unwrap_or_else(|_| (lost, Times::default())),
                 None => {
+                    drop(place.lock().unwrap_or_else(|e| e.into_inner()).take());
                     self.live.ended(input, &late);
                     self.access.record(&who, action, &result_name(&late));
                     // A batch keeps its name until it would have had its turn.
@@ -984,7 +999,7 @@ impl Desk {
         order: Order,
         (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
-    ) -> Result<(oneshot::Receiver<(Answer, Times)>, Fate), Answer> {
+    ) -> Result<Entered, Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
             // Not even into the queue, which may be busy letting go.
@@ -999,6 +1014,7 @@ impl Desk {
         };
         let (reply, answer) = oneshot::channel();
         let fate = Fate::default();
+        let place = Arc::new(Mutex::new(Some(place)));
         let job = Job {
             caller,
             order,
@@ -1009,10 +1025,10 @@ impl Desk {
             input,
             longest,
             run,
-            _place: place,
+            _place: place.clone(),
         };
         let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
-            Ok(()) => return Ok((answer, fate)),
+            Ok(()) => return Ok((answer, fate, place)),
             Err(mpsc::error::TrySendError::Full(turn)) => {
                 (turn, "too many requests are waiting for the iPhone")
             }
@@ -1315,7 +1331,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         };
         if self.live.should_ask_names() {
             let (control, live) = (control.clone(), self.live.clone());
-            tokio::spawn(async move { live.name_apps(control.apps().await.ok()) });
+            tokio::spawn(async move {
+                // Everyone else waits meanwhile. The control module goes on with the list.
+                let apps = timeout(NAMES, control.apps()).await;
+                live.name_apps(apps.ok().and_then(Result::ok));
+            });
         }
     }
 
@@ -2849,7 +2869,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         let close = CancellationToken::new();
         tokio::join!(worker.handle(job, &close), async {
@@ -2883,7 +2903,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(answer.await.unwrap().0, Answer::Failed("taken".into()));
@@ -2908,7 +2928,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: Places::default().take("test").unwrap(),
+            _place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(phone.looks(), 1, "it was taken");

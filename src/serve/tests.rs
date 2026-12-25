@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     control::{
-        Direction, Front, Outcome, Press,
+        App, Direction, Front, Outcome, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -692,6 +692,41 @@ async fn a_request_that_waits_too_long_is_given_up() {
     assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
     let actions = phone.actions().join(" ");
     assert!(!actions.contains("late"), "{actions}");
+    desk.close().await;
+}
+
+/// The answer says that it is safe to try again, so there has to be room for that.
+#[tokio::test]
+async fn requests_that_were_given_up_leave_their_place() {
+    let phone = Fake::with(Trouble::Silence);
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let desk = {
+        let phone = phone.clone();
+        Desk::open(move || phone, Arc::new(Switch::default()), limits, None).unwrap()
+    };
+    let first = tokio::spawn({
+        let desk = desk.clone();
+        async move { desk.submit(caller(), open("com.example.first")).await }
+    });
+    in_use(&phone).await;
+    let ask = || desk.submit(caller(), open("com.example.late"));
+    let why = |answer| match answer {
+        Answer::Acted(acted) => acted.detail.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    // With the one that runs, these are as many as one agent may have.
+    let (one, two, three) = tokio::join!(ask(), ask(), ask());
+    for late in [one, two, three] {
+        assert!(why(late).contains("safe to try again"));
+    }
+    assert!(!first.is_finished());
+    assert_eq!(desk.waiting(), 0, "nobody waits for them any more");
+    assert!(why(ask().await).contains("safe to try again"));
+    phone.trouble(Trouble::None);
+    first.await.unwrap();
     desk.close().await;
 }
 
@@ -4090,6 +4125,67 @@ async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     let (opened, shown) = tokio::join!(opening, timeout(limit, shown));
     assert_eq!(outcome(&opened), Outcome::Sent);
     assert!(shown.unwrap() >= Duration::from_millis(1500));
+}
+
+/// The page wants the names of the apps, and this iPhone never says them.
+#[tokio::test]
+async fn the_names_for_the_page_hold_nobody_up_for_long() {
+    let phone = Fake::with(Trouble::Apps);
+    let desk = desk_for(&phone, Switch::default());
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    desk.live().want_names();
+    wait_while!(phone.listings() == 0);
+    let began = std::time::Instant::now();
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    desk.close().await;
+}
+
+/// It was installed, or used for the first time, after the page got the names.
+#[tokio::test]
+async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
+    let live = Live::default();
+    let app = |name: &str, id: &str| App {
+        name: name.into(),
+        bundle_id: id.into(),
+    };
+    let uses = |id: &str| {
+        let input = live.queued(&caller(), &open(id));
+        live.aim(input, id);
+    };
+    let asks = |live: &Live| {
+        live.want_names();
+        live.should_ask_names()
+    };
+    tokio::time::pause();
+    uses("com.example.old");
+    assert!(asks(&live));
+    live.name_apps(Some(vec![app("Old", "com.example.old")]));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "every name is known");
+
+    uses("com.example.new");
+    assert!(asks(&live));
+    assert_eq!(
+        live.names(&live.events()).len(),
+        1,
+        "the old names stay meanwhile"
+    );
+    let both = vec![app("Old", "com.example.old"), app("New", "com.example.new")];
+    live.name_apps(Some(both.clone()));
+    assert_eq!(live.names(&live.events())["com.example.new"], "New");
+
+    // Some apps of iOS are in no list.
+    uses("com.example.nameless");
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(asks(&live));
+    live.name_apps(Some(both));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "asking again would not help");
 }
 
 #[test]

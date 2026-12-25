@@ -90,6 +90,12 @@ pub(crate) const RECEIVING: Duration = Duration::from_secs(5);
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
 /// How long nothing begins after another version heard that it may end this process.
 const ENDED_BY_OTHER: Duration = Duration::from_secs(1);
+/// How long a request waits for the others before it says why.
+pub(crate) const TELLS: Duration = Duration::from_secs(3);
+/// And before it is given up, as in the server.
+const PATIENCE: Duration = Duration::from_secs(60);
+const GIVEN_UP: &str = "another command used the iPhone for more than 60 seconds, so this one was \
+                        given up. Nothing was sent, and it is safe to try again";
 /// How often it looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
 /// How long everything may take to stop then. `ohand take` waits a little longer.
@@ -620,33 +626,50 @@ impl Keeper {
                 return;
             }
         };
-        let turn = async {
+        let mut turn = std::pin::pin!(async {
             let session = self.session.lock().await;
             let input = match request.only_locks() {
                 true => None,
                 false => Some(self.inputs.lock().await),
             };
             (session, input)
-        };
+        });
         // One for the whole time, because half a message must not get lost.
         let mut leaves = Box::pin(wire::receive::<ToKeeper>(&mut from));
-        let (mut session, _input) = tokio::select! {
-            biased;
-            () = self.leaving.cancelled() => {
-                let moved = FromKeeper::HandingOver(Some(asked));
-                let _ = wire::send(&mut to, &moved, &[]).await;
-                return;
+        let (came, mut is_told) = (Instant::now(), false);
+        let (mut session, _input) = loop {
+            tokio::select! {
+              biased;
+              () = self.leaving.cancelled() => {
+                  let moved = FromKeeper::HandingOver(Some(asked));
+                  let _ = wire::send(&mut to, &moved, &[]).await;
+                  return;
+              }
+              message = &mut leaves => {
+                  if matches!(message, Ok((ToKeeper::Enough, _))) {
+                      let answer = Answer::refused(request, before_its_turn());
+                      let answer = FromKeeper::Done(Box::new(answer));
+                      let _ = wire::send(&mut to, &answer, &[]).await;
+                  }
+                  return;
+              }
+              () = self.ending.cancelled() => return,
+              turn = &mut turn => break turn,
+              () = sleep_until(came + TELLS), if !is_told => {
+                  is_told = true;
+                  let waits = FromKeeper::Say(waits_for(&self.control.link()));
+                  if wire::send(&mut to, &waits, &[]).await.is_err() {
+                      return;
+                  }
+              }
+              // Turning the screen off is never given up.
+              () = sleep_until(came + PATIENCE), if !request.only_locks() => {
+                  let answer = Answer::refused(request, Why::new(Code::Busy, GIVEN_UP));
+                  let answer = FromKeeper::Done(Box::new(answer));
+                  let _ = wire::send(&mut to, &answer, &[]).await;
+                  return;
+              }
             }
-            message = &mut leaves => {
-                if matches!(message, Ok((ToKeeper::Enough, _))) {
-                    let answer = Answer::refused(request, before_its_turn());
-                    let answer = FromKeeper::Done(Box::new(answer));
-                    let _ = wire::send(&mut to, &answer, &[]).await;
-                }
-                return;
-            }
-            () = self.ending.cancelled() => return,
-            turn = turn => turn,
         };
         let work = async {
             // Also for the case that this process is killed meanwhile.
@@ -694,6 +717,21 @@ impl Keeper {
                 wire::until_left(&mut from).await
             };
             let _ = timeout(RECEIVING, taken).await;
+        }
+    }
+}
+
+/// Why a request has no turn yet, for a person who may only hear it. When the one before
+/// it waits for the owner, that is what the owner has to know.
+pub(crate) fn waits_for(link: &Link) -> String {
+    match link {
+        Link::Preparing(what) => format!("{what} This command waits for that too."),
+        Link::Connecting | Link::Down { .. } => {
+            "ohand is still connecting to the iPhone. This command waits for that.".into()
+        }
+        Link::Up | Link::Quiet => {
+            "Another command or an agent is using the iPhone. This command waits for its turn."
+                .into()
         }
     }
 }
@@ -899,12 +937,15 @@ async fn ask_and_wait(
     // Since when nobody said anything. None before its turn, and while the owner has to
     // unlock the iPhone.
     let quiet = StdMutex::new(None);
+    let has_begun = AtomicBool::new(false);
     let set = |since| *quiet.lock().unwrap_or_else(PoisonError::into_inner) = since;
     let hears = |message: &str| {
-        set((Cause::of(message) != Cause::Locked).then(Instant::now));
+        let is_ours = has_begun.load(Ordering::Relaxed) && Cause::of(message) != Cause::Locked;
+        set(is_ours.then(Instant::now));
         say(message);
     };
     let begins = || {
+        has_begun.store(true, Ordering::Relaxed);
         set(Some(Instant::now()));
         began();
     };

@@ -816,6 +816,8 @@ refuses it on cellular data.
   running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
+- Commands wait for each other. After 3 seconds, one that waits says why, for example that the iPhone has to be unlocked.
+  After 60 seconds it is given up with `busy`, and nothing was sent. `ohand key lock` goes on waiting.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then. While the command still
   waits for another one, nothing was sent, and the result is `not_sent`.
 

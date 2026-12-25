@@ -8,7 +8,7 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
-    keeper::interrupted,
+    keeper::{TELLS, interrupted, waits_for},
     reason::Code,
     rules::Rules,
     session::{batch_time, until_connected},
@@ -199,6 +199,7 @@ impl Desk {
             let why = format!("{QUEUE_OF_ONE} commands wait or run already");
             return refused(Why::new(Code::Busy, why));
         };
+        let (came, mut is_told) = (tokio::time::Instant::now(), false);
         loop {
             let (reply, answer) = oneshot::channel();
             let fate = Fate::default();
@@ -227,14 +228,22 @@ impl Desk {
                 self.patience()
             };
             let mut answer = std::pin::pin!(in_time(answer, &fate, most));
-            let answer = tokio::select! {
-                biased;
-                answer = &mut answer => answer,
-                () = coming.left.cancelled() => {
-                    if fate.decide() {
-                        return refused(left());
+            let answer = loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut answer => break answer,
+                    () = coming.left.cancelled() => {
+                        if fate.decide() {
+                            return refused(left());
+                        }
+                        break answer.await;
                     }
-                    answer.await
+                    () = sleep_until(came + TELLS), if !is_told && !fate.is_decided() => {
+                        is_told = true;
+                        // Without a connection, the one before is not started yet.
+                        let link = self.control().map_or(Link::Connecting, |c| c.link());
+                        let _ = coming.news.send(News::Say(waits_for(&link)));
+                    }
                 }
             };
             let Some(answer) = answer else {
