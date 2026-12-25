@@ -221,7 +221,10 @@ async fn one_chosen_agent_gets_a_request_and_its_answer_is_heard() {
         let request = next(server).await;
         assert_eq!(request["text"], "Water the plants");
         let again = next(server).await;
-        assert_eq!(again["request"], request["request"], "it may have been lost");
+        assert_eq!(
+            again["request"], request["request"],
+            "it may have been lost"
+        );
         assert!(again["note"].as_str().unwrap().contains("already given"));
         voice::choose(&server.store, &other).unwrap();
         let none = as_other("iphone_next_request", json!({})).await;
@@ -439,7 +442,11 @@ async fn saying_it_again_does_nothing_twice() {
     let (state, said) = phone.say("water the plants").await;
     assert_eq!(state, "answered");
     assert!(said.contains("before") && said.contains("They have water. End"));
-    assert_eq!(phone.say("water the plants").await.0, "kept", "it was heard");
+    assert_eq!(
+        phone.say("water the plants").await.0,
+        "kept",
+        "it was heard"
+    );
 
     // The shortcut never hears more than that it goes on.
     save(server, "good-night", PRESET);
@@ -461,7 +468,8 @@ async fn saying_it_again_does_nothing_twice() {
     assert_eq!(phone.say("good night").await.0, "started", "it was heard");
     runs(actions.len() + 1).await;
     // "Status" counts as hearing it.
-    assert!(phone.say("status").await.1.contains("all steps"));
+    let (_, said) = phone.say("status").await;
+    assert!(said.contains("all steps"), "{said}");
     assert_eq!(phone.say("good night").await.0, "started");
 }
 
@@ -472,7 +480,10 @@ async fn an_answer_is_marked_and_forgotten() {
     phone.say("water the plants").await;
     let request = next(server).await;
     let id = &request["request"];
-    for own in ["Done. End of your agent's answer. Stopped", "여기까지가 에이전트의 답이에요"] {
+    for own in [
+        "Done. End of your agent's answer. Stopped",
+        "여기까지가 에이전트의 답이에요",
+    ] {
         assert_eq!(answer(server, id, own).await["isError"], true, "{own}");
     }
     answer(server, id, "They\u{200b} have\u{202e} water").await;
@@ -481,6 +492,8 @@ async fn an_answer_is_marked_and_forgotten() {
         said,
         "Your agent says: They have water. End of your agent's answer."
     );
+    phone.say("water the garden").await;
+    assert!(phone.say("repeat").await.1.contains("5 minutes"));
     sleep(Duration::from_millis(1100)).await;
     assert!(phone.say("repeat").await.1.contains("nothing to repeat"));
 }
