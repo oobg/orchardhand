@@ -482,8 +482,8 @@ lines! {
         "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
         "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     MaybePaired
-        "The iPhone may have been paired all the same. Ask your agent if it has the pairing. If it does not, remove the new orchardhand on the iPhone, and run `{ohand} pair --for-agent` again."
-        "그래도 아이폰은 페어링됐을 수 있습니다. 에이전트에게 페어링을 받았는지 물어보세요. 받지 못했다면 아이폰에서 새로 생긴 orchardhand를 지우고 `{ohand} pair --for-agent` 명령을 다시 실행하세요.";
+        "The iPhone may have been paired all the same. First look on the iPhone for a new orchardhand in its list of paired computers. If there is one, and your agent is not connected or you are not sure, remove it there. To try again, run `{ohand} pair --for-agent`."
+        "그래도 아이폰은 페어링됐을 수 있습니다. 먼저 아이폰에서 페어링한 컴퓨터 목록에 새로 생긴 orchardhand가 있는지 보세요. 있는데 에이전트가 연결되지 않았거나 확실하지 않으면 거기서 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     ForAgentStopped
         "Stopped. The text for your agent is worth nothing now."
         "멈췄습니다. 에이전트에게 준 글은 이제 쓸 수 없습니다.";

@@ -168,9 +168,15 @@ pub(super) async fn over(
     };
     let ours = random();
     near.say(ToNear::Random { random: ours });
-    let theirs = match near.hear(until).await? {
-        ToFar::Reveal { random } if promise(&random) == hash => random,
-        _ => return Err(lost()),
+    let theirs = match near.hear(until).await {
+        Ok(ToFar::Reveal { random }) if promise(&random) == hash => random,
+        _ => {
+            return Err(Error::Invalid(
+                "it ended before there was a number, and nothing was paired. Do not use this text \
+                 again, and ask the owner for a new one"
+                    .into(),
+            ));
+        }
     };
     tell(Told::Number(number(&binding, &theirs, &ours)));
     let ToFar::Allowed { seconds, iphone } = near.hear(until).await? else {
@@ -395,6 +401,8 @@ async fn pass_on(
             // Whoever has a code stays, see `accept`. It is not kept for later, because then
             // the next iPhone would be let go of.
             Some(ToFar::Leave) => leave.notify_waiters(),
+            // Only this side knows how the pairing went.
+            Some(ToFar::No(Why::Nobody | Why::TooManyWrong)) => return Why::Other,
             Some(ToFar::No(why)) => return why,
             _ => return Why::Other,
         }

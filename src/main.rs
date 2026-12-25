@@ -151,7 +151,7 @@ enum Command {
         #[arg(long, conflicts_with_all = ["file", "cable", "show_developer_mode"])]
         for_agent: bool,
         /// For the agent: pair through the computer that made this text with
-        /// --for-agent. The iPhone can be anywhere
+        /// --for-agent. The iPhone can be anywhere. - reads it from standard input
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["cable", "show_developer_mode", "for_agent"])]
         through: Option<String>,
         /// Which of your iPhones it is, by its name in Tailscale, if several are online
@@ -511,14 +511,8 @@ async fn run(target: Target, command: Command) -> Result<()> {
         } => {
             let file = check_new(file)?;
             let (dir, proxy) = (saved::folder()?, target.proxy()?);
-            let invitation = text.parse()?;
-            let pairing = Box::pin(through::run(&dir, &file, &invitation, proxy));
-            return tokio::select! {
-                done = pairing => done,
-                _ = tokio::signal::ctrl_c() => {
-                    Err(Error::Invalid("cancelled. If the iPhone was paired already, that stays".into()))
-                }
-            };
+            let invitation = through::invitation(&text)?;
+            return through::until_ended(&dir, &file, &invitation, proxy).await;
         }
         Command::Pair { file, cable, .. } => {
             return match file {

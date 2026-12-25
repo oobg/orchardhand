@@ -14,7 +14,7 @@ use std::{
 use common::Folder;
 use orchardhand::{
     cli::{
-        for_agent::{self, Ended, World},
+        for_agent::{self, Ended, Stand, World},
         setup::words::{Line, Words},
         way::{Iphone, Tailnet},
     },
@@ -46,8 +46,10 @@ enum Step {
     /// The owner types this and presses Return.
     Types(&'static str),
     Happens(Event),
+    /// An iPhone gets an answer from the agent.
+    Answers,
 }
-use Step::{Happens, Types};
+use Step::{Answers, Happens, Types};
 
 struct Pretend {
     /// The last one stays.
@@ -155,7 +157,7 @@ impl World for Pretend {
         allows: impl AsyncFnOnce(u8) -> bool,
         tell: &dyn Fn(Event),
         leave: &Notify,
-        paired: &dyn Fn(),
+        stands: &dyn Fn(Stand),
     ) -> Result<Ended> {
         self.iphone.set(Some(iphone));
         ready(TEXT);
@@ -167,6 +169,7 @@ impl World for Pretend {
                 match step {
                     Some(Types(typed)) => self.typed.0.send(typed).unwrap(),
                     Some(Happens(event)) => tell(event),
+                    Some(Answers) => stands(Stand::MaybePaired),
                     None => return,
                 }
             }
@@ -190,7 +193,7 @@ impl World for Pretend {
         }
         let ended = self.ends.take().unwrap()?;
         if ended.is_ok() {
-            paired();
+            stands(Stand::Paired);
         }
         Ok(ended)
     }
@@ -278,19 +281,23 @@ async fn there_is_one_try_for_the_number() {
     }
 }
 
-/// Once the digits were said, the iPhone may be paired although nobody heard of it.
+/// What this computer passed on counts, whatever the agent says.
 #[tokio::test(start_paused = true)]
-async fn after_the_digits_nobody_says_that_nothing_was_paired() {
-    for (why, last) in [
-        (Why::Other, Line::MaybePaired),
-        (Why::TimeOver, Line::MaybePaired),
-        (Why::UsedTwice, Line::MaybePaired),
-        (Why::TooManyWrong, Line::ForAgentAgain),
-        (Why::Nobody, Line::ForAgentAgain),
+async fn after_an_answer_nobody_says_that_nothing_was_paired() {
+    for why in [
+        Why::Other,
+        Why::TimeOver,
+        Why::UsedTwice,
+        Why::TooManyWrong,
+        Why::Nobody,
     ] {
+        let world = Pretend::new([Types("42"), Answers], Ok(Err(why)));
+        assert!(!world.run(None).await.unwrap());
+        assert_eq!(world.lines().last(), Some(&Line::MaybePaired), "{why:?}");
+        // No iPhone got an answer, so the digits alone mean nothing.
         let world = Pretend::new([Types("42"), Happens(code())], Ok(Err(why)));
         assert!(!world.run(None).await.unwrap());
-        assert_eq!(world.lines().last(), Some(&last), "{why:?}");
+        assert_eq!(world.lines().last(), Some(&Line::ForAgentAgain), "{why:?}");
     }
 }
 
@@ -415,6 +422,12 @@ fn the_commands_fail_before_anything_happens() {
         "{said}"
     );
     assert!(!said.contains("hidden"), "{said}");
+    // Nothing on standard input is no text either.
+    let (code, said) = ohand(&["pair", file, "--through", "-"]);
+    assert!(
+        code == Some(1) && said.contains("not the whole text"),
+        "{said}"
+    );
     // Only this way of pairing can go through a proxy.
     let proxy = ["--proxy", "127.0.0.1:1"];
     let (_, said) = ohand(&["pair", file, "--through", "x", proxy[0], proxy[1]]);

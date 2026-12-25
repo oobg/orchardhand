@@ -51,8 +51,8 @@ pub trait World {
     fn tailnet(&self) -> impl Future<Output = Tailnet>;
     /// Whether the iPhone may list this computer from before.
     fn has_pairings(&self) -> bool;
-    /// See [`Near::run`]. `ready` hears the text for the agent, and `paired` when the
-    /// iPhone is paired. Then only what the agent could do with that is still open.
+    /// See [`Near::run`]. `ready` hears the text for the agent, and `stands` how it stands
+    /// with the iPhone, whenever that changes.
     fn pass_on(
         &self,
         iphone: IpAddr,
@@ -60,7 +60,7 @@ pub trait World {
         allows: impl AsyncFnOnce(u8) -> bool,
         tell: &dyn Fn(Event),
         leave: &Notify,
-        paired: &dyn Fn(),
+        stands: &dyn Fn(Stand),
     ) -> impl Future<Output = Result<Ended>>;
     fn show_developer_mode(&self, trust: &dyn Fn()) -> impl Future<Output = Option<Result<()>>>;
 }
@@ -73,8 +73,8 @@ pub type Ended = std::result::Result<Option<Tried>, Why>;
 pub enum Stand {
     #[default]
     NotPaired,
-    /// The digits were said. The last message may have arrived although nobody here heard
-    /// of it.
+    /// An iPhone got an answer. The last one may have arrived although nobody here heard of
+    /// it.
     MaybePaired,
     Paired,
 }
@@ -103,18 +103,13 @@ pub async fn run(world: &impl World, wanted: Option<&str>, stand: &Cell<Stand>) 
     let line = match ended {
         Err(why) => {
             world.say(&Words::because(Line::NotForAgent, why));
-            world.say(&Line::ForAgentAgain.into());
+            world.say(&again(stand.get()).into());
             return Ok(false);
         }
         Ok(Err(why)) => {
             world.say(&reason(why).into());
-            // After these, the agent's side knows that it is not.
-            let is_sure = matches!(why, Why::Nobody | Why::TooManyWrong);
-            again(if is_sure {
-                Stand::NotPaired
-            } else {
-                stand.get()
-            })
+            // What this computer saw counts, not what the agent says.
+            again(stand.get())
         }
         Ok(Ok(tried)) => match tried {
             Some(Tried::Connected) => Line::AgentReached,
@@ -245,9 +240,11 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
         typed.notified().await;
         is_right.get()
     };
-    let paired = || {
-        stand.set(Stand::Paired);
-        ask(Line::AgentPaired);
+    let stands = |now: Stand| {
+        stand.set(now);
+        if now == Stand::Paired {
+            ask(Line::AgentPaired);
+        }
     };
     let once = |line: Line| {
         if !told.borrow().contains(&line) {
@@ -279,13 +276,8 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
         telling.give_hints(&once, show).await;
     };
     let mut hints = pin!(hints);
-    let tell = |event: Event| {
-        if let Event::Code(_) = event {
-            stand.set(Stand::MaybePaired);
-        }
-        telling.tell(event);
-    };
-    let mut work = pin!(world.pass_on(iphone, &ready, allows, &tell, &telling.leave, &paired));
+    let tell = |event: Event| telling.tell(event);
+    let mut work = pin!(world.pass_on(iphone, &ready, allows, &tell, &telling.leave, &stands));
     let mut is_there = true;
     loop {
         tokio::select! {
@@ -368,17 +360,20 @@ impl World for Real<'_> {
         allows: impl AsyncFnOnce(u8) -> bool,
         tell: &dyn Fn(Event),
         leave: &Notify,
-        paired: &dyn Fn(),
+        stands: &dyn Fn(Stand),
     ) -> Result<Ended> {
         let near = Near::open(self.address, self.port).await?;
         ready(&near.invitation().text());
-        Ok(match near.run(iphone, allows, leave, tell).await {
-            Ok(done) => {
-                paired();
-                Ok(done.tried().await)
-            }
-            Err(why) => Err(why),
-        })
+        let answered = || stands(Stand::MaybePaired);
+        Ok(
+            match near.run(iphone, allows, leave, tell, &answered).await {
+                Ok(done) => {
+                    stands(Stand::Paired);
+                    Ok(done.tried().await)
+                }
+                Err(why) => Err(why),
+            },
+        )
     }
 
     async fn show_developer_mode(&self, trust: &dyn Fn()) -> Option<Result<()>> {

@@ -133,7 +133,13 @@ async fn with<F: Future<Output = ()>>(
     let allows = async |number: u8| numbers.recv().await == Some(number);
     let all = async {
         tokio::join!(
-            async { Ok(near.run(IPHONE, allows, &STAY, &tell).await?.tried().await) },
+            async {
+                Ok(near
+                    .run(IPHONE, allows, &STAY, &tell, &|| {})
+                    .await?
+                    .tried()
+                    .await)
+            },
             async {
                 let mut paired =
                     far::over(dial(&invitation).await, &invitation, &tell_agent).await?;
@@ -327,7 +333,7 @@ async fn the_owner_can_let_go_of_another_device() {
     };
     let all = async {
         tokio::join!(
-            near.run(IPHONE, async |_| true, &leave, &tell),
+            near.run(IPHONE, async |_| true, &leave, &tell, &|| {}),
             async { far::over(dial(&invitation).await, &invitation, &|_| {}).await },
             phones,
         )
@@ -359,7 +365,7 @@ async fn an_iphone_with_a_code_stays() {
     };
     let all = async {
         tokio::join!(
-            near.run(IPHONE, async |_| true, &leave, &tell),
+            near.run(IPHONE, async |_| true, &leave, &tell, &|| {}),
             async { far::over(dial(&invitation).await, &invitation, &|_| {}).await },
             phone,
         )
@@ -394,7 +400,7 @@ async fn after_a_code_nobody_says_that_nothing_was_paired() {
             let _phone = FakeIPhone::choose_computer(port).await;
             std::future::pending::<()>().await;
         });
-        let mut near = Box::pin(near.run(IPHONE, async |_| true, &STAY, &tell));
+        let mut near = Box::pin(near.run(IPHONE, async |_| true, &STAY, &tell, &|| {}));
         let stream = dial(&invitation).await;
         let mut far = Box::pin(far::over(stream, &invitation, &|_| {}));
         let all = async {
@@ -467,7 +473,7 @@ fn its_part(promised: [u8; 32], revealed: [u8; 32]) -> [Value; 2] {
 async fn the_number_belongs_to_what_was_promised() {
     let said = its_part([1; 32], [2; 32]).map(|said| (Duration::ZERO, said));
     let (why, _) = hears(said.into()).await;
-    assert!(why.contains("ended it"), "{why}");
+    assert!(why.contains("Do not use this text again"), "{why}");
 }
 
 #[test]
@@ -501,9 +507,11 @@ async fn the_agent_does_not_wait_longer_than_a_pairing_can_take() {
         let said = all[..heard].iter().cloned();
         let slowly = said.map(|said| (Duration::from_secs(140), said)).collect();
         let (why, took) = hears(slowly).await;
-        let expected = match heard == all.len() {
-            true => "no iPhone paired in time",
-            false => "did not go on in time",
+        let expected = match heard {
+            // Between the promise and the number.
+            1 => "Do not use this text again",
+            4 => "no iPhone paired in time",
+            _ => "did not go on in time",
         };
         assert!(why.contains(expected), "{why}");
         assert!(took >= LIFE && took < LIFE + GOODBYES, "{took:?}");
@@ -565,7 +573,13 @@ async fn the_iphone_is_only_looked_for_in_the_tailnet() {
     for elsewhere in ["127.0.0.1", "192.168.0.9", "8.8.8.8", "fd7a:115c:a1e0::9"] {
         let (near, invitation, port, _) = near(|_| true).await;
         let (near, far) = tokio::join!(
-            near.run(elsewhere.parse().unwrap(), async |_| true, &STAY, &|_| {}),
+            near.run(
+                elsewhere.parse().unwrap(),
+                async |_| true,
+                &STAY,
+                &|_| {},
+                &|| {}
+            ),
             async { far::over(dial(&invitation).await, &invitation, &|_| {}).await },
         );
         let why = far.err().unwrap().to_string();
@@ -579,7 +593,7 @@ async fn the_iphone_is_only_looked_for_in_the_tailnet() {
 async fn nothing_is_announced_without_the_owner() {
     let (near, invitation, port, _) = near(|_| true).await;
     let (near, far) = tokio::join!(
-        near.run(IPHONE, async |_| false, &STAY, &|_| {}),
+        near.run(IPHONE, async |_| false, &STAY, &|_| {}, &|| {}),
         far::over(dial(&invitation).await, &invitation, &|_| {}),
     );
     assert_eq!(near.err(), Some(Why::Refused));
@@ -614,7 +628,7 @@ async fn only_the_text_lets_in_and_only_once() {
         assert_eq!(hear(&mut again).await, twice);
         assert_eq!(hear(&mut agent).await, twice);
     };
-    let (ended, ()) = tokio::join!(near.run(IPHONE, owner, &STAY, &|_| {}), others);
+    let (ended, ()) = tokio::join!(near.run(IPHONE, owner, &STAY, &|_| {}, &|| {}), others);
     assert_eq!(ended.err(), Some(Why::UsedTwice));
     assert_eq!(*port.borrow(), 0);
     let gone = TcpStream::connect(invitation.address).await;
@@ -672,11 +686,91 @@ async fn passes_on_nothing_but_a_pairing() {
             assert!(got.is_empty());
         };
         let tell = |event| heard.borrow_mut().push(event);
-        let (ended, ()) = tokio::join!(near.run(IPHONE, async |_| true, &STAY, &tell), bad);
+        let (ended, ()) = tokio::join!(near.run(IPHONE, async |_| true, &STAY, &tell, &|| {}), bad);
         assert!(ended.is_err());
         let expected = then.map(|_| Event::Listening);
         assert_eq!(heard.into_inner(), Vec::from_iter(expected));
     }
+}
+
+/// The computer near the iPhone goes by what it passed on itself.
+#[tokio::test]
+async fn knows_by_itself_whether_an_iphone_got_an_answer() {
+    let id = "9f0c1f2e-5a56-4d1c-8f0b-6f1f6a3f4a11";
+    let tag = BASE64_STANDARD.encode([1; 6]);
+    let answer = json!({"message": {"plain": {"_0": {
+        "response": {"_1": {"handshake": {"_0": {}}}}}}}});
+    let answer = json!({"Said": {"phone": 1, "message": answer.to_string()}});
+    let many = vec![json!({"Event": "Came"}); 201];
+    let cases = [
+        (vec![json!({"Failed": "Nobody"})], Why::Nobody, false),
+        (vec![answer, json!({"Failed": "Nobody"})], Why::Nobody, true),
+        (many, Why::Other, false),
+    ];
+    for (says, why, is_answered) in cases {
+        let (near, invitation, mut port, _) = near(|_| true).await;
+        let answered = std::cell::Cell::new(false);
+        let agent = async {
+            let mut agent = stranger(&invitation, VERSION, &invitation.secret).await;
+            agree(&mut agent).await;
+            hear(&mut agent).await;
+            let announce = json!({"Announce": {"identifier": id, "tag": tag}});
+            send(&mut agent, &announce).await.unwrap();
+            assert_eq!(hear(&mut agent).await, json!("Listening"));
+            let port = *port.wait_for(|port| *port != 0).await.unwrap();
+            let mut phone = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            phone.write_all(b"RPPairing").await.unwrap();
+            hear(&mut agent).await;
+            for said in &says {
+                // It may have ended already.
+                let _ = send(&mut agent, said).await;
+            }
+            while hear(&mut agent).await != Value::Null {}
+        };
+        let answers = || answered.set(true);
+        let came = std::cell::Cell::new(0);
+        let tell = |event| came.set(came.get() + usize::from(event == Event::Came));
+        let near = near.run(IPHONE, async |_| true, &STAY, &tell, &answers);
+        let (ended, ()) = tokio::join!(near, agent);
+        assert_eq!(ended.err(), Some(why));
+        assert_eq!(answered.get(), is_answered);
+        assert_eq!(came.get(), if why == Why::Other { 200 } else { 0 });
+    }
+}
+
+/// Otherwise it would keep the place of another one.
+#[tokio::test]
+async fn an_iphone_that_was_let_go_is_closed_soon() {
+    let (near, invitation, mut port, _) = near(|_| true).await;
+    let agent = async {
+        let mut agent = stranger(&invitation, VERSION, &invitation.secret).await;
+        agree(&mut agent).await;
+        hear(&mut agent).await;
+        let id = "9f0c1f2e-5a56-4d1c-8f0b-6f1f6a3f4a11";
+        let tag = BASE64_STANDARD.encode([1; 6]);
+        let announce = json!({"Announce": {"identifier": id, "tag": tag}});
+        send(&mut agent, &announce).await.unwrap();
+        hear(&mut agent).await;
+        let port = *port.wait_for(|port| *port != 0).await.unwrap();
+        // More than have a place at once, and none of them hangs up.
+        let mut phones = Vec::new();
+        for phone in 1..=3 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(b"RPPairing").await.unwrap();
+            phones.push(stream);
+            let came = json!({"Came": {"phone": phone, "device": 0}});
+            assert_eq!(hear(&mut agent).await, came);
+            let gone = json!({"Gone": {"phone": phone}});
+            send(&mut agent, &gone).await.unwrap();
+            sleep(Duration::from_millis(1500)).await;
+        }
+        send(&mut agent, &json!({"Failed": "Nobody"}))
+            .await
+            .unwrap();
+    };
+    let near = near.run(IPHONE, async |_| true, &STAY, &|_| {}, &|| {});
+    let (ended, ()) = tokio::join!(near, agent);
+    assert_eq!(ended.err(), Some(Why::Nobody));
 }
 
 /// What an iPhone says after it was paired is for whoever has the key.
@@ -709,10 +803,13 @@ async fn other_devices_get_no_answer() {
     };
     let began = std::time::Instant::now();
     let (near, far, ()) = tokio::join!(
-        near.run(IPHONE, async |_| true, &STAY, &|event| assert_eq!(
-            event,
-            Event::Listening
-        )),
+        near.run(
+            IPHONE,
+            async |_| true,
+            &STAY,
+            &|event| assert_eq!(event, Event::Listening),
+            &|| {}
+        ),
         far::over(dial(&invitation).await, &invitation, &|_| {}),
         phone,
     );
@@ -725,7 +822,9 @@ async fn other_devices_get_no_answer() {
 async fn the_time_is_over_even_when_nobody_came() {
     let (mut near, invitation, ..) = near(|_| true).await;
     near.ends_in(Duration::from_millis(100));
-    let ended = near.run(IPHONE, async |_| true, &STAY, &|_| {}).await;
+    let ended = near
+        .run(IPHONE, async |_| true, &STAY, &|_| {}, &|| {})
+        .await;
     assert_eq!(ended.err(), Some(Why::TimeOver));
     assert!(TcpStream::connect(invitation.address).await.is_err());
 }
