@@ -1,0 +1,240 @@
+//! `ohand wait --name`: until one element on the screen changes. The commands run as real
+//! programs, with a pretend iPhone.
+
+#[macro_use]
+mod common;
+
+use std::{
+    process::Output,
+    time::{Duration, Instant},
+};
+
+use common::{APP, BANK, Fake, Folder, keep, run, save};
+use orchardhand::{
+    cli::keeper,
+    control::{
+        Front,
+        tree::{RawElement, RawTree},
+    },
+};
+use serde_json::Value;
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+const LONG: Duration = Duration::from_secs(600);
+const FIELD: u64 = 1 << 18;
+
+fn screen(name: &str, value: &str, traits: u64) -> RawTree {
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Notes".into()),
+        elements: vec![RawElement {
+            name: Some(name.into()),
+            value: Some(value.into()),
+            frame: Some([20.0, 100.0, 350.0, 40.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        }],
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+fn switch(on: bool) -> RawTree {
+    screen("Sync", if on { "1" } else { "0" }, 1 << 53)
+}
+
+/// The outcome, the code of the reason and the exit code.
+fn end(output: &Output) -> (String, String, i32) {
+    let told: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+    let text = |part: &Value| part.as_str().unwrap_or_default().to_owned();
+    (
+        text(&told["outcome"]),
+        text(&told["reason"]["code"]),
+        output.status.code().unwrap(),
+    )
+}
+
+fn ended(outcome: &str, code: &str, exit: i32) -> (String, String, i32) {
+    (outcome.into(), code.into(), exit)
+}
+
+/// Waits, and does this once it has looked for the first time.
+async fn wait_and(
+    folder: &Folder,
+    phone: &Fake,
+    args: &[&str],
+    then: impl AsyncFnOnce(),
+) -> Output {
+    let before = phone.at().trees;
+    let args = [&["wait", "--timeout", "25", "--json"], args].concat();
+    let then = async {
+        wait_while!(phone.at().trees == before);
+        // The answer still has to get there.
+        sleep(Duration::from_millis(300)).await;
+        then().await;
+    };
+    tokio::join!(run(folder, &args), then).0
+}
+
+fn sent_nothing(phone: &Fake) -> bool {
+    let phone = phone.at();
+    phone.touches.is_empty() && phone.keys == 0 && phone.launched.is_empty()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_the_element_changes_and_holds_nobody_up() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(switch(false));
+    for args in [
+        &["--name", "Sync"][..],
+        &["--name", "Sync", "--value", "on"],
+    ] {
+        phone.at().tree = Some(switch(false));
+        let out = wait_and(&folder, &phone, args, async || {
+            // Another command gets its turn meanwhile.
+            assert!(run(&folder, &["apps"]).await.status.success());
+            phone.at().tree = Some(switch(true));
+        })
+        .await;
+        assert_eq!(end(&out), ended("changed", "", 0));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("Sync"));
+    }
+    let already = ["wait", "--name", "Sync", "--value", "on", "--json"];
+    assert_eq!(end(&run(&folder, &already).await), ended("already", "", 0));
+    let late = ["wait", "--name", "Sync", "--timeout", "1", "--json"];
+    assert_eq!(end(&run(&folder, &late).await), ended("timed_out", "", 6));
+    assert!(sent_nothing(&phone) && phone.at().buttons.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_with_the_reason_when_nobody_may_look_any_more() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(switch(false));
+    let sync = ["--name", "Sync"];
+    // Also when control is back before the next look.
+    let out = wait_and(&folder, &phone, &sync, async || {
+        assert!(run(&folder, &["take"]).await.status.success());
+        assert!(run(&folder, &["give"]).await.status.success());
+        phone.at().tree = Some(switch(true));
+    });
+    assert_eq!(end(&out.await), ended("stopped", "taken_over", 1));
+    assert!(run(&folder, &["take"]).await.status.success());
+    let looks = phone.at().trees;
+    let out = run(&folder, &["wait", "--name", "Sync", "--json"]).await;
+    assert_eq!(end(&out), ended("stopped", "taken_over", 1));
+    assert_eq!(phone.at().trees, looks);
+    assert!(run(&folder, &["give"]).await.status.success());
+
+    for (front, code) in [
+        (Front::App(BANK.into()), "protected"),
+        (Front::Locked, "locked"),
+    ] {
+        phone.at().front = Front::App(APP.into());
+        phone.at().tree = Some(switch(false));
+        let out = wait_and(&folder, &phone, &sync, async || {
+            let mut phone = phone.at();
+            phone.front = front;
+            phone.tree = Some(switch(true));
+        });
+        assert_eq!(end(&out.await), ended("stopped", code, 1));
+    }
+    assert!(sent_nothing(&phone));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_the_element_or_its_app_has_left() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    for (front, tree, code) in [
+        (APP, screen("Another page", "0", 1 << 53), "not_found"),
+        // It has the same name and the wanted value, but it is another one.
+        ("com.example.odd", switch(true), "wrong_app"),
+    ] {
+        phone.at().front = Front::App(APP.into());
+        phone.at().tree = Some(switch(false));
+        let args = ["--name", "Sync", "--value", "on"];
+        let out = wait_and(&folder, &phone, &args, async || {
+            let mut phone = phone.at();
+            phone.front = Front::App(front.into());
+            phone.tree = Some(tree);
+        });
+        assert_eq!(end(&out.await), ended("left", code, 4));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_hears_whether_a_withheld_value_changes() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let password = |value| screen("Password", value, 1 << 24);
+    let withheld = ended("stopped", "withheld", 1);
+    for value in ["hunter2", ""] {
+        phone.at().tree = Some(password(value));
+        let looks = phone.at().trees;
+        for args in [&[][..], &["--value", "hunter2"]] {
+            let all = [&["wait", "--name", "Password", "--json"], args].concat();
+            assert_eq!(end(&run(&folder, &all).await), withheld);
+        }
+        assert_eq!(phone.at().trees, looks + 2, "it says so after one look");
+    }
+    // It was an ordinary field at first.
+    phone.at().tree = Some(screen("Password", "a", FIELD));
+    let looks = phone.at().trees;
+    let out = wait_and(&folder, &phone, &["--name", "Password"], async || {
+        phone.at().tree = Some(password("hunter2"));
+    });
+    assert_eq!(end(&out.await), withheld);
+    assert!(phone.at().trees > looks);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_needs_an_event_or_something_on_the_screen() {
+    let folder = Folder::new();
+    for args in [
+        &["wait"][..],
+        &["wait", "--value", "on"],
+        &["wait", "control.taken", "--name", "Sync"],
+        &["wait", "control.taken", "--value", "on"],
+    ] {
+        assert_eq!(run(&folder, args).await.status.code(), Some(2), "{args:?}");
+    }
+}
+
+/// So it need not read the screen to notice that.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_waits_hears_that_the_screen_moved() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let address = save(&folder);
+    // The iPhone only tells once it is ready for input.
+    let picture = folder.0.join("now.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    assert!(run(&folder, &screen).await.status.success());
+    assert!(run(&folder, &["tap", "0.5", "0.5"]).await.status.success());
+    let (tell, mut news) = watch::channel(());
+    let looks = phone.at().trees;
+    let hearing = async {
+        let began = Instant::now();
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "it hears nothing"
+            );
+            phone.at().stops_moving();
+        }
+    };
+    tokio::select! {
+        () = hearing => {}
+        () = keeper::follow_moves(&folder.0, &address, tell) => unreachable!(),
+    }
+    assert_eq!(phone.at().trees, looks);
+}

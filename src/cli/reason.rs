@@ -137,6 +137,9 @@ codes! {
     SecretField "secret_field"
         "The field is for a password or a code, so nothing was typed."
         "Leave it to the owner. Do not look for a way around it.";
+    Withheld "withheld"
+        "The value of this is not shown to anybody, so nobody is told whether it changes either."
+        "Leave it to the owner. Do not look for a way around it.";
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";

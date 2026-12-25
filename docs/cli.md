@@ -316,6 +316,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
   `--watch` goes on and prints what changes.
 - `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
+- `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.

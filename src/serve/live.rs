@@ -209,6 +209,7 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         let is_command = true;

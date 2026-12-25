@@ -378,6 +378,7 @@ impl Session {
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
+            Request::Glance { named } => self.glance(named, timer).await,
             Request::TapSpot {
                 spot,
                 press,
@@ -1024,6 +1025,21 @@ impl Session {
                 None => Err(Why::new(Code::ValueUnknown, "the slider was not moved")),
             },
         }
+    }
+
+    async fn glance(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        let says = elements::says(&tree, named).map_err(|why| Why::from(&why))?;
+        let says = says.ok_or_else(|| Why::new(Code::Withheld, "its value is not shown"))?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.app = name_of(&front);
+        answer.glance = Some(Glance {
+            app: answer.app.clone(),
+            value: says.value,
+            on: says.on,
+            enabled: says.enabled,
+        });
+        Ok(answer)
     }
 
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {

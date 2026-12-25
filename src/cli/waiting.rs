@@ -1,0 +1,332 @@
+//! Waits until one element on the screen changes. It only looks, and each look is a request
+//! of its own, so others use the iPhone in between.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep_until, timeout_at},
+};
+
+use super::{
+    answer::{Glance, Why},
+    reason::Code,
+};
+
+/// The iPhone gets slow when its screen is read often, so the pauses grow.
+const FIRST: Duration = Duration::from_secs(2);
+const LONGEST: Duration = Duration::from_secs(120);
+/// News from the iPhone ends a pause early, but not before this part of it. A screen can
+/// move all the time.
+const PART: u32 = 4;
+const SHORTEST: Duration = Duration::from_secs(1);
+/// A last look may take this much longer than the wait.
+const LAST_LOOK: Duration = Duration::from_secs(10);
+/// So many looks in a row may tell nothing.
+const MOST_UNSURE: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    /// It says something else, or what was waited for.
+    Changed,
+    /// It said what was waited for from the start.
+    Already,
+    TimedOut,
+    /// It is not on the screen any more, or it is not clear which one it is.
+    Left,
+    /// Something else ended the wait.
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Waited {
+    pub outcome: End,
+    pub reason: Option<Why>,
+}
+
+impl Waited {
+    fn new(outcome: End) -> Self {
+        let reason = None;
+        Self { outcome, reason }
+    }
+
+    pub fn stopped(why: Why) -> Self {
+        Self {
+            outcome: End::Stopped,
+            reason: Some(why),
+        }
+    }
+
+    fn left(why: Why) -> Self {
+        Self {
+            outcome: End::Left,
+            reason: Some(why),
+        }
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        match self.outcome {
+            End::Changed | End::Already => 0,
+            End::Stopped => 1,
+            End::Left => 4,
+            End::TimedOut => 6,
+        }
+    }
+}
+
+/// What a look without an answer means.
+enum Missed {
+    /// It is not there. A screen that is being drawn can say so too.
+    Gone,
+    /// The next look may tell.
+    Unsure,
+    Ends,
+}
+
+impl Missed {
+    fn of(why: &Why) -> Self {
+        let is = |codes: &[Code]| codes.iter().any(|code| code.as_str() == why.code);
+        if is(&[Code::NotFound, Code::Ambiguous, Code::Covered]) {
+            Self::Gone
+        } else if is(&[Code::AppChanged, Code::Incomplete, Code::Busy, Code::NoData]) {
+            Self::Unsure
+        } else {
+            Self::Ends
+        }
+    }
+}
+
+/// `value`: only this one counts. `news` tells when something on the screen moved, as far as
+/// the iPhone says so.
+pub async fn until_changed<F>(
+    value: Option<&str>,
+    at_most: Duration,
+    mut news: watch::Receiver<()>,
+    mut look: impl FnMut() -> F,
+) -> Waited
+where
+    F: Future<Output = Result<Glance, Why>>,
+{
+    let until = Instant::now() + at_most;
+    let mut first: Option<Glance> = None;
+    let (mut is_gone, mut unsure) = (false, 0);
+    let mut pause = FIRST;
+    loop {
+        // What moves from here on may be missing in this look.
+        news.mark_unchanged();
+        let is_last = Instant::now() >= until;
+        let Ok(seen) = timeout_at(until + LAST_LOOK, look()).await else {
+            return Waited::new(End::TimedOut);
+        };
+        match seen {
+            Ok(now) => {
+                (is_gone, unsure) = (false, 0);
+                if first.as_ref().is_some_and(|first| first.app != now.app) {
+                    let why = Why::new(Code::WrongApp, "another app is in front");
+                    return Waited::left(why);
+                }
+                match (&first, value) {
+                    (None, Some(value)) if now.says(value) => return Waited::new(End::Already),
+                    (Some(_), Some(value)) if now.says(value) => return Waited::new(End::Changed),
+                    (Some(first), None) if *first != now => return Waited::new(End::Changed),
+                    (None, _) => first = Some(now),
+                    _ => {}
+                }
+            }
+            Err(why) => match Missed::of(&why) {
+                Missed::Gone if first.is_none() => return Waited::stopped(why),
+                Missed::Gone if is_gone => return Waited::left(why),
+                Missed::Gone => is_gone = true,
+                Missed::Unsure => {
+                    unsure += 1;
+                    if unsure == MOST_UNSURE {
+                        return Waited::stopped(why);
+                    }
+                }
+                Missed::Ends => return Waited::stopped(why),
+            },
+        }
+        if is_last {
+            return Waited::new(End::TimedOut);
+        }
+        let now = Instant::now();
+        let at_least = (pause / PART).max(SHORTEST);
+        let at_most = if is_gone { SHORTEST } else { pause };
+        sleep_until((now + at_least.min(at_most)).min(until)).await;
+        let moved = async {
+            if news.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = sleep_until((now + at_most).min(until)) => {}
+            () = moved => {}
+        }
+        pause = (pause * 3 / 2).min(LONGEST);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    fn glance(on: bool) -> Glance {
+        Glance {
+            app: Some("com.example.notes".into()),
+            value: None,
+            on: Some(on),
+            enabled: Some(true),
+        }
+    }
+
+    fn why(code: Code) -> Why {
+        Why::new(code, "")
+    }
+
+    /// Looks at these one after the other, and then at the last one again and again. Also
+    /// says how often it looked.
+    async fn wait(value: Option<&str>, all: Vec<Result<Glance, Why>>) -> (Waited, usize) {
+        let (_news, heard) = watch::channel(());
+        let looks = Cell::new(0);
+        let waited = until_changed(value, LONG, heard, || {
+            let now = all[looks.get().min(all.len() - 1)].clone();
+            looks.set(looks.get() + 1);
+            async { now }
+        });
+        (waited.await, looks.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_or_the_wanted_value_ends_it() {
+        let (on, off) = (|| Ok(glance(true)), || Ok(glance(false)));
+        let end = async |value, all| {
+            let (waited, looks) = wait(value, all).await;
+            (waited.outcome, looks)
+        };
+        assert_eq!(end(None, vec![off(), off(), on()]).await, (End::Changed, 3));
+        assert_eq!(end(Some("on"), vec![on()]).await, (End::Already, 1));
+        assert_eq!(end(Some("on"), vec![off(), on()]).await, (End::Changed, 2));
+        // Another change is not the wanted one.
+        let disabled = Glance {
+            enabled: Some(false),
+            ..glance(false)
+        };
+        let all = vec![off(), Ok(disabled), on()];
+        assert_eq!(end(Some("on"), all).await, (End::Changed, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_has_left_when_two_looks_say_so_or_another_app_is_there() {
+        let gone = || Err(why(Code::NotFound));
+        let seen = || Ok(glance(false));
+        let (waited, looks) = wait(None, vec![seen(), gone(), gone()]).await;
+        assert_eq!((waited.outcome, looks), (End::Left, 3));
+        assert_eq!(waited.reason.unwrap().code, "not_found");
+        // While a screen is drawn, it can be missing once.
+        let (waited, looks) = wait(None, vec![seen(), gone(), seen(), gone(), gone()]).await;
+        assert_eq!((waited.outcome, looks), (End::Left, 5));
+        // Even if something there has the same name and the wanted value.
+        let other = Glance {
+            app: Some("com.example.other".into()),
+            ..glance(true)
+        };
+        let (waited, _) = wait(Some("on"), vec![seen(), Ok(other)]).await;
+        assert_eq!(waited.outcome, End::Left);
+        let (waited, looks) = wait(None, vec![gone()]).await;
+        assert_eq!((waited.outcome, looks), (End::Stopped, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_owner_ends_it_at_once_and_a_bad_look_only_after_some() {
+        let seen = || Ok(glance(false));
+        for code in [
+            Code::TakenOver,
+            Code::Protected,
+            Code::Locked,
+            Code::Withheld,
+            Code::NotConnected,
+        ] {
+            let (waited, looks) = wait(None, vec![seen(), Err(why(code))]).await;
+            assert_eq!((waited.outcome, looks), (End::Stopped, 2));
+            assert_eq!(waited.reason.unwrap().code, code.as_str());
+        }
+        let bad = || Err(why(Code::Incomplete));
+        let (waited, looks) = wait(None, vec![seen(), bad(), bad(), bad()]).await;
+        assert_eq!((waited.outcome, looks), (End::Stopped, 4));
+        let (waited, _) = wait(None, vec![bad(), seen(), bad(), bad(), Ok(glance(true))]).await;
+        assert_eq!(waited.outcome, End::Changed);
+    }
+
+    /// How often it looks in this time at something that stays the same.
+    async fn looks(at_most: Duration, moves: bool) -> Vec<Duration> {
+        let (tell, heard) = watch::channel(());
+        let began = Instant::now();
+        let looks = RefCell::new(Vec::new());
+        let waiting = until_changed(None, at_most, heard, || {
+            looks.borrow_mut().push(began.elapsed());
+            async { Ok(glance(false)) }
+        });
+        let moving = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if moves {
+                    tell.send_replace(());
+                }
+            }
+        };
+        tokio::select! {
+            waited = waiting => assert_eq!(waited.outcome, End::TimedOut),
+            () = moving => {}
+        }
+        looks.into_inner()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_looks_seldom_even_when_the_screen_always_moves() {
+        let minute = Duration::from_secs(60);
+        let quiet = looks(minute, false).await;
+        assert!(quiet.len() <= 9, "{quiet:?}");
+        // The last look is at the end, so nothing before it is missed.
+        assert_eq!(quiet.last(), Some(&minute));
+        let moving = looks(minute, true).await;
+        assert!(moving.len() <= 18, "{moving:?}");
+        assert!(moving.windows(2).all(|w| w[1] - w[0] >= SHORTEST));
+        assert!(looks(LONG, false).await.len() <= 45);
+        assert!(looks(LONG, true).await.len() <= 145);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn news_ends_a_pause_early() {
+        let (tell, heard) = watch::channel(());
+        let began = Instant::now();
+        let is_on = Cell::new(false);
+        let waiting = until_changed(None, LONG, heard, || {
+            let now = glance(is_on.get());
+            async { Ok(now) }
+        });
+        let turning = async {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            is_on.set(true);
+            tell.send_replace(());
+        };
+        let (waited, ()) = tokio::join!(waiting, turning);
+        assert_eq!(waited.outcome, End::Changed);
+        assert!(began.elapsed() <= Duration::from_secs(330));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_look_that_never_ends_does_not_hold_it_up() {
+        let (_tell, heard) = watch::channel(());
+        let began = Instant::now();
+        let look = std::future::pending::<Result<Glance, Why>>;
+        let waited = until_changed(None, Duration::from_secs(5), heard, look).await;
+        assert_eq!(waited.outcome, End::TimedOut);
+        assert_eq!(began.elapsed(), Duration::from_secs(5) + LAST_LOOK);
+    }
+}
