@@ -1,7 +1,7 @@
 //! Every sentence of `ohand setup`, in each language, side by side.
 //!
-//! They are meant to be heard: whole sentences, one or two at a time, and never an
-//! address, the name of a device or a key.
+//! They are meant to be heard: whole sentences, one or two at a time, and never a key.
+//! Only the question which iPhone it is names devices, as Tailscale does.
 
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +12,9 @@ pub enum Language {
 
 /// The way through the menus of the iPhone: the place in a sentence, the English name,
 /// and the Korean one. The Korean names were read on an iPhone with iOS 27.2.1.
+///
+/// "Pair with orchardhand" was in English there too. The English names of the lists and
+/// of the button to confirm are not known, so the English sentences do not name them.
 const MENUS: &[(&str, &str, &str)] = &[
     ("{settings}", "Settings", "설정"),
     ("{privacy}", "Privacy & Security", "개인정보 보호 및 보안"),
@@ -79,8 +82,23 @@ lines! {
         "Now pair the iPhone, only this once. Put it on the same Wi-Fi as this computer."
         "이제 아이폰을 페어링합니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
     Choose
-        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. Choose orchardhand in the list of devices there."
-        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 기기 목록에서 orchardhand를 고르세요.";
+        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. In the list of other devices there, choose \"Pair with orchardhand\", and confirm."
+        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 \"다른 기기\" 목록에서 영어로 된 \"Pair with orchardhand\" 단추를 누르고, 이어서 \"페어링\" 단추를 누르세요.";
+    PasscodeOnIphone
+        "If the iPhone asks for its passcode, type it on the iPhone, never on this computer. Then six digits appear here."
+        "아이폰이 암호를 물으면 이 컴퓨터가 아니라 아이폰에만 넣으세요. 그다음 여기에 숫자 여섯 개가 나옵니다.";
+    PairedBefore
+        "The list of paired devices may show an orchardhand from before. Leave that one alone."
+        "\"페어링된 기기\" 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
+    Came
+        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device. Then press Return here."
+        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다. 그때는 여기서 Return을 누르세요.";
+    CameAlone
+        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device."
+        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다.";
+    LetGo
+        "I let that one go, and wait again. Choose \"Pair with orchardhand\" on the iPhone."
+        "그 연결을 끊고 다시 기다립니다. 아이폰에서 \"Pair with orchardhand\" 단추를 누르세요.";
     Digits
         "Type these six digits on the iPhone: {detail}. To hear them again, press Return here."
         "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}. 다시 들으려면 여기서 Return을 누르세요.";
@@ -94,20 +112,32 @@ lines! {
         "The digits from before no longer work. The new ones are {detail}."
         "앞의 숫자는 이제 쓸 수 없습니다. 새 숫자는 {detail}.";
     WrongDigits
-        "Those digits did not match. Choose orchardhand on the iPhone again. New digits appear here."
-        "숫자가 맞지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요. 여기에 새 숫자가 나옵니다.";
+        "Those digits did not match. Choose \"Pair with orchardhand\" on the iPhone again. New digits appear here."
+        "숫자가 맞지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요. 여기에 새 숫자가 나옵니다.";
     ThreeWrong
-        "The digits did not match three times, so I wait half a minute. Then choose orchardhand on the iPhone again."
-        "숫자가 세 번 맞지 않아 30초 동안 기다립니다. 그다음 아이폰에서 orchardhand를 다시 고르세요.";
+        "The digits did not match three times, so I wait {detail} seconds. I will say when to go on."
+        "숫자가 세 번 맞지 않아 {detail}초 동안 기다립니다. 이어 갈 때가 되면 말하겠습니다.";
+    ChooseAgain
+        "Now choose \"Pair with orchardhand\" on the iPhone again."
+        "이제 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
+    ManyWrong
+        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To go on, press Return."
+        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 이어 가려면 Return을 누르세요.";
+    ManyWrongAlone
+        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying. To try again, run `ohand setup`."
+        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다. 다시 하려면 `ohand setup` 명령을 실행하세요.";
     DigitsTooOld
-        "Those digits are too old now. Choose orchardhand on the iPhone again for new ones."
-        "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 orchardhand를 다시 고르면 새 숫자가 나옵니다.";
+        "Those digits are too old now. Choose \"Pair with orchardhand\" on the iPhone again for new ones."
+        "그 숫자는 시간이 지나 쓸 수 없습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르면 새 숫자가 나옵니다.";
     Cancelled
-        "The iPhone stopped the pairing. Choose orchardhand there again."
-        "아이폰에서 페어링이 멈췄습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+        "The iPhone stopped the pairing. Choose \"Pair with orchardhand\" there again."
+        "아이폰에서 페어링이 멈췄습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
+    DigitsOnReturn
+        "The pairing keeps stopping before anybody types digits, so I do not say every new number. When the iPhone asks for digits, press Return here to hear them."
+        "숫자를 넣기 전에 페어링이 자꾸 멈춰서, 새 숫자를 매번 말하지는 않겠습니다. 아이폰이 숫자를 물으면 여기서 Return을 누르세요. 그때 말하겠습니다.";
     NotStarted
-        "An iPhone came, but the pairing did not start. Choose orchardhand there again."
-        "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 orchardhand를 다시 고르세요.";
+        "An iPhone came, but the pairing did not start. Choose \"Pair with orchardhand\" there again."
+        "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
     OtherWifi
         "Is orchardhand not in the list? Then the iPhone is on another Wi-Fi. Guest networks also keep devices apart."
         "목록에 orchardhand가 없나요? 그러면 아이폰이 다른 와이파이에 있습니다. 손님용 와이파이에서도 서로 보이지 않습니다.";
@@ -138,6 +168,9 @@ lines! {
     Paired
         "Paired. You will not need digits again."
         "페어링했습니다. 숫자는 다시 넣지 않아도 됩니다.";
+    NotTyped
+        "If you did not type digits just now, press Control-C and run `ohand setup --pair-again`."
+        "방금 숫자를 넣은 적이 없으면 Control-C를 누르고 `ohand setup --pair-again` 명령을 실행하세요.";
     AlreadyPaired
         "Your iPhone is already paired."
         "아이폰은 이미 페어링되어 있습니다.";
@@ -150,9 +183,30 @@ lines! {
     PairingFile
         "The saved pairing cannot be used. {detail} To pair again, run `ohand setup --pair-again`."
         "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `ohand setup --pair-again` 명령을 실행하세요.";
+    ManyIphones
+        "Several of your iPhones are in Tailscale. Which one did you pair? Type its number and press Return."
+        "Tailscale에 아이폰이 여러 대 있습니다. 어느 것을 페어링했나요? 번호를 넣고 Return을 누르세요.";
+    OneLeft
+        "Only one iPhone is left to choose. If it is the one that you paired, type its number and press Return."
+        "고를 수 있는 아이폰이 한 대 남았습니다. 페어링한 것이 맞으면 번호를 넣고 Return을 누르세요.";
+    OneIphone
+        "Number {detail}."
+        "번호 {detail}.";
+    NotThatOne
+        "That is not the iPhone that you paired."
+        "페어링한 아이폰이 아닙니다.";
+    ChooseAnother
+        "To choose another iPhone, type 0 and press Return."
+        "다른 아이폰을 고르려면 0을 넣고 Return을 누르세요.";
+    ManyAlone
+        "Several of your iPhones are in Tailscale, and I do not try them all. Run `ohand setup` in a terminal to choose one."
+        "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 터미널에서 `ohand setup` 명령을 실행해 하나를 고르세요.";
     OtherIphone
-        "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on."
-        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요.";
+        "The iPhone that you paired is not in Tailscale yet. Open the Tailscale app on that one and turn it on. If you never typed digits, press Control-C and run `ohand setup --pair-again`."
+        "페어링한 아이폰이 아직 Tailscale에 없습니다. 그 아이폰에서 Tailscale 앱을 열고 켜세요. 숫자를 넣은 적이 없으면 Control-C를 누르고 `ohand setup --pair-again` 명령을 실행하세요.";
+    PairingFromBefore
+        "The iPhone that you paired last is not in Tailscale. I go on with the one from before."
+        "마지막에 페어링한 아이폰이 Tailscale에 없습니다. 전에 쓰던 아이폰으로 이어 가겠습니다.";
     OtherDevice
         "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `ohand setup --pair-again`."
         "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `ohand setup --pair-again` 명령을 실행하세요.";
@@ -223,6 +277,9 @@ lines! {
     NeedAProxy
         "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy. If you need one, press Control-C, and use `ohand use` with --proxy instead. To go on without a proxy, press Return."
         "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없습니다. 필요하면 Control-C를 누르고, 대신 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 Return을 누르세요.";
+    NeedAProxyAlone
+        "The file with the saved iPhone is damaged, so I cannot tell if you had set up a proxy, and I did not connect. If you need one, use `ohand use` with --proxy. To go on without a proxy, run `ohand setup` in a terminal."
+        "저장된 아이폰 파일이 망가져 프록시를 쓰셨는지 알 수 없어 연결하지 않았습니다. 필요하면 `ohand use` 명령에 --proxy를 붙여 쓰세요. 프록시 없이 이어 가려면 터미널에서 `ohand setup` 명령을 실행하세요.";
     NotAnswered
         "Nobody answered, so I did not connect. Run `ohand setup` again in a terminal to go on."
         "답이 없어 연결하지 않았습니다. 이어 가려면 터미널에서 `ohand setup` 명령을 다시 실행하세요.";

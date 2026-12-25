@@ -132,8 +132,10 @@ pub enum Tailnet {
     On(Vec<Iphone>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Iphone {
+    /// For the owner, who gave it or sees it in Tailscale. It proves nothing.
+    pub name: String,
     pub address: IpAddr,
     pub online: bool,
     /// Not of someone else in the same tailnet.
@@ -159,7 +161,14 @@ fn read_iphones(said: &[u8]) -> Tailnet {
         .filter(|peer| peer.system == "iOS")
         .filter_map(|peer| {
             let address = peer.addresses.into_iter().flatten().find(IpAddr::is_ipv4)?;
+            let name = peer.name.split('.').next().unwrap_or_default();
+            let name: String = name.chars().filter(|c| !c.is_control()).collect();
             Some(Iphone {
+                name: if name.is_empty() {
+                    address.to_string()
+                } else {
+                    name
+                },
                 address,
                 online: peer.online != Some(false),
                 is_own: owner.is_none() || peer.owner == owner,
@@ -392,12 +401,14 @@ mod tests {
     fn tells_the_owners_iphones_from_others() {
         let peer = |system: &str, owner: u64, end: u8, online: bool| {
             json!({"TailscaleIPs": ["fd7a:115c:a1e0::1", format!("100.64.0.{end}")],
+                "DNSName": if end == 1 { "" } else { "my-iphone.example.ts.net." },
                 "OS": system, "UserID": owner, "Online": online})
         };
         let said = json!({"BackendState": "Running", "Self": {"UserID": 1, "OS": "macOS"},
             "Peer": {"a": peer("iOS", 1, 2, false), "b": peer("iOS", 1, 1, true),
                 "c": peer("iOS", 2, 3, true), "d": peer("linux", 1, 4, true)}});
         let iphone = |end: u8, online, is_own| Iphone {
+            name: if end == 1 { "100.64.0.1" } else { "my-iphone" }.into(),
             address: [100, 64, 0, end].into(),
             online,
             is_own,
