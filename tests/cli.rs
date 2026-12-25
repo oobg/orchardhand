@@ -695,6 +695,45 @@ async fn a_swipe_goes_from_one_point_to_the_other() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_nothing_is_dragged_from_the_top_edge() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let from = |y| Path::Points {
+        from: (0.5, y),
+        to: (0.5, 0.6),
+        seconds: 0.3,
+        hold: 0.0,
+    };
+    let zoom = Path::Two {
+        around: (0.5, 0.05),
+        from: 0.3,
+        to: 0.6,
+        turn: 0.0,
+        seconds: 0.3,
+    };
+    let alone = |path: &Path| Request::Swipe {
+        path: path.clone(),
+        capture: None,
+        show: false,
+    };
+    ask(&mut session, Request::Screen).await;
+    for path in [from(0.01), zoom] {
+        assert_refused(&ask(&mut session, alone(&path)).await, "top_edge");
+        let run = batch(vec![Move::Swipe { path }]);
+        assert_refused(&ask(&mut session, run).await, "top_edge");
+    }
+    assert!(phone.at().touches.is_empty());
+    // The picture is still good for a swipe that begins lower.
+    let answer = ask(&mut session, alone(&from(0.1))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+
+    folder.protect(false, &[]);
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, alone(&from(0.01))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn keys_need_a_picture_and_buttons_do_not() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
