@@ -15,7 +15,8 @@ const LONG: Duration = Duration::from_secs(600);
 
 async fn state(folder: &Folder) -> Value {
     let out = run(folder, &["state", "--json"]).await;
-    let state: Value = serde_json::from_slice(&out.stdout).expect(&text(&out.stderr));
+    let state: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
     assert_eq!(state["reason"].is_null(), out.status.success());
     state
 }
