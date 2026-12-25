@@ -96,6 +96,7 @@ async fn work(desk: Desk, caller: Caller) {
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),
+            link: None,
             then: Then::Picture,
         };
         let orders = [input, open.clone(), open];
