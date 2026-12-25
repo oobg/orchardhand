@@ -1975,13 +1975,14 @@ impl<C: Connect> Worker<C> {
             *count += usize::from(stays);
             stays
         });
-        while self.screens.len() > MOST_SCREENS {
+        // Only one was added since the last time.
+        if self.screens.len() > MOST_SCREENS {
             // The oldest of the one who has the most.
-            let most = counts.iter_mut().max_by_key(|(_, count)| **count);
-            let Some((reader, count)) = most else { return };
-            let oldest = self.screens.iter().rposition(|k| k.reader == *reader);
-            oldest.map(|at| self.screens.remove(at));
-            *count -= 1;
+            let most = counts.iter().max_by_key(|(_, count)| **count);
+            let is_theirs = |known: &Known| most.is_some_and(|(most, _)| known.reader == *most);
+            if let Some(oldest) = self.screens.iter().rposition(is_theirs) {
+                self.screens.remove(oldest);
+            }
         }
     }
 
