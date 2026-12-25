@@ -832,6 +832,8 @@ mod tests {
         Stops(u64),
         /// One picture is ahead.
         Ahead(u64),
+        /// They are ahead for good, and the reports with them or not.
+        Jumps(u64, bool),
         /// They run at this speed, in percent, and the reports with them or not.
         Speed(u64, bool),
     }
@@ -849,6 +851,7 @@ mod tests {
                 Self::Stops(long) => (ms - after.min(long), ms),
                 Self::Ahead(by) if after < 16 => (ms + by, ms),
                 Self::Ahead(_) => (ms, ms),
+                Self::Jumps(by, with_reports) => both(ms + by, with_reports),
                 Self::Speed(percent, with_reports) => {
                     both(from + after * percent / 100, with_reports)
                 }
@@ -945,12 +948,18 @@ mod tests {
         let mut offs = vec![Off::Never, Off::Stops(10_000), Off::Ahead(2500)];
         for with_reports in [true, false] {
             offs.extend([500, 1000, 2000].map(|by| Off::Back(by, with_reports)));
+            offs.extend([200, 1000, 2500].map(|by| Off::Jumps(by, with_reports)));
             offs.extend([26, 97, 103, 150, 375].map(|speed| Off::Speed(speed, with_reports)));
         }
         for off in offs {
             for from in [12_000, 19_500, 20_500, 22_900] {
                 for news_late in [300, 1000, 1900] {
-                    for stall in [None, Some((19_900, 1500)), Some((22_000, 4500))] {
+                    for stall in [
+                        None,
+                        Some((18_500, 5000)),
+                        Some((21_500, 1700)),
+                        Some((22_000, 4500)),
+                    ] {
                         let (secret, _) = goes_out(off, from, news_late, stall);
                         assert_eq!(secret, 0, "{off:?} {from} {news_late} {stall:?}");
                     }
