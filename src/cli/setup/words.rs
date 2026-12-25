@@ -621,6 +621,18 @@ lines! {
     DraftNotSaved
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";
+    NothingSaved
+        "Nothing was saved."
+        "아무것도 저장하지 않았습니다.";
+    NothingChanged
+        "Nothing was changed."
+        "아무것도 바꾸지 않았습니다.";
+    Removed
+        "Removed."
+        "지웠습니다.";
+    NothingRemoved
+        "Nothing was removed."
+        "아무것도 지우지 않았습니다.";
     InviteLater
         "To let an agent use it, run `{ohand} invite` in a terminal."
         "에이전트가 쓰게 하려면 터미널에서 `{ohand} invite` 명령을 실행하세요.";

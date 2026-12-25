@@ -1,0 +1,163 @@
+//! What the owner is asked about presets and zones, in the language of their computer.
+//! In Korean everything is a whole sentence, because it may be read aloud.
+
+use super::{Own, Step, written};
+use crate::cli::setup::words::Language;
+
+/// The app and all steps.
+pub(super) fn steps(own: &Own, language: Language) -> String {
+    if language == Language::English {
+        return own.describe();
+    }
+    let mut text = format!("{} 앱을 열고, 이어서 다음 단계를 합니다.\n", own.app);
+    for blank in own.blanks() {
+        text += &format!("{blank} 값은 쓸 때마다 새로 받습니다.\n");
+    }
+    for (at, step) in own.steps.iter().enumerate() {
+        let asks = match own.asks_at(at) {
+            true => " 누르기 전에 매번 묻습니다.",
+            false if step.asks_near_risk() => " 화면에 삭제 같은 말이 있으면 누르기 전에 묻습니다.",
+            false if step.asks_near_end() => " 화면에서 무엇을 끝낼지 물으면 누르기 전에 묻습니다.",
+            false => "",
+        };
+        text += &format!("{}{asks}\n", one(at + 1, step));
+    }
+    text.trim_end().into()
+}
+
+fn one(number: usize, step: &Step) -> String {
+    let name = written(step.wants().1);
+    match step {
+        Step::See { .. } => {
+            format!("{number}단계에서는 화면에 \"{name}\" 항목이 있는지 확인합니다.")
+        }
+        Step::Tap { .. } => format!("{number}단계에서는 \"{name}\" 항목을 누릅니다."),
+        Step::Type { blank, .. } => {
+            format!("{number}단계에서는 \"{name}\" 칸에 {blank} 값을 넣습니다.")
+        }
+    }
+}
+
+/// Which of these taps should ask. The answer is their numbers, or nothing.
+pub(super) fn quiet(steps: &[(usize, &Step)], language: Language) -> String {
+    let list = |line: &dyn Fn(usize, &Step) -> String| -> String {
+        steps.iter().map(|(at, step)| line(*at, step)).collect()
+    };
+    match language {
+        Language::English => format!(
+            "These are tapped without asking you:\n{}\
+             ohand knows risky names only in English and Korean, and not all of them.\n\
+             Is there one that sends, pays, deletes or agrees to something? Give its number, or \
+             several\nlike 2 4, to be asked each time. Press only Enter if there is none: ",
+            list(&|at, step| format!("  {at}. {step}\n"))
+        ),
+        Language::Korean => format!(
+            "다음은 묻지 않고 누릅니다.\n{}\
+             ohand는 위험한 이름을 영어와 한국어로만 알고, 그것도 전부는 모릅니다.\n\
+             이 가운데 무엇을 보내거나, 돈을 내거나, 지우거나, 동의하는 단계가 있나요? 있으면 그 \
+             번호를 넣고 Return을 누르세요. 그러면 매번 묻습니다. 여러 개면 2 4처럼 띄어 \
+             넣으세요. 없으면 Return만 누르세요. ",
+            list(&|at, step| one(at, step) + "\n")
+        ),
+    }
+}
+
+/// Why a step was not made to ask.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::cli) enum NotAsked {
+    /// What was typed, without anything that could change a terminal.
+    NoSuchStep(String),
+    /// Its line cannot be changed for them.
+    ByHand(usize),
+    /// In English, from the check of all steps.
+    Broken(String),
+}
+
+impl NotAsked {
+    pub(in crate::cli) fn told_in(&self, language: Language) -> String {
+        match (self, language) {
+            (Self::NoSuchStep(typed), Language::English) => {
+                format!("{typed} is none of these steps")
+            }
+            (Self::NoSuchStep(typed), Language::Korean) => {
+                format!("{typed}: 이 단계들 가운데 없는 번호입니다.")
+            }
+            (Self::ByHand(number), Language::English) => {
+                format!("write --ask into step {number} yourself")
+            }
+            (Self::ByHand(number), Language::Korean) => {
+                format!("{number}단계에는 --ask를 직접 적어 주세요.")
+            }
+            (Self::Broken(why), Language::English) => why.clone(),
+            (Self::Broken(why), Language::Korean) => {
+                format!("이렇게 바꿀 수 없습니다. 이유는 영어로 이렇습니다. {why}")
+            }
+        }
+    }
+}
+
+pub(super) fn save(name: &str, replaces: bool, language: Language) -> String {
+    match (language, replaces) {
+        (Language::English, true) => format!("Replace the preset {name}? [y/N] "),
+        (Language::English, false) => format!("Save it as {name}? [y/N] "),
+        (Language::Korean, true) => {
+            format!(
+                "이미 있는 프리셋 {name}, 이것으로 바꿀까요? {}",
+                yes("바꾸려면")
+            )
+        }
+        (Language::Korean, false) => {
+            format!("{name} 이름으로 저장할까요? {}", yes("저장하려면"))
+        }
+    }
+}
+
+pub(super) fn remove(name: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Remove the preset {name}? [y/N] "),
+        Language::Korean => format!("프리셋 {name}, 지울까요? {}", yes("지우려면")),
+    }
+}
+
+/// `texts` are on the screen right now.
+pub(super) fn tap(number: usize, own: &Own, texts: &[String], language: Language) -> String {
+    let step = &own.steps[number - 1];
+    let Step::Tap { thing, .. } = step else {
+        unreachable!("only taps ask")
+    };
+    let mut question = match language {
+        Language::English => format!("Step {number} taps {thing} in {}.\n", own.app),
+        Language::Korean => format!("{} 앱입니다. {}\n", own.app, one(number, step)),
+    };
+    for text in texts {
+        question += &match language {
+            Language::English => format!("The screen says \"{text}\".\n"),
+            Language::Korean => format!("화면에 \"{text}\"라고 나와 있습니다.\n"),
+        };
+    }
+    question
+        + &match language {
+            Language::English => {
+                "This may not be undone. Look at the iPhone. Tap it? [y/N] ".to_owned()
+            }
+            Language::Korean => format!(
+                "되돌리지 못할 수 있습니다. 아이폰 화면을 확인하세요. 누를까요? {}",
+                yes("누르려면")
+            ),
+        }
+}
+
+/// Whether a part of the screen stops being off limits.
+pub(in crate::cli) fn touch_again(name: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Let fingers touch {name} again? [y/N] "),
+        Language::Korean => format!(
+            "지금은 {name} 영역을 만지지 않습니다. 다시 만지게 할까요? {}",
+            yes("만지게 하려면")
+        ),
+    }
+}
+
+fn yes(to: &str) -> String {
+    format!("{to} y를 넣고 Return을 누르세요. 아니면 Return만 누르세요. ")
+}

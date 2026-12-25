@@ -76,7 +76,9 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use screen_state::ScreenState;
+use setup::words::{Line, Words};
 use speak::{News, Speaker};
+use terminal::Terminal;
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
@@ -984,7 +986,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     "ohand looks for a new version once a day."
                 }
                 None => {
-                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    update::run(&dir, &Terminal::new()).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
             };
@@ -1544,12 +1546,13 @@ async fn use_zones(
             }
         }
         ZoneAction::Remove { name, app } => {
+            let terminal = Terminal::of_a_command();
             let asks = Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref());
             if asks {
                 let person = own::person().ok_or_else(zones::only_the_owner)?;
-                let question = format!("Let fingers touch {name} again? [y/N] ");
+                let question = own::touch_again(&name, person.language());
                 if !own::agrees(&person, question).await {
-                    println!("Nothing was removed.");
+                    terminal.say(&Line::NothingRemoved.into());
                     return Ok(ExitCode::SUCCESS);
                 }
             }
@@ -1557,7 +1560,7 @@ async fn use_zones(
             Zones::change(dir, |zones| {
                 zones.remove(&address, &name, app.as_deref(), asks)
             })?;
-            println!("Removed.");
+            terminal.say(&Line::Removed.into());
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1699,31 +1702,33 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
                 Some(_) => keeper::left_out(dir, &name).await,
                 None => None,
             };
-            use setup::words::{Language, Line, Words};
-            let language = Language::of_this_computer();
-            let words = match skill::accept(dir, &name, kept, person.as_deref(), language).await? {
+            let is_saved = skill::accept(dir, &name, kept, person.as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
                 true => Words::with(Line::DraftSaved, name),
                 false => Line::DraftNotSaved.into(),
-            };
-            println!("{}", words.told_in(language, &setup::words::this_program()));
+            });
         }
         SkillAction::Edit { name } => {
             let person = own::person();
-            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
-                println!("Saved. `ohand do {name}` runs it.");
-            } else {
-                println!("Nothing was changed.");
-            }
+            let is_saved = skill::edit(dir, &name, &skill::editor(), person.as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::NothingChanged.into(),
+            });
         }
         SkillAction::Remove { name } => {
-            if skill::remove(dir, &name, own::person().as_deref()).await? {
-                println!("Removed.");
-            } else {
-                println!("Nothing was removed.");
-            }
+            say_removed(skill::remove(dir, &name, own::person().as_ref()).await?);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn say_removed(is_removed: bool) {
+    let line = match is_removed {
+        true => Line::Removed,
+        false => Line::NothingRemoved,
+    };
+    Terminal::of_a_command().say(&line.into());
 }
 
 async fn use_preset(
@@ -1755,18 +1760,14 @@ async fn use_preset(
         ),
         PresetAction::Save { name, file, app } => {
             let made = own::Own::read(&app, &read_file(&file)?)?;
-            if own::save(dir, &name, made, own::person().as_deref()).await? {
-                println!("Saved. `ohand do {name}` runs it.");
-            } else {
-                println!("Nothing was saved.");
-            }
+            let is_saved = own::save(dir, &name, made, own::person().as_ref()).await?;
+            Terminal::of_a_command().say(&match is_saved {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::NothingSaved.into(),
+            });
         }
         PresetAction::Remove { name } => {
-            if own::remove(dir, &name, own::person().as_deref()).await? {
-                println!("Removed.");
-            } else {
-                println!("Nothing was removed.");
-            }
+            say_removed(own::remove(dir, &name, own::person().as_ref()).await?);
         }
         PresetAction::Measure {
             name,
@@ -1876,7 +1877,7 @@ async fn run_preset(
 ) -> Result<Answer> {
     if !preset::is_built_in(name) {
         let own = own::Own::load(dir, name)?;
-        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+        return own::run(dir, address, &own, values, show, own::person().as_ref()).await;
     }
     if let Some(link) = links::find(name) {
         return ask(dir, address, &link.request(values, show)?).await;
@@ -1925,8 +1926,7 @@ async fn walk_preset(
     }
     let own = own::Own::load(dir, name)?;
     let person = own::person();
-    let (mut answer, walked) =
-        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    let (mut answer, walked) = own::walk::walk(dir, address, &own, values, person.as_ref()).await?;
     answer.text = Some(if as_json {
         let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
         let mut value = serde_json::to_value(&answer).map_err(broken)?;

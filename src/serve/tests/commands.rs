@@ -749,12 +749,11 @@ async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
 
     let asked = Arc::new(Mutex::new(String::new()));
     let heard = asked.clone();
-    let person: Box<own::Person> = Box::new(move |question| {
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, move |question| {
         *heard.lock().unwrap() += &question;
         Box::pin(async { None })
-    });
-    let english = Language::English;
-    let is_saved = skill::accept(&dir, "plan", None, Some(&*person), english);
+    }));
+    let is_saved = skill::accept(&dir, "plan", None, Some(&*person));
     assert!(!is_saved.await.unwrap());
     let listed = format!("{:?}", skill::list(&dir)[0].1);
     let shown = skill::show(&dir, "plan").unwrap();
