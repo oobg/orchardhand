@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::pair::AGENT_NAME;
+
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -24,6 +26,9 @@ const MENUS: &[(&str, &str, &str)] = &[
     ("{privacy}", "Privacy & Security", "개인정보 보호 및 보안"),
     ("{developer_mode}", "Developer Mode", "개발자 모드"),
 ];
+
+/// The button on the iPhone for a pairing with this computer.
+const BUTTON: &str = "Pair with orchardhand";
 
 macro_rules! lines {
     ($($name:ident $english:literal $korean:literal;)*) => {
@@ -329,6 +334,9 @@ lines! {
     WillTry
         "When you paste the invitation, your agent opens the Calculator and presses 7. Keep the iPhone unlocked for that."
         "초대를 붙여 넣으면 에이전트가 계산기를 열고 7을 누릅니다. 그때까지 아이폰이 잠기지 않게 두세요.";
+    MustReach
+        "Your agent's computer has to reach this one over Tailscale."
+        "에이전트의 컴퓨터에서 Tailscale로 이 컴퓨터에 연결할 수 있어야 합니다.";
     PressReturn
         "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
         "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
@@ -399,8 +407,8 @@ lines! {
         "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
         "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     NobodyCameIn
-        "The invitation is over, and nobody used it."
-        "초대가 끝났고, 아무도 쓰지 않았습니다.";
+        "The invitation is over, and nobody used it. If your agent could not connect, check that its computer is in the same Tailscale network, and that the access rules there let it reach this one."
+        "초대가 끝났고, 아무도 쓰지 않았습니다. 에이전트가 연결하지 못했다면 에이전트의 컴퓨터가 같은 Tailscale 네트워크에 있는지, Tailscale의 접근 규칙이 막지 않는지 확인하세요.";
     GuessedOut
         "The invitation is over, because a wrong code was entered on the iPhone five times."
         "아이폰에서 틀린 숫자를 다섯 번 넣어 초대가 끝났습니다.";
@@ -437,8 +445,8 @@ lines! {
         "The rules of ohand, for example for protected apps, are then on the agent's computer. They prevent mistakes. They cannot stop an agent that wants to get around them."
         "보호한 앱 같은 ohand의 규칙은 에이전트의 컴퓨터에 있게 됩니다. 실수는 막지만, 에이전트가 일부러 어기는 것은 막지 못합니다.";
     HowToStop
-        "To stop it for sure, turn off Tailscale on the iPhone. To end it for good, remove its pairing, called orchardhand, on the iPhone."
-        "확실하게 멈추려면 아이폰에서 Tailscale을 끄세요. 아주 끝내려면 아이폰에서 orchardhand라는 이름의 페어링을 지우세요.";
+        "To stop it for sure, turn off Tailscale on the iPhone. To end it for good, remove its pairing, called orchardhand agent, on the iPhone."
+        "확실하게 멈추려면 아이폰에서 Tailscale을 끄세요. 아주 끝내려면 아이폰에서 orchardhand agent라는 이름의 페어링을 지우세요.";
     ReadyForAgent
         "Your agent needs ohand on its own computer first. When it has that, and you want to go on, press Return here. Then you have 10 minutes."
         "먼저 에이전트의 컴퓨터에 ohand가 있어야 합니다. 준비가 됐고 이어 가려면 여기서 Return을 누르세요. 그때부터 10분 안에 끝내야 합니다.";
@@ -467,8 +475,8 @@ lines! {
         "Your agent has the pairing, but did not reach the iPhone yet. Unlock the iPhone, and check that Tailscale is on there. Then ask your agent to run ohand status. This computer is not needed for that."
         "에이전트가 페어링을 받았지만 아직 아이폰에 연결하지 못했습니다. 아이폰의 잠금을 풀고 Tailscale이 켜져 있는지 확인하세요. 그다음 에이전트에게 ohand status를 실행해 달라고 하세요. 이 컴퓨터는 없어도 됩니다.";
     AgentLostIt
-        "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand on the iPhone. To try again, run `{ohand} pair --for-agent`."
-        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand agent on the iPhone. To try again, run `{ohand} pair --for-agent`."
+        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand agent를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     AgentSilent
         "The iPhone is paired with your agent's computer, but I did not hear if the agent reached the iPhone. Ask your agent to run ohand status."
         "아이폰과 에이전트의 컴퓨터를 페어링했지만, 에이전트가 아이폰에 연결했는지는 듣지 못했습니다. 에이전트에게 ohand status를 실행해 달라고 하세요.";
@@ -497,8 +505,8 @@ lines! {
         "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
         "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     MaybePaired
-        "The iPhone may have been paired all the same. Look there for a new orchardhand in the list of paired computers. Remove it, unless you are sure that your agent is connected. To try again, run `{ohand} pair --for-agent`."
-        "그래도 아이폰은 페어링됐을 수 있습니다. 아이폰의 페어링한 컴퓨터 목록에 새로 생긴 orchardhand가 있는지 보세요. 에이전트가 연결된 것이 확실하지 않으면 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "The iPhone may have been paired all the same. Look there for a new orchardhand agent in the list of paired computers. Remove it, unless you are sure that your agent is connected. To try again, run `{ohand} pair --for-agent`."
+        "그래도 아이폰은 페어링됐을 수 있습니다. 아이폰의 페어링한 컴퓨터 목록에 새로 생긴 orchardhand agent가 있는지 보세요. 에이전트가 연결된 것이 확실하지 않으면 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     ForAgentStopped
         "Stopped. The text for your agent is worth nothing now."
         "멈췄습니다. 에이전트에게 준 글은 이제 쓸 수 없습니다.";
@@ -767,6 +775,8 @@ pub struct Words {
     pub line: Line,
     /// Heard before, and now with what was left out.
     is_again: bool,
+    /// About the pairing of an agent on another computer, which has its own name.
+    is_for_agent: bool,
     detail: Option<Box<Detail>>,
 }
 
@@ -782,6 +792,7 @@ impl From<Line> for Words {
         Self {
             line,
             is_again: false,
+            is_for_agent: false,
             detail: None,
         }
     }
@@ -803,6 +814,7 @@ impl Words {
         Self {
             line,
             is_again: false,
+            is_for_agent: false,
             detail,
         }
     }
@@ -820,9 +832,20 @@ impl Words {
         }
     }
 
+    /// The same about the pairing of an agent on another computer.
+    pub fn for_agent(&self) -> Self {
+        Self {
+            is_for_agent: true,
+            ..self.clone()
+        }
+    }
+
     /// `ohand` is how the owner has to call this program.
     pub fn told_in(&self, language: Language, ohand: &str) -> String {
         let mut text = self.line.text(language).to_owned();
+        if self.is_for_agent {
+            text = text.replace(BUTTON, &format!("Pair with {AGENT_NAME}"));
+        }
         for (place, english, korean) in MENUS {
             let name = match language {
                 Language::English => (*english).to_owned(),
@@ -965,6 +988,22 @@ mod tests {
             );
             assert!(korean.contains(is_korean), "{line:?} has no Korean");
             assert_eq!(places(english), places(korean), "{line:?}");
+        }
+    }
+
+    /// Otherwise nobody could tell which pairing is the one to remove.
+    #[test]
+    fn the_pairing_of_an_agent_has_its_own_name() {
+        for language in [Language::English, Language::Korean] {
+            let words = Words::from(Line::Choose);
+            let own = words.told_in(language, "ohand");
+            let of_agent = words.for_agent().told_in(language, "ohand");
+            let button = format!("\"Pair with {AGENT_NAME}\"");
+            assert!(own.contains("\"Pair with orchardhand\""), "{own}");
+            assert!(of_agent.contains(&button), "{of_agent}");
+            for line in [Line::HowToStop, Line::AgentLostIt, Line::MaybePaired] {
+                assert!(line.text(language).contains(AGENT_NAME), "{line:?}");
+            }
         }
     }
 
