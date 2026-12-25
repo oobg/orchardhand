@@ -25,7 +25,7 @@ use super::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
     health::Health,
-    names::{self, Names},
+    names,
     notes::Notes,
     state::{Rights, Store},
     timing::Times,
