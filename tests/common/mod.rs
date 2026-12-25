@@ -63,6 +63,8 @@ pub struct Phone {
     pub scrolls: bool,
     /// The app that comes to the front while the screen is read.
     pub front_after_tree: Option<Front>,
+    /// Happens once, when the screen was read.
+    pub after_tree: Option<Box<dyn FnOnce() + Send>>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -143,6 +145,7 @@ impl Fake {
             tree: None,
             scrolls: false,
             front_after_tree: None,
+            after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -307,6 +310,9 @@ impl Device for Fake {
             let mut phone = phone.at();
             if let Some(front) = phone.front_after_tree.take() {
                 phone.front = front;
+            }
+            if let Some(then) = phone.after_tree.take() {
+                then();
             }
             match (phone.no_tree.clone(), phone.tree.clone()) {
                 (Some(unread), _) => Err(unread),

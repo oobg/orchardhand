@@ -727,6 +727,9 @@ pub enum Wait {
     Seen,
     /// After a check of the app in front and one look at the screen. For keypads.
     Checked,
+    /// Like `Settled`, but without a picture when the screen cannot be read. For whoever
+    /// reads it next, with [`Read::is_result`].
+    Drawn,
     /// Like `Checked`, and once the screen has stopped changing.
     Settled,
 }
@@ -1449,10 +1452,11 @@ impl Control {
         }
     }
 
-    /// Requests through this handle ask this right before a finger or button goes down
-    /// and before an app is opened, each time. An error means that it does not happen,
-    /// and becomes [`Reason::Refused`]. Lifting is never asked about. Keys of a keyboard
-    /// are not either, so those still need [`Control::stop`].
+    /// Requests through this handle ask this right before a finger or button goes down,
+    /// before the first of several keys, and before an app is opened, each time. An error
+    /// means that it does not happen, and becomes [`Reason::Refused`]. Lifting is never
+    /// asked about. Between keys it is not asked again, so those still need
+    /// [`Control::stop`].
     ///
     /// It runs on the worker, so it has to be quick.
     #[must_use]
@@ -1572,7 +1576,7 @@ impl Control {
         self.type_text_and(text, Wait::Settled).await
     }
 
-    /// With anything but [`Wait::Settled`], come back after a check of the app in
+    /// With anything but [`Wait::Settled`] and [`Wait::Drawn`], come back after a check of the app in
     /// front and without a look at the screen, unless the text needs one. The
     /// keyboard stays connected for a while, so that the next text goes out at once.
     /// Until then the one on screen is hidden, and when it comes back, captures from

@@ -72,4 +72,5 @@ The files are not signed by Apple or Microsoft. The commands above are not affec
 
 To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 
-Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.
+Next: [`ohand setup`](../reference/setup.md), or [connect an iPhone by hand](connect.md). With VoiceOver, read [Set up without
+looking at the screen](without-looking.md).

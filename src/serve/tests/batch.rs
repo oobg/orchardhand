@@ -534,6 +534,41 @@ async fn an_input_does_not_begin_once_the_owner_took_control() {
 }
 
 #[tokio::test]
+async fn all_rules_are_asked_again_right_before_an_input() {
+    let changes: [fn(&mut state::State); 3] = [
+        |s| {
+            s.take();
+        },
+        |s| s.connections.clear(),
+        |s| {
+            s.protected.insert(APP.into());
+        },
+    ];
+    for change in changes {
+        for (tool, arguments) in [
+            ("iphone_tap", json!({ "x": 0.1, "y": 0.5 })),
+            ("iphone_scroll", json!({ "direction": "down" })),
+            (
+                "iphone_enter_text",
+                json!({ "text": "hi", "keyboard": "english" }),
+            ),
+            ("iphone_batch", json!({ "steps": [tap(0.1), tap(0.2)] })),
+        ] {
+            let server = start(Fake::default()).await;
+            let mut arguments = arguments;
+            arguments["capture"] = server.look().await.into();
+            let store = server.store.clone();
+            let change = move || store.update(change).unwrap();
+            server.phone.before_input(change);
+            let answer = result(server.call(tool, arguments)).await;
+            assert_eq!(server.phone.actions(), [""; 0], "{tool} {answer}");
+            let report = &answer["structuredContent"];
+            assert_eq!(report["outcome"], "not_sent", "{tool} {answer}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_input_does_not_begin_when_nobody_can_tell_who_has_control() {
     let server = start(Fake::default()).await;
     let capture = server.look().await;

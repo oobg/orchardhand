@@ -104,16 +104,14 @@ pub enum Order {
         at: Point,
         press: Press,
         capture: u64,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     /// Reads the screen right before it, so it needs no picture. What it finds there
     /// is only for agents that may look.
     TapNamed {
         named: Named,
         press: Press,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     Scroll {
         direction: Direction,
@@ -128,6 +126,7 @@ pub enum Order {
         text: String,
         keyboard: Layout,
         capture: u64,
+        then: Then,
     },
     Batch {
         steps: Vec<Move>,
@@ -138,7 +137,29 @@ pub enum Order {
     },
 }
 
+impl Then {
+    /// Until then the control module waits.
+    fn wait(self, quickest: Wait) -> Wait {
+        match self {
+            Self::Picture => Wait::Settled,
+            Self::Text => Wait::Drawn,
+            Self::Nothing => quickest,
+        }
+    }
+}
+
 impl Order {
+    /// What the agent asked to see of the result.
+    fn then(&self) -> Then {
+        match self {
+            Self::Open { then, .. }
+            | Self::Tap { then, .. }
+            | Self::TapNamed { then, .. }
+            | Self::Type { then, .. } => *then,
+            _ => Then::Picture,
+        }
+    }
+
     /// Its name in the activity log.
     fn name(&self) -> &'static str {
         match self {
@@ -1450,15 +1471,20 @@ impl Hands<'_> {
         }))
     }
 
-    /// The same for the app that was opened just now.
-    async fn read_opened(&mut self, run: &Run<'_>, opened: &Front) -> Result<Text, String> {
+    /// The same after an action, if `expected` is still in front.
+    async fn read_result(&mut self, run: &Run<'_>, expected: &Front) -> Result<Text, String> {
+        let is_opened = matches!(run.order, Order::Open { .. });
         // An app shows a picture of its own at first.
-        if let Some(launched) = self.clock.launched() {
+        if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
         }
-        let (front, tree) = self.tree(run, false, false).await?;
-        if front != *opened {
-            return Err(CHANGED_WHILE_READING.into());
+        let (front, tree) = match self.tree(run, false, false).await {
+            // Not to try the action again.
+            Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
+            read => read?,
+        };
+        if front != *expected {
+            return Err(OTHER_APP.into());
         }
         let text = elements::text(&tree);
         self.give(run, &tree);
@@ -1489,6 +1515,10 @@ impl Hands<'_> {
             keep_out,
             quick: !ids,
             is_part,
+            is_result: matches!(
+                run.order,
+                Order::Tap { .. } | Order::TapNamed { .. } | Order::Type { .. }
+            ),
         };
         let tree = self.phone.read_tree(how).await;
         // A protected app could have come to the front.
@@ -1529,10 +1559,18 @@ impl Hands<'_> {
         Ok(self.phone.keeping_out(apps))
     }
 
-    /// Asks for the owner's permission again right before every input.
+    /// Asks for all of the owner's rules again right before every input.
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
-        control.asking_first(move || may_begin(&*access, &caller, takes))
+        let needs_look = matches!(run.order, Order::TapNamed { .. });
+        let kept_out = run.keep_out.borrow().clone();
+        control.asking_first(move || {
+            may_begin(&*access, &caller, takes)?;
+            if needs_look {
+                access.permit(&caller, Need::Look)?;
+            }
+            check_kept_out(&*access, kept_out.as_deref())
+        })
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -1726,18 +1764,18 @@ impl Hands<'_> {
         let mut found = None;
         let report = match run.order.clone() {
             Order::Tap {
-                at, press, show, ..
+                at, press, then, ..
             } => {
                 let tap = Tap {
                     expect,
                     seen,
                     target: Target::Point(at),
                     press,
-                    wait: if show { Wait::Settled } else { Wait::Checked },
+                    wait: then.wait(Wait::Checked),
                 };
                 control.tap(tap).await
             }
-            Order::TapNamed { named, press, show } => {
+            Order::TapNamed { named, press, then } => {
                 let tap = TapRead {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
@@ -1747,7 +1785,7 @@ impl Hands<'_> {
                     seen: named.screen.clone(),
                     expect,
                     press,
-                    wait: if show { Wait::Settled } else { Wait::Checked },
+                    wait: then.wait(Wait::Checked),
                 };
                 let (pick, why) = elements::picker(named);
                 let mut report = control.tap_read(tap, pick).await;
@@ -1776,7 +1814,12 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            Order::Type { text, keyboard, .. } => {
+            Order::Type {
+                text,
+                keyboard,
+                then,
+                ..
+            } => {
                 let text = Type {
                     expect,
                     seen,
@@ -1786,7 +1829,8 @@ impl Hands<'_> {
                     clear: false,
                     submit: false,
                 };
-                control.type_text(text).await
+                // Always lets go of the keyboard, which hides the one on the screen.
+                control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
             Order::Open { app, then } => {
                 let app = Launch {
@@ -1808,7 +1852,7 @@ impl Hands<'_> {
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
-        let mut acted = self.outcome(run, report).await;
+        let mut acted = self.outcome(run, report, &front).await;
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
@@ -1888,7 +1932,8 @@ impl Hands<'_> {
     }
 
     /// What the agent learns about an input, with a picture where possible.
-    async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
+    /// `before` was in front then.
+    async fn outcome(&mut self, run: &Run<'_>, report: Report, before: &Front) -> Acted {
         let why = report.reason.as_ref().map(|r| self.explain(r));
         let detail: Vec<_> = why
             .into_iter()
@@ -1917,25 +1962,18 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        if let Order::Open { then, .. } = run.order
-            && *then != Then::Picture
-        {
-            let front = report.front.filter(|_| {
-                opened && *then == Then::Text && self.access.permit(run.caller, Need::Look).is_ok()
-            });
-            if let Some(front) = front {
-                match self.read_opened(run, &front).await {
+        let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        let then = run.order.then();
+        if then != Then::Picture {
+            if then == Then::Text && may_look && report.outcome == Outcome::Sent {
+                let front = if opened { report.front.as_ref() } else { None };
+                match self.read_result(run, front.unwrap_or(before)).await {
                     Ok(text) => acted.text = Some(Box::new(text)),
                     Err(why) => acted.add(&format!("No text: {why}")),
                 }
             }
             return acted;
         }
-        let is_wanted = !matches!(
-            run.order,
-            Order::Tap { show: false, .. } | Order::TapNamed { show: false, .. }
-        );
-        let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         // With a reading, the front could be from another moment.
         let has_apps = run
@@ -1978,6 +2016,7 @@ impl Hands<'_> {
 const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
 const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read. Try again";
+const OTHER_APP: &str = "another app came to the front. Look at the screen before you go on";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 const NOT_NEWEST: &str = "that is not your newest capture. Take a new screenshot";

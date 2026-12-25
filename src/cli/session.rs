@@ -228,10 +228,13 @@ impl Session {
         self.calls.observer().clone()
     }
 
-    /// Asks for the owner's permission again right before every input.
+    /// Asks for all of the owner's rules again right before every input.
     fn asking(&self) -> Control {
-        let rules = self.rules.clone();
-        let may_begin = move || rules.permit().map(|_| ()).map_err(|why| why.message);
+        let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let may_begin = move || {
+            let still = still_permitted(&rules, before.as_ref());
+            still.map(|_| ()).map_err(|why| why.message)
+        };
         self.control.asking_first(may_begin)
     }
 
@@ -487,16 +490,8 @@ impl Session {
         }
     }
 
-    /// The rules, unless the owner made them stricter since the request began.
     fn still_permitted(&self) -> Result<Policy, Why> {
-        let now = self.rules.permit()?;
-        match &self.policy {
-            Some(before) if now.protects_more_than(before) => Err(Why::new(
-                Code::Protected,
-                "the owner protected another app meanwhile. Look again before you go on",
-            )),
-            _ => Ok(now),
-        }
+        still_permitted(&self.rules, self.policy.as_ref())
     }
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
@@ -631,6 +626,7 @@ impl Session {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
             is_part,
+            is_result: false,
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
@@ -1303,7 +1299,11 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Answer {
-        let why = stopped.or_else(|| report.reason.as_ref().map(Why::from));
+        // The control module knows only the words.
+        let refused = matches!(report.reason, Some(Reason::Refused(_)));
+        let refused = refused.then(|| self.still_permitted().err()).flatten();
+        let why = stopped.or(refused);
+        let why = why.or_else(|| report.reason.as_ref().map(Why::from));
         let why = why.map(|mut why| {
             for left in report.left_behind() {
                 why.message += ". ";
@@ -1552,4 +1552,15 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
             })?)
         }
     })
+}
+/// The rules, unless the owner made them stricter since the request began.
+fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
+    let now = rules.permit()?;
+    match before {
+        Some(before) if now.protects_more_than(before) => Err(Why::new(
+            Code::Protected,
+            "the owner protected another app meanwhile. Look again before you go on",
+        )),
+        _ => Ok(now),
+    }
 }

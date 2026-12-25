@@ -5089,6 +5089,22 @@ async fn the_keyboard_goes_at_once_when_typing_without_a_picture_fails() {
     assert!(!at(&phone).armed);
 }
 
+/// The one on the screen comes back then, and is in what is read next.
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_goes_when_the_screen_is_read_after_typing() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let text = Type {
+        seen: Some(control.capture().await.unwrap().id),
+        field: Field::Vouched(Layout::Korean),
+        ..typing("가나다")
+    };
+    let report = control.type_text_and(text, Wait::Drawn).await;
+    assert_eq!(report.outcome, Outcome::Sent);
+    assert!(report.capture.is_none() && !at(&phone).armed);
+}
+
 #[tokio::test(start_paused = true)]
 async fn typing_stops_when_another_app_comes_and_ends_unknown() {
     for front in [Front::Home, Front::Locked] {
@@ -5303,6 +5319,53 @@ async fn the_picture_is_asked_for_once_the_screen_changed_and_stays_still() {
     let hold = Press::Long(Duration::from_secs(1));
     let [pictures, asked, _] = result_of(hold, &[(Event::Down, 120, 220)], 1600).await;
     assert!(pictures == 1 && (1000..1100).contains(&asked), "{asked}");
+}
+
+/// The same without a picture, for whoever reads the screen next. Gives how often it was
+/// read, and when the last reading ended.
+async fn text_of_result(moves: &[(Event, u64, u64)], reading: u64) -> [u64; 2] {
+    let phone = unreadable();
+    at(&phone).moves = moves.to_vec();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    let tap = Tap {
+        seen,
+        wait: Wait::Drawn,
+        ..middle()
+    };
+    let report = control.tap(tap).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+    assert!(report.capture.is_none());
+    assert_eq!(at(&phone).captures, 1);
+    at(&phone).read_delay = Duration::from_millis(reading);
+    let how = Read {
+        is_result: true,
+        ..Read::default()
+    };
+    control.read_tree(how).await.unwrap();
+    let p = at(&phone);
+    let lifted = p.events.iter().rposition(|e| *e == Event::Up).unwrap();
+    let ended = (Instant::now() - p.times[lifted]).as_millis() as u64;
+    [p.trees_read as u64, ended]
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_result_is_read_once_the_screen_changed_and_stays_still() {
+    let [readings, ended] = text_of_result(&[(Event::Up, 150, 300)], 100).await;
+    assert!(readings == 1 && (700..1200).contains(&ended), "{ended}");
+    let [readings, ended] = text_of_result(&[], 100).await;
+    assert!(readings == 1 && (1100..1300).contains(&ended), "{ended}");
+    for reading in [50, 400, 1600] {
+        for from in (300..=950).step_by(50) {
+            let moves = [(Event::Up, 120, 220), (Event::Up, from, from + 200)];
+            let [readings, ended] = text_of_result(&moves, reading).await;
+            let case = format!("{from} {reading}: {readings} until {ended}");
+            assert!(readings <= 2 && ended >= from + reading, "{case}");
+        }
+    }
+    // While it is read.
+    let moves = [(Event::Up, 120, 220), (Event::Up, 900, 1000)];
+    assert_eq!(text_of_result(&moves, 1600).await[0], 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -6275,6 +6338,31 @@ async fn nothing_goes_down_without_permission() {
     assert!(at(&phone).events.is_empty() && at(&phone).launched.is_empty());
     // Only for requests through that handle.
     assert_eq!(all.press_key(volume).await.outcome, Outcome::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_key_goes_down_without_permission() {
+    let phone = phone();
+    at(&phone).elements = field();
+    let control = no_more_than(0, &start(&phone));
+    let paste = Type {
+        method: Method::Paste,
+        ..typing("👍")
+    };
+    let again = Type {
+        clear: true,
+        ..typing("hi")
+    };
+    let why = Reason::Refused("not now".into());
+    for text in [typing("hi"), paste, again] {
+        let report = control.type_text(text).await;
+        assert_eq!(report.reason, Some(why.clone()));
+        assert_not_sent(&report, &phone);
+    }
+    let report = control.press_key(key(Key::Return)).await;
+    assert_eq!(report.reason, Some(why));
+    assert_not_sent(&report, &phone);
+    assert!(at(&phone).events.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
