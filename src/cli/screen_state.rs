@@ -309,11 +309,12 @@ impl Shown {
             let changes = self.inner().watching.as_ref().map(|(c, _)| c.clone());
             let moved = async {
                 let has_moved = |scene: &Scene| scene.last_moved().is_some_and(|at| at > since);
-                match changes {
-                    Some(mut changes) if changes.wait_for(has_moved).await.is_ok() => {
-                        let _ = timeout(DRAWS, changes.wait_for(|scene| scene.is_still)).await;
-                    }
-                    _ => std::future::pending().await,
+                if let Some(mut changes) = changes
+                    && changes.wait_for(has_moved).await.is_ok()
+                {
+                    let _ = timeout(DRAWS, changes.wait_for(|scene| scene.is_still)).await;
+                } else {
+                    std::future::pending().await
                 }
             };
             tokio::select! {
