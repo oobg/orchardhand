@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod look;
+pub mod walk;
 
 pub use look::look;
 
@@ -521,7 +522,7 @@ pub fn person() -> Option<Box<Person>> {
 // --- Running one ---
 
 /// What is needed of a reading, which `ohand screen --json` gives too.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Page {
     screen_id: String,
     complete: bool,
@@ -529,12 +530,12 @@ struct Page {
     elements: Vec<Element>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct App {
     bundle_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Element {
     #[serde(rename = "type")]
     kind: Kind,
@@ -542,6 +543,7 @@ struct Element {
     value: Option<String>,
     enabled: Option<bool>,
     focused: Option<bool>,
+    on: Option<bool>,
 }
 
 impl Element {
@@ -619,6 +621,8 @@ struct Running<'a> {
     /// Whether something was pressed or typed.
     has_sent: bool,
     timing: Vec<super::answer::Step>,
+    /// The last reading before each step, for [`walk`].
+    seen: Option<&'a mut Vec<walk::Seen>>,
 }
 
 /// Why it did not go on.
@@ -711,6 +715,17 @@ impl Running<'_> {
                 let step = &own.steps[at];
                 page.differs(&own.app, step).map(|why| (at, why))
             });
+            let fits = differs.is_none();
+            if (fits || is_late)
+                && let Some(seen) = &mut self.seen
+            {
+                seen.retain(|seen| seen.at != *steps.end());
+                seen.push(walk::Seen {
+                    at: *steps.end(),
+                    page: page.clone(),
+                    fits,
+                });
+            }
             let Some((at, why)) = differs else {
                 return Ok(page);
             };
@@ -823,6 +838,18 @@ pub async fn run(
     show: bool,
     person: Option<&Person>,
 ) -> Result<Answer> {
+    go_through(dir, address, own, values, show, person, None).await
+}
+
+async fn go_through(
+    dir: &Path,
+    address: &Address,
+    own: &Own,
+    values: &[String],
+    show: bool,
+    person: Option<&Person>,
+    seen: Option<&mut Vec<walk::Seen>>,
+) -> Result<Answer> {
     let blanks = own.blanks();
     if values.len() != blanks.len() || values.iter().any(String::is_empty) {
         return invalid(match blanks.is_empty() {
@@ -837,6 +864,7 @@ pub async fn run(
         done: 0,
         has_sent: false,
         timing: Vec::new(),
+        seen,
     };
     let ended = match running.go(values, show, person).await {
         // An error does not say that some steps were done already.

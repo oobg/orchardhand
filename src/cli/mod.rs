@@ -343,6 +343,10 @@ pub enum Command {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also say what a screen reader gets at each step, and where it cannot go on. Only for
+        /// a preset of yours. It taps like without this
+        #[arg(long, conflicts_with = "image")]
+        walk: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -1009,12 +1013,16 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             name,
             values,
             image,
+            walk,
             out,
         } => {
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            let answer = match walk {
+                true => walk_preset(&dir, &address, &name, &values, out.json).await,
+                false => run_preset(&dir, &address, &name, &values, image.is_some()).await,
+            };
             return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
@@ -1753,6 +1761,36 @@ async fn run_preset(
     let before = screen.timing.into_iter().chain([compared]);
     answer.timing.splice(0..0, before);
     answer.unchecked = screen.unchecked;
+    Ok(answer)
+}
+
+async fn walk_preset(
+    dir: &Path,
+    address: &Address,
+    name: &str,
+    values: &[String],
+    as_json: bool,
+) -> Result<Answer> {
+    if preset::is_built_in(name) {
+        return Err(Error::Invalid(format!(
+            "{name} is built in and does not go by names. Make a preset of your own, see `ohand help preset`"
+        )));
+    }
+    let own = own::Own::load(dir, name)?;
+    let person = own::person();
+    let (mut answer, walked) =
+        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    answer.text = Some(if as_json {
+        let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
+        let mut value = serde_json::to_value(&answer).map_err(broken)?;
+        value["walk"] = serde_json::to_value(&walked).map_err(broken)?;
+        if let Some(next) = next_of(&answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
+    } else {
+        format!("{}\n{}", own::walk::plain(&walked), describe(&answer))
+    });
     Ok(answer)
 }
 

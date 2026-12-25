@@ -543,6 +543,11 @@ ohand do family "I am on my way"
 - **`ohand preset check family` compares and presses nothing.** Open the app first. It looks at the screen once and says for each
   step up to the first tap or text whether it fits, and which ones would ask you. The later steps are on pages that it has not
   seen, so it says that they cannot be told from this screen. That the first steps fit does not mean that the preset works.
+- **`ohand do family "On my way" --walk` also says how far somebody gets who only has what a screen reader gets.** It taps
+  and asks you like without `--walk`. For each step it says whether the thing is there by its name and how many elements
+  come before it. Where it cannot go on, it says whether the name is there as something else, and how many things of that
+  type have no name. After a tap it asks when a screen reader gets the same as before. It cannot tell where a screen reader is
+  after something opens, or whether the app only shows another page than the preset expects.
 - When some steps are done already, the result is `partial`, with their number in `done`.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
