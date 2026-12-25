@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     control::{
-        Direction, Front, Outcome, Press,
+        Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -497,6 +497,73 @@ async fn says_that_only_apps_get_no_answer() {
     result(server.call("iphone_open_app", open)).await;
     let status = result(server.call("iphone_status", json!({}))).await;
     assert_eq!(status["content"][0]["text"], "ready");
+}
+
+#[tokio::test]
+async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
+    let server = start(Fake::default()).await;
+    let iphone = async || {
+        let status = result(server.call("iphone_status", json!({}))).await;
+        status["structuredContent"]["iphone"].clone()
+    };
+    let unknown = iphone().await;
+    assert_eq!(
+        (&unknown["connected"], &unknown["locked"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        (&unknown["battery"], &unknown["way"]),
+        (&json!("unknown"), &json!("unknown"))
+    );
+    assert_eq!(unknown["stops"], json!([]));
+    assert!(
+        unknown["answered_ms_ago"].as_u64().unwrap() < 5000,
+        "{unknown}"
+    );
+
+    server.phone.power(Power {
+        percent: Some(12),
+        charging: Some(false),
+    });
+    server.phone.show(Front::Locked);
+    let looks = server.phone.looks();
+    let bad = iphone().await;
+    assert_eq!(
+        (&bad["battery"], &bad["charging"]),
+        (&json!(12), &json!(false))
+    );
+    assert_eq!(bad["stops"], json!(["locked", "low_battery"]));
+    assert_eq!(bad["cause"]["code"], "locked");
+    assert!(server.phone.actions().is_empty());
+    assert_eq!(
+        (server.phone.looks(), server.phone.preparations()),
+        (looks, 0)
+    );
+
+    // Which protected app is in front is not said, only that it is one.
+    server.store.update(|s| s.protect(VAULT.into())).unwrap();
+    server.phone.show(app_in_front(VAULT));
+    let status = result(server.call("iphone_status", json!({}))).await;
+    assert!(!status.to_string().contains(VAULT), "{status}");
+}
+
+#[tokio::test]
+async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
+    let server = start(Fake::with(Trouble::Unreachable)).await;
+    let status = async || result(server.call("iphone_status", json!({}))).await;
+    while status().await["structuredContent"]["iphone"]["cause"]["code"] == "connecting" {
+        sleep(Duration::from_millis(20)).await;
+    }
+    let status = status().await;
+    let iphone = &status["structuredContent"]["iphone"];
+    assert_eq!(iphone["stops"], json!(["unreachable"]));
+    assert_eq!(iphone["answered_ms_ago"], "unknown");
+    assert_eq!(iphone["cause"]["code"], "unknown");
+    assert!(iphone["cause"]["next"].is_string(), "{iphone}");
+    assert!(
+        !status.to_string().contains("there is no iPhone"),
+        "{status}"
+    );
 }
 
 #[tokio::test]
