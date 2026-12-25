@@ -8,8 +8,8 @@ use crate::{check::is_hidden, control::tree::Tree};
 mod choices;
 mod find;
 
-pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
+pub(crate) use choices::{OF_A_CODE, may_be_of_a_code};
 pub(crate) use find::named;
 pub use find::{
     Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,

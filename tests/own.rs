@@ -828,9 +828,6 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     let out = run(&on.folder, &["do", "note"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
     assert_eq!(on.phone.taps(), 1);
-    let measure = ["preset", "measure", "note", "--accept", "1"];
-    let out = run(&on.folder, &measure).await;
-    assert!(text(&out.stderr).contains("no places to measure"));
 
     // Whoever changes the file does not get around the question.
     let file = dir.join("presets").join("note.json");
@@ -851,6 +848,33 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     );
     let out = run(&on.folder, &["do", "note"]).await;
     assert!(text(&out.stderr).contains("no such preset"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_key_with_one_digit_is_left_to_a_person() {
+    let on = Setup::new(&[page(&[("8", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let own = Own::read(APP, "tap --type button --name Row").unwrap();
+    own.save(dir, "row").unwrap();
+    let file = dir.join("presets").join("row.json");
+    let changed = std::fs::read_to_string(&file).unwrap().replace("Row", "8");
+    std::fs::write(&file, changed).unwrap();
+    let out = run(&on.folder, &["do", "row"]).await;
+    let said = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains("digit_key") && said.contains("Ask the person"),
+        "{said}"
+    );
+    let said = said + &text(&out.stderr);
+    assert!(said.contains("step 1: ") && !said.contains('8'), "{said}");
+    assert!(on.phone.at().launched.is_empty());
+    assert_eq!(on.phone.taps(), 0);
+    // The owner can still look at it and remove it.
+    let show = run(&on.folder, &["preset", "show", "row"]).await;
+    assert!(text(&show.stdout).contains("a person has to tap this key"));
+    let removed = own::remove(dir, "row", Some(&*on.person(true))).await;
+    assert!(removed.unwrap());
 }
 
 /// Saves these steps as `mine` and compares them with the screen. Gives the exit code

@@ -53,6 +53,9 @@ codes! {
     Risky "risky"
         "The button or key may send something, or do something that cannot be undone, so a run does not press it. Nothing after it was sent."
         "Look with `ohand screen --image now.png`, and check what the steps before did. Then tap it with `ohand tap`, if the owner wants that.";
+    DigitKey "digit_key"
+        "Outside of Calculator, a key with one digit may belong to a passcode or a payment, so ohand does not press it. Nothing after it was sent."
+        "Ask the person who has the iPhone to tap it. Do not press it in another way.";
     AppChanged "app_changed"
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
@@ -287,10 +290,10 @@ pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its num
 pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
-            "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
+            "Do not repeat the command. Run `ohand screen` and see what it did, or add --image now.png for a picture.",
         ),
         Ending::Partial if code != Code::OtherValue.as_str() => Some(
-            "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
+            "Do not run all steps again. Run `ohand screen`, or add --image now.png for a picture. Then do only the rest.",
         ),
         _ => {
             let code = Code::ALL.iter().find(|known| known.as_str() == code)?;

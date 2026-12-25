@@ -3,42 +3,32 @@
 
 use std::path::Path;
 
-use super::{App, Own, Page, Step};
+use super::{Own, Page, Step};
 use crate::{
     cli::{
-        answer::{Answer, Ending, Request, Why},
+        answer::{Answer, Ending, Why},
         ask,
         reason::Code,
         saved::Address,
     },
-    elements::Part,
-    phone::{Error, Result},
+    phone::Result,
 };
 
 /// Also one line for each step. Without them when the screen could not be read.
 pub async fn look(dir: &Path, address: &Address, own: &Own) -> Result<(Answer, Option<String>)> {
     // The same reading as before each step of a run.
-    let read = Request::Read {
-        json: true,
-        ids: false,
-        part: Part::All,
-    };
-    let mut answer = ask(dir, address, &read).await?;
-    let text = answer.text.take();
+    let mut answer = ask(dir, address, &Page::request()).await?;
     if answer.outcome != Ending::Ok {
         return Ok((answer, None));
     }
-    // What serde says could quote the screen.
-    let page: Page = serde_json::from_str(&text.unwrap_or_default())
-        .map_err(|_| Error::Invalid("the screen cannot be read".into()))?;
+    let page = Page::of(&mut answer)?;
     let (lines, differs) = compare(own, &page);
     if let Some((at, why)) = differs {
         answer.outcome = Ending::Failed;
         let message = format!("step {} ({}): {why}", at + 1, own.steps[at]);
         answer.reason = Some(Why::new(Code::ScreenDiffers, message));
         // What another app shows has nothing to do with this.
-        let App { bundle_id } = &page.app;
-        if bundle_id.as_deref() == Some(&own.app) {
+        if page.is_of(&own.app) {
             answer.screen = Some(page.similar(&own.steps[at]));
         }
     }
@@ -65,8 +55,8 @@ fn compare(own: &Own, page: &Page) -> (String, Option<(usize, String)>) {
             "fits".into()
         };
         let is_tap = matches!(step, Step::Tap { .. });
-        let is_ours = page.app.bundle_id.as_deref() == Some(&own.app);
-        let asks = if !is_here || own.asks_at(at) {
+        let is_ours = page.is_of(&own.app);
+        let asks = if !is_here || own.asks_at(at) || own.is_of_a_code(at) {
             own.when_it_asks(at, step)
         } else if is_tap && is_ours && page.risk(step).is_some() {
             "   ! asks a person on this screen"
