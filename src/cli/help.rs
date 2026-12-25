@@ -241,12 +241,14 @@ pub const MORE: &[More] = &[
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
             "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
+            "In a terminal, --speak speaks Korean on a computer that is set to Korean, and else English. --speak=ko and --speak=en choose. What is printed stays English.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
         examples: &[
             "ohand events",
             "ohand events --json",
             "ohand events --speak",
+            "ohand events --speak=ko",
         ],
         ..NONE
     },
@@ -1310,7 +1312,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` and `control.lost` yet.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` yet, and for `control.lost` only while `ohand serve` runs.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE

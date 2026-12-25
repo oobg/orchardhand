@@ -60,6 +60,8 @@ pub enum Stop {
     Unreachable,
     /// Only the user can unlock it.
     Locked,
+    /// Only the user can answer it.
+    IosAsks,
     /// At most 20 percent, and not known to be charging.
     LowBattery,
     DeveloperModeOff,
@@ -103,6 +105,10 @@ impl Health {
         let stops = [
             (!status.connected, Stop::Unreachable),
             (status.locked == Some(true), Stop::Locked),
+            (
+                matches!(cause, Some(Cause::Asks | Cause::AsksLocation)),
+                Stop::IosAsks,
+            ),
             (is_low && status.charging != Some(true), Stop::LowBattery),
             (status.developer_mode == Some(false), Stop::DeveloperModeOff),
             (image == Some(false), Stop::DeveloperImageMissing),
@@ -131,6 +137,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::control::Asks;
 
     fn found(connected: bool, error: Option<&str>) -> Found {
         Found {
@@ -155,6 +162,22 @@ mod tests {
             assert_eq!(said[field], "unknown", "{field}");
         }
         assert_eq!((&said["stops"], &said["cause"]), (&json!([]), &json!(null)));
+    }
+
+    #[test]
+    fn a_question_of_ios_stops_a_task() {
+        for asks in Asks::ALL {
+            let found = found(true, Some(asks.as_str()));
+            let health = Health::new(found, Way::default(), None);
+            assert_eq!(json!(health)["stops"], json!(["ios_asks"]));
+            assert!(
+                health
+                    .cause
+                    .unwrap()
+                    .next
+                    .starts_with("Answer it on the iPhone")
+            );
+        }
     }
 
     #[test]

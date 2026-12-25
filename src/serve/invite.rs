@@ -240,6 +240,14 @@ fn text(
          why. Do not run it again after a 200, because an invitation that comes back ends the login.\n",
         next()
     );
+    let port = site.rsplit_once(':').map_or("443", |(_, port)| port);
+    let _ = write!(
+        text,
+        "\nIf nothing answers at this address, stop and tell me. The computer you run on has to be \
+         in my Tailscale network, or have a proxy into it (curl takes one with --proxy), and the \
+         access rules there have to let you reach port {port} of this address. Do not look for \
+         another way in. More: https://github.com/oobg/orchardhand/blob/main/docs/guides/cloud-agent.md\n"
+    );
     let _ = write!(
         text,
         "\nIf your app opens a login page by itself, choose \"I have an invitation\" there and \
