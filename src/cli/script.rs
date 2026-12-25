@@ -210,15 +210,22 @@ mod tests {
     #[test]
     fn a_swipe_takes_a_direction_or_two_points() {
         let path = |line: &str| match command(line).unwrap() {
-            Some(Command::Swipe { path, time, .. }) => super::super::swipe_path(&path, time),
+            Some(Command::Swipe {
+                path, time, hold, ..
+            }) => super::super::swipe_path(&path, time, hold),
             _ => panic!("not a swipe"),
         };
-        for good in ["swipe up", "swipe 0.9 0.5 0.1 0.5 --time 1"] {
+        for good in [
+            "swipe up",
+            "swipe 0.9 0.5 0.1 0.5 --time 1",
+            "swipe 0.9 0.5 0.1 0.5 --hold 1",
+        ] {
             assert!(path(good).is_ok(), "{good}");
         }
         for bad in [
             "swipe left",
             "swipe up --time 1",
+            "swipe up --hold 1",
             "swipe 0.1 0.2",
             "swipe 0.1 0.2 0.3 x",
         ] {

@@ -371,11 +371,13 @@ pub const MORE: &[More] = &[
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
+            "To move an icon or a row of a list, rest the finger on it first with --hold. That time and --time are up to 10 seconds together.",
         ],
         examples: &[
             "ohand swipe up --image now.png",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
+            "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
         ],
     },
     More {
