@@ -631,6 +631,8 @@ impl From<&Reason> for Why {
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
             Reason::OffLimits => Code::OffLimits,
+            Reason::TopEdge => Code::TopEdge,
+            Reason::BottomEdge => Code::BottomEdge,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark | Reason::UsedScreen => Code::OldScreen,

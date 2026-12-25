@@ -23,6 +23,7 @@ pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
+mod read_aloud;
 pub mod reason;
 pub mod revealed;
 pub mod rules;
@@ -135,6 +136,10 @@ pub enum Command {
         #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true,
             conflicts_with_all = ["image", "json", "ids", "outline", "section"])]
         summary: Option<Option<elements::Language>>,
+        /// Also read it aloud on this computer, in the language of the computer unless
+        /// --summary chooses one
+        #[arg(long, requires = "summary")]
+        speak: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -662,7 +667,16 @@ pub enum AliasAction {
 #[derive(Subcommand)]
 pub enum PresetAction {
     /// List them
-    List,
+    List {
+        /// Only the ones of yours that were put away, because nobody used them for 90 days
+        #[arg(long)]
+        away: bool,
+    },
+    /// Bring one back that was put away
+    Restore {
+        /// From `ohand preset list --away`
+        name: String,
+    },
     /// Show what it does
     Show {
         /// From `ohand preset list`
@@ -982,6 +996,32 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             return Ok(ExitCode::SUCCESS);
         }
         Command::Shell => return Box::pin(shell(given)).await,
+        Command::Screen {
+            summary: Some(language),
+            speak: true,
+            out,
+            ..
+        } => {
+            let voice = speak::Program::find()?;
+            let language = language.unwrap_or_else(language_of_this_computer);
+            let request = Request::Read {
+                json: false,
+                ids: false,
+                part: Part::Summary(language),
+            };
+            let began = Instant::now();
+            let answer = match find(given).and_then(saved_or) {
+                Ok(address) => ask(&dir, &address, &request).await,
+                Err(e) => Err(e),
+            };
+            let words = read_aloud::words(answer.as_ref().ok(), language);
+            let kind = history::kind(&request);
+            let ended = finish(&dir, kind, answer, None, out, began);
+            tokio::select! {
+                said = read_aloud::read(&voice, &words) => return ended.and_then(|code| said.map(|()| code)),
+                _ = tokio::signal::ctrl_c() => return ended,
+            }
+        }
         Command::Stop => {
             let text = if keeper::stop(&dir).await? {
                 "Closed the connection."
@@ -1726,6 +1766,9 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
             for (name, about) in skill::list(dir) {
                 println!("{name}  {about}");
             }
+            if let Some(hint) = own::hint(dir) {
+                println!("{hint}");
+            }
         }
         SkillAction::Show { name } => println!("{}", skill::show(dir, &name)?),
         SkillAction::Accept { name } => {
@@ -1768,7 +1811,16 @@ async fn use_preset(
     find: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
     match action {
-        PresetAction::List => {
+        PresetAction::List { away: true } => {
+            for (name, about) in own::list_away(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Restore { name } => match own::restore(dir, &name)? {
+            true => println!("It is back in the list, and agents see its name and its app again."),
+            false => println!("It is back in the list."),
+        },
+        PresetAction::List { away: false } => {
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
@@ -1777,6 +1829,9 @@ async fn use_preset(
             }
             for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
+            }
+            if let Some(hint) = own::hint(dir) {
+                println!("{hint}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
@@ -2218,10 +2273,18 @@ type Asked = (Request, Option<PathBuf>, Out);
 
 /// English for agents and scripts, whose output is no terminal.
 fn language_of_the_reader() -> elements::Language {
+    if std::io::stdout().is_terminal() {
+        language_of_this_computer()
+    } else {
+        elements::Language::English
+    }
+}
+
+fn language_of_this_computer() -> elements::Language {
     use setup::words::Language;
     match Language::of_this_computer() {
-        Language::Korean if std::io::stdout().is_terminal() => elements::Language::Korean,
-        _ => elements::Language::English,
+        Language::Korean => elements::Language::Korean,
+        Language::English => elements::Language::English,
     }
 }
 
@@ -2234,6 +2297,7 @@ fn request(command: Command) -> Result<Asked> {
             outline,
             section,
             summary,
+            speak: _,
             out,
         } => (
             Request::Read {

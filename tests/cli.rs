@@ -19,6 +19,7 @@ use orchardhand::{
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, List, NOTE, Named, Part},
+    serve::state::SETTINGS,
 };
 use tokio::time::sleep;
 
@@ -738,6 +739,50 @@ async fn a_swipe_needs_no_picture_of_a_screen_that_was_read() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_nothing_is_dragged_from_the_top_or_bottom_edge() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let from = |y| Path::Points {
+        from: (0.5, y),
+        to: (0.5, 0.6),
+        seconds: 0.3,
+        hold: 0.0,
+    };
+    let zoom = Path::Two {
+        around: (0.5, 0.05),
+        from: 0.3,
+        to: 0.6,
+        turn: 0.0,
+        seconds: 0.3,
+    };
+    let alone = |path: &Path| Request::Swipe {
+        path: path.clone(),
+        capture: None,
+        show: false,
+    };
+    for (path, code) in [
+        (from(0.01), "top_edge"),
+        (zoom, "top_edge"),
+        (from(0.99), "bottom_edge"),
+    ] {
+        ask(&mut session, Request::Screen).await;
+        let run = batch(vec![Move::Swipe { path: path.clone() }]);
+        assert_refused(&ask(&mut session, run).await, code);
+        ask(&mut session, Request::Screen).await;
+        assert_refused(&ask(&mut session, alone(&path)).await, code);
+    }
+    assert!(phone.at().touches.is_empty());
+    // The picture is still good for a swipe that begins lower.
+    let answer = ask(&mut session, alone(&from(0.1))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+
+    folder.protect(false, &[]);
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, alone(&from(0.01))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn keys_need_a_picture_and_buttons_do_not() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -780,6 +825,136 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
     folder.rules(true);
     assert_refused(&ask(&mut session, key(Key::Home)).await, "taken_over");
     assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_can_be_opened_and_read_in_part() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings());
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    let show = Request::Open {
+        app: SETTINGS.into(),
+        show: true,
+    };
+    let answer = ask(&mut session, show).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+    let why = answer.reason.unwrap().message;
+    assert!(why.contains("show them the way"), "{why}");
+
+    let read = ask(&mut session, READ).await;
+    assert_eq!((read.outcome, read.png), (Ending::Ok, None));
+    let text = read.text.unwrap();
+    assert!(
+        text.contains("Airplane") && text.contains("General"),
+        "{text}"
+    );
+    assert!(!text.contains("Somebody"), "{text}");
+
+    // No picture, no place, no text and nothing that changes a setting.
+    let answer = ask(&mut session, Request::Screen).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
+    assert_eq!(answer.reason.unwrap().code, "protected");
+    assert_eq!(phone.at().captures, 0);
+    for request in [
+        tap(),
+        typing("hi"),
+        key(Key::VolumeUp),
+        named("Airplane Mode", None, None),
+        batch(vec![tap_step()]),
+    ] {
+        let answer = ask(&mut session, request).await;
+        assert_eq!(answer.outcome, Ending::NotSent, "{:?}", answer.reason);
+        assert!(answer.png.is_none());
+    }
+    // What is not told is not found either.
+    let hidden = ask(&mut session, named("Somebody", None, None)).await;
+    assert_eq!(hidden.outcome, Ending::NotSent);
+    assert_eq!(phone.taps(), 0);
+
+    // Something that is not told is in the same place.
+    let whole = phone.at().tree.clone().unwrap();
+    let mut covered = whole.clone();
+    covered.elements[0].frame = covered.elements[2].frame;
+    phone.at().tree = Some(covered);
+    let refused = ask(&mut session, named("General", None, None)).await;
+    let why = refused.reason.unwrap();
+    assert_eq!(
+        (refused.outcome, &*why.code),
+        (Ending::NotSent, "overlapped")
+    );
+    assert!(
+        !why.message.contains("button") && !why.message.contains("300"),
+        "{}",
+        why.message
+    );
+    phone.at().tree = Some(whole);
+
+    let opened = ask(&mut session, named("General", None, None)).await;
+    assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
+    assert_eq!((opened.png, opened.text), (None, None));
+    assert_eq!(phone.taps(), 1);
+
+    let back = Request::Go {
+        to: Go::Back,
+        show: false,
+    };
+    let answer = ask(&mut session, back).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
+    // Once the owner closes it again, it stays closed.
+    phone.at().front = Front::App(SETTINGS.into());
+    folder.protect(false, &[SETTINGS]);
+    assert_refused(&ask(&mut session, open(SETTINGS)).await, "protected");
+    let read = ask(&mut session, READ).await;
+    assert_eq!((read.outcome, read.text), (Ending::Failed, None));
+    let refused = ask(&mut session, named("General", None, None)).await;
+    assert_refused(&refused, "protected");
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_protected_app_is_not_read_because_settings_is() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings());
+    for app in ["com.apple.Passwords", "com.apple.Passbook"] {
+        phone.at().front = Front::App(app.into());
+        let read = ask(&mut session, READ).await;
+        assert_eq!((read.outcome, read.text), (Ending::Failed, None));
+        let tapped = ask(&mut session, named("General", None, None)).await;
+        assert_eq!(tapped.outcome, Ending::NotSent);
+    }
+    folder.rules(true);
+    phone.at().front = Front::App(SETTINGS.into());
+    let read = ask(&mut session, READ).await;
+    assert_eq!(read.reason.unwrap().code, "taken_over");
+    assert_eq!(phone.taps(), 0);
+}
+
+/// The first screen of Settings.
+fn settings() -> RawTree {
+    let row = |name: &str, line: u8, id: &str, traits| RawElement {
+        name: Some(name.into()),
+        identifier: Some(format!("com.apple.settings.{id}")),
+        frame: Some([20.0, 100.0 * f64::from(line), 350.0, 50.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        app_name: Some("Settings".into()),
+        has_ids: true,
+        elements: vec![
+            row("Somebody", 1, "primaryAppleAccount", 1),
+            row("Airplane", 2, "airplaneMode", 1 | 1 << 53),
+            row("General", 3, "general", 1),
+        ],
+        ..keypad()
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -127,6 +127,7 @@ ohand view --close                   # close every open page
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
+ohand protected guide com.apple.Preferences  # agents may open Settings, see below
 ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did, and commands while the server runs
 ```
@@ -239,6 +240,26 @@ and add your own.
 
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
+
+**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it
+with the commands. You change the setting yourself. No other protected app can be opened like this.
+
+- **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
+  `ohand give`.
+- With the commands, agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
+  name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
+  and the way back.
+- They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
+  way back is there.
+- While you type there, they can tap nothing, not even the way back.
+- `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
+  can land on that one. `ohand take` prevents that.
+- Over MCP agents can neither see nor use it yet. They can leave Settings only within 30 seconds after they opened it, or
+  within 5 minutes after you ran `ohand give` while Settings was in front. As soon as `ohand` sees another app in front,
+  that ends. Otherwise you leave Settings yourself.
+- The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
+- `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
+  read the rules while this is on, and refuses everything.
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
   agents cannot control the iPhone then.

@@ -2760,9 +2760,19 @@ impl<C: Connect> Worker<C> {
         self.aftermath(expect, before, after).await
     }
 
+    /// iOS takes such a finger and opens something over the app. The app from before still
+    /// counts as in front then, so nobody could keep out of what that shows.
+    fn not_from_an_edge(&self, edge: Option<Reason>) -> Result<(), Reason> {
+        match edge {
+            Some(reason) if !self.keep_out.is_empty() => Err(reason),
+            _ => Ok(()),
+        }
+    }
+
     async fn drag(&mut self, swipe: Swipe, after: After) -> Result<Report, Reason> {
         let expect = self.expected(swipe.expect.clone())?;
         let path = path_of(&swipe)?;
+        self.not_from_an_edge(swipe.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
@@ -2778,6 +2788,7 @@ impl<C: Connect> Worker<C> {
         let expect = self.expected(gesture.expect.clone())?;
         // Refused before the phone is asked for anything.
         paths_of(&gesture, TALL)?;
+        self.not_from_an_edge(gesture.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);

@@ -294,6 +294,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             return ask.refuse(&self.live, &*access, left());
         }
         session.stop_with(self.halting.begin(&self.locks));
+        if request.is_input() {
+            self.guiding.end();
+        }
         self.live.work(Some(Working {
             agent: NAME.into(),
             is_command: true,
