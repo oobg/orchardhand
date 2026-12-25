@@ -1238,6 +1238,7 @@ pub enum Link {
 
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
+    FrontToAct(oneshot::Sender<Result<Front, Reason>>),
     FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
     Resolve(String, oneshot::Sender<Result<String, Reason>>),
@@ -1265,7 +1266,11 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
-            Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::Front(_)
+            | Self::FrontToAct(_)
+            | Self::FrontAndPower(_)
+            | Self::Apps(_)
+            | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
         }
     }
@@ -1513,8 +1518,17 @@ impl Control {
         released
     }
 
+    /// What is in front, as the iPhone answers it now. This takes about a second.
     pub async fn front(&self) -> Result<Front, Reason> {
         self.ask(Ask::Front).await.unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The same, to decide about an input that checks it again itself. Where the iPhone
+    /// has told by itself what is in front, and the screen has not moved since, it is not
+    /// asked. Never enough to show anything of the screen.
+    pub async fn front_to_act(&self) -> Result<Front, Reason> {
+        let front = self.ask(Ask::FrontToAct).await;
+        front.unwrap_or_else(|(_, e)| Err(e))
     }
 
     /// What is in front, and the battery, which was asked for at the same time. The

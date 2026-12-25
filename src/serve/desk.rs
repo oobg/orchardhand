@@ -1501,7 +1501,12 @@ impl Hands<'_> {
 
     /// What is in front, unless it is or could be a protected app.
     async fn front(&mut self, run: &Run<'_>) -> Result<Front, String> {
-        let front = self.phone.front().await.map_err(|reason| {
+        let front = self.phone.front().await;
+        self.known(run, front)
+    }
+
+    fn known(&mut self, run: &Run<'_>, front: Result<Front, Reason>) -> Result<Front, String> {
+        let front = front.map_err(|reason| {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
@@ -1522,7 +1527,11 @@ impl Hands<'_> {
         });
         match named.map(|c| c.front.clone()) {
             Some(front @ (Front::App(_) | Front::Home)) => self.may_use(run, front),
-            _ => self.front(run).await,
+            // The control module checks it once more before the input. Nothing is shown.
+            _ => {
+                let front = self.phone.front_to_act().await;
+                self.known(run, front)
+            }
         }
     }
 

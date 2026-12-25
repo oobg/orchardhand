@@ -138,6 +138,11 @@ impl<C: Connect> Worker<C> {
         !self.is_flickering() && self.seems_proven()
     }
 
+    /// The last news, if it is still true.
+    pub(super) fn proven(&mut self) -> Option<Heard> {
+        self.is_proven().then(|| self.news()).flatten()
+    }
+
     pub(super) fn is_flickering(&mut self) -> bool {
         self.device.as_mut().is_some_and(Device::is_flickering)
     }

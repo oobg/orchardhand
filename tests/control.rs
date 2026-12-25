@@ -6862,6 +6862,99 @@ async fn an_answer_that_is_behind_the_news_is_asked_again() {
     assert!(matches!(control.front().await, Ok(Front::Unclear(_))));
 }
 
+/// How often the phone is asked before an input, once it has told for a while and `change`
+/// happened `ago`.
+async fn asked_to_act(change: Then, ago: Duration) -> (usize, Result<Front, Reason>) {
+    let phone = phone();
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    telling(&phone);
+    let control = start(&phone);
+    look(&control).await;
+    sleep(Duration::from_secs(5)).await;
+    // From here on, the screen is known to be still.
+    let _ = control.front_to_act().await;
+    sleep(Duration::from_secs(5)).await;
+    change(&mut at(&phone));
+    sleep(ago).await;
+    let before = at(&phone).questions;
+    let front = control.front_to_act().await;
+    let asked = at(&phone).questions - before;
+    (asked, front)
+}
+
+#[tokio::test(start_paused = true)]
+async fn before_an_input_what_the_phone_told_is_enough_while_the_screen_is_still() {
+    let soon = Duration::from_millis(500);
+    let later = Duration::from_secs(5);
+    let bank: Then = |p| {
+        p.front = Front::App(BANK.into());
+        flash(p, Duration::ZERO);
+    };
+    let cases: [(&str, Then, Duration, usize, &str); 6] = [
+        ("nothing", |_| {}, soon, 0, APP),
+        ("it moved", |p| flash(p, Duration::ZERO), soon, 1, APP),
+        (
+            "it moved before",
+            |p| flash(p, Duration::ZERO),
+            later,
+            0,
+            APP,
+        ),
+        ("another app", bank, soon, 1, BANK),
+        ("another app before", bank, later, 0, BANK),
+        ("it flickers", |p| p.flickers = true, later, 1, APP),
+    ];
+    for (what, change, ago, times, front) in cases {
+        let (asked, now) = asked_to_act(change, ago).await;
+        assert_eq!(
+            (asked, now),
+            (times, Ok(Front::App(front.into()))),
+            "{what}"
+        );
+    }
+    let (asked, front) = asked_to_act(|p| p.heard = None, later).await;
+    assert_eq!((asked, front), (1, Ok(here_front())), "it broke off");
+
+    // It is still connected, but the signs of life end.
+    let phone = phone();
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let heard = watch::Sender::new(None);
+    tell(&heard, here_front());
+    at(&phone).heard = Some(heard);
+    let control = start(&phone);
+    look(&control).await;
+    for (tells, times) in [(true, 0), (false, 1)] {
+        for _ in 0..50 {
+            sleep(Duration::from_millis(100)).await;
+            if tells {
+                tell(at(&phone).heard.as_ref().unwrap(), here_front());
+            }
+            if at(&phone).questions == 0 {
+                let _ = control.front_to_act().await;
+            }
+        }
+        let before = at(&phone).questions;
+        assert_eq!(control.front_to_act().await, Ok(here_front()));
+        assert_eq!(at(&phone).questions - before, times, "{tells}");
+    }
+}
+
+/// What a caller gets to see needs an answer from now.
+#[tokio::test(start_paused = true)]
+async fn what_the_phone_told_is_never_enough_to_show_something() {
+    let phone = phone();
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    telling(&phone);
+    let control = start(&phone);
+    look(&control).await;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(control.front().await, Ok(here_front()));
+    sleep(Duration::from_secs(5)).await;
+    let before = at(&phone).questions;
+    assert_eq!(control.front().await, Ok(here_front()));
+    assert_eq!(at(&phone).questions - before, 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_tap_into_another_app_is_never_reported_as_the_app_from_before() {
     for late in [0, 900, 1100, 1400, 1700] {

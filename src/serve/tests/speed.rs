@@ -276,6 +276,28 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
 }
 
+/// Before an input, what the iPhone told while its screen was still saves a question.
+#[tokio::test]
+async fn an_input_needs_one_question_less_when_the_iphone_has_told_enough() {
+    let server = start(Fake::default()).await;
+    server.phone.tells();
+    let open = json!({ "app": APP, "answer": "nothing" });
+    for (pause, asked) in [(ms(0), 2), (ms(2500), 1), (ms(0), 2)] {
+        sleep(pause).await;
+        let before = server.phone.questions();
+        let open = server.outcome("iphone_open_app", open.clone()).await;
+        assert_eq!(open.0, "sent");
+        assert_eq!(server.phone.questions() - before, asked, "{pause:?}");
+    }
+    // A protected app is still noticed right away.
+    sleep(ms(2500)).await;
+    server.phone.show(app_in_front(VAULT));
+    server.phone.stops_moving();
+    let actions = server.phone.actions();
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "not_sent");
+    assert_eq!(server.phone.actions(), actions);
+}
+
 /// The iPhone tells about another app much sooner than it answers.
 #[tokio::test]
 async fn news_of_another_app_stops_a_batch_through_the_server() {

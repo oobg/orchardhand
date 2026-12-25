@@ -856,6 +856,15 @@ impl<C: Connect> Worker<C> {
                 self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
                 let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
             }
+            Ask::FrontToAct(tx) => {
+                let asked = Instant::now();
+                let (front, asked) = match self.proven() {
+                    Some(heard) => (Ok(heard.front), heard.asked),
+                    None => (self.ask_now(None).await, asked),
+                };
+                self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
+                let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
+            }
             Ask::FrontAndPower(tx) => {
                 let power = self.device.as_mut().map(Device::ask_power);
                 let front = ask!(self, self.limits.call, ask_front())
