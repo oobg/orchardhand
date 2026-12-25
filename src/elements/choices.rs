@@ -22,7 +22,7 @@ const SHOWN: usize = 40;
 /// Texts above the list, and letters of each.
 const QUESTIONS: usize = 3;
 const ASKED: usize = 160;
-const SETTINGS: &str = "com.apple.Preferences";
+pub(super) const SETTINGS: &str = "com.apple.Preferences";
 const CALCULATOR: &str = "com.apple.calculator";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,13 +65,7 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
-    let plain: Vec<&str> = tree
-        .elements
-        .iter()
-        .filter(|e| is_plain(e))
-        .flat_map(texts_of)
-        .collect();
-    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
+    let (plain, dangerous) = dangers(tree);
     let around = [&plain[..], &dangerous].concat();
     let is_risky = |e: &Element| {
         app == Some(SETTINGS)
@@ -207,13 +201,22 @@ fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
 }
 
 /// Every name and value.
-fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
+pub(super) fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
     tree.elements.iter().flat_map(texts_of)
 }
 
 fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
     let both = [element.name.as_deref(), element.value.as_deref()];
     both.into_iter().flatten()
+}
+
+/// The texts that are no buttons, and those of the screen that ask about something that
+/// nobody can take back.
+pub(super) fn dangers(tree: &Tree) -> (Vec<&str>, Vec<&str>) {
+    let plain = tree.elements.iter().filter(|e| is_plain(e));
+    let plain: Vec<_> = plain.flat_map(texts_of).collect();
+    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
+    (plain, dangerous)
 }
 
 /// No button, field or picture.

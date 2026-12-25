@@ -725,6 +725,15 @@ pub struct TapRead {
     pub wait: Wait,
 }
 
+/// For [`Control::slide_read`].
+#[derive(Debug, Clone)]
+pub struct SlideRead {
+    pub how: Read,
+    pub expect: Option<Expect>,
+    /// From 0 to 100.
+    pub to: f64,
+}
+
 type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
 
 /// When a tap comes back to the caller. The checks before it are always the same,
@@ -1150,6 +1159,7 @@ enum Ask {
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
+    SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
@@ -1162,7 +1172,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1562,6 +1572,17 @@ impl Control {
         report.input = Some(track.input);
         track.ended(&report);
         report
+    }
+
+    /// Like [`Control::tap_read`], but moves the slider that `pick` chooses, once. Where
+    /// it stands afterwards has to be read again.
+    pub async fn slide_read(
+        &self,
+        slide: SlideRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let pick = Box::new(pick);
+        self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

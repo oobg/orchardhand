@@ -194,6 +194,20 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Move a slider to a value, found by its name, and read the value again
+    Slide {
+        /// What has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Where it has to go, from 0 to 100
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
+        to: u8,
+        /// Which slider, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Press one key or button once
     Key {
         /// Which one
@@ -606,6 +620,7 @@ impl Command {
                     ..
                 }
                 | Self::Point { .. }
+                | Self::Slide { .. }
         )
     }
 
@@ -1721,6 +1736,20 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Slide {
+            name,
+            to,
+            number,
+            out,
+        } => {
+            let named = Named {
+                name,
+                kind: None,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            (Request::Slide { named, to }, None, out)
+        }
         Command::Key { key, look, out } => {
             let request = Request::Key {
                 key,
@@ -1999,6 +2028,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
         Some(Noticed::Seen) => text += "  the screen changed",
         Some(Noticed::NoChange) => text += "  no change was noticed",
         None => {}
+    }
+    if let Some(value) = answer.value {
+        text += &format!("  value: {value}%");
     }
     if let Some(app) = &answer.app {
         text += &format!("  app: {app}");

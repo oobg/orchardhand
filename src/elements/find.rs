@@ -84,7 +84,7 @@ impl Named {
         named
     }
 
-    fn fits(&self, element: &Element) -> bool {
+    pub(super) fn fits(&self, element: &Element) -> bool {
         // Someone could copy it from the text of the screen.
         let is_called = |name: &str| name == self.name || written(name) == self.name;
         element.name.as_deref().is_some_and(is_called)
@@ -283,11 +283,21 @@ pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
 
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    find_among(tree, wanted, |_| true)
+}
+
+/// Like [`find`], but only what `counts` has this name.
+pub(super) fn find_among<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
     if wanted.name.trim().is_empty() {
         return Err(Unclear::NoName);
     }
     check(tree)?;
-    let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
+    let fits = |e: &&Element| wanted.fits(e) && counts(e);
+    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
     let element = match (found.as_slice(), wanted.number) {
         ([], _) => return Err(Unclear::NotFound),
         ([one], None) => *one,

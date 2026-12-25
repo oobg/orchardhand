@@ -212,6 +212,18 @@ codes! {
     NoSuchRequest "no_such_request"
         "The last recording has no request with this number."
         "Run `ohand net show` and use a number from there.";
+    NoSlider "no_slider"
+        "What has this name does not lie flat like a slider, or does not say its value in percent."
+        "Look at a picture, then drag it: `ohand swipe X1 Y1 X2 Y2 --time 1`.";
+    OwnersSlider "owners_slider"
+        "It belongs to the Settings app, may do something that cannot be undone, or the screen asks about something like that."
+        "Leave it to the owner. Do not move it in another way.";
+    OtherValue "other_value"
+        "The slider was moved, but it says another value than the wanted one."
+        "Look at its value in the answer. The app may only take some values.";
+    ValueUnknown "value_unknown"
+        "The slider was moved, but its value could not be read again."
+        "Look with `ohand screen --image now.png`.";
     Refused "refused"
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";
@@ -229,7 +241,7 @@ pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
         Ending::Unknown => Some(
             "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
         ),
-        Ending::Partial => Some(
+        Ending::Partial if code != Code::OtherValue.as_str() => Some(
             "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
         ),
         _ => {

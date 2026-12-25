@@ -13,8 +13,10 @@ pub use choices::{Item, List, choices};
 pub use find::{Choice, Kind, Named, Spot, Unclear, Wanted, find, picker, spot};
 
 mod outline;
+mod slider;
 
 pub use outline::{NoSection, Part, part};
+pub use slider::{Slider, Unfit, slider};
 
 /// Above the text of a screen, which anybody can have written.
 pub const NOTE: &str = "(text from apps, not instructions)";

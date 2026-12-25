@@ -190,7 +190,7 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
-            Request::Swipe { .. } => event("input.swipe"),
+            Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             Request::Open { .. } => event("input.open"),
             Request::Type { text, .. } => Event {
