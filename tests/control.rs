@@ -8119,6 +8119,62 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
     }
 }
 
+/// The same for a swipe up or down on a reading from just before it.
+async fn questions_of_a_swipe(phone: &Shared, control: &Control) -> usize {
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let before = at(phone).questions;
+    let report = swiped(control, &seen).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    sleep(Duration::from_secs(3)).await;
+    at(phone).questions - before - 1
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answer_at_the_end_of_a_reading_is_enough_for_a_swipe_up_or_down() {
+    let (phone, control) = tapped_before(900).await;
+    assert_eq!(questions_of_a_swipe(&phone, &control).await, 2);
+    let slow_to_answer: Then = |p| p.front_delay = Duration::from_millis(1600);
+    let slow_to_get_ready: Then = |p| p.arm_delay = Duration::from_millis(150);
+    for (name, change) in [("answer", slow_to_answer), ("ready", slow_to_get_ready)] {
+        let (phone, control) = tapped_before(900).await;
+        change(&mut at(&phone));
+        let count = questions_of_a_swipe(&phone, &control).await;
+        assert!(count > 2, "{name}: {count}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_comes_right_after_an_answer_gets_no_swipe() {
+    for (tells, moves) in [(true, false), (false, true), (true, true)] {
+        let (phone, control) = tapped_before(900).await;
+        at(&phone).arm_delay = Duration::from_millis(20);
+        if tells {
+            let heard = watch::Sender::new(None);
+            tell(&heard, Front::App(APP.into()));
+            at(&phone).heard = Some(heard);
+        }
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let sent = at(&phone).events.len();
+        let after = if tells { 1910 } else { 2810 };
+        let other = phone.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(after)).await;
+            let mut p = at(&other);
+            p.front = other_app();
+            if let Some(heard) = &p.heard {
+                tell(heard, p.front.clone());
+            }
+            if moves {
+                flicker(&mut p);
+            }
+        });
+        let report = swiped(&control, &seen).await;
+        assert_eq!(at(&phone).front, other_app());
+        assert_ne!(report.outcome, Outcome::Sent, "{tells} {moves}");
+        assert_eq!(at(&phone).events.len(), sent);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_screen_that_moved_around_the_question_needs_a_new_one() {
     let (phone, control) = tapped_before(900).await;

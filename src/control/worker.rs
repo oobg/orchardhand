@@ -1933,8 +1933,8 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    /// The same as [`Self::arm_touch`] for a tap on what was just read. False when the answer
-    /// from the end of the reading is not enough.
+    /// The same as [`Self::arm_touch`] for a tap on what was just read, or for a swipe up or
+    /// down there. False when the answer from the end of the reading is not enough.
     async fn arm_after(&mut self, said: &told::Said, expect: &Expect) -> Result<bool, Reason> {
         if self.armed_at.is_none() || !self.is_enough(said, expect) {
             return Ok(false);
@@ -2492,7 +2492,7 @@ impl<C: Connect> Worker<C> {
             let point = shown.tree.point_of(&picked)?;
             let path = slide.map(|to| slide::path(&shown.tree, &picked, to));
             let path = path.transpose()?;
-            // Only for a tap, not for a slider.
+            // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
@@ -2642,7 +2642,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// The last thing before a tap: the phone takes touches and the app is in front.
-    /// `said` is from a reading that ended just now and has the place of the tap.
+    /// `said` is from a reading that ended just now and has the place of the tap, or is the
+    /// screen to swipe on.
     async fn get_ready(
         &mut self,
         expect: &Expect,

@@ -91,7 +91,7 @@ impl<C: Connect> Worker<C> {
         let mut says = None;
         let mut readings = 1;
         loop {
-            let shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
+            let mut shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // Nothing tells what is over the Home Screen.
             if !shown.tree.is_of_an_app() {
                 return Err(Reason::CoveredBySystem);
@@ -116,7 +116,9 @@ impl<C: Connect> Worker<C> {
                     None => return Err(Reason::OrientationUnknown),
                     _ => return Err(Reason::Landscape),
                 }
-                self.get_ready(&expect, Press::Once, None).await?;
+                // The same as for a tap by name.
+                let said = shown.said.take();
+                self.get_ready(&expect, Press::Once, said.as_ref()).await?;
             }
             if self.may_go(&shown, readings) {
                 return Ok(Again::Same(expect, Box::new(shown)));
