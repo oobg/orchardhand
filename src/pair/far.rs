@@ -4,15 +4,15 @@
 //! here and never leaves this computer. This one only connects to the other, so it needs
 //! no open port and can be behind a proxy.
 
-use std::{collections::HashMap, io, net::IpAddr, time::Duration};
+use std::{cell::Cell, collections::HashMap, io, net::IpAddr, time::Duration};
 
 use idevice::remote_pairing::{PairableHostInfo, RpPairingFile};
 use rustls::pki_types::ServerName;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf, duplex, split},
     sync::{Mutex, Notify, mpsc},
-    task::JoinSet,
-    time::timeout,
+    task::{AbortHandle, JoinSet},
+    time::{Instant, timeout, timeout_at},
 };
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
@@ -21,7 +21,8 @@ pub use super::link::{Invitation, Tried};
 use super::{
     Door, Event, Limits, MODEL, NAME, NOBODY, PATIENT, TOO_MANY, accept,
     link::{
-        GREETING, ToFar, ToNear, VERSION, Why, client, read_message, receive, send, write_message,
+        GREETING, LIFE, PHONES, ToFar, ToNear, VERSION, Why, client, outcome, read_message,
+        receive, send, write_message,
     },
 };
 use crate::{
@@ -83,31 +84,30 @@ pub async fn through(
 }
 
 fn lost() -> Error {
-    Error::Connect(
-        "the computer near the iPhone ended it, or the connection was lost. Nothing was paired"
-            .into(),
-    )
+    error(Why::Other, false)
 }
 
-fn error(why: Why) -> Error {
-    let nothing = "Nothing was paired";
+fn error(why: Why, had_code: bool) -> Error {
+    let outcome = outcome(had_code);
     match why {
         Why::OtherVersion => Error::Invalid(format!(
-            "the computer near the iPhone has another version of ohand. {nothing}"
+            "the computer near the iPhone has another version of ohand. {outcome}"
         )),
         Why::NotInvited | Why::UsedTwice => Error::Invalid(format!(
-            "this text is no longer good, or it was used twice. {nothing}. Ask the owner for a \
+            "this text is no longer good, or it was used twice. {outcome}. Ask the owner for a \
              new one"
         )),
-        Why::Refused => Error::Invalid(format!("the owner did not allow it. {nothing}")),
+        Why::Refused => Error::Invalid(format!("the owner did not allow it. {outcome}")),
         Why::NotAnnounced => Error::Connect(format!(
-            "the computer near the iPhone could not announce itself on its Wi-Fi. {nothing}"
+            "the computer near the iPhone could not announce itself on its Wi-Fi. {outcome}"
         )),
         Why::Nobody => Error::Connect(format!(
             "{NOBODY}. Check that it is on the same Wi-Fi as the computer that helps"
         )),
-        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. {nothing}")),
-        Why::Other => lost(),
+        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. Nothing was paired")),
+        Why::Other => Error::Connect(format!(
+            "the computer near the iPhone ended it, or the connection was lost. {outcome}"
+        )),
     }
 }
 
@@ -149,11 +149,12 @@ pub(super) async fn over(
         _tasks: tasks,
     };
 
-    let ToFar::Ask { number } = near.hear().await? else {
+    let until = Instant::now() + LIFE;
+    let ToFar::Ask { number } = near.hear(until).await? else {
         return Err(lost());
     };
     tell(Told::Number(number));
-    let ToFar::Allowed { seconds, iphone } = near.hear().await? else {
+    let ToFar::Allowed { seconds, iphone } = near.hear(until).await? else {
         return Err(lost());
     };
     if !iphone.is_ipv4() || !tailnet::in_range(iphone) {
@@ -173,16 +174,23 @@ pub(super) async fn over(
         identifier: id.clone(),
         tag: tag.map(|(_, tag)| tag).unwrap_or_default(),
     });
-    let ToFar::Listening = near.hear().await? else {
+    let ToFar::Listening = near.hear(until).await? else {
         return Err(lost());
     };
     tell(Told::Event(Event::Listening));
 
     let limits = Limits {
-        total: Some(Duration::from_secs(seconds)),
+        total: Some(Duration::from_secs(seconds).min(until - Instant::now())),
         ..PATIENT
     };
-    let result = pair(&mut near, &host, pairing, &limits, tell).await;
+    let had_code = Cell::new(false);
+    let tell = |what: Told| {
+        if let Told::Event(Event::Code(_)) = what {
+            had_code.set(true);
+        }
+        tell(what);
+    };
+    let result = pair(&mut near, &host, pairing, &limits, &tell).await;
     match result {
         Ok(pairing) => {
             // Heard for sure, before anything here can end.
@@ -197,7 +205,7 @@ pub(super) async fn over(
         Err(why) => {
             near.say(ToNear::Failed(why));
             near.goodbye().await;
-            Err(error(why))
+            Err(error(why, had_code.get()))
         }
     }
 }
@@ -228,11 +236,15 @@ struct Near {
 }
 
 impl Near {
-    async fn hear(&mut self) -> Result<ToFar> {
-        match self.from.recv().await {
-            Some(ToFar::No(why)) => Err(error(why)),
-            Some(said) => Ok(said),
-            None => Err(lost()),
+    /// What it says before the pairing begins.
+    async fn hear(&mut self, until: Instant) -> Result<ToFar> {
+        match timeout_at(until, self.from.recv()).await {
+            Ok(Some(ToFar::No(why))) => Err(error(why, false)),
+            Ok(Some(said)) => Ok(said),
+            Ok(None) => Err(lost()),
+            Err(_) => Err(Error::Connect(
+                "the computer near the iPhone did not go on in time. Nothing was paired".into(),
+            )),
         }
     }
 
@@ -255,7 +267,7 @@ impl Near {
 }
 
 /// The iPhones that came to the other computer.
-struct Passed(Mutex<mpsc::UnboundedReceiver<(DuplexStream, u32)>>);
+struct Passed(Mutex<mpsc::Receiver<(DuplexStream, u32)>>);
 
 impl Door for Passed {
     type Stream = DuplexStream;
@@ -292,13 +304,13 @@ async fn pair(
         let _ = to.send(ToNear::Event(safe));
         tell(Told::Event(event));
     };
-    let (came, phones) = mpsc::unbounded_channel();
+    let (came, phones) = mpsc::channel(PHONES);
     let mut passing = JoinSet::new();
     let result = {
         let door = Passed(Mutex::new(phones));
         let leave = Notify::new();
         let pairing = accept(&door, host, pairing, &told, &leave, limits);
-        let ending = pass_on(near, &came, &mut passing);
+        let ending = pass_on(near, &came, &leave, &mut passing);
         let (mut pairing, ending) = (Box::pin(pairing), std::pin::pin!(ending));
         tokio::select! {
             biased;
@@ -329,31 +341,40 @@ async fn pair(
 /// Brings what the iPhones say to the pairing, until the other computer ends it.
 async fn pass_on(
     near: &mut Near,
-    came: &mpsc::UnboundedSender<(DuplexStream, u32)>,
+    came: &mpsc::Sender<(DuplexStream, u32)>,
+    leave: &Notify,
     passing: &mut JoinSet<()>,
 ) -> Why {
-    let mut open: HashMap<u32, WriteHalf<DuplexStream>> = HashMap::new();
+    let mut open: HashMap<u32, (WriteHalf<DuplexStream>, AbortHandle)> = HashMap::new();
     loop {
         match near.from.recv().await {
             Some(ToFar::Came { phone, device }) => {
+                while passing.try_join_next().is_some() {}
+                open.retain(|_, (_, answering)| !answering.is_finished());
+                if open.len() == PHONES {
+                    return Why::Other;
+                }
                 let (ours, theirs) = duplex(ROOM);
                 let (from, to) = split(ours);
-                open.insert(phone, to);
-                passing.spawn(answer(from, phone, near.to.clone()));
-                let _ = came.send((theirs, device));
+                let answering = passing.spawn(answer(from, phone, near.to.clone()));
+                open.insert(phone, (to, answering));
+                // Without a place it is let go of at once.
+                let _ = came.try_send((theirs, device));
             }
             Some(ToFar::Said { phone, message }) => {
-                if let Some(to) = open.get_mut(&phone)
+                if let Some((to, _)) = open.get_mut(&phone)
                     && write_message(to, &message).await.is_err()
                 {
                     open.remove(&phone);
                 }
             }
             Some(ToFar::Gone { phone }) => {
-                if let Some(mut to) = open.remove(&phone) {
+                if let Some((mut to, _)) = open.remove(&phone) {
                     let _ = to.shutdown().await;
                 }
             }
+            // Whoever has a code stays, see `accept`.
+            Some(ToFar::Leave) => leave.notify_waiters(),
             Some(ToFar::No(why)) => return why,
             _ => return Why::Other,
         }

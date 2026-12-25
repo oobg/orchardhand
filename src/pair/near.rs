@@ -6,6 +6,7 @@
 //! nobody, and passes nothing else on.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
@@ -25,10 +26,10 @@ use uuid::Uuid;
 
 pub use super::link::{Invitation, Tried};
 use super::{
-    Announced, Event, LIMITS, MODEL, NAME, NOBODY, TOO_MANY, is_iphone, is_local_network,
+    Announced, Event, LIMITS, MODEL, NAME, NOBODY, TOO_MANY, is_iphone,
     link::{
-        GREETING, ToFar, ToNear, VERSION, Why, is_answer, is_from_pairing, read_message, receive,
-        send, server, write_message,
+        GREETING, LIFE, PHONES, ToFar, ToNear, VERSION, Why, is_answer, is_from_pairing, outcome,
+        read_message, receive, send, server, write_message,
     },
     next,
 };
@@ -40,8 +41,6 @@ use crate::{
     },
 };
 
-/// Everything ends then, whatever is going on.
-pub const LIFE: Duration = Duration::from_secs(10 * 60);
 /// So that the agent's side ends first, and can say why.
 const EARLY: Duration = Duration::from_secs(5);
 /// Of what goes to one iPhone, and as much back. A pairing needs about 4000 bytes.
@@ -74,12 +73,7 @@ impl Near {
                 .map(Some)
                 .map_err(super::cannot_announce)
         };
-        Self::with(
-            listener,
-            tailnet::allow,
-            is_local_network,
-            Box::new(announce),
-        )
+        Self::with(listener, tailnet::allow, is_private, Box::new(announce))
     }
 
     pub(super) fn with(
@@ -123,12 +117,13 @@ impl Near {
         self.until = Instant::now() + life;
     }
 
-    /// Passes one pairing on. Ends with it, and in any case after [`LIFE`]. The agent
+    /// Passes one pairing on. Ends with it, and in any case after 10 minutes. The agent
     /// shows the number that `allows` gets, so the owner can tell that it is the right
     /// one. The code in [`Event::Code`] is for the owner's ears and for nothing else.
     ///
     /// `iphone` is its address in the tailnet, where the agent finds it afterwards.
-    /// `leave` lets go of an iPhone that has no code yet, and the next one can come.
+    /// `leave.notify_one()` lets go of an iPhone that has no code yet, and the next one can
+    /// come.
     pub async fn run(
         self,
         iphone: IpAddr,
@@ -137,13 +132,20 @@ impl Near {
         tell: &dyn Fn(Event),
     ) -> Result<Paired> {
         let until = self.until;
-        timeout_at(until, self.pass_on(iphone, allows, leave, tell))
-            .await
-            .unwrap_or_else(|_| {
-                Err(Error::Connect(
-                    "the time is over, so this computer stopped to help. Nothing was paired".into(),
-                ))
-            })
+        let had_code = Cell::new(false);
+        let tell = |event: Event| {
+            if let Event::Code(_) = event {
+                had_code.set(true);
+            }
+            tell(event);
+        };
+        match timeout_at(until, self.pass_on(iphone, allows, leave, &tell)).await {
+            Ok(ended) => ended.map_err(|why| error(why, had_code.get())),
+            Err(_) => Err(Error::Connect(format!(
+                "the time is over, so this computer stopped to help. {}",
+                outcome(had_code.get())
+            ))),
+        }
     }
 
     async fn pass_on(
@@ -152,7 +154,7 @@ impl Near {
         allows: impl AsyncFnOnce(u8) -> bool,
         leave: &Notify,
         tell: &dyn Fn(Event),
-    ) -> Result<Paired> {
+    ) -> std::result::Result<Paired, Why> {
         let Self {
             mut agents,
             until,
@@ -177,7 +179,7 @@ impl Near {
         };
         if let Err(why) = ended {
             agent.say(&ToFar::No(why)).await;
-            return Err(error(why));
+            return Err(why);
         }
         agent.say(&ToFar::Bye).await;
         Ok(Paired { agent, until })
@@ -212,28 +214,33 @@ struct About {
 }
 
 /// For the owner.
-fn error(why: Why) -> Error {
-    let nothing = "Nothing was paired";
+fn error(why: Why, had_code: bool) -> Error {
+    let outcome = outcome(had_code);
     match why {
         Why::OtherVersion => {
-            Error::Invalid(format!("the agent has another version of ohand. {nothing}"))
+            Error::Invalid(format!("the agent has another version of ohand. {outcome}"))
         }
         Why::NotInvited | Why::Other => Error::Connect(format!(
-            "the agent ended it, or its connection was lost. {nothing}"
+            "the agent ended it, or its connection was lost. {outcome}"
         )),
         Why::UsedTwice => Error::Invalid(format!(
-            "the text for the agent was used twice, so someone else may have it. {nothing}. Start \
+            "the text for the agent was used twice, so someone else may have it. {outcome}. Start \
              again for a new one"
         )),
-        Why::Refused => Error::Invalid(format!("you did not allow it. {nothing}")),
+        Why::Refused => Error::Invalid(format!("you did not allow it. {outcome}")),
         Why::NotAnnounced => Error::Connect(format!(
-            "cannot announce this computer on the Wi-Fi. {nothing}"
+            "cannot announce this computer on the Wi-Fi. {outcome}"
         )),
         Why::Nobody => Error::Connect(format!(
             "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
         )),
-        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. {nothing}")),
+        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. Nothing was paired")),
     }
+}
+
+/// Whether an iPhone on the same Wi-Fi can have this address.
+pub(super) fn is_private(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(ip) if ip.is_private() || ip.is_link_local())
 }
 
 /// Keeps one device from using up every place.
@@ -381,7 +388,7 @@ impl Agent {
         tell: &dyn Fn(Event),
     ) -> std::result::Result<(), Why> {
         let mut tasks = JoinSet::new();
-        let mut room = Room::new(2, 8);
+        let mut room = Room::new(2, PHONES);
         let mut open: HashMap<u32, Phone> = HashMap::new();
         let mut devices = Vec::new();
         let (said, mut heard) = mpsc::channel(4);
@@ -421,8 +428,9 @@ impl Agent {
                     }
                 }
                 () = leave.notified() => {
-                    for (phone, _) in open.drain() {
-                        self.say(&ToFar::Gone { phone }).await;
+                    // The agent's side knows whether it has a code.
+                    if !self.say(&ToFar::Leave).await {
+                        return Err(Why::Other);
                     }
                 }
                 said = self.from.recv() => match said.ok_or(Why::Other)? {

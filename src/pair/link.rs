@@ -32,7 +32,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Event, MAGIC};
+use super::{Event, MAGIC, NAME};
 use crate::{
     phone::{Error, Result},
     serve::state::secret,
@@ -42,6 +42,10 @@ use crate::{
 pub(super) const VERSION: u32 = 1;
 /// How long either side may take to say who it is.
 pub(super) const GREETING: Duration = Duration::from_secs(10);
+/// Everything ends then, whatever is going on.
+pub(super) const LIFE: Duration = Duration::from_secs(10 * 60);
+/// This many iPhones can be connected at once.
+pub(super) const PHONES: usize = 8;
 const SENDING: Duration = Duration::from_secs(10);
 /// Of one thing that is said, in bytes.
 const LONGEST: usize = 32 * 1024;
@@ -166,6 +170,8 @@ pub(super) enum ToFar {
     Gone {
         phone: u32,
     },
+    /// The owner wants to let go of the iPhone that is there, if it has no code yet.
+    Leave,
     No(Why),
     /// It heard the last thing.
     Bye,
@@ -183,6 +189,18 @@ pub(super) enum Why {
     Nobody,
     TooManyWrong,
     Other,
+}
+
+/// How it stands with the iPhone when it ended early. Once there was a code, the last
+/// message may have arrived although nobody here heard of it.
+pub(super) fn outcome(had_code: bool) -> String {
+    match had_code {
+        false => "Nothing was paired".into(),
+        true => format!(
+            "The iPhone may have been paired all the same, so look for {NAME} in its list of \
+             paired computers"
+        ),
+    }
 }
 
 pub(super) async fn send(
