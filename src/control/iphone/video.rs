@@ -11,13 +11,21 @@ use tokio::time::Instant;
 use super::motion::VIDEO;
 use crate::control::watching::{Film, VideoFrame};
 
-/// RFC 7798 sets this for every HEVC stream.
-const TICKS: f64 = 90_000.0;
+/// Of the timestamps in a second. RFC 7798 says 90,000, but an iPhone with iOS 27.2.1
+/// used this. So nothing is dated until its reports confirm it.
+const TICKS: f64 = 24_000.0;
+/// How far the ticks between two reports may be off, as a part of them.
+const OFF: f64 = 0.02;
+/// Reports closer to each other than this are not compared.
+const REPORTS_APART: f64 = 0.2;
+/// A report comes every second. Without one for this long, nobody can tell.
+const CONFIRMED: Duration = Duration::from_secs(5);
+const SENDER_REPORT: u8 = 200;
 /// A clock may run this much faster than another one.
 const DRIFT: f64 = 1e-4;
-/// A picture cannot come this much sooner than the first one did. Then the ticks are
-/// not what they should be.
-const TOO_SOON: f64 = 3.0;
+/// In seconds. A picture cannot come this much faster than every report did. Then its
+/// timestamp is not what it should be, or the reports are not that fast yet.
+const TOO_SOON: f64 = 0.25;
 /// How long to wait for a packet that others have overtaken.
 const OVERTAKEN: Duration = Duration::from_millis(100);
 const MOST_PACKETS: usize = 2048;
@@ -72,10 +80,15 @@ impl Reel {
         }
     }
 
-    /// Take a packet. Gives what to send back, a request for a key frame. Without
-    /// anybody who watches, it only remembers how to decode the video.
-    pub fn take(&mut self, datagram: &[u8], now: Instant) -> Option<Vec<u8>> {
+    /// Take a packet. Gives what to send back, a request for a key frame, but only when
+    /// it `may_ask`. Without anybody who watches, it only remembers how to decode the
+    /// video.
+    pub fn take(&mut self, datagram: &[u8], now: Instant, may_ask: bool) -> Option<Vec<u8>> {
         if is_rtcp(datagram) {
+            let report = Report::parse(datagram)?;
+            if self.sender == Some(report.sender) {
+                self.clock.compare(report, now);
+            }
             return None;
         }
         let packet = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO)?;
@@ -99,6 +112,7 @@ impl Reel {
         let piece = Piece {
             timestamp: packet.timestamp,
             made,
+            came: now,
             payload: packet.payload.to_vec(),
         };
         if !self.order.put(packet.sequence_number, piece, now) {
@@ -113,7 +127,11 @@ impl Reel {
                 Next::Piece(piece) => self.add(piece),
             }
         }
-        self.request(packet.ssrc, now)
+        if may_ask {
+            self.request(packet.ssrc, now)
+        } else {
+            None
+        }
     }
 
     fn starts_anew(&mut self) {
@@ -138,6 +156,7 @@ impl Reel {
             self.frame = Some(Frame {
                 timestamp: piece.timestamp,
                 made: piece.made,
+                came: piece.came,
                 is_whole,
                 units: Vec::new(),
                 open: None,
@@ -146,6 +165,7 @@ impl Reel {
         }
         if let Some(frame) = &mut self.frame {
             frame.made = frame.made.min(piece.made);
+            frame.came = frame.came.min(piece.came);
             frame.is_whole &= frame.add(&piece.payload).is_some();
         }
     }
@@ -185,6 +205,7 @@ impl Reel {
             is_key,
             data: data.into(),
             made: frame.made,
+            came: frame.came,
         });
     }
 
@@ -206,33 +227,100 @@ impl Reel {
     }
 }
 
+/// What the sender of the video says about its clocks (RFC 3550, 6.4.1).
+#[derive(Clone, Copy)]
+struct Report {
+    sender: u32,
+    /// Seconds in the upper half, and parts of one below.
+    time: u64,
+    /// The timestamp of the video at that time.
+    timestamp: u32,
+}
+
+impl Report {
+    fn parse(datagram: &[u8]) -> Option<Self> {
+        let ([_, kind, ..], rest) = datagram.split_first_chunk::<4>()?;
+        if *kind != SENDER_REPORT {
+            return None;
+        }
+        let (sender, rest) = rest.split_first_chunk()?;
+        let (time, rest) = rest.split_first_chunk()?;
+        Some(Self {
+            sender: u32::from_be_bytes(*sender),
+            time: u64::from_be_bytes(*time),
+            timestamp: u32::from_be_bytes(*rest.first_chunk()?),
+        })
+    }
+}
+
 /// Says when a frame was made, as far as its packets tell.
+///
+/// Only the reports of the iPhone say how long a packet takes at least. A timestamp that
+/// jumps, stands still or runs at another speed changes nothing about that.
 #[derive(Default)]
 struct Clock {
     /// When the first packet came, and its timestamp.
     first: Option<(Instant, u32)>,
     /// The last timestamp, counted from the first without starting over.
     last: i64,
-    /// The shortest delay, compared with the first packet, and when it was seen.
+    /// The shortest delay of a report, compared with the first packet, and when it was
+    /// seen.
     shortest: Option<(f64, Instant)>,
-    is_wrong: bool,
+    report: Option<Report>,
+    /// When two reports last agreed that the ticks are what they should be.
+    confirmed: Option<Instant>,
 }
 
 impl Clock {
-    fn made(&mut self, timestamp: u32, now: Instant) -> Option<Instant> {
+    /// In seconds, compared with the first packet.
+    fn delay(&mut self, timestamp: u32, now: Instant) -> f64 {
         let (began, first) = *self.first.get_or_insert((now, timestamp));
         let before = first.wrapping_add(self.last as u32);
         // Signed, because a packet can be overtaken.
         self.last += i64::from(timestamp.wrapping_sub(before).cast_signed());
-        let delay = (now - began).as_secs_f64() - self.last as f64 / TICKS;
-        self.is_wrong |= delay < -TOO_SOON;
-        let known = self
-            .shortest
-            .map(|(delay, at)| delay + (now - at).as_secs_f64() * DRIFT);
-        let shortest = known.map_or(delay, |known| known.min(delay));
-        self.shortest = Some((shortest, now));
-        let late = Duration::try_from_secs_f64(delay - shortest).ok()?;
-        now.checked_sub(late).filter(|_| !self.is_wrong)
+        (now - began).as_secs_f64() - self.last as f64 / TICKS
+    }
+
+    fn shortest(&self, now: Instant) -> Option<f64> {
+        let (delay, at) = self.shortest?;
+        Some(delay + (now - at).as_secs_f64() * DRIFT)
+    }
+
+    fn compare(&mut self, report: Report, now: Instant) {
+        let delay = self.delay(report.timestamp, now);
+        let Some(before) = self.report else {
+            self.report = Some(report);
+            return;
+        };
+        let parts = report.time.wrapping_sub(before.time).cast_signed();
+        let seconds = parts as f64 / f64::from(u32::MAX);
+        if (0.0..REPORTS_APART).contains(&seconds) {
+            return;
+        }
+        self.report = Some(report);
+        // The clock was set back, or one report overtook another.
+        if seconds < 0.0 {
+            return;
+        }
+        let ticks = report.timestamp.wrapping_sub(before.timestamp);
+        let speed = f64::from(ticks.cast_signed()) / seconds;
+        if (speed / TICKS - 1.0).abs() > OFF {
+            (self.confirmed, self.shortest) = (None, None);
+            return;
+        }
+        self.confirmed = Some(now);
+        let known = self.shortest(now).map_or(delay, |known| known.min(delay));
+        self.shortest = Some((known, now));
+    }
+
+    fn made(&mut self, timestamp: u32, now: Instant) -> Option<Instant> {
+        let delay = self.delay(timestamp, now);
+        self.confirmed.filter(|at| now < *at + CONFIRMED)?;
+        let late = delay - self.shortest(now)?;
+        if late < -TOO_SOON {
+            return None;
+        }
+        now.checked_sub(Duration::try_from_secs_f64(late.max(0.0)).ok()?)
     }
 }
 
@@ -287,6 +375,8 @@ fn several(payload: &[u8]) -> Option<Vec<&[u8]>> {
 struct Frame {
     timestamp: u32,
     made: Option<Instant>,
+    /// When its first packet came.
+    came: Instant,
     is_whole: bool,
     units: Vec<Vec<u8>>,
     /// A unit that came in pieces so far.
@@ -342,6 +432,7 @@ impl Frame {
 struct Piece {
     timestamp: u32,
     made: Option<Instant>,
+    came: Instant,
     payload: Vec<u8>,
 }
 
@@ -409,6 +500,7 @@ mod tests {
         time: u32,
         now: Instant,
         asked: usize,
+        is_busy: bool,
     }
 
     impl Phone {
@@ -421,6 +513,7 @@ mod tests {
                 time: u32::MAX - 4000,
                 now: Instant::now(),
                 asked: 0,
+                is_busy: false,
             };
             (phone, film)
         }
@@ -436,7 +529,8 @@ mod tests {
         }
 
         fn arrives(&mut self, packet: &[u8]) {
-            self.asked += usize::from(self.reel.take(packet, self.now).is_some());
+            let request = self.reel.take(packet, self.now, !self.is_busy);
+            self.asked += usize::from(request.is_some());
         }
 
         fn sends(&mut self, payload: &[u8]) {
@@ -446,7 +540,7 @@ mod tests {
 
         /// A sixtieth of a second later.
         fn next_frame(&mut self) {
-            self.time = self.time.wrapping_add(1500);
+            self.time = self.time.wrapping_add(400);
             self.now += Duration::from_micros(16_667);
         }
 
@@ -542,7 +636,7 @@ mod tests {
         let (mut phone, film) = Phone::new();
         let _viewer = film.watch();
         let packet = phone.packet(&[PLAIN << 1, 1, 0]);
-        let request = phone.reel.take(&packet, phone.now).unwrap();
+        let request = phone.reel.take(&packet, phone.now, true).unwrap();
         assert!(is_rtcp(&request));
         assert_eq!(request[4..8], 77_u32.to_be_bytes());
         // The last part is the request itself.
@@ -630,37 +724,122 @@ mod tests {
         assert_eq!(frames(&mut viewer), [key(5)]);
     }
 
+    /// A report from this many milliseconds after the first one.
+    fn report(ms: u32, ticks_per_ms: u32) -> Report {
+        Report {
+            sender: 5,
+            time: (3_900_000_000_000 + u64::from(ms)) * (1 << 32) / 1000,
+            timestamp: ms.wrapping_mul(ticks_per_ms),
+        }
+    }
+
     #[test]
     fn a_frame_that_came_late_was_made_earlier() {
         let mut clock = Clock::default();
         let began = Instant::now();
-        let mut made = |ms: u32, late: u64| {
-            let made = began + Duration::from_millis(ms.into());
-            let come = made + Duration::from_millis(late);
-            let said = clock.made(ms.wrapping_mul(90), come)?;
-            Some(said.saturating_duration_since(made).as_millis())
-        };
-        // The first ones were slow themselves.
-        assert_eq!(made(0, 200), Some(200));
-        assert!(made(100, 80).unwrap() <= 81);
-        for late in [80, 300, 2000, 90] {
-            assert!(made(5000, late).unwrap() <= 81, "{late}");
+        let at = |ms: u32| began + Duration::from_millis(ms.into());
+        // The first reports were slow themselves.
+        for (ms, late) in [(0, 200), (1000, 200), (2000, 80), (3000, 150)] {
+            clock.compare(report(ms, 24), at(ms + late));
         }
-        // Long after, clocks may have drifted a little apart.
-        assert!(made(600_000, 900).unwrap() <= 81 + 60);
+        let mut age = |ms: u32, late: u32| {
+            let said = clock.made(ms.wrapping_mul(24), at(ms + late))?;
+            Some((at(ms + late) - said).as_millis())
+        };
+        for late in [80, 300, 2000, 90] {
+            let said = age(3200, late).unwrap();
+            assert!(said.abs_diff(u128::from(late - 80)) <= 1, "{late}: {said}");
+        }
+        // A little faster than any report, and then much faster.
+        assert_eq!(age(3300, 10), Some(0));
+        assert_eq!(age(9000, 0), None, "without a report since long ago");
     }
 
     #[test]
-    fn with_another_clock_nobody_can_tell() {
+    fn a_timestamp_that_is_off_changes_nothing_for_the_next_ones() {
         let mut clock = Clock::default();
         let began = Instant::now();
-        let mut made = |second: u32| {
-            let come = began + Duration::from_secs(second.into());
-            clock.made(second * 600_000, come)
+        let at = |ms: u32| began + Duration::from_millis(ms.into());
+        clock.compare(report(0, 24), at(0));
+        clock.compare(report(1000, 24), at(1000));
+        let mut made = |ms: u32, says: u32| {
+            let made = clock.made(says * 24, at(ms));
+            made.map(|made| (at(ms) - made).as_millis())
         };
-        made(0);
-        assert_eq!(made(1), None);
-        assert_eq!(made(2), None);
+        assert_eq!(made(1100, 1100), Some(0));
+        assert_eq!(made(1200, 3700), None, "ahead");
+        assert_eq!(made(1300, 1300), Some(0));
+        assert!(made(1400, 400).unwrap() >= 999, "back");
+        assert_eq!(made(1500, 1500), Some(0));
+    }
+
+    #[test]
+    fn nothing_is_dated_unless_the_reports_agree() {
+        let (mut clock, began) = (Clock::default(), Instant::now());
+        let at = |ms: u32| began + Duration::from_millis(ms.into());
+        let mut dates = |ms: u32, report: Option<Report>| {
+            if let Some(report) = report {
+                clock.compare(report, at(ms));
+            }
+            clock.made(ms * 24, at(ms)).is_some()
+        };
+        assert!(!dates(0, None));
+        assert!(!dates(500, Some(report(500, 24))), "one says nothing");
+        assert!(!dates(600, Some(report(600, 24))), "too close to it");
+        assert!(dates(1500, Some(report(1500, 24))));
+        assert!(dates(6000, None));
+        assert!(!dates(6600, None), "no more reports");
+        assert!(dates(7000, Some(report(7000, 24))));
+        // Set back, and then right again.
+        assert!(dates(8000, Some(report(3000, 24))));
+        assert!(!dates(9000, Some(report(9000, 90))), "another speed");
+        assert!(!dates(10_000, Some(report(10_000, 90))));
+    }
+
+    #[test]
+    fn the_reports_of_the_video_are_read_and_no_others() {
+        let (mut phone, film) = Phone::new();
+        let mut viewer = film.watch();
+        let packet = |of: Report, kind: u8| {
+            let mut packet = vec![0x80, kind, 0, 6];
+            packet.extend(of.sender.to_be_bytes());
+            packet.extend(of.time.to_be_bytes());
+            packet.extend(of.timestamp.to_be_bytes());
+            packet.extend([0; 8]);
+            packet
+        };
+        let mut is_dated = |sender: u32, kind: u8| {
+            phone.plain(0);
+            for ms in [0, 1000] {
+                let from = Report {
+                    sender,
+                    ..report(ms, 24)
+                };
+                phone.arrives(&packet(from, kind));
+            }
+            phone.arrives(&packet(report(0, 24), SENDER_REPORT)[..19]);
+            phone.key(1, true);
+            phone.plain(2);
+            let frame = std::iter::from_fn(|| viewer.frames.try_recv().ok()).last();
+            frame.unwrap().made.is_some()
+        };
+        assert!(!is_dated(6, SENDER_REPORT), "of something else");
+        assert!(!is_dated(5, 202), "no report");
+        assert!(is_dated(5, SENDER_REPORT));
+    }
+
+    #[test]
+    fn it_does_not_ask_while_an_input_runs() {
+        let (mut phone, film) = Phone::new();
+        let _viewer = film.watch();
+        phone.is_busy = true;
+        for _ in 0..200 {
+            phone.plain(1);
+        }
+        assert_eq!(phone.asked, 0);
+        phone.is_busy = false;
+        phone.plain(1);
+        assert_eq!(phone.asked, 1);
     }
 
     #[test]

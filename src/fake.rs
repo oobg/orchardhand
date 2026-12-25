@@ -138,6 +138,7 @@ impl State {
         Frame {
             is_key: true,
             data: self.picture().0.into(),
+            came: std::time::Instant::now(),
             made: Some(std::time::Instant::now()),
         }
     }
