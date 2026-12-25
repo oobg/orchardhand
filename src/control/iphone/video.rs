@@ -18,6 +18,9 @@ const TICKS: f64 = 24_000.0;
 const OFF: f64 = 0.02;
 /// Reports closer to each other than this are not compared.
 const REPORTS_APART: f64 = 0.2;
+/// A report that comes this many seconds sooner after the last one than it was sent
+/// shows that the last one was late, and the frames around it too.
+const CATCHES_UP: f64 = 0.1;
 /// A report comes every second. Without one for this long, nobody can tell.
 const CONFIRMED: Duration = Duration::from_secs(5);
 const SENDER_REPORT: u8 = 200;
@@ -256,7 +259,9 @@ impl Report {
 /// Says when a frame was made, as far as its packets tell.
 ///
 /// Only the reports of the iPhone say how long a packet takes at least. A timestamp that
-/// jumps, stands still or runs at another speed changes nothing about that.
+/// jumps, stands still or runs at another speed changes nothing about that. And a frame
+/// never counts as made later than the last report before it, because its own timestamp
+/// alone could be ahead. That is up to a second too early, which only hides more.
 #[derive(Default)]
 struct Clock {
     /// When the first packet came, and its timestamp.
@@ -266,9 +271,11 @@ struct Clock {
     /// The shortest delay of a report, compared with the first packet, and when it was
     /// seen.
     shortest: Option<(f64, Instant)>,
-    report: Option<Report>,
-    /// When two reports last agreed that the ticks are what they should be.
-    confirmed: Option<Instant>,
+    /// The last one, and when it came.
+    report: Option<(Report, Instant)>,
+    /// When two reports last agreed that the ticks are what they should be, and when the
+    /// second one was made.
+    confirmed: Option<(Instant, Instant)>,
 }
 
 impl Clock {
@@ -288,8 +295,9 @@ impl Clock {
 
     fn compare(&mut self, report: Report, now: Instant) {
         let delay = self.delay(report.timestamp, now);
-        let Some(before) = self.report else {
-            self.report = Some(report);
+        let Some((before, came)) = self.report else {
+            self.report = Some((report, now));
+            self.shortest = Some((delay, now));
             return;
         };
         let parts = report.time.wrapping_sub(before.time).cast_signed();
@@ -297,7 +305,7 @@ impl Clock {
         if (0.0..REPORTS_APART).contains(&seconds) {
             return;
         }
-        self.report = Some(report);
+        self.report = Some((report, now));
         // The clock was set back, or one report overtook another.
         if seconds < 0.0 {
             return;
@@ -305,22 +313,30 @@ impl Clock {
         let ticks = report.timestamp.wrapping_sub(before.timestamp);
         let speed = f64::from(ticks.cast_signed()) / seconds;
         if (speed / TICKS - 1.0).abs() > OFF {
-            (self.confirmed, self.shortest) = (None, None);
+            // This one is the first of its kind.
+            (self.confirmed, self.shortest) = (None, Some((delay, now)));
             return;
         }
-        self.confirmed = Some(now);
         let known = self.shortest(now).map_or(delay, |known| known.min(delay));
         self.shortest = Some((known, now));
+        if (now - came).as_secs_f64() < seconds - CATCHES_UP {
+            self.confirmed = None;
+            return;
+        }
+        let late = Duration::try_from_secs_f64(delay - known).ok();
+        let made = late.and_then(|late| now.checked_sub(late));
+        self.confirmed = made.map(|made| (now, made));
     }
 
     fn made(&mut self, timestamp: u32, now: Instant) -> Option<Instant> {
         let delay = self.delay(timestamp, now);
-        self.confirmed.filter(|at| now < *at + CONFIRMED)?;
+        let (_, report) = self.confirmed.filter(|(at, _)| now < *at + CONFIRMED)?;
         let late = delay - self.shortest(now)?;
         if late < -TOO_SOON {
             return None;
         }
-        now.checked_sub(Duration::try_from_secs_f64(late.max(0.0)).ok()?)
+        let made = now.checked_sub(Duration::try_from_secs_f64(late.max(0.0)).ok()?)?;
+        Some(made.min(report))
     }
 }
 
@@ -739,7 +755,7 @@ mod tests {
         let began = Instant::now();
         let at = |ms: u32| began + Duration::from_millis(ms.into());
         // The first reports were slow themselves.
-        for (ms, late) in [(0, 200), (1000, 200), (2000, 80), (3000, 150)] {
+        for (ms, late) in [(0, 200), (1000, 200), (2000, 120), (3000, 80), (4000, 150)] {
             clock.compare(report(ms, 24), at(ms + late));
         }
         let mut age = |ms: u32, late: u32| {
@@ -747,12 +763,14 @@ mod tests {
             Some((at(ms + late) - said).as_millis())
         };
         for late in [80, 300, 2000, 90] {
-            let said = age(3200, late).unwrap();
-            assert!(said.abs_diff(u128::from(late - 80)) <= 1, "{late}: {said}");
+            let said = age(4200, late).unwrap();
+            // The last report was made 0.2 seconds before.
+            let right = u128::from(late - 80 + 200);
+            assert!(said.abs_diff(right) <= 1, "{late}: {said}");
         }
-        // A little faster than any report, and then much faster.
-        assert_eq!(age(3300, 10), Some(0));
-        assert_eq!(age(9000, 0), None, "without a report since long ago");
+        // A little faster than any report.
+        assert!(age(4300, 9).unwrap().abs_diff(229) <= 1);
+        assert_eq!(age(9200, 0), None, "without a report since long ago");
     }
 
     #[test]
@@ -766,11 +784,45 @@ mod tests {
             let made = clock.made(says * 24, at(ms));
             made.map(|made| (at(ms) - made).as_millis())
         };
-        assert_eq!(made(1100, 1100), Some(0));
+        assert_eq!(made(1100, 1100), Some(100));
         assert_eq!(made(1200, 3700), None, "ahead");
-        assert_eq!(made(1300, 1300), Some(0));
+        assert_eq!(made(1300, 1300), Some(300));
         assert!(made(1400, 400).unwrap() >= 999, "back");
-        assert_eq!(made(1500, 1500), Some(0));
+        assert_eq!(made(1500, 1500), Some(500));
+    }
+
+    #[test]
+    fn with_another_clock_nobody_can_tell() {
+        let mut clock = Clock::default();
+        let began = Instant::now();
+        clock.compare(report(0, 24), began);
+        // The reports are right, and the frames do not follow them.
+        let mut is_dated = |second: u32, ticks: u32| {
+            let come = began + Duration::from_secs(second.into());
+            clock.compare(report(second * 1000, 24), come);
+            clock.made(second * ticks, come).is_some()
+        };
+        assert!(is_dated(1, 24_000));
+        assert!(!is_dated(2, 90_000));
+        assert!(!is_dated(3, 90_000));
+        assert!(is_dated(4, 24_000));
+    }
+
+    #[test]
+    fn reports_that_come_all_at_once_were_late() {
+        let mut clock = Clock::default();
+        let began = Instant::now();
+        let mut is_dated = |sent: u32, came: u32| {
+            let come = began + Duration::from_millis(came.into());
+            clock.compare(report(sent, 24), come);
+            clock.made(sent * 24, come).is_some()
+        };
+        assert!(!is_dated(0, 4000));
+        assert!(!is_dated(1000, 4000));
+        assert!(!is_dated(2000, 4000));
+        assert!(!is_dated(3000, 4000));
+        assert!(!is_dated(4000, 4060));
+        assert!(is_dated(5000, 5060));
     }
 
     #[test]
@@ -816,6 +868,7 @@ mod tests {
                     ..report(ms, 24)
                 };
                 phone.arrives(&packet(from, kind));
+                phone.now += Duration::from_secs(1);
             }
             phone.arrives(&packet(report(0, 24), SENDER_REPORT)[..19]);
             phone.key(1, true);
