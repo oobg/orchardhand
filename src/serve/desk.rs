@@ -44,6 +44,7 @@ use crate::{
         screen_state::ScreenState,
         session::Session,
         setup::words::Line,
+        steps::Steps,
         switcher::{Memory, Watched},
         times,
     },
@@ -291,17 +292,19 @@ impl Answer {
 
     /// Leaves out every picture and text, because the agent may not see it any more.
     fn hide(&mut self, why: &str) {
+        let has_picture;
         let (view, detail) = match self {
             Self::View(_) | Self::Text(_) | Self::Status(..) => {
                 *self = Self::Failed(why.into());
                 return;
             }
             Self::Acted(acted) => {
-                acted.found = None;
-                acted.text = None;
+                let had_text = acted.found.take().is_some() | acted.text.take().is_some();
+                has_picture = acted.view.is_some() || !had_text;
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
+                has_picture = true;
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
@@ -309,7 +312,8 @@ impl Answer {
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
-        *detail = Some(format!("{before}No picture: {why}"));
+        let what = if has_picture { "picture" } else { "text" };
+        *detail = Some(format!("{before}No {what}: {why}"));
     }
 
     /// Whether it says what is on the screen.
@@ -544,6 +548,8 @@ pub struct Desk {
     started: Arc<OnceLock<Control>>,
     /// The owner's page reads this too.
     switcher: Memory,
+    /// What the commands did.
+    steps: Steps,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -587,6 +593,8 @@ impl Desk {
         let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
         let known = limits.clone();
         let shared = switcher.clone();
+        let steps = Steps::default();
+        let noted = steps.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -617,6 +625,7 @@ impl Desk {
                         switcher: Switcher::new(shared),
                         home,
                         session: None,
+                        steps: noted,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -661,6 +670,7 @@ impl Desk {
             places: Places::default(),
             started,
             switcher,
+            steps,
             closing,
             released,
             stopped,
@@ -670,6 +680,11 @@ impl Desk {
     /// What happens right now.
     pub fn live(&self) -> &Live {
         &self.live
+    }
+
+    /// What the commands did, for a draft.
+    pub(super) fn steps(&self) -> &Steps {
+        &self.steps
     }
 
     /// The control module, once it is started.
@@ -840,6 +855,8 @@ struct Worker<F> {
     home: Option<(PathBuf, Address)>,
     /// Carries out the commands, on the same control module.
     session: Option<Session>,
+    /// Of the commands.
+    steps: Steps,
 }
 
 /// The app switcher shows other apps, also protected ones, while the app from before
@@ -1326,7 +1343,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     control.events(),
                 ));
                 let (rules, memory) = (Rules::in_folder(folder), self.switcher.memory.clone());
-                Session::over(control.clone(), calls, rules, memory, self.limits.seen)
+                Session::over(
+                    control.clone(),
+                    calls,
+                    rules,
+                    memory,
+                    self.limits.seen,
+                    self.steps.clone(),
+                )
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
@@ -2194,6 +2218,7 @@ mod tests {
             clock: Clock::default(),
             home: None,
             session: None,
+            steps: Steps::default(),
         };
         (worker, jobs)
     }
@@ -2320,18 +2345,21 @@ mod tests {
                 app: None,
             })
         };
-        let mut acted = Answer::Acted(Acted {
-            outcome: Outcome::Sent,
-            is_partial: false,
-            detail: Some("Before".into()),
-            found: None,
-            view: view(),
-            text: Some(Box::new(Text {
-                text: "a".into(),
-                is_complete: true,
-            })),
-            taken_over: false,
-        });
+        let acted = |view| {
+            Answer::Acted(Acted {
+                outcome: Outcome::Sent,
+                is_partial: false,
+                detail: Some("Before".into()),
+                found: None,
+                view,
+                text: Some(Box::new(Text {
+                    text: "a".into(),
+                    is_complete: true,
+                })),
+                taken_over: false,
+            })
+        };
+        let (mut acted, mut only_text) = (acted(view()), acted(None));
         let mut batch = Answer::Batch(Box::new(Batched {
             outcome: Outcome::Sent,
             stopped: None,
@@ -2339,16 +2367,18 @@ mod tests {
             view: view(),
             ..Batched::failed(1, true, String::new())
         }));
-        for answer in [&mut acted, &mut batch] {
+        for answer in [&mut acted, &mut only_text, &mut batch] {
             assert!(answer.shows_anything());
             answer.hide("why");
             assert!(!answer.shows_anything());
             assert_eq!(answer.outcome(), Some(Outcome::Sent));
         }
-        let Answer::Acted(acted) = acted else {
-            panic!()
-        };
-        assert_eq!(acted.detail.unwrap(), "Before. No picture: why");
+        for (answer, what) in [(acted, "picture"), (only_text, "text")] {
+            let Answer::Acted(acted) = answer else {
+                panic!()
+            };
+            assert_eq!(acted.detail.unwrap(), format!("Before. No {what}: why"));
+        }
     }
 
     #[tokio::test]

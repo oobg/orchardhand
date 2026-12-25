@@ -1375,6 +1375,28 @@ async fn an_owner_does_not_wait_for_a_list_of_apps() {
     assert_eq!(phone.at().listed, 0);
 }
 
+/// Not even when it is just stopping everything because the owner took control.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_while_it_lets_go_for_the_owner() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let store = Store::open(&folder.0).unwrap();
+    let keeping = keep(&folder, &phone, LONG).await;
+    run(&folder, &["screen", "--image", "-"]).await;
+    phone.at().touch_time = Duration::from_secs(1);
+    let owner = async {
+        wait_while!(phone.at().touches.is_empty());
+        let take = handover::take(&store).unwrap();
+        // It has noticed that by then, and waits for the finger.
+        sleep(Duration::from_millis(400)).await;
+        assert!(keeper::stop(&folder.0).await.unwrap());
+        take
+    };
+    let (_, take) = tokio::join!(run(&folder, &["tap", "0.5", "0.5"]), owner);
+    keeping.await.unwrap().unwrap();
+    let let_go = handover::wait(&store, &take, Duration::ZERO);
+    assert_eq!(let_go, LetGo::Released);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_can_be_turned_off_right_after_a_take() {
     let (phone, folder) = (Fake::new(), Folder::new());

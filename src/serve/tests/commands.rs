@@ -449,6 +449,48 @@ async fn nobody_taps_on_a_screen_that_only_someone_else_was_shown() {
     assert!(!format!("{events}{log}").contains("Secret plan"));
 }
 
+/// What an agent did in between is no part of the task of the commands.
+#[tokio::test]
+async fn a_task_of_the_commands_becomes_a_draft_unless_an_agent_comes_between() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Mina Park".into());
+    phone.shows(tree);
+    let both = both(phone).await;
+    let version = || wire::VERSION.to_owned();
+    let name = || "plan".to_owned();
+    let draft = ToKeeper::Draft {
+        version: version(),
+        name: name(),
+    };
+    let open = Request::Open {
+        app: APP.into(),
+        show: false,
+    };
+    for has_agent in [false, true] {
+        assert_eq!(both.ask(open.clone()).await.outcome, Ending::Sent);
+        if has_agent {
+            assert_eq!(both.server.tap().await.0, "sent");
+        }
+        let tapped = both.ask(named("Mina Park", None)).await;
+        assert_eq!(tapped.outcome, Ending::Sent, "{tapped:?}");
+        let heard = both.hears(&draft).await;
+        let is_draft = matches!(heard, FromKeeper::Drafted(_));
+        // Nobody but the owner gets the name.
+        let heard = serde_json::to_string(&heard).unwrap();
+        assert!(!heard.contains("Mina Park"), "{heard}");
+        assert_eq!(is_draft, !has_agent, "{heard}");
+    }
+    let left_out = ToKeeper::LeftOut {
+        version: version(),
+        name: name(),
+    };
+    let FromKeeper::LeftOut(Some(kept)) = both.hears(&left_out).await else {
+        panic!("the names of the draft are gone");
+    };
+    assert_eq!(kept.names, ["Mina Park"]);
+}
+
 /// It can show protected apps, whoever opened it.
 #[tokio::test]
 async fn an_app_switcher_that_a_command_opened_is_hidden_from_agents() {

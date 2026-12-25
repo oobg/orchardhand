@@ -15,6 +15,7 @@ use super::{
     net::Ask,
     saved::Address,
     screen_state::ScreenState,
+    steps::{Draft, Kept},
 };
 
 /// Changes with the source, so that another build of `ohand` replaces the process in the
@@ -62,6 +63,16 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// Makes a draft with this name of the steps so far. Works without the iPhone.
+    Draft {
+        version: String,
+        name: String,
+    },
+    /// The names that this draft left out. Only for the owner at a terminal.
+    LeftOut {
+        version: String,
+        name: String,
+    },
     /// Must stay the same in every version.
     Stop,
 }
@@ -99,6 +110,8 @@ pub enum FromKeeper {
     Refused(String),
     Described(Found),
     State(Box<ScreenState>),
+    Drafted(Draft),
+    LeftOut(Option<Kept>),
     Stopping,
 }
 
