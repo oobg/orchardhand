@@ -80,6 +80,9 @@ codes! {
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";
+    OffLimits "off_limits"
+        "The finger would touch a part of this app that the owner keeps out of. Nothing touched it."
+        "Do not look for a way around it. Tell the owner, who sees these parts with `ohand zone list`.";
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it. ohand never does.";

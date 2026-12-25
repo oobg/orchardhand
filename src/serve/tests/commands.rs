@@ -194,6 +194,35 @@ async fn commands_and_agents_share_one_connection_and_one_queue() {
 }
 
 #[tokio::test]
+async fn what_is_off_limits_counts_for_agents_and_commands() {
+    use crate::cli::zones::{Area, Zone, Zones};
+    let both = both(Fake::default()).await;
+    both.server.phone.show(app_in_front(APP));
+    assert_eq!(both.server.tap().await, ("sent".into(), false));
+    let touched = both.server.phone.actions().len();
+    // Also while the connection is there already.
+    let middle = Zone {
+        app: APP.into(),
+        area: Area {
+            left: 0.4,
+            top: 0.2,
+            right: 0.6,
+            bottom: 0.6,
+            is_off_limits: true,
+        },
+    };
+    Zones::change(&both.dir, |zones| zones.add(&both.address, "buy", middle)).unwrap();
+    assert_eq!(both.server.tap().await.0, "not_sent");
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let refused = both.ask(tap()).await;
+    assert_eq!(
+        (refused.outcome, code(&refused)),
+        (Ending::NotSent, "off_limits")
+    );
+    assert_eq!(both.server.phone.actions().len(), touched);
+}
+
+#[tokio::test]
 async fn an_input_of_one_makes_the_picture_of_the_other_old() {
     let both = both(Fake::default()).await;
     let capture = both.server.look().await;

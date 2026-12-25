@@ -720,8 +720,12 @@ pub const MORE: &[More] = &[
             "Needs a picture from `ohand grid screen` of the app. The last grid counts. Both cells are part of the zone.",
             "It belongs to that app, so several apps can have one with the same name.",
             "It is saved as a part of the screen, so it stays there when the app changes.",
+            "With --off-limits, no finger may touch it any more: no tap, also by name, and no swipe or slider through it, in `ohand run`, presets and for agents too. Keys still work. Only the owner removes it.",
         ],
-        examples: &["ohand zone set feed B6:O30"],
+        examples: &[
+            "ohand zone set feed B6:O30",
+            "ohand zone set buy A32:P35 --off-limits",
+        ],
         ..NONE
     },
     More {

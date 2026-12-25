@@ -6,7 +6,10 @@ mod wait;
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -7902,6 +7905,74 @@ async fn no_key_goes_down_without_permission() {
     assert_eq!(report.reason, Some(why));
     assert_not_sent(&report, &phone);
     assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_whole_way_of_a_finger_is_asked_about_before_it_goes_down() {
+    let phone = phone();
+    let control = start(&phone);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let is_refused = Arc::new(AtomicBool::new(true));
+    let (kept, refuses) = (asked.clone(), is_refused.clone());
+    control.avoiding(move |app, way| {
+        kept.lock().unwrap().push((app.to_owned(), way.to_vec()));
+        if refuses.load(Ordering::SeqCst) {
+            return Err(Reason::OffLimits);
+        }
+        Ok(())
+    });
+    let swipe = Swipe {
+        expect: here(),
+        seen: None,
+        from: Point::new(0.2, 0.8).unwrap(),
+        to: Point::new(0.75, 0.25).unwrap(),
+        hold: Duration::from_millis(500),
+        time: Duration::from_millis(300),
+    };
+    let up = Scroll {
+        direction: Direction::Up,
+        ..scroll_to(None)
+    };
+    let long = Tap {
+        press: Press::Long(Duration::from_secs(1)),
+        ..middle()
+    };
+    // How often it is asked: the second tap of two goes down again.
+    let mut times = Vec::new();
+    for refused in [true, false] {
+        is_refused.store(refused, Ordering::SeqCst);
+        for kind in 0..7 {
+            at(&phone).events.clear();
+            asked.lock().unwrap().clear();
+            let report = match kind {
+                0 => control.tap(middle()).await,
+                1 => control.tap(twice()).await,
+                2 => control.tap(long.clone()).await,
+                3 => control.swipe(swipe.clone()).await,
+                4 => control.scroll(scroll_to(None)).await,
+                5 => control.scroll(up.clone()).await,
+                _ => control.scroll(scroll_to(Some("없음"))).await,
+            };
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().all(|(app, _)| app == APP), "{kind}");
+            if refused {
+                assert_not_sent(&report, &phone);
+                assert_eq!(report.reason, Some(Reason::OffLimits), "{kind}");
+                assert_eq!(asked.len(), 1, "{kind}");
+                continue;
+            }
+            assert_eq!(report.outcome, Outcome::Sent, "{kind}: {:?}", report.reason);
+            // Every finger that went down was asked about.
+            assert_eq!(asked.len(), swipes(&phone), "{kind}");
+            times.push(asked.len());
+            if kind == 3 {
+                let (first, last) = (asked[0].1[0], *asked[0].1.last().unwrap());
+                let is_near = |a: Point, b: Point| (a.x() - b.x()).hypot(a.y() - b.y()) < 1e-9;
+                assert!(is_near(first, swipe.from) && is_near(last, swipe.to));
+            }
+        }
+    }
+    assert_eq!(times, [1, 2, 1, 1, 1, 1, 2]);
 }
 
 #[tokio::test(start_paused = true)]

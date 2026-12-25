@@ -526,6 +526,7 @@ impl From<&Reason> for Why {
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
+            Reason::OffLimits => Code::OffLimits,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,

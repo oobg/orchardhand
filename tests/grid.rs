@@ -4,23 +4,13 @@ mod common;
 
 use std::{process::Output, time::Duration};
 
-use common::{BANK, Fake, Folder, keep, run, text};
-use orchardhand::control::{Front, Touch};
+use common::{BANK, Fake, Folder, keep, run, screen, text};
+use orchardhand::control::{
+    Front, Touch,
+    tree::{Orientation, RawElement, RawTree},
+};
 
 const LONG: Duration = Duration::from_secs(600);
-
-/// A gray screen that can be read as a picture.
-fn screen(gray: u8) -> Vec<u8> {
-    let (width, height) = (600, 1300);
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, width, height);
-    encoder.set_color(png::ColorType::Grayscale);
-    let mut writer = encoder.write_header().unwrap();
-    let data = vec![gray; (width * height) as usize];
-    writer.write_image_data(&data).unwrap();
-    writer.finish().unwrap();
-    png
-}
 
 struct Setup {
     folder: Folder,
@@ -266,4 +256,76 @@ async fn a_swipe_in_a_zone_needs_a_picture_and_the_rules() {
     on.sends("screen --image FILE").await;
     on.folder.rules(true);
     on.refuses("swipe up --in feed", "taken_over").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_touches_a_part_that_is_off_limits() {
+    let on = Setup::new().await;
+    let button = |name: &str, y: f64| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    on.phone.at().tree = Some(RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Shop".into()),
+        elements: vec![button("More", 180.0), button("Red", 580.0)],
+        has_ended: true,
+        ..RawTree::default()
+    });
+    on.sends("grid screen --image FILE --size 10").await;
+    // Between 64% and 82% of the way down.
+    on.sends("zone set buy A15:J18 --off-limits").await;
+    let list = on.sends("zone list").await;
+    assert!(list.trim_end().ends_with(", off limits"), "{list}");
+    let look = "grid screen --image FILE --size 10";
+    for line in [
+        "tap 0.5 0.75",
+        "tap 0.5 0.75 --double",
+        "tap 0.5 0.75 --hold 1",
+        "grid tap E16",
+        "grid tap E16 --double",
+        "grid swipe E20 E10",
+        "swipe 0.5 0.9 0.5 0.3",
+        // Quick enough that it is never sent from a point inside.
+        "swipe 0.5 0.95 0.5 0.05 --time 0.05",
+        "swipe 0.5 0.9 0.5 0.3 --time 2 --hold 1",
+        "swipe 0.1 0.9 0.9 0.6",
+        "swipe up",
+        "swipe up --in buy",
+        "tap --name Red",
+    ] {
+        on.sends(look).await;
+        on.refuses(line, "off_limits").await;
+    }
+    // Everything else still works.
+    for line in ["tap 0.5 0.5", "swipe 0.5 0.6 0.5 0.3", "tap --name More"] {
+        on.sends(look).await;
+        on.sends(line).await;
+    }
+    // A run stops there.
+    let steps = on.folder.0.join("steps.txt");
+    std::fs::write(&steps, "tap 0.5 0.2\ntap 0.5 0.75\ntap 0.5 0.3\n").unwrap();
+    on.sends(look).await;
+    let before = on.phone.taps();
+    let out = run(&on.folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"]["code"], "off_limits", "{said}");
+    assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    // Nobody at a terminal says that it may go.
+    for line in ["zone remove buy", "zone set buy A1:B2"] {
+        assert!(!on.run(line).await.status.success(), "{line}");
+    }
+    on.sends(look).await;
+    on.refuses("tap 0.5 0.75", "off_limits").await;
+    // It belongs to one app.
+    on.phone.at().front = Front::App("com.example.other".into());
+    on.sends(look).await;
+    on.sends("tap 0.5 0.75").await;
+    // Whether something is off limits is not known then.
+    std::fs::write(on.folder.0.join("zones.json"), "{").unwrap();
+    on.sends(look).await;
+    on.refuses("tap 0.5 0.5", "refused").await;
 }

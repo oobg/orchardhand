@@ -47,7 +47,7 @@ use crate::{
         setup::words::Line,
         steps::Steps,
         switcher::{Memory, Watched},
-        times,
+        times, zones,
     },
     control::{
         Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
@@ -1415,6 +1415,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
             self.session = self.home.take().map(|(folder, address)| {
+                control.avoiding(zones::off_limits(folder.clone(), &address));
                 // Agents and commands use the same connection, so this hears both.
                 let observer = calls.observer().clone();
                 tokio::spawn(times::follow(

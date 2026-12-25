@@ -74,7 +74,7 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
-use zones::{Zone, Zones};
+use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -531,6 +531,9 @@ pub enum ZoneAction {
         /// Refuse it if the last grid has another number of columns
         #[arg(long, value_name = "COLUMNS")]
         size: Option<u16>,
+        /// No finger may touch it from now on, whatever asks for it
+        #[arg(long)]
+        off_limits: bool,
     },
     /// List the zones on this iPhone, in percent of the screen
     List,
@@ -783,6 +786,7 @@ impl Command {
                     PresetAction::Save { .. } | PresetAction::Remove { .. }
                 )
             }
+            Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Remove { .. }
@@ -1001,7 +1005,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
-        Command::Zone { action } => return use_zones(&dir, action, || find(given)),
+        Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -1326,16 +1330,24 @@ async fn use_points(
     Ok(ExitCode::SUCCESS)
 }
 
-fn use_zones(
+async fn use_zones(
     dir: &Path,
     action: ZoneAction,
     address: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
     let address = saved_or(address()?)?;
     match action {
-        ZoneAction::Set { name, cells, size } => {
+        ZoneAction::Set {
+            name,
+            cells,
+            size,
+            off_limits,
+        } => {
             let made = Grid::wanted(dir, size, None).and_then(|grid| {
-                let area = grid.area(&cells)?;
+                let area = Area {
+                    is_off_limits: off_limits,
+                    ..grid.area(&cells)?
+                };
                 Ok((grid.app, area))
             });
             let (app, area) = made.map_err(|why| Error::Invalid(why.message))?;
@@ -1352,21 +1364,44 @@ fn use_zones(
                 area,
             };
             Zones::change(dir, |zones| zones.add(&address, &name, zone))?;
-            println!("Saved {name} for {app}. Use it like this: ohand swipe up --in {name}");
+            if off_limits {
+                println!("Saved. No finger of ohand touches this part of {app} from now on.");
+            } else {
+                println!("Saved {name} for {app}. Use it like this: ohand swipe up --in {name}");
+            }
         }
         ZoneAction::List => {
             for (app, name, area) in Zones::load(dir)?.list(&address) {
                 let percent = |part: f64| (part * 100.0).round();
                 println!(
-                    "{name}  {app}  {}-{}% across, {}-{}% down",
+                    "{name}  {app}  {}-{}% across, {}-{}% down{}",
                     percent(area.left),
                     percent(area.right),
                     percent(area.top),
-                    percent(area.bottom)
+                    percent(area.bottom),
+                    if area.is_off_limits {
+                        ", off limits"
+                    } else {
+                        ""
+                    }
                 );
             }
         }
         ZoneAction::Remove { name, app } => {
+            if Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref()) {
+                let person = own::person().ok_or_else(|| {
+                    Error::Invalid(
+                        "only the owner removes a part that nothing may touch, at a terminal, \
+                         because this asks a question"
+                            .into(),
+                    )
+                })?;
+                let question = format!("Let fingers touch {name} again? [y/N] ");
+                if !own::agrees(&person, question).await {
+                    println!("Nothing was removed.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             Zones::change(dir, |zones| zones.remove(&address, &name, app.as_deref()))?;
             println!("Removed.");
         }

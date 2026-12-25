@@ -43,6 +43,7 @@ use super::{
     times, versions,
     way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
+    zones,
 };
 use crate::{
     control::{Connect, Control, Limits, Link, Services, event::Kind as Told, iphone::Tailscale},
@@ -177,6 +178,8 @@ pub async fn keep_claimed<C: Connect>(
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
     let session = Session::start(connect, Limits::default(), rules.clone());
+    let off_limits = zones::off_limits(dir.to_owned(), &address);
+    session.control().avoiding(off_limits);
     let learning = times::follow(
         dir.to_owned(),
         address.clone(),
