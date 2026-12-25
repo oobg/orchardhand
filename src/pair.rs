@@ -39,6 +39,9 @@ use crate::{
 /// What the iPhone calls this computer. Everyone on the Wi-Fi can see it, so it
 /// is not the computer's own name.
 const NAME: &str = "orchardhand";
+/// The same for an agent on another computer, so that the owner can tell which pairing to
+/// remove on the iPhone. It is only shown: every pairing has an identifier of its own.
+pub(crate) const AGENT_NAME: &str = "orchardhand agent";
 /// iOS only expects Macs here.
 const MODEL: &str = "Mac17,7";
 /// How every message of the pairing starts.

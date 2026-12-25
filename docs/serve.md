@@ -17,7 +17,8 @@ ohand invite                                     # in another terminal: a text f
 
 [`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
 
-The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
+The server says what you can do next, and last its address, such as `https://100.64.0.1:7717/mcp`. In a terminal it speaks
+English or Korean, like the computer. [`ohand certificate`](access.md#https) shows the fingerprint of the certificate. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
@@ -30,6 +31,10 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
+  back. It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
+  long a real iPhone stays silent then is not measured yet. An iPhone that is only being prepared, as after a restart, is
+  not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
 ## Who can connect
@@ -197,7 +202,7 @@ facts of `ohand status`, but never an address, a name of a device or an account.
 | `locked`, `battery`, `charging` | the battery is in percent |
 | `developer_mode`, `developer_image` | what every input needs |
 | `answered_ms_ago` | how long ago the iPhone last answered this server anything |
-| `stops` | what would stop a task: `unreachable`, `locked`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `stops` | what would stop a task: `unreachable`, `locked`, `ios_asks`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
 | `cause` | why it cannot be controlled, with one step for you in `next` |
 
 `low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty

@@ -281,6 +281,7 @@ pub async fn run(command: Manage) -> Result<()> {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
+                eprintln!("{}", heard::shortcut_key(language()));
                 println!("{key}");
                 let place = match invite::look(&store).map(|serving| serving.shortcut) {
                     Ok(Ok(address)) => Ok(address),
@@ -301,8 +302,9 @@ pub async fn run(command: Manage) -> Result<()> {
             println!("{}", heard::view_closed(had_server, language()));
         }
         Manage::View { close: false } => {
-            println!("{}", view::address(&store)?);
+            let address = view::address(&store)?;
             eprintln!("{}", heard::view(language()));
+            println!("{address}");
         }
         Manage::Protected(command) => protected(&store, command)?,
         Manage::Hook(command) => hook(&store, command)?,
@@ -361,10 +363,12 @@ fn take(checked: bool) -> Result<()> {
     let trouble = match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => {
             terminal.say(&Line::NothingRan.into());
+            terminal.say(&Line::ToGiveBack.into());
             return Ok(());
         }
         LetGo::Released => {
             terminal.say(&Line::AllStopped.into());
+            terminal.say(&Line::ToGiveBack.into());
             return Ok(());
         }
         LetGo::NoAnswerFromCommands => Line::CommandsSilent,
@@ -372,6 +376,8 @@ fn take(checked: bool) -> Result<()> {
         LetGo::Unknown => Line::StopUnknown,
         LetGo::NoAnswer => Line::ServerSilent,
     };
+    // What is wrong comes last, so that nobody misses it.
+    terminal.say(&Line::ToGiveBack.into());
     Err(Error::Invalid(terminal.text(&trouble.into())))
 }
 
@@ -401,8 +407,9 @@ fn plain(name: &str) -> Result<&str> {
 fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
     let rights = chosen(only);
     let message = invite::invite(store, name, rights)?;
+    eprintln!("{}", heard::invited(rights, language()));
     print!("{}", message.text);
-    eprintln!("{}", heard::invited(name, rights, language()));
+    eprintln!("{}", heard::after_the_invitation(name, language()));
     if message.trust == Trust::Nothing {
         eprintln!("{}", heard::plain_http(language()));
     }

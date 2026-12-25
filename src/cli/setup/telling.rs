@@ -25,6 +25,12 @@ const HINTS: [(Duration, Line); 3] = [
     (Duration::from_secs(30), Line::DeveloperModeFirst),
     (Duration::from_secs(90), Line::DeveloperModeMissing),
 ];
+/// The same for each Return, because then something is not there.
+const ON_RETURN: [Line; 3] = [
+    Line::DeveloperModeFirst,
+    Line::DeveloperModeMissing,
+    Line::OtherWifi,
+];
 
 pub struct Telling<'a> {
     say: &'a dyn Fn(&Words),
@@ -35,6 +41,10 @@ pub struct Telling<'a> {
     /// Lets go of an iPhone that has no digits yet.
     pub leave: Notify,
     was_shown: Cell<bool>,
+    /// How many of [`ON_RETURN`] were said.
+    helped: Cell<usize>,
+    /// The owner heard that the cable helps, so it is looked for at once.
+    cable: Notify,
     is_here: Cell<bool>,
     /// Since somebody typed digits. Some devices come and go all the time.
     unused: Cell<u32>,
@@ -56,6 +66,8 @@ impl<'a> Telling<'a> {
             has_pairings,
             leave: Notify::new(),
             was_shown: Cell::new(false),
+            helped: Cell::new(0),
+            cable: Notify::new(),
             is_here: Cell::new(false),
             unused: Cell::new(0),
             stopped: RefCell::default(),
@@ -87,7 +99,7 @@ impl<'a> Telling<'a> {
     pub fn tell(&self, event: Event) {
         match event {
             Event::Listening => {
-                let mut how = vec![Line::SameWifi, Line::Choose];
+                let mut how = vec![Line::SameWifi, Line::OpenMenu, Line::Choose];
                 // The iPhone knows this computer by the same name.
                 if self.has_pairings {
                     how.push(Line::PairedBefore);
@@ -95,6 +107,9 @@ impl<'a> Telling<'a> {
                 how.push(Line::PasscodeOnIphone);
                 let how: Vec<_> = how.into_iter().map(Words::from).collect();
                 how.iter().for_each(|words| (self.say)(words));
+                if self.is_there {
+                    (self.say)(&Line::NotThere.into());
+                }
                 self.now.replace(how);
             }
             Event::Code(code) => self.digits(&code),
@@ -158,6 +173,20 @@ impl<'a> Telling<'a> {
         true
     }
 
+    /// For a Return before any digits: says what helps next, without waiting for its time.
+    pub fn help(&self, once: &dyn Fn(Line)) {
+        if self.was_shown.get() || self.is_here.get() {
+            return;
+        }
+        if let Some(line) = ON_RETURN.get(self.helped.get()) {
+            self.helped.set(self.helped.get() + 1);
+            once(*line);
+            if *line == Line::DeveloperModeMissing {
+                self.cable.notify_one();
+            }
+        }
+    }
+
     /// While no iPhone came that got a code. Never ends. `once` says a line that was not
     /// said yet, and `show` asks an iPhone on the cable to show Developer Mode.
     pub async fn give_hints(
@@ -166,7 +195,10 @@ impl<'a> Telling<'a> {
         show: impl AsyncFn(&dyn Fn()) -> Option<Result<()>>,
     ) {
         for (after, line) in HINTS {
-            sleep(after).await;
+            tokio::select! {
+                () = sleep(after) => {}
+                () = self.cable.notified() => break,
+            }
             // Its owner may be typing its passcode.
             while self.is_here.get() {
                 sleep(TICK).await;

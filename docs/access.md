@@ -18,6 +18,7 @@ These ways lead to the same invitation:
 
 - **If you talk to your agent on this computer:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
   clipboard.
+- **More ways:** type `h` to hear the next two.
 - **By typing:** type `a`. Open the short address that you hear in Safari, and enter the 6 digits. `s` says the address
   letter by letter.
 - **With the camera:** type `q` and scan the QR code. It is shown only then.
@@ -139,13 +140,17 @@ reached the iPhone, and `unknown` if something may have.
 
 `ohand take` gives the iPhone to you, like cancelling every job of a printer.
 
+**It counts for agents that use the iPhone through this computer.** One that was paired with
+[`ohand pair --for-agent`](guides/cloud-agent.md) connects by itself, and `ohand take` here does not reach it. To stop that one,
+turn off Tailscale on the iPhone.
+
 1. New requests are refused.
 2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
 3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
-The command then says whether the iPhone confirmed the lift. If it did not, look at the screen: something may still be
-pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
+The command then says whether the iPhone confirmed the lift. If it did not, restart the iPhone, or look at its screen:
+something may still be pressed. The same goes when `ohand` was killed during an input. `ohand take` keeps failing like this, also after a
 restart, until one of these happens:
 
 - The same process reaches the iPhone again and lifts it. `ohand` tries that by itself.

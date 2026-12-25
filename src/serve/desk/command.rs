@@ -450,7 +450,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held {
             warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
+                complain!("warning: {HELD}. Check its screen, or restart the iPhone")
             });
             let why = answer.reason.get_or_insert_with(stopping);
             why.message = format!("{}. {HELD}", why.message);
