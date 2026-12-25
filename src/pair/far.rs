@@ -392,7 +392,8 @@ async fn pass_on(
                     let _ = to.shutdown().await;
                 }
             }
-            // Whoever has a code stays, see `accept`.
+            // Whoever has a code stays, see `accept`. It is not kept for later, because then
+            // the next iPhone would be let go of.
             Some(ToFar::Leave) => leave.notify_waiters(),
             Some(ToFar::No(why)) => return why,
             _ => return Why::Other,

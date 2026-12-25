@@ -327,7 +327,9 @@ impl Native {
         };
         let name = timeout(Duration::from_secs(5), asking).await.ok()??;
         // It goes to a terminal, and to an agent.
-        (!name.trim().is_empty()).then(|| clean_name(&name))
+        name.chars()
+            .any(char::is_alphanumeric)
+            .then(|| clean_name(&name))
     }
 
     /// Make sure the iPhone can be controlled. The developer services come from
