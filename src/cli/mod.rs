@@ -2535,7 +2535,7 @@ fn language_of_this_computer() -> elements::Language {
 
 /// English unless somebody reads it in a terminal.
 fn language_of_a_command() -> elements::Language {
-    spoken(Terminal::of_a_command().language())
+    spoken(terminal::Terminal::of_a_command().language())
 }
 
 fn spoken(language: setup::words::Language) -> elements::Language {
