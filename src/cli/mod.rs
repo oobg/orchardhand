@@ -1815,24 +1815,28 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
             }
         }
         NoteAction::List { away } => {
-            let drafts = if away {
-                Vec::new()
-            } else {
-                notes::list_drafts(dir)?
+            let drafts = match away {
+                true => Ok(Vec::new()),
+                false => notes::list_drafts(dir),
             };
-            for (name, about) in drafts.into_iter().chain(notes::list(dir, away)?) {
+            let notes = notes::list(dir, away);
+            // One damaged file does not hide the other.
+            for (name, about) in drafts.iter().chain(&notes).flatten() {
                 println!("{name}  {about}");
             }
-            if !away && let Some(hint) = notes::hint(dir)? {
+            if !away && let Ok(Some(hint)) = notes::hint(dir) {
                 println!("{hint}");
             }
+            if let (Err(why), Err(_)) = (&drafts, &notes) {
+                complain!("{why}");
+            }
+            notes.and(drafts)?;
         }
         NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
         NoteAction::Accept { name } => {
-            if notes::accept(dir, &name, own::person().as_deref()).await? {
-                println!("Saved. Agents get it when they use the app.");
-            } else {
-                println!("Nothing was saved. The draft is still there.");
+            match notes::accept(dir, &name, own::person().as_deref()).await? {
+                Some(name) => println!("Saved as {name}. Agents get it when they use the app."),
+                None => println!("Nothing was saved. The draft is still there."),
             }
         }
         NoteAction::Restore { name } => {

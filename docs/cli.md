@@ -687,9 +687,12 @@ ohand note accept n3f9a    # shows the whole text and asks you
 ohand note remove n3f9a    # a draft goes at once
 ```
 
-- **Read the text before you accept it.** The agent wrote it, and it could repeat what a page told it to write. `ohand` refuses `@`,
-  web addresses and numbers with 4 digits or more. It cannot tell whether a note is true, or has the name of a person, a
+- **Read the text before you accept it.** The agent wrote it, and may have copied it from a page. Other agents will read it, so do
+  not accept a note that tells somebody to do something. `ohand` refuses `@`, web addresses, a dot inside a word such as in
+  `example.com`, and numbers with 4 digits or more. It cannot tell whether a note is true, or has the name of a person, a
   message or something that was typed. You see that, and characters that nobody can see are written out.
+- An accepted note stays marked as proposed by an agent, in `ohand note list` and for the agents that get it. They do not hear
+  which agent it was. To make it your own, remove it and add it in your words.
 - An agent can only propose a note about an app that was in front in one of its answers since the server started. It needs both
   permissions, to see and to control. For an app that you protect, it hears the same as for one that it never used.
 - At most 8 notes of an agent wait for you, counted for each connection. It hears of no other drafts.

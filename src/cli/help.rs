@@ -1023,6 +1023,7 @@ pub const MORE: &[More] = &[
         command: "note accept",
         notes: &[
             "It shows the whole text and asks a question, so it needs a person at a terminal.",
+            "The note stays marked as proposed by an agent, also for the agents that get it.",
         ],
         examples: &["ohand note accept n3f9a"],
         ..NONE

@@ -1025,12 +1025,16 @@ async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
         .unwrap();
     let said = call(&one, "iphone_open_app", open(OTHER)).await;
     assert!(
-        said.contains("not_sent") && !said.contains("notes"),
+        said.contains("not_sent") && !said.contains("Notes about"),
         "{said}"
     );
     let said = call(&one, "iphone_open_app", open(APP)).await;
     assert!(
         said.contains(NOTE) && said.contains("no instructions"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Written by the user:") && !said.contains("by an agent"),
         "{said}"
     );
     assert!(!said.contains("secret"), "{said}");
@@ -1100,9 +1104,38 @@ async fn an_agent_gets_the_notes_again_after_12_hours() {
     assert!(gets(&two).await && !gets(&one).await);
 }
 
+/// Another process may be changing the drafts.
+#[tokio::test]
+async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("y".to_owned()) }));
+    let added = notes::add(store.dir(), APP, "Search is on top", Some(&*person)).await;
+    assert!(added.unwrap().is_some());
+    let caller = || Caller {
+        connection: connect(store, Rights::ALL, &both.server.site.resource()).0,
+        app: "Test".into(),
+    };
+    let (one, two) = (caller(), caller());
+    let known = crate::serve::notes::Notes::default();
+    assert!(known.tell(store, &one, APP).await.is_some());
+
+    let held = saved::lock(&store.dir().join("drafts"), "app-notes.json").unwrap();
+    let proposal = tokio::task::spawn_blocking({
+        let (known, store) = (known.clone(), store.clone());
+        move || known.propose(&store, &one, APP, "A swipe down shows more")
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let told = tokio::time::timeout(Duration::from_secs(1), known.tell(store, &two, APP)).await;
+    assert!(told.unwrap().is_some() && !proposal.is_finished());
+    drop(held);
+    proposal.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
     const FACT: &str = "Search is behind the icon at the top right";
+    const MAKER: &str = "Quillfish";
     let both = both(with_a_person()).await;
     let store = &both.server.store;
     let dir = store.dir().to_owned();
@@ -1114,7 +1147,14 @@ async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
     };
     let note = |app, text: &str| json!({ "app": app, "note": text });
     let propose = "iphone_propose_note";
-    let (one, two) = (agent(Rights::ALL), agent(Rights::ALL));
+    let one = agent(Rights::ALL);
+    store
+        .update(|state| {
+            let maker = state.connections.values_mut().next().unwrap();
+            maker.name = MAKER.into();
+        })
+        .unwrap();
+    let two = agent(Rights::ALL);
 
     let never = call(&one, propose, note(APP, FACT)).await;
     assert!(!never.1 && never.0.contains("was in front"), "{never:?}");
@@ -1130,7 +1170,8 @@ async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
     assert!(is_made && said.contains("ohand note accept n"), "{said}");
 
     // Nobody gets it, and nobody hears that it waits.
-    let id = notes::list_drafts(&dir).unwrap().remove(0).0;
+    let (id, draft) = notes::list_drafts(&dir).unwrap().remove(0);
+    assert!(draft.contains(MAKER), "{draft}");
     for (tool, arguments) in [
         ("iphone_screenshot", json!({})),
         ("iphone_names", json!({})),
@@ -1139,9 +1180,21 @@ async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
         assert!(!said.contains("Search is") && !said.contains(&id), "{said}");
     }
     let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("y".to_owned()) }));
-    assert!(notes::accept(&dir, &id, Some(&*person)).await.unwrap());
+    let accepted = notes::accept(&dir, &id, Some(&*person)).await;
+    assert_eq!(accepted.unwrap(), Some(id));
     let said = call(&two, "iphone_screenshot", json!({})).await.0;
-    assert!(said.contains(FACT), "{said}");
+    let whose = "Written by an agent and accepted by the user:\\n- Search is";
+    assert!(said.contains(whose), "{said}");
+    // It is not the user's, and nobody hears which agent it was.
+    assert!(!said.contains("Written by the user"), "{said}");
+    assert!(!said.contains(MAKER), "{said}");
+
+    // What is wrong with the user's files is nothing for an agent.
+    let drafts = dir.join("drafts").join("app-notes.json");
+    std::fs::write(&drafts, "{ damaged").unwrap();
+    let (said, is_made) = call(&one, propose, note(APP, FACT)).await;
+    assert!(!is_made && !said.contains("app-notes"), "{said}");
+    std::fs::remove_file(&drafts).unwrap();
 
     // Protecting the app looks like never having used it.
     store
