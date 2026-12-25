@@ -32,7 +32,7 @@ use super::{
     link::{
         Invitation, SAID, ToFar, ToNear, VERSION, client, is_answer, is_from_pairing, receive, send,
     },
-    near::Near,
+    near::{Near, Why},
     tests::{FakeIPhone, wrong},
 };
 use crate::{identity::Pairing, phone::Result};
@@ -87,7 +87,7 @@ async fn hear(stream: &mut TlsStream<TcpStream>) -> Value {
 
 struct Ended {
     /// What the computer near the iPhone heard in the end.
-    near: Result<Option<Tried>>,
+    near: std::result::Result<Option<Tried>, Why>,
     far: Result<Pairing>,
     /// What the owner heard at the computer near the iPhone.
     heard: Vec<Event>,
@@ -345,7 +345,7 @@ async fn nothing_is_announced_without_the_owner() {
         near.run(IPHONE, async |_| false, &STAY, &|_| {}),
         far::over(dial(&invitation).await, &invitation, &|_| {}),
     );
-    assert!(near.err().unwrap().to_string().contains("did not allow"));
+    assert_eq!(near.err(), Some(Why::Refused));
     let why = far.err().unwrap().to_string();
     assert!(why.contains("did not allow"), "{why}");
     assert_eq!(*port.borrow(), 0);
@@ -379,7 +379,7 @@ async fn only_the_text_lets_in_and_only_once() {
         assert_eq!(hear(&mut agent).await, twice);
     };
     let (ended, ()) = tokio::join!(near.run(IPHONE, owner, &STAY, &|_| {}), others);
-    assert!(ended.err().unwrap().to_string().contains("used twice"));
+    assert_eq!(ended.err(), Some(Why::UsedTwice));
     assert_eq!(*port.borrow(), 0);
     let gone = TcpStream::connect(invitation.address).await;
     assert!(gone.is_err(), "it still listens");
@@ -490,8 +490,7 @@ async fn the_time_is_over_even_when_nobody_came() {
     let (mut near, invitation, ..) = near(|_| true).await;
     near.ends_in(Duration::from_millis(100));
     let ended = near.run(IPHONE, async |_| true, &STAY, &|_| {}).await;
-    let why = ended.err().unwrap().to_string();
-    assert!(why.contains("the time is over"), "{why}");
+    assert_eq!(ended.err(), Some(Why::TimeOver));
     assert!(TcpStream::connect(invitation.address).await.is_err());
 }
 

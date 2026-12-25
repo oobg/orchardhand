@@ -107,7 +107,7 @@ fn error(why: Why) -> Error {
             "{NOBODY}. Check that it is on the same Wi-Fi as the computer that helps"
         )),
         Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. {nothing}")),
-        Why::Other => lost(),
+        Why::Other | Why::TimeOver => lost(),
     }
 }
 

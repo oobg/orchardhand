@@ -11,11 +11,12 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::Erro
 use orchardhand::{
     STACK_SIZE,
     cli::{
-        self, help, keeper,
+        self, for_agent, help, keeper,
         saved::{self, Address, write_new},
         setup::{self, World, words::Line},
         status::{self, Status},
         terminal::Terminal,
+        through::{self, check_new},
         versions,
         way::{self, Kind, Way},
     },
@@ -136,7 +137,7 @@ enum Command {
     /// Pair a new iPhone over Wi-Fi so --host works later. No cable needed
     Pair {
         /// Where to save the pairing. The file must not exist yet
-        #[arg(required_unless_present = "show_developer_mode")]
+        #[arg(required_unless_present_any = ["show_developer_mode", "for_agent"])]
         file: Option<PathBuf>,
         /// Pair over the USB cable instead
         #[arg(long)]
@@ -145,6 +146,23 @@ enum Command {
         /// it is missing there. Does not turn it on, and does not pair
         #[arg(long, conflicts_with_all = ["file", "cable"])]
         show_developer_mode: bool,
+        /// For the owner, near the iPhone: help an agent on another computer in your
+        /// tailnet to pair. It gets the key, and this computer keeps nothing
+        #[arg(long, conflicts_with_all = ["file", "cable", "show_developer_mode"])]
+        for_agent: bool,
+        /// For the agent: pair through the computer that made this text with
+        /// --for-agent. The iPhone can be anywhere
+        #[arg(long, value_name = "TEXT", conflicts_with_all = ["cable", "show_developer_mode", "for_agent"])]
+        through: Option<String>,
+        /// Which of your iPhones it is, by its name in Tailscale, if several are online
+        #[arg(long, value_name = "NAME", requires = "for_agent")]
+        iphone: Option<String>,
+        /// Where the agent reaches this computer: one of its own Tailscale addresses
+        #[arg(long, value_name = "IP", requires = "for_agent")]
+        address: Option<IpAddr>,
+        /// The port for that. It is only open during the pairing
+        #[arg(long, requires = "for_agent", default_value_t = for_agent::PORT)]
+        port: u16,
     },
     /// Start a runner that is already installed
     Start {
@@ -291,6 +309,13 @@ fn start(
             iphone,
             ..
         } => set_up(&target, pair_again, iphone.as_deref(), at_login).unwrap_or_else(|e| fail(&e)),
+        Command::Pair {
+            for_agent: true,
+            iphone,
+            address,
+            port,
+            ..
+        } => pair_for_agent(iphone.as_deref(), address, port).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -324,6 +349,10 @@ impl Target {
     /// after it.
     fn complete(&mut self, command: &Command) -> Result<()> {
         let needs_no_iphone = match command {
+            // It may need a proxy on its way to the tailnet.
+            Command::Pair {
+                through: Some(_), ..
+            } => return Ok(()),
             Command::Setup { .. }
             | Command::Pair { .. }
             | Command::Start { .. }
@@ -474,6 +503,22 @@ fn no_pairing_file() -> Error {
 #[tokio::main]
 async fn run(target: Target, command: Command) -> Result<()> {
     match command {
+        Command::Pair {
+            file: Some(file),
+            through: Some(text),
+            ..
+        } => {
+            let file = check_new(file)?;
+            let (dir, proxy) = (saved::folder()?, target.proxy()?);
+            let invitation = text.parse()?;
+            let pairing = Box::pin(through::run(&dir, &file, &invitation, proxy));
+            return tokio::select! {
+                done = pairing => done,
+                _ = tokio::signal::ctrl_c() => {
+                    Err(Error::Invalid("cancelled. If the iPhone was paired already, that stays".into()))
+                }
+            };
+        }
         Command::Pair { file, cable, .. } => {
             return match file {
                 Some(file) => pair(file, cable).await,
@@ -734,6 +779,27 @@ async fn not_at_login() -> Result<()> {
     Ok(())
 }
 
+/// The owner's part, for an agent on another computer.
+#[tokio::main]
+async fn pair_for_agent(
+    iphone: Option<&str>,
+    address: Option<IpAddr>,
+    port: u16,
+) -> Result<ExitCode> {
+    let dir = saved::folder()?;
+    let terminal = Terminal::new();
+    let world = for_agent::Real {
+        dir: &dir,
+        terminal: &terminal,
+        address,
+        port,
+    };
+    Ok(match for_agent::until_ended(&world, iphone).await? {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
 async fn show_developer_mode() -> Result<()> {
     let iphone = usb_provider().await?;
     developer_mode::show(&*iphone, developer_mode::PATIENCE, &|line| {
@@ -749,14 +815,7 @@ async fn show_developer_mode() -> Result<()> {
 }
 
 async fn pair(file: PathBuf, cable: bool) -> Result<()> {
-    if file.exists() {
-        return Err(Error::Invalid(format!("{} already exists", file.display())));
-    }
-    // Find out now, not after the iPhone has accepted the pairing.
-    let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
-    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
-        return Err(Error::Invalid(format!("cannot save {}", file.display())));
-    }
+    let file = check_new(file)?;
     let pairing = if cable {
         println!("Unlock the iPhone and allow the request if it shows one.");
         Native::over_usb().await?.pair("orchardhand").await?

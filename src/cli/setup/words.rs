@@ -1,4 +1,5 @@
-//! Every sentence of `ohand setup` and `ohand invite`, in each language, side by side.
+//! Every sentence of `ohand setup`, `ohand invite` and `ohand pair --for-agent`, in each
+//! language, side by side.
 //!
 //! They are meant to be heard: whole sentences, one or two at a time, and never a key
 //! or the text of an invitation. Only a few name a device, where
@@ -412,6 +413,80 @@ lines! {
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
+
+    // Pairing for an agent on another computer.
+    ForAgent
+        "I help your agent on another computer to pair with your iPhone. Afterwards it connects to the iPhone by itself, and this computer can be off."
+        "다른 컴퓨터에 있는 에이전트를 아이폰과 페어링합니다. 그다음에는 에이전트가 아이폰에 직접 연결하므로 이 컴퓨터는 꺼도 됩니다.";
+    OnlyMistakes
+        "The rules of ohand, for example for protected apps, are then on the agent's computer. They prevent mistakes. They cannot stop an agent that wants to get around them."
+        "보호한 앱 같은 ohand의 규칙은 에이전트의 컴퓨터에 있게 됩니다. 이 규칙은 실수를 막아 줍니다. 에이전트가 일부러 어기는 것까지 막지는 못합니다.";
+    HowToStop
+        "What stops it for sure is on the iPhone. Turn off Tailscale there, and the agent cannot reach the iPhone. To end it for good, remove its pairing, called orchardhand, on the iPhone."
+        "확실하게 멈추는 방법은 아이폰에 있습니다. 아이폰에서 Tailscale을 끄면 에이전트가 아이폰에 연결할 수 없습니다. 아주 끝내려면 아이폰에서 orchardhand라는 이름의 페어링을 지우세요.";
+    ReadyForAgent
+        "Your agent needs ohand on its own computer first. When it has that, and you want to go on, press Return here. Then you have 10 minutes."
+        "먼저 에이전트의 컴퓨터에 ohand가 있어야 합니다. 준비가 됐고 이어 가려면 여기서 Return을 누르세요. 그때부터 10분 안에 끝내야 합니다.";
+    CopiedForAgent
+        "Copied. Paste it to your agent. The text is a secret and works once. To copy it again, press Return here."
+        "복사했습니다. 에이전트에게 붙여 넣으세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다. 다시 복사하려면 여기서 Return을 누르세요.";
+    TextForAgent
+        "This computer has no clipboard. Give your agent the text below. It is a secret and works once."
+        "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다.";
+    WhichNumber
+        "An agent asks for the key to your iPhone. Which number does your agent tell you? Type it here and press Return. If your agent tells you none, press Control-C."
+        "에이전트가 아이폰의 열쇠를 받으려고 합니다. 에이전트가 알려 준 숫자를 여기에 넣고 Return을 누르세요. 에이전트가 알려 준 숫자가 없으면 Control-C를 누르세요.";
+    OtherNumber
+        "That is not the number of the agent that asks. Look again, and type it. If your agent tells you exactly this number, someone else has the text. Then press Control-C."
+        "지금 묻는 에이전트의 숫자가 아닙니다. 다시 확인하고 넣으세요. 에이전트가 알려 준 숫자가 정말 그것이면 다른 사람이 글을 가지고 있는 것입니다. 그때는 Control-C를 누르세요.";
+    ThatNumber
+        "That is your agent."
+        "내 에이전트가 맞습니다.";
+    AgentPaired
+        "Paired. Now your agent connects to the iPhone by itself. Keep the iPhone unlocked. This can take a minute."
+        "페어링했습니다. 이제 에이전트가 아이폰에 직접 연결합니다. 아이폰이 잠기지 않게 두세요. 1분쯤 걸릴 수 있습니다.";
+    AgentReached
+        "Your agent is connected to your iPhone by itself. You can turn this computer off now. To stop the agent, turn off Tailscale on the iPhone."
+        "에이전트가 아이폰에 직접 연결했습니다. 이제 이 컴퓨터는 꺼도 됩니다. 에이전트를 멈추려면 아이폰에서 Tailscale을 끄세요.";
+    AgentNotYet
+        "Your agent has the pairing, but it did not reach the iPhone yet. Unlock the iPhone, and check that Tailscale is on there. Then ask your agent to run ohand status. This computer is not needed for that."
+        "에이전트가 페어링을 받았지만 아직 아이폰에 연결하지 못했습니다. 아이폰의 잠금을 풀고 Tailscale이 켜져 있는지 확인하세요. 그다음 에이전트에게 ohand status를 실행해 달라고 하세요. 이 컴퓨터는 없어도 됩니다.";
+    AgentLostIt
+        "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand on the iPhone. To try again, run `{ohand} pair --for-agent`."
+        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+    AgentSilent
+        "The iPhone is paired with your agent's computer, but I did not hear if the agent reached the iPhone. Ask your agent to run ohand status."
+        "아이폰과 에이전트의 컴퓨터를 페어링했지만, 에이전트가 아이폰에 연결했는지는 듣지 못했습니다. 에이전트에게 ohand status를 실행해 달라고 하세요.";
+    AgentOtherVersion
+        "Your agent has another version of ohand, so they do not understand each other. Use the same version on both computers."
+        "에이전트의 ohand와 이 컴퓨터의 ohand가 버전이 달라 서로 통하지 않습니다. 두 컴퓨터에 같은 버전을 쓰세요.";
+    AgentLeft
+        "Your agent stopped, or the connection to it was lost."
+        "에이전트가 멈췄거나 에이전트와의 연결이 끊겼습니다.";
+    TextUsedTwice
+        "The text was used twice, so I stopped. If your agent did not do that itself, someone else has the text. It is worth nothing now."
+        "글이 두 번 쓰여서 멈췄습니다. 에이전트가 직접 한 일이 아니라면 다른 사람이 글을 가지고 있습니다. 그 글은 이제 쓸 수 없습니다.";
+    NotInList
+        "This computer could not show itself to the iPhone on the Wi-Fi. Check that Wi-Fi is on here, and that this terminal may find devices on the local network."
+        "이 컴퓨터가 와이파이에서 아이폰에 보이지 않습니다. 여기서 와이파이가 켜져 있는지, 이 터미널이 로컬 네트워크의 기기를 찾아도 되는지 확인하세요.";
+    TenMinutesOver
+        "The 10 minutes are over, so I stopped."
+        "10분이 지나 멈췄습니다.";
+    TooManyForAgent
+        "The digits did not match many times, so I stopped. If that was not you, somebody else on this Wi-Fi may be trying."
+        "숫자가 여러 번 맞지 않아 멈췄습니다. 직접 넣은 것이 아니면 같은 와이파이의 다른 사람이 시도하고 있을 수 있습니다.";
+    NotForAgent
+        "I cannot help your agent now. {detail}"
+        "지금은 에이전트를 도울 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
+    ForAgentAgain
+        "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
+        "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+    ForAgentStopped
+        "Stopped. Nothing was paired, and the text for your agent is worth nothing now."
+        "멈췄습니다. 페어링한 것은 없고, 에이전트에게 준 글은 이제 쓸 수 없습니다.";
+    ManyForAgent
+        "Several of your iPhones are in Tailscale, and your agent hears only of one. To choose it, run `{ohand} pair --for-agent --iphone NAME` with one of these names. {detail}"
+        "Tailscale에 아이폰이 여러 대 있습니다. 에이전트에게는 한 대만 알려 줍니다. 다음 이름 가운데 하나를 NAME 자리에 넣어 `{ohand} pair --for-agent --iphone NAME` 명령을 실행하세요. {detail}";
 
     // The end of setup.
     HasAgent

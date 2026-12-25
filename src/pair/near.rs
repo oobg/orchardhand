@@ -23,12 +23,12 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use uuid::Uuid;
 
-pub use super::link::{Invitation, Tried};
+pub use super::link::{Invitation, Tried, Why};
 use super::{
-    Announced, Event, LIMITS, MODEL, NAME, NOBODY, TOO_MANY, is_iphone, is_local_network,
+    Announced, Event, LIMITS, MODEL, NAME, is_iphone, is_local_network,
     link::{
-        GREETING, ToFar, ToNear, VERSION, Why, is_answer, is_from_pairing, read_message, receive,
-        send, server, write_message,
+        GREETING, ToFar, ToNear, VERSION, is_answer, is_from_pairing, read_message, receive, send,
+        server, write_message,
     },
     next,
 };
@@ -135,15 +135,11 @@ impl Near {
         allows: impl AsyncFnOnce(u8) -> bool,
         leave: &Notify,
         tell: &dyn Fn(Event),
-    ) -> Result<Paired> {
+    ) -> std::result::Result<Paired, Why> {
         let until = self.until;
         timeout_at(until, self.pass_on(iphone, allows, leave, tell))
             .await
-            .unwrap_or_else(|_| {
-                Err(Error::Connect(
-                    "the time is over, so this computer stopped to help. Nothing was paired".into(),
-                ))
-            })
+            .unwrap_or(Err(Why::TimeOver))
     }
 
     async fn pass_on(
@@ -152,7 +148,7 @@ impl Near {
         allows: impl AsyncFnOnce(u8) -> bool,
         leave: &Notify,
         tell: &dyn Fn(Event),
-    ) -> Result<Paired> {
+    ) -> std::result::Result<Paired, Why> {
         let Self {
             mut agents,
             until,
@@ -177,7 +173,7 @@ impl Near {
         };
         if let Err(why) = ended {
             agent.say(&ToFar::No(why)).await;
-            return Err(error(why));
+            return Err(why);
         }
         agent.say(&ToFar::Bye).await;
         Ok(Paired { agent, until })
@@ -209,31 +205,6 @@ struct About {
     until: Instant,
     is_near: fn(IpAddr) -> bool,
     announce: Announce,
-}
-
-/// For the owner.
-fn error(why: Why) -> Error {
-    let nothing = "Nothing was paired";
-    match why {
-        Why::OtherVersion => {
-            Error::Invalid(format!("the agent has another version of ohand. {nothing}"))
-        }
-        Why::NotInvited | Why::Other => Error::Connect(format!(
-            "the agent ended it, or its connection was lost. {nothing}"
-        )),
-        Why::UsedTwice => Error::Invalid(format!(
-            "the text for the agent was used twice, so someone else may have it. {nothing}. Start \
-             again for a new one"
-        )),
-        Why::Refused => Error::Invalid(format!("you did not allow it. {nothing}")),
-        Why::NotAnnounced => Error::Connect(format!(
-            "cannot announce this computer on the Wi-Fi. {nothing}"
-        )),
-        Why::Nobody => Error::Connect(format!(
-            "{NOBODY}. Check that it is on the same Wi-Fi as this computer"
-        )),
-        Why::TooManyWrong => Error::Invalid(format!("{TOO_MANY}. {nothing}")),
-    }
 }
 
 /// Keeps one device from using up every place.

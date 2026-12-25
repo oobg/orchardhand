@@ -173,15 +173,18 @@ pub(super) enum ToFar {
 
 /// Why it ended without a pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Why {
+pub enum Why {
     OtherVersion,
     NotInvited,
+    /// Two parties had the text, so one of them is not the owner's agent.
     UsedTwice,
     Refused,
     /// The entry in the iPhone's list could not be made.
     NotAnnounced,
     Nobody,
     TooManyWrong,
+    TimeOver,
+    /// The other one ended it, or the connection was lost.
     Other,
 }
 
