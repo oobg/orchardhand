@@ -1117,9 +1117,20 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
             };
             if handover::is_served(&Store::open(&dir)?) {
-                eprintln!("`ohand serve` uses the iPhone, so this only shows who has control.");
+                eprintln!(
+                    "`ohand serve` uses the iPhone, so this only shows who has control. \
+                     `ohand activity` shows what agents did."
+                );
+                let store = Store::open(&dir)?;
+                let agents = async {
+                    if let Some(speaker) = &speaker {
+                        speaker.hear_agents(&store).await;
+                    }
+                    std::future::pending::<()>().await;
+                };
                 tokio::select! {
                     ended = follow(&dir, each) => ended?,
+                    () = agents => {}
                     _ = tokio::signal::ctrl_c() => {}
                 }
                 return Ok(ExitCode::SUCCESS);
