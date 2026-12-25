@@ -109,6 +109,10 @@ struct State {
     actions: Vec<String>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
+    /// See [`Fake::has_an_app_with_a_dot`].
+    dotted: bool,
+    /// How often it was asked for its apps.
+    listings: usize,
     connections: usize,
     power: Power,
     looks: usize,
@@ -127,6 +131,7 @@ struct State {
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    at_question: Option<(usize, Then)>,
     after_reading: Option<Then>,
 }
 
@@ -173,6 +178,8 @@ impl Default for Fake {
             flashes: false,
             actions: Vec::new(),
             homes: Vec::new(),
+            dotted: false,
+            listings: 0,
             connections: 0,
             power: Power::default(),
             looks: 0,
@@ -190,6 +197,7 @@ impl Default for Fake {
             heard: None,
             before_input: None,
             during_input: None,
+            at_question: None,
             after_reading: None,
         })))
     }
@@ -278,6 +286,17 @@ impl Fake {
         self.state().ready
     }
 
+    /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
+    /// the iPhone refuses to open that.
+    pub fn has_an_app_with_a_dot(&self) {
+        self.state().dotted = true;
+    }
+
+    /// How often it was asked for its apps.
+    pub fn listings(&self) -> usize {
+        self.state().listings
+    }
+
     /// When each press of the Home button arrived.
     pub fn homes(&self) -> Vec<std::time::Instant> {
         self.state().homes.clone()
@@ -351,6 +370,12 @@ impl Fake {
     #[cfg(test)]
     pub fn during_input(&self, act: impl FnOnce() + Send + 'static) {
         self.state().during_input = Some(Box::new(act));
+    }
+
+    /// Does this once, when it is asked for the app in front for this time, from 1.
+    #[cfg(test)]
+    pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_question = Some((number, Box::new(act)));
     }
 
     /// Does this once, when the next list of elements was read and is about to arrive.
@@ -542,7 +567,14 @@ impl Device for Fake {
         let (pace, asking) = {
             let mut state = self.state();
             state.questions += 1;
-            (state.pace, state.asking.clone())
+            let questions = state.questions;
+            let then = state.at_question.take_if(|(at, _)| *at == questions);
+            let found = (state.pace, state.asking.clone());
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+            found
         };
         let Some(pace) = pace else {
             let front = self.state().front.clone();
@@ -617,15 +649,19 @@ impl Device for Fake {
     }
 
     fn apps(&mut self) -> Listing {
+        self.state().listings += 1;
         let is_silent = self.state().trouble == Trouble::Apps;
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
         };
-        let apps = vec![
+        let mut apps = vec![
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        if self.state().dotted {
+            apps.push(app("Example.com", "com.example.dotted"));
+        }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
@@ -636,6 +672,9 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
+        if self.state().dotted && app.app == "Example.com" {
+            return Err(Fault::Failed("the iPhone refused to open the app".into()));
+        }
         if self.state().trouble == Trouble::Apps {
             std::future::pending::<()>().await;
         }

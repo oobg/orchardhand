@@ -333,16 +333,10 @@ impl Guard {
         if let Some(Expect::App(app)) = next.app {
             check_protected(&*self.access, std::slice::from_ref(app))?;
         }
-        // The user may have taken it back since the batch began.
-        if let Step::Open(Launch {
-            app,
-            link: Some(link),
-            ..
-        }) = next.action
-        {
-            check_link(&*self.access, app, link)?;
+        match next.action {
+            Step::Open(launch) => self.last(launch),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -363,6 +357,14 @@ impl Gate for Guard {
             counts.begun = next.step + 1;
             Ok(())
         })
+    }
+
+    /// The user may have taken the link back since the batch began.
+    fn last(&self, launch: &Launch) -> Result<(), String> {
+        let Some(link) = &launch.link else {
+            return Ok(());
+        };
+        check_link(&*self.access, &launch.app, link).map(|_| ())
     }
 
     fn after(&self, step: usize, report: &Report) {
@@ -650,7 +652,8 @@ impl Hands<'_> {
                 && let Some(shot) = step.capture.take()
             {
                 *self.latest = Some(shot.id);
-                if may_look && self.may_show(step.front.as_ref())? {
+                // The batch was sent, so only the picture is missing when nobody can tell.
+                if may_look && self.may_show(step.front.as_ref()).unwrap_or(false) {
                     batched.pictures.push((i, shot.png));
                 }
             }

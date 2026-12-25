@@ -445,7 +445,8 @@ impl Here {
 }
 
 fn is_busy(status: &Value) -> bool {
-    status["reason"]["code"] == "in_use"
+    let code = &status["reason"]["code"];
+    code == "in_use" || code == "other_ohand"
 }
 
 /// The server that ran before a change. The next one writes its own file.

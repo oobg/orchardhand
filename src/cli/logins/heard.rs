@@ -123,7 +123,7 @@ pub(super) fn declined(language: Language) -> &'static str {
 /// One name with its app.
 pub(super) fn listed(name: &str, app: &str, language: Language) -> String {
     match language {
-        English => format!("{name}  {app}"),
+        English => format!("{name}{}{app}", crate::plain::gap()),
         Korean => format!("{name} 항목의 비밀번호는 {app} 앱에 입력할 수 있습니다."),
     }
 }

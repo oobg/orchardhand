@@ -19,6 +19,7 @@ use super::{
 use crate::{
     control::Limits,
     phone::{Error, Result},
+    plain,
 };
 
 /// What the definition of a command does not say.
@@ -586,15 +587,20 @@ pub const MORE: &[More] = &[
             "Tap the field first and look: the keyboard has to be on the screen.",
             "Without --keyboard, ohand looks for the field and its keyboard itself. If it cannot be sure, for example that the field is not for a password, nothing is typed.",
             "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords with this: see `ohand login`.",
+            "Without a picture: tap the field by name, run `ohand screen`, and give its number with --screen. It types only into the field that is focused there, and only if the screen still says the same.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
+            "--keep-words is for commands and names that auto-correction would change. It costs two more keys for each word, Left and Right. The last word gets none when nothing follows it, so Return may still change that one.",
+            "It works only in an ordinary text or message field that ohand can read. For a search, an address or an unclear field it ends with no_words_kept, and nothing is typed.",
             "After a stop, letters that were already sent may still appear for a moment.",
             "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For text_added it is there too, but the field already held something: empty it first if only the text should be there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
+            "ohand type \"hello\" --screen 7f3a9c21-12",
+            "ohand type \"grep -r ohand\" --keep-words --image now.png",
         ],
     },
     More {
@@ -730,7 +736,7 @@ pub const MORE: &[More] = &[
         fields: &["name", "by", "state", "began", "ended", "once_per"],
         notes: &[
             "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
-            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "by is the agent, and null for ohand run. A name is the same routine for you and for every agent.",
             "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
             "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
         ],
@@ -1547,10 +1553,11 @@ Or do the task once and keep its steps, which the owner accepts at a terminal:
 - An agent may use the presets that are there. It must not make or change any, nor answer the question.
 
 About `calc`:
-- It finds every key by its name before the first press, and each one again right before it is pressed. When one is
-  missing, or is there twice, it presses nothing and says screen_differs, with the names that are there.
-- It knows the names of the keys only in English and Korean, and no real iPhone has confirmed them yet. With the
-  Calculator open, this shows what it finds and presses nothing:
+- It finds every key by its name before the first press, and presses them in a row. When one is missing, or is there
+  twice, it presses nothing and says screen_differs, with the names that are there. When the keys are not in the same
+  places afterwards, the outcome is unknown: look at the result.
+- It knows the names of the keys only in English and Korean. On one iPhone in Korean all 18 were found. The English ones
+  were only tried with a pretend iPhone. With the Calculator open, this shows what it finds and presses nothing:
      ohand preset check calc
 ";
 
@@ -1726,8 +1733,7 @@ const PROBLEMS: &str = "\
   permission or a payment.
 - It is slow: every command asks the iPhone which app is in front, which takes about a second. A picture of a page full
   of photos is large and can take 7 seconds, or 20 for the whole command. Add --timing to see where the time goes.
-- `not_connected`: the iPhone may be asleep, off, or outside of the Tailscale network. `ohand stop` and a new try helps
-  when only the connection is stuck.
+- `not_connected`: tell the owner what the line `Next:` says. `ohand status` says it again, and why.
 ";
 
 const FIRST_STEPS: &str = "\
@@ -1865,8 +1871,12 @@ fn usage(command: &clap::Command) -> String {
     usage.trim_start_matches("Usage: ").trim().into()
 }
 
-/// Two columns, the first as wide as its widest entry up to a limit.
+/// Two columns, the first as wide as its widest entry up to a limit. With `--plain`, one line
+/// for each without columns.
 fn table(rows: &[(String, String)], indent: usize) -> String {
+    if plain::is_on() {
+        return rows.iter().map(|(a, b)| format!("{a}: {b}\n")).collect();
+    }
     let width = rows
         .iter()
         .map(|(a, _)| a.chars().count())
@@ -1959,13 +1969,14 @@ pub fn dress(root: clap::Command) -> clap::Command {
             command.mut_subcommand(name, |sub| {
                 let page = sub.clone().render_help().to_string();
                 let page = page.replace(" (see more with '--help')", "");
-                shorten(sub).override_help(page)
+                shorten(sub).override_help(plain::page(page))
             })
         })
     }
-    let mut root = walk("", root);
+    // Below the option instead of in a column.
+    let mut root = walk("", root).next_line_help(plain::is_on());
     root.build();
-    let page = overview(&root);
+    let page = plain::page(overview(&root));
     shorten(root).override_help(page)
 }
 
@@ -2111,7 +2122,7 @@ fn all_commands(root: &clap::Command) -> String {
             writeln!(text, "  {example}").ok();
         }
     }
-    text += "\nOptions that every command takes, not needed after `ohand use`:\n";
+    text += "\nOptions that every command takes. Those for another iPhone are not needed after `ohand use`:\n";
     let rows: Vec<_> = root
         .get_arguments()
         .filter(|arg| arg.is_global_set())
@@ -2333,8 +2344,8 @@ fn guide(root: &clap::Command, dir: &Path) -> Vec<(&'static str, String)> {
 /// The text for `ohand help` with these words after it.
 pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        [] => Ok(overview(root)),
+    let text = match words[..] {
+        [] => overview(root),
         ["agent"] | ["agent", "--all"] => {
             let (title, parts) = if words.len() == 1 {
                 ("the guide for agents", short_guide(root, dir))
@@ -2345,9 +2356,9 @@ pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String
             for (title, body) in parts {
                 write!(text, "\n## {title}\n\n{body}").ok();
             }
-            Ok(text)
+            text
         }
-        ["results"] => Ok(results()),
+        ["results"] => results(),
         _ => {
             let mut command = root;
             for word in words {
@@ -2355,9 +2366,10 @@ pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String
                     .find_subcommand(word)
                     .ok_or_else(|| unknown(root, word))?;
             }
-            Ok(command.clone().render_help().to_string())
+            command.clone().render_help().to_string()
         }
-    }
+    };
+    Ok(plain::page(text))
 }
 
 /// The same content with types.

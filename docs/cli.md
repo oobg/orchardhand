@@ -71,7 +71,14 @@ printed, also with `--summary`.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
 - Protected apps, parts that are off limits and `ohand take` count as for every swipe.
 
-This was only tried with a pretend iPhone.
+**Text without a picture:** `ohand type "Hello" --screen 7f3a9c21-14` works the same way. First tap the field by its name,
+then read the screen: the field says `focused`, or "has the cursor" with `--summary`.
+
+- It types only into that field. When it does not have the cursor any more, or more than one has it, nothing is typed.
+- A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
+- `ohand` finds out itself which keyboard is there.
+
+Both were only tried with a pretend iPhone.
 
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
@@ -147,6 +154,20 @@ Those first letters are the only thing that `type` deletes, at most 6 of them, a
 it was. Otherwise it stops and leaves the field as it is. If it has to stop while it deletes, the message says that some of
 the text may be deleted. It never types into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
 second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
+
+To keep words as they are, such as commands and names, add `--keep-words`. Then `type` presses Left and Right after each word, and
+auto-correction leaves the word alone. That is two more keys for each word: about 0.15 seconds for each on a real iPhone, measured once with 20 words.
+
+- It is only for an ordinary text or message field that `ohand` can read. For a search, an address, somebody to write to or a
+  field without a clear name, nothing is typed and it ends with `no_words_kept`. In an address bar the same keys take the
+  address that is suggested. `ohand` goes by names in English and Korean, so it may miss such a field in another language.
+- Numbers and signs get no extra keys, and neither does the last word when nothing follows it. Return may still change that word.
+- A capital at the start of a sentence can still come. The field is compared with the text as always.
+- Tried on a real iPhone with iOS 27, in Notes, with a space, a comma and a full stop after the word: `grep`, `perl` and `뵈요` stayed,
+  and were changed without the option. The address bar of Safari was refused. **Not known:** other apps. Search fields were only
+  tried with a pretend iPhone.
+- If typing stops between the two keys, the message says that the cursor may be before the last letter.
+- It is not available in `ohand run` and in presets.
 
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
 stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment, and the other
@@ -527,6 +548,7 @@ swipe up
 - The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
+- With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   The same for `pinch` and `rotate`. Without any of these, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
@@ -591,11 +613,12 @@ ohand run steps.txt --name morning --once-per 12h
 - A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
   true for one whose process was killed. Look at the iPhone first.
 - `ohand runs` lists the runs that wait or run, the last 5 for each name, and who ran them.
-- An agent can also give a name to [`iphone_batch`](serve.md#several-steps-at-once). Its names are its own: the same name
-  of yours or of another agent is another routine.
-- You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
+- An agent can also give a name and a time to [`iphone_batch`](serve.md#several-steps-at-once). A name is the same
+  routine for you and for every agent. So when an agent did your `morning`, `--once-per` skips yours, and says which
+  agent it was. Give a routine that must not depend on agents a name that they do not use.
+- You and each agent have room for 50 names. A name that you used is always in your room. The oldest one makes room for a new one, but never while the time of its
   `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
-  agent are forgotten after 30 days. An agent that is approved again starts with no names.
+  agent are forgotten after 30 days.
 - If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
   `--once-per`, and the times fit again.
 
@@ -836,16 +859,22 @@ ohand do calc "12+3" --image result.png
 ohand preset check calc   # with the Calculator open: which button each key is. It presses nothing
 ```
 
-- Before the first press, Calculator has to be in front and **every key has to be there exactly once**. The screen is read
-  again before each press. If it says something else by then, all keys are looked for again.
-- Every key is a tap by name of its own, so a sum takes a few seconds for each key.
+- Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
+  the ones to press. That reading says where they are, and they are pressed in a row, like points in a
+  [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
+- Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
+  is `unknown`, because it is not certain which keys were pressed.
+- The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press
+  clears everything.
+- `--timing` says how long each part took.
 - **Without the names, nothing is pressed.** The reason is `screen_differs`, and the answer lists the names that are
   there. There is no way back to places on the screen.
 - It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
-**Tried on one real iPhone in Korean:** all 18 keys were found, and two sums were pressed in 41 and 52 seconds. In
-English it was only tried with a pretend iPhone, and those names come from the Calculator of macOS.
+**Tried on one real iPhone in Korean:** all 18 keys were found, and `12+3` and `7.5*2` both gave 15. They took 10 and
+7 seconds in a row, and 41 and 52 seconds when each key was still looked for by itself. The English names were only tried
+with a pretend iPhone. They come from the Calculator of macOS.
 
 ### Pages, maps and weather
 
@@ -961,7 +990,10 @@ refuses it on cellular data.
   running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
-- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
+- Commands wait for each other. After 3 seconds, one that waits says why, for example that the iPhone has to be unlocked.
+  After 60 seconds it is given up with `busy`, and nothing was sent. `ohand key lock` goes on waiting.
+- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then. While the command still
+  waits for another one, nothing was sent, and the result is `not_sent`.
 
 **Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
 
@@ -1002,6 +1034,18 @@ This was only tried with a pretend iPhone.
 After `ohand take` the code is `taken_over`. It was `paused` before.
 `--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
+
+## Output for screen readers
+
+`ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
+things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
+
+- Nothing is left out. `--json` stays the same.
+- No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the
+  address as a text instead. A picture of the screen only goes into the file of `--image`.
+- The table of `ohand check --save report.html` stays one, with headings that a screen reader can say.
+
+It was not tried with a screen reader yet.
 
 ## The owner's rules
 

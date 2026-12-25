@@ -76,6 +76,7 @@ async fn work(desk: Desk, caller: Caller) {
         let text = Order::Type {
             text: "apples".into(),
             keyboard: Layout::English,
+            keep_words: false,
             capture,
             then: Then::Picture,
         };

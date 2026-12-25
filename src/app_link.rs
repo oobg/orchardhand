@@ -140,6 +140,16 @@ const NEVER_TO: &[&str] = &[
 
 /// What an answer to a sign-in carries, without `-` and `_`. No list has them all.
 const SIGN_IN: &[&str] = &[
+    "apikey",
+    "auth",
+    "credential",
+    "credentials",
+    "pass",
+    "pin",
+    "pwd",
+    "session",
+    "sid",
+    "signature",
     "code",
     "authcode",
     "authorizationcode",
@@ -160,6 +170,21 @@ const SIGN_IN: &[&str] = &[
     "xsuccess",
     "xerror",
     "xcancel",
+];
+
+/// Parts of a path that something to sign in with follows.
+const SIGN_IN_PATHS: &[&str] = &["auth", "login", "magic", "magiclink", "signin", "verify"];
+
+/// These name what is opened when the app is done, also without `x-`.
+const NEXT_LINK: &[&str] = &[
+    "callback",
+    "callbackurl",
+    "cancel",
+    "error",
+    "redirect",
+    "redirecturi",
+    "redirecturl",
+    "success",
 ];
 
 /// An app and a scheme that the owner allows for it.
@@ -397,18 +422,52 @@ fn signs_in(url: &Url) -> bool {
 }
 
 fn has_sign_in(text: &str) -> bool {
-    let names_one = |part: &str| {
-        let name = part.split(['=', '[']).next().unwrap_or_default();
-        let name = name.trim().replace(['-', '_', '+'], "");
-        part.contains('=') && (has(SIGN_IN, &name) || name.contains("token"))
-    };
     let where_to = text.split(['?', '#']).next().unwrap_or_default();
+    let places: Vec<_> = where_to.split(['/', '\\', ':']).collect();
+    let leads = |two: &[&str]| {
+        let (place, next) = (plain(two[0]), two[1]);
+        let has_digit = next.contains(|c: char| c.is_ascii_digit());
+        (has(SIGN_IN_PATHS, &place) && !next.is_empty()) || (place == "code" && has_digit)
+    };
+    // The second one tells an app to open another link when it is done.
     where_to.contains("oauth")
-        || where_to.split(['/', '\\', ':']).any(|part| {
-            // The first one tells an app to open another link when it is done.
-            matches!(part, "x-callback-url" | "sso" | "saml" | "saml2")
-        })
-        || text.split(['?', '#', '&', ';', '/']).any(names_one)
+        || where_to.contains("x-callback-url")
+        || places
+            .iter()
+            .any(|p| matches!(*p, "sso" | "saml" | "saml2"))
+        || places.windows(2).any(leads)
+        || text
+            .split(['?', '#', '&', ';', '/', ',', '|', '{', '}'])
+            .any(names_sign_in)
+}
+
+/// Whether this is a name with a value, as in `name=1`, `a[name]=1`, `a.name=1` or
+/// `"name":1`, and the name or the value belongs to a sign-in.
+fn names_sign_in(part: &str) -> bool {
+    let is_quoted = |name: &str| name.trim_end().ends_with(['"', '\'']);
+    let (names, value) = match (part.split_once('='), part.split_once(':')) {
+        (_, Some((name, value))) if is_quoted(name) => (name, value),
+        (Some(pair), _) => pair,
+        _ => return false,
+    };
+    names.split(['[', ']', '.', '"', '\'']).any(|name| {
+        let name = plain(name);
+        let opens_next = has(NEXT_LINK, &name) && begins_a_link(value);
+        opens_next || has(SIGN_IN, &name) || name.contains("token")
+    })
+}
+
+/// A name as the lists here have it.
+fn plain(name: &str) -> String {
+    name.trim().replace(['-', '_', '+'], "")
+}
+
+fn begins_a_link(text: &str) -> bool {
+    let scheme = text.split_once(':').map(|(scheme, _)| scheme);
+    scheme.is_some_and(|scheme| {
+        let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(is_part)
+    })
 }
 
 #[cfg(test)]
@@ -429,6 +488,17 @@ mod tests {
         let link = "https://maps.apple.com/?q=coffee%20shop";
         assert_eq!(maps(link).unwrap().into_link(), link);
         assert!(check("com.apple.maps", link, &none).is_ok());
+        // Any words can be looked for.
+        for words in [
+            "code=1",
+            "auth/1;pin=2",
+            "callback=tel:1",
+            "x-callback-url",
+            "{\"code\":1}",
+        ] {
+            let link = Url::parse_with_params("https://maps.apple.com/", [("q", words)]).unwrap();
+            assert!(check(MAPS, link.as_str(), &none).is_ok(), "{words}");
+        }
         for other in [
             "https://maps.apple.com/?daddr=home",
             "https://maps.apple.com/?q=coffee&daddr=home",
@@ -512,6 +582,25 @@ mod tests {
             "notes-example://o%61uth/back",
             "notes-example://x-callback%2Durl/new",
             "notes-example://open?x-success=other-example:1",
+            "notes-example://back?session=1",
+            "notes-example://back?api-key=1",
+            "notes-example://back?signature=1",
+            "notes-example://back?auth[code]=1",
+            "notes-example://back?user.code=1",
+            "notes-example://back?data={\"a\":1,\"code\":\"1\"}",
+            "notes-example://back?data=%7B%22code%22%3A%221%22%7D",
+            "notes-example://back?a=1,code=2",
+            "notes-example://back?a=1|code=2",
+            "notes-example://auth/1",
+            "notes-example://open/login/1",
+            "notes-example://magic-link/1",
+            "notes-example://verify/1",
+            "notes-example://code/123456",
+            "notes-example://open?callback=other-example:1",
+            "notes-example://open?redirect_uri=https%3A%2F%2Fexample.com",
+            "notes-example://open?success=tel:1",
+            "notes-example://x-callback-url./new",
+            "notes-example://a/x-callback-url%20/new",
         ] {
             assert_eq!(check(NOTES, link, &allowed), Err(Refused::SignIn), "{link}");
         }
@@ -519,6 +608,11 @@ mod tests {
             "notes-example://open?name=code",
             "notes-example://open?text=100%25",
             "notes-example://open/barcode?zip-code=1#top",
+            "notes-example://login",
+            "notes-example://code/new",
+            "notes-example://open?time=10:30,11:00&success=1",
+            "notes-example://open?url=https%3A%2F%2Fexample.com%2Fa",
+            "notes-example://open?title=Orchard:%20pin%20the%20list",
         ] {
             assert!(check(NOTES, link, &allowed).is_ok(), "{link}");
         }

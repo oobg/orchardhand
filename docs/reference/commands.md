@@ -14,6 +14,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer. Needs `--host` or a saved iPhone |
 | `--proxy-trusted` | none | Also accept a proxy at a [private address of another computer](../guides/proxy.md#a-proxy-on-another-computer) |
 | `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host`, `--proxy`, `use` or `shell` |
+| `--plain` | `OHAND_PLAIN=1` | Print [no columns](../cli.md#output-for-screen-readers), for screen readers |
 
 `pair` uses the Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
 
