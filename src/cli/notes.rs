@@ -437,8 +437,8 @@ pub struct Told {
     pub by_agent: bool,
 }
 
-/// The notes for an agent that uses this app. Not more than the owner could save, whatever is
-/// in the file.
+/// The notes for an agent that uses this app, the ones that the owner wrote first. Not more
+/// than the owner could save, whatever is in the file.
 pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
     let notes = load(dir).unwrap_or_default().into_iter();
     let wanted = notes.filter(|(id, note)| {
@@ -449,7 +449,10 @@ pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
         text: note.text,
         by_agent: note.by_agent,
     });
-    wanted.take(ROOM.most_for_app).collect()
+    let mut wanted: Vec<_> = wanted.collect();
+    wanted.sort_by_key(|note| note.by_agent);
+    wanted.truncate(ROOM.most_for_app);
+    wanted
 }
 
 /// They were of use, because an agent used their app.
@@ -648,6 +651,34 @@ mod tests {
         older(dir, &id, 91);
         restore(dir, &id).unwrap();
         assert!(show(dir, &id).unwrap().contains("by an agent"));
+    }
+
+    /// `ohand serve` writes the app in small letters.
+    #[tokio::test]
+    async fn capitals_in_the_app_make_no_more_room() {
+        const APP: &str = "com.example.MobileNotes";
+        let store = temporary();
+        let dir = store.dir();
+        let small = APP.to_ascii_lowercase();
+        let draft = propose(dir, &small, "of an agent", by("a")).unwrap();
+        for i in 0..ROOM.most_for_app {
+            added(dir, APP, &format!("mine {i}")).await.unwrap();
+        }
+        let full = accept(dir, &draft, Some(&*says("y"))).await.unwrap_err();
+        assert!(full.to_string().contains("5 notes for"), "{full}");
+        assert_eq!(list_drafts(dir).unwrap().len(), 1);
+
+        // A changed file can have more. Then the ones of the owner count first.
+        change(dir, |notes| {
+            let mut more = notes.values().next().unwrap().clone();
+            more.by_agent = true;
+            notes.insert("a-first".into(), more);
+            Ok(())
+        })
+        .unwrap();
+        let told = for_agent(dir, &small);
+        assert_eq!(told.len(), ROOM.most_for_app);
+        assert!(told.iter().all(|note| !note.by_agent), "{told:?}");
     }
 
     #[tokio::test]
