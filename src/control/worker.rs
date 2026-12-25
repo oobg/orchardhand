@@ -3124,6 +3124,7 @@ impl<C: Connect> Worker<C> {
             Verdict::Different | Verdict::Restyled if !vouched => None,
             other if vouched && other.is_other() => Some(Reason::OtherText),
             Verdict::Restyled => Some(Reason::Restyled),
+            Verdict::OtherWords(words) => Some(Reason::WordsChanged(words.clone())),
             Verdict::MissingSpaces(_) => Some(Reason::SpacesMissing),
             Verdict::Different | Verdict::Unchanged | Verdict::Empty | Verdict::NotCompared => {
                 Some(Reason::NotConfirmed)

@@ -192,8 +192,11 @@ codes! {
         "The text is in the field, but without some of its spaces."
         "Look at a picture and add the spaces. Do not type all of it again.";
     Restyled "restyled"
-        "All of the text is there, but the iPhone or the app changed quotes, dots, dashes or capitals."
+        "All of the text is there, but the iPhone or the app changed quotes, dots or dashes, or how a sentence starts."
         "Nothing, if that is fine for this text.";
+    WordsChanged "words_changed"
+        "The iPhone or the app wrote some words in another way, such as Greg for grep. The message counts them from 1."
+        "Look at a picture and correct them before you send or save the text. Do not type all of it again.";
     FieldChanged "field_changed"
         "The keyboard went to another field while ohand typed, so it stopped."
         "Look at a picture and see where the letters went.";
