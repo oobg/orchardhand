@@ -721,6 +721,10 @@ impl Device for Fake {
         state.heard.as_ref().map(watch::Sender::subscribe)
     }
 
+    fn is_reading_stuck(&self) -> bool {
+        false
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         false
     }

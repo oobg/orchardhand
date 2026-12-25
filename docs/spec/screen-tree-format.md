@@ -215,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | No answer came that the reading has ended. The iPhone may become slow, so do not read again and tell the user. |
+| `cleanup_unconfirmed` | No answer came that the reading has ended. The next reading opens a new connection first |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If the screen cannot be read at all, this is returned instead of a tree. The command line uses an exit code that means failure.
@@ -236,7 +236,7 @@ If the screen cannot be read at all, this is returned instead of a tree. The com
 | `no_data` | No screen data arrived within the time limit |
 | `bad_data` | Data arrived but could not be decoded |
 | `disconnected` | The connection dropped while reading |
-| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed |
+| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed, and a new connection less than a minute ago did not help |
 | `refused` | Not read, or not passed on, for a reason of the control module, like an app to keep out of. `message` says which. |
 
 ## 6. Short text for an AI

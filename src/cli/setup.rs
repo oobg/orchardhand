@@ -814,7 +814,7 @@ impl<W: World> Flow<'_, W> {
             "app_hidden" => todo(Line::DeveloperModeOff, here()),
             "taken_over" => todo(Line::Taken, Watch::Control),
             // The iPhone answered, and what it shows is not for ohand.
-            "protected" | "app_unclear" | "app_switcher" | "app_changed" => {
+            "protected" | "app_unclear" | "ios_asks" | "app_switcher" | "app_changed" => {
                 self.world.say(&Line::ConnectedUnseen.into());
                 Ok(address.clone())
             }
@@ -864,11 +864,13 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
         Cause::InUse | Cause::OtherOhand => Line::InUse,
         Cause::Proxy => Line::Proxy,
         Cause::Tunnel => Line::Tunnel,
-        // Setup asks for no apps.
+        // Setup asks for no apps, and it does not look at what is in front.
         Cause::AppsSilent
         | Cause::NoCable
         | Cause::NoNetwork
         | Cause::NoInternet
+        | Cause::AsksLocation
+        | Cause::Asks
         | Cause::Unknown => Line::Unknown,
     };
     let words = match line {

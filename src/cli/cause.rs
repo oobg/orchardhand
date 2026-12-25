@@ -17,7 +17,7 @@ use super::{
     saved,
     way::{Peer, Way},
 };
-use crate::control::APPS_SILENT;
+use crate::control::{APPS_SILENT, Asks};
 
 macro_rules! causes {
     ($($name:ident $code:literal $means:literal $next:literal $korean:literal $then:literal;)*) => {
@@ -121,6 +121,16 @@ causes! {
         "Unlock the iPhone, because ohand never does."
         "아이폰이 잠겨 있습니다."
         "아이폰의 잠금을 직접 푸세요. ohand는 잠금을 풀지 않습니다.";
+    AsksLocation "ios_asks_location"
+        "iOS asks something about the location."
+        "Answer it on the iPhone, because ohand never does, and nothing can be shown or pressed until then."
+        "iOS가 위치에 대해 묻고 있습니다."
+        "아이폰에서 직접 답하세요. ohand는 대신 답하지 않고, 그때까지는 화면을 보거나 누를 수 없습니다.";
+    Asks "ios_asks"
+        "iOS asks something."
+        "Answer it on the iPhone, because ohand never does, and nothing can be shown or pressed until then."
+        "iOS가 무언가를 묻고 있습니다."
+        "아이폰에서 직접 답하세요. ohand는 대신 답하지 않고, 그때까지는 화면을 보거나 누를 수 없습니다.";
     AppsSilent "apps_silent"
         "The iPhone answers, but not when it is asked to open an app."
         "Restart the iPhone and unlock it once, which helped the one time that this was seen."
@@ -177,6 +187,8 @@ impl Cause {
             ("in use right now", Cause::InUse),
             ("a connection to another iPhone", Cause::OtherOhand),
             (APPS_SILENT, Cause::AppsSilent),
+            (Asks::Location.as_str(), Cause::AsksLocation),
+            (Asks::Something.as_str(), Cause::Asks),
             ("Tailscale is not running here", Cause::NoTailscale),
             ("is not the iPhone that was paired", Cause::OtherDevice),
             ("before it proved that it is your", Cause::OtherDevice),
@@ -253,11 +265,16 @@ impl Cause {
         }
     }
 
-    /// The rest only means to wait, or to end another program.
+    /// The rest only means to wait, to end another program, or to answer iOS.
     pub fn is_failure(self) -> bool {
         !matches!(
             self,
-            Self::Preparing | Self::Connecting | Self::InUse | Self::OtherOhand
+            Self::Preparing
+                | Self::Connecting
+                | Self::InUse
+                | Self::OtherOhand
+                | Self::Asks
+                | Self::AsksLocation
         )
     }
 
@@ -390,6 +407,8 @@ mod tests {
             ("the connection was lost: timed out", Cause::Lost),
             ("connecting", Cause::Connecting),
             (APPS_SILENT, Cause::AppsSilent),
+            (Asks::Location.as_str(), Cause::AsksLocation),
+            (Asks::Something.as_str(), Cause::Asks),
             ("something new", Cause::Unknown),
         ] {
             assert_eq!(Cause::of(said), cause, "{said}");

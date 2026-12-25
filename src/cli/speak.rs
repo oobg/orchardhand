@@ -57,6 +57,7 @@ impl News {
                 c if c == Code::Protected.as_str() => "Refused. You protect this app.",
                 c if c == Code::TakenOver.as_str() => "Refused. You have control.",
                 c if c == Code::Locked.as_str() => "Refused. The iPhone is locked.",
+                c if c == Code::IosAsks.as_str() => "Refused. Answer the question on the iPhone.",
                 _ => "Refused.",
             }),
             "control.taken" => Self::Control("You have control."),

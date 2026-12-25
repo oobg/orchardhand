@@ -1165,6 +1165,43 @@ const READ: Request = Request::Read {
     part: Part::All,
 };
 
+#[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_the_list_of_open_apps_is_not_read_out() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let outline = || Request::Read {
+        json: false,
+        ids: false,
+        part: Part::Outline,
+    };
+    let unnamed = RawTree {
+        app_name: Some(" ".into()),
+        ..keypad()
+    };
+    let mut list = unnamed.clone();
+    for element in &mut list.elements {
+        element.traits = Some(1 << 33 | 1 << 62);
+    }
+    for front in [Front::App(APP.into()), Front::Home] {
+        phone.at().front = front;
+        phone.at().tree = Some(list.clone());
+        for request in [READ, outline()] {
+            let answer = ask(&mut session, request).await;
+            assert!(answer.text.is_none(), "{answer:?}");
+            assert_eq!(answer.reason.unwrap().code.as_str(), "app_switcher");
+        }
+        // Something else of iOS, such as an alert, has to be told.
+        phone.at().tree = Some(unnamed.clone());
+        let answer = ask(&mut session, READ).await;
+        assert!(answer.text.unwrap().contains("Save"));
+    }
+    // Nothing is held back for nobody.
+    folder.protect(false, &[]);
+    phone.at().tree = Some(list);
+    let answer = ask(&mut session, READ).await;
+    assert!(answer.text.unwrap().contains("Save"));
+}
+
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> RawTree {
     let element = |name: &str, y, traits| RawElement {

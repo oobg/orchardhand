@@ -15,7 +15,7 @@ use super::{
     way::{Kind, Peer, Way},
 };
 use crate::{
-    control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
+    control::{Asks, Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
     serve::shortcut::{self, Works},
@@ -72,11 +72,13 @@ pub struct Health {
     pub locked: Option<bool>,
     pub power: Power,
     pub developer_mode: Option<bool>,
+    pub asks: Option<Asks>,
 }
 
 impl Health {
     pub async fn from(front: Option<Front>, power: Powering) -> Self {
         Self {
+            asks: front.as_ref().and_then(Front::asks),
             locked: match &front {
                 Some(Front::Locked) => Some(true),
                 Some(Front::App(_) | Front::Home | Front::Hidden) => Some(false),
@@ -147,7 +149,7 @@ impl Status {
     }
 
     pub fn connected(health: Health, paired: Option<bool>) -> Self {
-        Self {
+        let status = Self {
             connected: true,
             locked: health.locked,
             battery: health.power.percent,
@@ -157,6 +159,10 @@ impl Status {
             developer_image: Some(true),
             paired,
             ..Self::default()
+        };
+        match health.asks {
+            Some(asks) => status.because(asks.as_str(), &Way::default()),
+            None => status,
         }
     }
 
@@ -478,6 +484,15 @@ mod tests {
         // That comes first.
         phone.show(Front::Locked);
         assert!(ask().await.reason.is_none());
+        phone.show(Front::asked(Asks::Location));
+        let asks = ask().await;
+        assert_eq!(asks.reason.as_ref().unwrap().code, "ios_asks_location");
+        let korean = asks.in_korean().join(" ");
+        assert!(
+            korean.contains("iOS가 위치에 대해 묻고 있습니다."),
+            "{korean}"
+        );
+        assert!(!korean.contains("영어로"), "{korean}");
         phone.show(Front::Home);
 
         phone.trouble(Trouble::None);
