@@ -12,6 +12,7 @@ use std::{
 use tokio::time::sleep;
 
 use super::{
+    SWIPE_SECONDS,
     answer::{
         Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
         Wait, Way, Why,
@@ -25,6 +26,7 @@ use super::{
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
+    zones::Zone,
 };
 use crate::{
     check,
@@ -724,6 +726,21 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let mut seen = self.last_picture(capture)?;
+        let inside;
+        let request = match request {
+            Request::Swipe {
+                path: Path::In { way, zones },
+                ..
+            } => {
+                inside = Request::Swipe {
+                    path: way_in(zones, *way, &seen.front)?,
+                    capture: None,
+                    show,
+                };
+                &inside
+            }
+            _ => request,
+        };
         match request {
             Request::Tap { x, y, press, .. } => {
                 point(*x, *y)?;
@@ -1568,6 +1585,31 @@ fn name_of(front: &Front) -> Option<String> {
         Front::Locked => Some("locked".into()),
         Front::Hidden | Front::Unclear(_) => None,
     }
+}
+
+/// Where to swipe in the zone of the app that is in front.
+fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
+    let here = zones
+        .iter()
+        .find(|zone| *front == Front::App(zone.app.clone()));
+    let here = here.ok_or_else(|| {
+        Why::new(
+            Code::WrongApp,
+            "the app in front has no zone with this name",
+        )
+    })?;
+    let (from, to) = here.area.swipe(way).ok_or_else(|| {
+        Why::new(
+            Code::Invalid,
+            "this zone is too small for a swipe that stays away from the edges of the screen",
+        )
+    })?;
+    Ok(Path::Points {
+        from,
+        to,
+        seconds: SWIPE_SECONDS,
+        hold: 0.0,
+    })
 }
 
 /// Whether nothing in it is at a point, and the text of the screen says whether the

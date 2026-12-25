@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{calls::Call, reason::Code};
+use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
@@ -227,11 +227,13 @@ pub enum Way {
     Down,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     /// About a third of the screen.
     Way(Way),
+    /// Inside of the zone of the app in front. These are all with the name that was given.
+    In { way: Way, zones: Vec<Zone> },
     /// Two points as fractions of the screen.
     Points {
         from: (f64, f64),
