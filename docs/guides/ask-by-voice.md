@@ -23,6 +23,8 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
   Neither does one that needs a text yet. Protected apps stay protected.
 - **"Stop the music" stops nothing.** A short sentence that begins or ends with "stop" and says something else goes to nobody,
   unless it is the name of a preset. You hear that you can say only "stop", or your request in other words.
+  "Cancel my order" is a request and goes to your agent. "Cancel that" could mean what goes on now, so it goes to
+  nobody either.
 - **When no agent is listening, you hear that at once.** The request waits for 5 minutes. After that it is gone, and
   nobody does it later. At most 3 requests wait.
 - One connected agent gets each request. If it leaves without an answer after it did something on the iPhone, you hear that
