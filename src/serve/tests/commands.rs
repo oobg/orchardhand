@@ -1076,6 +1076,31 @@ async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
 }
 
 #[tokio::test]
+async fn an_agent_gets_the_notes_again_after_12_hours() {
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("y".to_owned()) }));
+    let added = notes::add(store.dir(), APP, "Search is on top", Some(&*person)).await;
+    assert!(added.unwrap().is_some());
+    let caller = || Caller {
+        connection: connect(store, Rights::ALL, &both.server.site.resource()).0,
+        app: "Test".into(),
+    };
+    let (one, two) = (caller(), caller());
+    let known = crate::serve::notes::Notes::default();
+    let gets = async |who| known.tell(store, who, APP).await.is_some();
+    const HOUR: u64 = 60 * 60;
+    assert!(gets(&one).await && !gets(&one).await);
+    store.wait(6 * HOUR);
+    assert!(gets(&two).await && !gets(&one).await);
+    // Each one counts from when it got them, and asking in between changes nothing.
+    store.wait(6 * HOUR);
+    assert!(gets(&one).await && !gets(&one).await && !gets(&two).await);
+    store.wait(6 * HOUR);
+    assert!(gets(&two).await && !gets(&one).await);
+}
+
+#[tokio::test]
 async fn an_agent_proposes_a_note_only_for_an_app_that_it_used() {
     const FACT: &str = "Search is behind the icon at the top right";
     let both = both(with_a_person()).await;
