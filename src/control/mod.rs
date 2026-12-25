@@ -137,7 +137,8 @@ pub struct App {
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
-    /// Ask what is in front. Like a reading, the returned future does not hold on
+    /// Ask what is in front, and never answer from [`Device::fronts`], which may be
+    /// late. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
     /// Start asking for the battery. It never fails, because nothing depends on it,
@@ -169,6 +170,16 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Something small on the screen moves all the time, so [`Device::changes`] may
+    /// miss another small change. Then a still screen alone never shows that the
+    /// same app is in front. A device around another one has to pass this on.
+    fn is_flickering(&mut self) -> bool;
+    /// Tells what is in front without being asked, for as long as the phone is ready
+    /// for input. `None` when it cannot, and then only [`Device::ask_front`] says. A
+    /// device around another one has to pass this on, or input is slower.
+    fn fronts(&mut self) -> Option<Fronts> {
+        None
+    }
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
@@ -205,6 +216,25 @@ pub struct Scene {
 }
 
 pub type Changes = watch::Receiver<Scene>;
+
+/// What is in front, as the phone tells it on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub front: Front,
+    /// When `front` became this.
+    pub since: Instant,
+    /// The phone was asked for a sign of life at this time and answered, so it had
+    /// told everything it knew until then. The news itself may still be late, see
+    /// [`Limits::news`].
+    pub asked: Instant,
+    /// Something has been coming or going since then, and it may still become another
+    /// app: on the way Home, the app counts as in front until the end.
+    pub moving_since: Option<Instant>,
+}
+
+/// `None` inside until the phone has told it once. Once the sender is gone, nobody
+/// listens any more.
+pub type Fronts = watch::Receiver<Option<Heard>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
 pub type TreeReading = Pin<Box<dyn Future<Output = Result<RawTree, Unread>> + Send>>;
@@ -303,6 +333,21 @@ pub struct Limits {
     /// Ask again what is in front after this long while typing. The keys go on
     /// meanwhile, up to [`Limits::unproven_keys`].
     pub recheck: Duration,
+    /// The same while the phone tells by itself which app comes, in case it leaves
+    /// something out.
+    pub recheck_news: Duration,
+    /// Where the phone tells on its own what is in front, input stops when the last
+    /// sign that it still does is older than this, and the phone is asked.
+    pub unseen: Duration,
+    /// How late the phone may tell that another app came to the front. Until then,
+    /// no news does not mean that the app is the same. Too short a time lets input
+    /// and pictures reach another app unnoticed.
+    pub news: Duration,
+    /// The same for letters while a text is typed. Right after connecting, news is later,
+    /// so until [`Limits::news_warm`] has passed, [`Limits::news`] counts for them too.
+    pub news_for_letters: Duration,
+    /// From the first news of a connection.
+    pub news_warm: Duration,
 }
 
 impl Default for Limits {
@@ -344,6 +389,11 @@ impl Default for Limits {
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),
+            recheck_news: s(3),
+            unseen: s(1),
+            news: s(2),
+            news_for_letters: s(1),
+            news_warm: s(5),
         }
     }
 }
@@ -496,7 +546,9 @@ pub enum Reason {
     #[error("something else came to the front while the picture was taken")]
     OutdatedPicture(Front),
     /// Only with apps to leave alone. Another app may have shown for a moment.
-    #[error("the screen did not stay still, so the picture may show an app to leave alone")]
+    #[error(
+        "the screen moved and nobody could rule out that the picture shows an app to leave alone"
+    )]
     ScreenMoved,
     /// The same for a reading of the screen.
     #[error(
@@ -1142,6 +1194,9 @@ pub struct BatchReport {
     pub screen: Option<Screen>,
     /// The next request can name this one, after a look at it.
     pub capture: Option<Shot>,
+    /// Why there is neither `screen` nor `capture`, although [`Batch::show`] asked
+    /// for one. The steps may still have worked.
+    pub not_shown: Option<Reason>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1374,7 +1429,9 @@ impl Control {
         let queue = limits.queue;
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
-        let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        let hub = Arc::new(Hub::new());
+        let (free, news) = (released.clone(), hub.clone());
+        let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let apps_silent = worker.apps_silent();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
@@ -1387,7 +1444,7 @@ impl Control {
             released,
             rests,
             apps_silent,
-            hub: Arc::new(Hub::new()),
+            hub,
             keep_out: Vec::new(),
             permit: None,
         }
@@ -1787,6 +1844,7 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
         front: None,
         screen: None,
         capture: None,
+        not_shown: None,
     }
 }
 

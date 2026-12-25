@@ -5,7 +5,7 @@
 | adb | ohand |
 | --- | --- |
 | `adb devices` | `ohand devices` |
-| `adb connect` | `ohand use <Tailscale IP> --pairing-file <FILE>`, once |
+| `adb connect` | `ohand use <Tailscale IP or name> --pairing-file <FILE>`, once |
 | `input tap` | `ohand tap 0.5 0.25`, or `ohand tap --name Save` |
 | `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
 | `input text` | `ohand type "hello" --keyboard english` |
@@ -29,7 +29,7 @@ everything on one page, or with `ohand help --json`. After a refusal, the line `
 
 ```sh
 ohand pair ~/iphone.plist                                  # once, on the same Wi-Fi
-ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
+ohand use <iPhone Tailscale IP or name> --pairing-file ~/iphone.plist
 ohand devices
 ```
 
@@ -37,6 +37,10 @@ ohand devices
 `ohand` refuses a pairing file that other users can open. `devices` changes nothing on the iPhone and never shows a
 whole identifier or the iPhone's address. A proxy that was saved for an address stays in use for it, until you save it
 again with `--direct`.
+
+The name is the one that Tailscale shows for the iPhone, without the part after the first dot. `use` looks it up once, in
+Tailscale on this computer, and saves the address. If several devices have the name, it asks you which one. Without a
+terminal it saves nothing then, and you give the address.
 
 ## Look, then act
 

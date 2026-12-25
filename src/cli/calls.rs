@@ -9,8 +9,8 @@ use tokio::time::Instant;
 
 use super::times::Observer;
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Input, Launch, Listing, Powering, Reading,
-    Say, Touch, TreeReading,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading,
 };
 
 /// More than this in one request would only fill the screen.
@@ -203,6 +203,10 @@ impl<D: Device> Device for Measured<D> {
         changes
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         let _running = self.calls.begin("touch");
         self.calls.observer().input();
@@ -219,6 +223,10 @@ impl<D: Device> Device for Measured<D> {
         let _running = self.calls.begin("key");
         self.calls.observer().input();
         self.inner.keys(down).await
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
