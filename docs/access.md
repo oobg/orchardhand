@@ -231,6 +231,7 @@ control back. This was not tried with a real screen reader yet.
   app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
   another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
+  After another app came to the front, its picture starts about 3 seconds later than that.
 - `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 ## Protected apps

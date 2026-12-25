@@ -81,7 +81,7 @@ const BUFFER: usize = 256 * 1024;
 const LOOK: Duration = Duration::from_millis(100);
 /// Even the fastest packet takes a while, so a picture is this much older than it seems.
 /// Until then, one could still show a protected app.
-const LATE: Duration = Duration::from_secs(1);
+const LATE: Duration = Duration::from_secs(2);
 /// How many frames may wait until they can be shown, about five seconds.
 const HELD_BACK: usize = 300;
 /// How long a still picture waits for that.
@@ -596,6 +596,8 @@ impl Page {
         let _watching = self.curtain.watch();
         let mut seen = self.curtain.seen.subscribe();
         seen.wait_for(|seen| seen.fine.allows_new()).await.ok()?;
+        // Only the pretend iPhone has any, and it takes them at this moment. For a real one,
+        // the time at which it was taken has to come with the picture.
         let png = screen.still()?;
         let made = Instant::now();
         let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
@@ -791,14 +793,14 @@ mod tests {
     fn pictures_from_before_this_app_came_are_not_shown() {
         // Another one was there for a moment, and the news of it came late.
         let fine = fine(9000, 20_000, None, None);
-        for made in [6000, 7000, 9000, 9999] {
+        for made in [6000, 7000, 9000, 10_999] {
             assert_eq!(allows(fine, made), Some(false), "{made}");
         }
-        assert_eq!(allows(fine, 10_000), Some(true));
+        assert_eq!(allows(fine, 11_000), Some(true));
         // The app switcher may have been open until then.
         let fine = self::fine(0, 20_000, None, Some(12_000));
-        assert_eq!(allows(fine, 12_999), Some(false));
-        assert_eq!(allows(fine, 13_000), Some(true));
+        assert_eq!(allows(fine, 13_999), Some(false));
+        assert_eq!(allows(fine, 14_000), Some(true));
     }
 
     #[test]
@@ -865,6 +867,7 @@ mod tests {
         const CAME: u64 = 20_000;
         const GONE: u64 = 23_000;
         const END: u64 = 32_000;
+        const PICTURE: u8 = 20 << 1;
         let film = Film::default();
         let mut reel = Reel::new(film.clone(), 1);
         let mut viewer = film.watch();
@@ -933,10 +936,16 @@ mod tests {
                 && let Some(is_fine) = fine.allows(made, next.came.into_std())
                 && let Some(frame) = held.pop_front()
             {
-                match frame.data.last() {
-                    _ if !is_fine => {}
-                    Some(1) => secret += 1,
-                    _ => others += 1,
+                if !is_fine {
+                    continue;
+                }
+                // There can be several in one.
+                for unit in frame.data.windows(7) {
+                    match unit {
+                        [0, 0, 0, 1, PICTURE, 1, 1] => secret += 1,
+                        [0, 0, 0, 1, PICTURE, 1, _] => others += 1,
+                        _ => {}
+                    }
                 }
             }
         }
@@ -945,14 +954,15 @@ mod tests {
 
     #[test]
     fn no_picture_of_a_protected_app_goes_out_whatever_the_timestamps_say() {
-        let mut offs = vec![Off::Never, Off::Stops(10_000), Off::Ahead(2500)];
+        let mut offs = vec![Off::Never, Off::Ahead(2500)];
+        offs.extend([1200, 8200, 8500, 10_000].map(Off::Stops));
         for with_reports in [true, false] {
             offs.extend([500, 1000, 2000].map(|by| Off::Back(by, with_reports)));
             offs.extend([200, 1000, 2500].map(|by| Off::Jumps(by, with_reports)));
             offs.extend([26, 97, 103, 150, 375].map(|speed| Off::Speed(speed, with_reports)));
         }
         for off in offs {
-            for from in [12_000, 19_500, 20_500, 22_900] {
+            for from in [12_000, 19_000, 19_500, 20_500, 22_900] {
                 for news_late in [300, 1000, 1900] {
                     for stall in [
                         None,
