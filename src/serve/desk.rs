@@ -2011,6 +2011,9 @@ impl Hands<'_> {
         let tree = match tree {
             Ok(tree) => tree,
             Err(Unread::Refused(reason)) => {
+                if let Some(front) = reason.front() {
+                    self.guiding.saw(front);
+                }
                 // What is in front now says more.
                 match guided {
                     Some(_) => self.front_there(run).await?.0,
@@ -2028,6 +2031,7 @@ impl Hands<'_> {
         };
         let front = tree.front.clone().ok_or(CHANGED_WHILE_READING)?;
         self.switcher.saw(&front);
+        self.guiding.saw(&front);
         let front = match guided {
             Some(app) if matches!(&front, Front::App(id) if id.eq_ignore_ascii_case(app)) => {
                 check_guided(&**self.access, Some(app))?;
@@ -2383,7 +2387,10 @@ impl Hands<'_> {
                 };
                 let (mut pick, why) = elements::picker(elements::Wanted::Named(named));
                 let (steps, app) = (task.clone(), learn::app_of(&front));
+                let is_typing = Arc::new(AtomicBool::new(false));
+                let typing = is_typing.clone();
                 let pick = move |tree: &Tree| {
+                    typing.store(is_guided && guide::is_typing(tree), Ordering::Relaxed);
                     let known = is_guided.then(|| guide::told(tree));
                     let mut picked = pick(known.as_ref().unwrap_or(tree))?;
                     let named = elements::named(known.as_ref().unwrap_or(tree), &picked);
@@ -2394,6 +2401,11 @@ impl Hands<'_> {
                     Ok(picked)
                 };
                 let mut report = control.tap_read(tap, pick).await;
+                // When nothing was tapped, it can come with a newer reading.
+                let newer = report.tree.as_ref().filter(|_| is_guided);
+                if is_typing.load(Ordering::Relaxed) || newer.is_some_and(guide::is_typing) {
+                    self.guiding.typing();
+                }
                 if is_guided {
                     // They could show more than is told.
                     (report.screen, report.capture) = (None, None);
@@ -2469,7 +2481,13 @@ impl Hands<'_> {
         run.left_behind.replace(report.left_behind().collect());
         let is_opened = opened.is_some();
         task.note(|trail| learn::ended(trail, run.order, &report, opened));
+        let seen = [
+            report.reason.as_ref().and_then(Reason::front),
+            report.front.as_ref(),
+        ];
+        let seen: Vec<Front> = seen.into_iter().flatten().cloned().collect();
         if run.stopping.get() {
+            seen.iter().for_each(|front| self.guiding.saw(front));
             return Err("it was stopped".into());
         }
         let is_still = is_still_after(&mut events, report.input).await;
@@ -2480,6 +2498,7 @@ impl Hands<'_> {
             }
             _ => {}
         }
+        seen.iter().for_each(|front| self.guiding.saw(front));
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
         if guided.is_some() && (is_opened || hides_picture) && acted.outcome == Outcome::Sent {
             acted.add(GUIDED);

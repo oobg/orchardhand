@@ -2026,6 +2026,50 @@ async fn an_agent_can_still_leave_settings_after_it_opened_a_screen_there() {
 }
 
 #[tokio::test]
+async fn an_agent_does_not_leave_settings_after_a_sign_that_the_owner_uses_the_phone() {
+    let home = json!({ "steps": [{ "action": "home" }], "show": false });
+    let away = |server: &Server| {
+        let phone = server.phone.clone();
+        move || phone.show(app_in_front(APP))
+    };
+    for sign in ["none", "typing", "reading", "tapping"] {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+        server.phone.shows(settings_tree());
+        let open = json!({ "app": state::SETTINGS });
+        assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+        let general = json!({ "name": "General", "screen": read_now(&server).await });
+        match sign {
+            "typing" => {
+                let mut tree = settings_tree();
+                tree.elements.push(RawElement {
+                    name: Some("a".into()),
+                    frame: Some([20.0, 700.0, 30.0, 40.0]),
+                    traits: Some(1 << 5),
+                    ..RawElement::default()
+                });
+                server.phone.shows(tree);
+                assert_eq!(server.outcome("iphone_tap", general).await.0, "not_sent");
+            }
+            "reading" => {
+                server.phone.after_reading(away(&server));
+                let refused = result(server.call("iphone_read_screen", json!({}))).await;
+                assert_eq!(refused["isError"], true, "{refused}");
+            }
+            "tapping" => {
+                server.phone.before_input(away(&server));
+                assert_eq!(server.outcome("iphone_tap", general).await.0, "not_sent");
+            }
+            _ => {}
+        }
+        server.phone.show(app_in_front(state::SETTINGS));
+        let expected = if sign == "none" { "sent" } else { "not_sent" };
+        let (outcome, _) = server.outcome("iphone_batch", home.clone()).await;
+        assert_eq!(outcome, expected, "{sign}");
+    }
+}
+
+#[tokio::test]
 async fn agents_leave_settings_by_themselves() {
     for (way, front) in [("home", Front::Home), ("back", app_in_front(APP))] {
         let server = start(Fake::default()).await;

@@ -255,9 +255,9 @@ You change the setting yourself. No other protected app can be opened like this.
 - `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
   can land on that one. `ohand take` prevents that.
 - An agent over MCP can leave Settings only within 30 seconds after it opened it. When it reads the screen in that time and
-  nobody types there, the 30 seconds begin again, for at most 5 minutes after it opened Settings. After you ran
-  `ohand give` while Settings was in front, agents can leave it for 5 minutes. All of this ends as soon as `ohand` sees
-  another app in front. Otherwise you leave Settings yourself.
+  nobody types there, the 30 seconds begin again, for at most 5 minutes after it opened Settings. When `ohand` sees
+  that somebody types there, this ends at once. After you ran `ohand give` while Settings was in front, agents can leave it
+  for 5 minutes. All of this ends as soon as `ohand` sees another app in front. Otherwise you leave Settings yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
   read the rules while this is on, and refuses everything.

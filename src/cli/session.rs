@@ -2136,8 +2136,8 @@ fn is_guided(policy: &Policy, front: &Front) -> bool {
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
                       reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
                       home or open another app";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here. Ask the owner to \
-                         do the rest";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
+                         owner types. Ask the owner to do the rest";
 
 fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
     elements::part(tree, part, false).map_err(|none| match none {

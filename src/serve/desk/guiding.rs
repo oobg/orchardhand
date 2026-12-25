@@ -87,10 +87,18 @@ impl Guiding {
         });
     }
 
+    /// Somebody types there, so an agent may no longer leave because it opened it.
+    pub fn typing(&self) {
+        self.0.borrow_mut().opened = None;
+    }
+
     /// This connection asked for the screen at that time, and got this one of Settings.
     pub fn read(&self, connection: &str, asked: Instant, tree: &Tree) {
-        // What did not arrive could be the keyboard.
-        if !tree.has_all_elements() || guide::is_typing(tree) {
+        if guide::is_typing(tree) {
+            return self.typing();
+        }
+        // What is missing could be the keyboard.
+        if !tree.has_everything() {
             return;
         }
         let mut grants = self.0.borrow_mut();
@@ -147,7 +155,7 @@ mod tests {
     use tokio::time::advance;
 
     use super::*;
-    use crate::guide::tests::screen;
+    use crate::{control::tree::LEFT_OUT, guide::tests::screen};
 
     #[tokio::test(start_paused = true)]
     async fn nobody_may_leave_settings_after_a_while() {
@@ -195,18 +203,38 @@ mod tests {
         advance(Duration::from_secs(1)).await;
         guiding.read("one", Instant::now(), &calm);
         assert!(!guiding.may_leave("one").await);
-        // Somebody types.
-        let typing = screen(&[row, (1 << 5, "a")]).await;
-        guiding.opened("one");
-        advance(OPENED).await;
-        guiding.read("one", Instant::now(), &typing);
-        assert!(guiding.may_leave("one").await);
-        advance(Duration::from_secs(1)).await;
-        assert!(!guiding.may_leave("one").await);
         guiding.opened("one");
         guiding.saw(&Front::Home);
         guiding.read("one", Instant::now(), &calm);
         assert!(!guiding.may_leave("one").await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reading_with_parts_left_out_does_not_make_it_longer() {
+        let mut part = screen(&[(1, "com.apple.settings.general")]).await;
+        part.warnings.push(LEFT_OUT);
+        let guiding = Guiding::default();
+        guiding.opened("one");
+        advance(OPENED).await;
+        guiding.read("one", Instant::now(), &part);
+        assert!(guiding.may_leave("one").await);
+        advance(Duration::from_secs(1)).await;
+        assert!(!guiding.may_leave("one").await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_ends_the_time_of_an_agent_but_not_what_the_owner_gave() {
+        let typing = screen(&[(1, "com.apple.settings.general"), (1 << 5, "a")]).await;
+        let guiding = Guiding::default();
+        for reader in ["one", "other"] {
+            guiding.opened("one");
+            guiding.read(reader, Instant::now(), &typing);
+            assert!(!guiding.may_leave("one").await);
+        }
+        let (_tx, answer) = watch::channel(Some(true));
+        guiding.0.borrow_mut().given = Some((Instant::now(), answer));
+        guiding.read("one", Instant::now(), &typing);
+        assert!(guiding.may_leave("one").await);
     }
 
     #[tokio::test(start_paused = true)]
