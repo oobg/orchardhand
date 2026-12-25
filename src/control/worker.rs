@@ -17,11 +17,11 @@ use tokio::{
 };
 
 use super::{
-    App, Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Fronts, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Listing, Look,
-    MOST_SCREENS, Method, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report,
-    SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket,
-    Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
+    App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
+    Fault, Field, Front, Fronts, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link,
+    Listing, Look, MOST_SCREENS, Method, Outcome, Permit, Pick, Power, Powering, Press, Reason,
+    Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target,
+    Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -51,6 +51,9 @@ const STILL_GOOD: Duration = Duration::from_millis(500);
 /// No change is from a tap sooner than this after the touch, as long as nobody
 /// knows how fast the phone answers. On a real one it took at least 132 ms.
 const SOONEST: Duration = Duration::from_millis(100);
+/// From a tap until the phone says for certain that it opened another app. On a real one
+/// that took up to 190 ms.
+const APP_KNOWN: Duration = Duration::from_millis(500);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen, the most to wait until it shows what an input did.
@@ -384,6 +387,7 @@ pub(super) struct Worker<C: Connect> {
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
     permit: Option<Permit>,
+    avoid: Arc<OnceLock<Avoid>>,
     halt: Halt,
     /// From the moment the right app was in front until the last of an input is out.
     guard: Option<Guard>,
@@ -493,6 +497,7 @@ impl<C: Connect> Worker<C> {
             named: None,
             keep_out: Vec::new(),
             permit: None,
+            avoid: Arc::default(),
             halt: Halt::default(),
             guard: None,
             track: None,
@@ -2191,11 +2196,22 @@ impl<C: Connect> Worker<C> {
 
     // --- Touch ---
 
+    pub(super) fn avoid(&self) -> Arc<OnceLock<Avoid>> {
+        self.avoid.clone()
+    }
+
+    /// For [`Control::avoiding`](super::Control::avoiding).
+    fn may_touch(&self, front: Option<&Expect>, way: &[Point]) -> Result<(), Reason> {
+        self.avoid.get().map_or(Ok(()), |avoid| avoid(front, way))
+    }
+
     /// Put a finger down, follow the path and lift it. Whatever goes wrong
     /// after it is down, it is lifted.
-    async fn gesture(&mut self, path: &[(Point, Duration)]) -> Result<(), Reason> {
+    async fn gesture(&mut self, expect: &Expect, path: &[(Point, Duration)]) -> Result<(), Reason> {
         let mut at = path[0].0;
         let mut result = Ok(());
+        let way: Vec<_> = path.iter().map(|(point, _)| *point).collect();
+        self.may_touch(Some(expect), &way)?;
         self.permitted()?;
         self.begin_input();
         for (i, &(point, pause)) in path.iter().enumerate() {
@@ -2357,7 +2373,7 @@ impl<C: Connect> Worker<C> {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
-                    self.gesture(&path).await?;
+                    self.gesture(&expect, &path).await?;
                     return self.aftermath(&expect, None, after).await;
                 }
                 return self.press_at(&expect, point, tap.press, None, after).await;
@@ -2507,12 +2523,17 @@ impl<C: Connect> Worker<C> {
         }
         let watched = self.watch();
         match press {
-            Press::Once => self.gesture(&[(point, self.limits.tap_hold)]).await?,
-            Press::Long(time) => self.gesture(&[(point, time)]).await?,
+            Press::Once => {
+                self.gesture(expect, &[(point, self.limits.tap_hold)])
+                    .await?
+            }
+            Press::Long(time) => self.gesture(expect, &[(point, time)]).await?,
             Press::Twice => {
-                self.gesture(&[(point, self.limits.tap_hold)]).await?;
+                self.gesture(expect, &[(point, self.limits.tap_hold)])
+                    .await?;
                 self.may_tap_again(expect, &watched).await?;
-                self.gesture(&[(point, self.limits.tap_hold)]).await?;
+                self.gesture(expect, &[(point, self.limits.tap_hold)])
+                    .await?;
             }
         }
         if matches!(after, After::Nothing | After::Change) {
@@ -2655,7 +2676,7 @@ impl<C: Connect> Worker<C> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Reason::Invalid(e.to_string()))?;
-        self.gesture(&path).await?;
+        self.gesture(expect, &path).await?;
         self.aftermath(expect, before, after).await
     }
 
@@ -2669,7 +2690,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.gesture(&path).await?;
+        self.gesture(&expect, &path).await?;
         self.aftermath(&expect, before.as_ref(), After::Settled)
             .await
     }

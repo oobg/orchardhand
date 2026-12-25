@@ -6,7 +6,10 @@ mod wait;
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -3971,6 +3974,72 @@ async fn only_a_few_quick_taps_go_out_after_the_app_has_gone() {
                 Some(Reason::WrongApp { .. })
             ));
         }
+    }
+}
+
+/// No finger goes to the middle of this app.
+fn keep_out_of_the_middle(control: &Control, of: &'static str) {
+    control.avoiding(move |front, _| match front {
+        None => Err(Reason::OffLimits),
+        Some(Expect::App(app)) if app == of => Err(Reason::OffLimits),
+        Some(_) => Ok(()),
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_wait_where_another_app_has_a_part_that_is_off_limits() {
+    const OTHER: &str = "com.example.web";
+    for from in [here(), Some(Expect::Home)] {
+        // How slow the answers are, and how long the other app takes to come.
+        for (delay, late) in [(50, 0), (50, 200), (300, 200), (1100, 0), (2500, 200)] {
+            for lifted in 1..=4 {
+                let phone = phone();
+                if from == Some(Expect::Home) {
+                    at(&phone).front = Front::Home;
+                }
+                at(&phone).front_delay = Duration::from_millis(delay);
+                let control = start(&phone);
+                keep_out_of_the_middle(&control, OTHER);
+                let batch = Batch {
+                    expect: from.clone(),
+                    ..many_points(&phone, &control, 8).await
+                };
+                let opens = async {
+                    wait_while!(swipes(&phone) < lifted, Duration::from_millis(1));
+                    sleep(Duration::from_millis(late)).await;
+                    at(&phone).front = Front::App(OTHER.into());
+                };
+                let (report, ()) = tokio::join!(control.batch(batch), opens);
+                assert_eq!(taps(&phone), lifted, "{from:?} {delay} {late}");
+                let stopped = report.stopped.unwrap();
+                let why = stopped.report.reason;
+                assert!(matches!(why, Some(Reason::WrongApp { .. })), "{why:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_go_on_where_nothing_is_off_limits() {
+    // How slow the answers are, whether some app has such a part there, and how long the taps may take.
+    for (delay, has_part, most) in [
+        (1100, false, 3000),
+        (1100, true, 15000),
+        (2500, true, 30000),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        control.front().await.unwrap();
+        at(&phone).front_delay = Duration::from_millis(delay);
+        control.avoiding(move |front, _| match front {
+            None if has_part => Err(Reason::OffLimits),
+            _ => Ok(()),
+        });
+        let report = control.batch(many_points(&phone, &control, 6).await).await;
+        assert_eq!((report.done.len(), report.stopped), (6, None));
+        let p = at(&phone);
+        let time = *p.times.last().unwrap() - p.times[0];
+        assert!(time < Duration::from_millis(most), "{time:?}");
     }
 }
 
@@ -7946,6 +8015,74 @@ async fn no_key_goes_down_without_permission() {
     assert_eq!(report.reason, Some(why));
     assert_not_sent(&report, &phone);
     assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_whole_way_of_a_finger_is_asked_about_before_it_goes_down() {
+    let phone = phone();
+    let control = start(&phone);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let is_refused = Arc::new(AtomicBool::new(true));
+    let (kept, refuses) = (asked.clone(), is_refused.clone());
+    control.avoiding(move |front, way| {
+        kept.lock().unwrap().push((front.cloned(), way.to_vec()));
+        if refuses.load(Ordering::SeqCst) {
+            return Err(Reason::OffLimits);
+        }
+        Ok(())
+    });
+    let swipe = Swipe {
+        expect: here(),
+        seen: None,
+        from: Point::new(0.2, 0.8).unwrap(),
+        to: Point::new(0.75, 0.25).unwrap(),
+        hold: Duration::from_millis(500),
+        time: Duration::from_millis(300),
+    };
+    let up = Scroll {
+        direction: Direction::Up,
+        ..scroll_to(None)
+    };
+    let long = Tap {
+        press: Press::Long(Duration::from_secs(1)),
+        ..middle()
+    };
+    // How often it is asked: the second tap of two goes down again.
+    let mut times = Vec::new();
+    for refused in [true, false] {
+        is_refused.store(refused, Ordering::SeqCst);
+        for kind in 0..7 {
+            at(&phone).events.clear();
+            asked.lock().unwrap().clear();
+            let report = match kind {
+                0 => control.tap(middle()).await,
+                1 => control.tap(twice()).await,
+                2 => control.tap(long.clone()).await,
+                3 => control.swipe(swipe.clone()).await,
+                4 => control.scroll(scroll_to(None)).await,
+                5 => control.scroll(up.clone()).await,
+                _ => control.scroll(scroll_to(Some("없음"))).await,
+            };
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().all(|(front, _)| *front == here()), "{kind}");
+            if refused {
+                assert_not_sent(&report, &phone);
+                assert_eq!(report.reason, Some(Reason::OffLimits), "{kind}");
+                assert_eq!(asked.len(), 1, "{kind}");
+                continue;
+            }
+            assert_eq!(report.outcome, Outcome::Sent, "{kind}: {:?}", report.reason);
+            // Every finger that went down was asked about.
+            assert_eq!(asked.len(), swipes(&phone), "{kind}");
+            times.push(asked.len());
+            if kind == 3 {
+                let (first, last) = (asked[0].1[0], *asked[0].1.last().unwrap());
+                let is_near = |a: Point, b: Point| (a.x() - b.x()).hypot(a.y() - b.y()) < 1e-9;
+                assert!(is_near(first, swipe.from) && is_near(last, swipe.to));
+            }
+        }
+    }
+    assert_eq!(times, [1, 2, 1, 1, 1, 1, 2]);
 }
 
 #[tokio::test(start_paused = true)]
