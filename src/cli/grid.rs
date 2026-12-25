@@ -104,6 +104,7 @@ impl Grid {
             top: part(one.1.min(other.1), rows),
             right: part(one.0.max(other.0) + 1, columns),
             bottom: part(one.1.max(other.1) + 1, rows),
+            is_off_limits: false,
         })
     }
 }

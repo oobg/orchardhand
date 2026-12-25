@@ -358,7 +358,22 @@ ohand zone remove feed
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
 - Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
-- `ohand run` and agents of `ohand serve` do not know zones yet. This was tried with a pretend iPhone only.
+- `ohand run` and agents of `ohand serve` do not know zones yet, except those that are off limits. This was tried with a
+  pretend iPhone only.
+
+`ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
+
+- It counts for every finger that `ohand` puts on the iPhone while that app is in front: taps at a point, by name and by a
+  saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
+  the reason is `off_limits`.
+- **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
+  else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return
+  still work.
+- A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
+  terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
+- Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
+- It does not count with `--runner` or `--fake`.
 
 ## Several steps
 

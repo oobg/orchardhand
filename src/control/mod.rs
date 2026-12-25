@@ -22,7 +22,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, PoisonError,
+        Arc, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
@@ -578,6 +578,9 @@ pub enum Reason {
     /// A [`Gate`] or [`Control::asking_first`] refused it, for this reason.
     #[error("{0}")]
     Refused(String),
+    /// For [`Control::avoiding`].
+    #[error("this would touch a part of the screen that the owner keeps out of")]
+    OffLimits,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -1328,6 +1331,8 @@ struct Tracks {
 
 /// Says why not.
 type Permit = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// Asked with what is in front and the whole way of a finger.
+type Avoid = Box<dyn Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send + Sync>;
 
 struct Job {
     ask: Ask,
@@ -1456,6 +1461,7 @@ pub struct Control {
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
+    avoid: Arc<OnceLock<Avoid>>,
     film: Option<Film>,
 }
 
@@ -1472,6 +1478,7 @@ impl Control {
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let apps_silent = worker.apps_silent();
+        let avoid = worker.avoid();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
@@ -1486,6 +1493,7 @@ impl Control {
             hub,
             keep_out: Vec::new(),
             permit: None,
+            avoid,
             film,
         }
     }
@@ -1495,6 +1503,20 @@ impl Control {
     /// this connection has none.
     pub fn watch(&self) -> Option<Viewer> {
         self.film.as_ref().map(Film::watch)
+    }
+
+    /// Asks this before every finger that goes down, whoever sends it and through whichever
+    /// copy of this. Nothing goes down when it refuses. Only the first call counts.
+    ///
+    /// Without an [`Expect`] it is not certain what is in front. When it answers with
+    /// [`Reason::OffLimits`] then, because of any app, the finger waits until that is certain.
+    ///
+    /// It runs on the worker, so it has to be quick.
+    pub fn avoiding(
+        &self,
+        avoid: impl Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send + Sync + 'static,
+    ) {
+        let _ = self.avoid.set(Box::new(avoid));
     }
 
     /// What happens to every input from now on, whoever sends it.

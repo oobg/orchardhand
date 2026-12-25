@@ -4,7 +4,7 @@ mod common;
 
 use std::{process::Output, time::Duration};
 
-use common::{BANK, Fake, Folder, Phone, keep, run, text};
+use common::{BANK, Fake, Folder, Phone, keep, run, screen, text};
 use orchardhand::control::{
     Front, Touch,
     tree::{Orientation, RawElement, RawTree},
@@ -382,4 +382,29 @@ async fn ordinary_sliders_are_moved_also_beside_prices() {
             "{around}: {answer}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slider_is_not_moved_through_a_part_that_is_off_limits() {
+    let (folder, phone) = setup(vec![slider("Size", "20%")]).await;
+    follows(&phone, 1.0);
+    phone.at().picture = screen(90);
+    let picture = folder.0.join("now.png");
+    let grid = ["grid", "screen", "--image", picture.to_str().unwrap()];
+    for args in [
+        &[&grid[..], &["--size", "10"]].concat()[..],
+        // Half of the way along the slider.
+        &["zone", "set", "middle", "E8:F13", "--off-limits"],
+    ] {
+        let output = run(&folder, args).await;
+        assert!(output.status.success(), "{output:?}");
+    }
+    let before = phone.taps();
+    let (answer, code) = slide(&folder, "Size", "90").await;
+    assert_eq!(answer["reason"]["code"], "off_limits", "{answer}");
+    assert_eq!((code, phone.taps()), (Some(3), before));
+    // It does not get there.
+    let (answer, _) = slide(&folder, "Size", "30").await;
+    assert_eq!(answer["value"], 30.0, "{answer}");
+    assert_eq!(phone.taps(), before + 1);
 }

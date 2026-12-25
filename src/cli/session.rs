@@ -1769,6 +1769,9 @@ fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
             "the app in front has no zone with this name",
         )
     })?;
+    if here.area.is_off_limits {
+        return Err(Why::from(&Reason::OffLimits));
+    }
     let (from, to) = here.area.swipe(way).ok_or_else(|| {
         Why::new(
             Code::Invalid,
