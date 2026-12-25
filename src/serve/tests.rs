@@ -2828,6 +2828,7 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
         detail.contains("do not enter the whole text again"),
         "{typed}"
     );
+    assert!(!detail.contains("the same as when"), "{typed}");
 }
 
 /// What an action says besides its outcome.
@@ -2840,7 +2841,7 @@ fn detail(answer: &Value) -> &str {
 #[tokio::test]
 async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     const SAME: &str = "the same as when you last looked";
-    let server = start(Fake::default()).await;
+    let server = start(keypad()).await;
     let point = |capture: u64, answer: &str| {
         let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture, "answer": answer });
         server.call("iphone_tap", tap)
@@ -2859,7 +2860,7 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     let named = |read: &Value, answer: &str| {
         let text = read["content"][0]["text"].as_str().unwrap();
         let id = text.split("screen ").nth(1).unwrap().split(' ').next();
-        let tap = json!({ "name": "Pick", "screen": id, "answer": answer });
+        let tap = json!({ "name": "Secret plan", "screen": id, "answer": answer });
         server.call("iphone_tap", tap)
     };
     let first = read().await;
