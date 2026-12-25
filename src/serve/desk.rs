@@ -2695,7 +2695,7 @@ impl Hands<'_> {
 
     /// The link itself, if an agent may have it opened in this app.
     fn link_for(&self, app: &str, link: &Given) -> Result<String, String> {
-        check_link(&*self.access, app, &link.0).map(Checked::into_link)
+        check_link(&**self.access, app, &link.0).map(Checked::into_link)
     }
 
     /// Like the function, but says when the other app in front is a protected one or
