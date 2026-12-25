@@ -1710,8 +1710,12 @@ fn says_a_purpose(name: &str) -> bool {
     };
     let mut rest = without_signs(&same).replace(char::is_numeric, "");
     // `Enter text here` is made of nothing else.
-    while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
-        rest.drain(..word.len());
+    let longest = |rest: &str| {
+        let begins = NO_PURPOSE.iter().filter(|word| rest.starts_with(**word));
+        begins.map(|word| word.len()).max()
+    };
+    while let Some(length) = longest(&rest) {
+        rest.drain(..length);
     }
     let mut rest = rest.chars();
     match (rest.next(), rest.next()) {
@@ -1721,7 +1725,7 @@ fn says_a_purpose(name: &str) -> bool {
     }
 }
 
-/// Longer ones before those that they begin with.
+/// The longest one that fits counts, so their order does not matter.
 const NO_PURPOSE: [&str; 52] = [
     "uitextfield",
     "uitextview",
@@ -2687,6 +2691,7 @@ mod tests {
             "Field 2",
             "Type something",
             "Tap to edit",
+            "Edit box",
             "Write here",
             "Add text",
             "UITextField",

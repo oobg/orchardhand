@@ -24,7 +24,7 @@ use super::{
 use crate::{
     cli::saved::Address,
     control::{
-        Asks, Direction, Front, Outcome, Power, Press,
+        App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -573,6 +573,18 @@ async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message(
         !status.to_string().contains("there is no iPhone"),
         "{status}"
     );
+    // An agent can pass this on. It never gets the message itself.
+    for (tool, arguments) in [
+        ("iphone_screenshot", json!({})),
+        ("iphone_open_app", open_app()),
+    ] {
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["isError"], true);
+        let said = refused.to_string();
+        assert!(said.contains("Tell the user: "), "{said}");
+        assert!(said.contains("the computer that runs ohand"), "{said}");
+        assert!(!said.contains("there is no iPhone"), "{said}");
+    }
 }
 
 #[tokio::test]
@@ -646,6 +658,8 @@ pub(super) struct Switch {
     let_go: Arc<Mutex<Vec<(u64, bool)>>>,
     /// The owner takes control when that many more apps were checked.
     take_after: Arc<AtomicU64>,
+    /// That many checks later, whether an app is protected cannot be read once.
+    unreadable_after: Arc<AtomicU64>,
     log: Arc<Mutex<Vec<String>>>,
     /// The next entry of the log waits for this.
     before_log: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
@@ -701,6 +715,10 @@ impl Access for Switch {
         let left = self.take_after.load(Ordering::SeqCst);
         if left > 0 && self.take_after.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.take();
+        }
+        let left = self.unreadable_after.load(Ordering::SeqCst);
+        if left > 0 && self.unreadable_after.fetch_sub(1, Ordering::SeqCst) == 1 {
+            return Err("unreadable".into());
         }
         Ok(false)
     }
@@ -766,6 +784,41 @@ async fn a_request_that_waits_too_long_is_given_up() {
     assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
     let actions = phone.actions().join(" ");
     assert!(!actions.contains("late"), "{actions}");
+    desk.close().await;
+}
+
+/// The answer says that it is safe to try again, so there has to be room for that.
+#[tokio::test]
+async fn requests_that_were_given_up_leave_their_place() {
+    let phone = Fake::with(Trouble::Silence);
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let desk = {
+        let phone = phone.clone();
+        Desk::open(move || phone, Arc::new(Switch::default()), limits, None).unwrap()
+    };
+    let first = tokio::spawn({
+        let desk = desk.clone();
+        async move { desk.submit(caller(), open("com.example.first")).await }
+    });
+    in_use(&phone).await;
+    let ask = || desk.submit(caller(), open("com.example.late"));
+    let why = |answer| match answer {
+        Answer::Acted(acted) => acted.detail.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    // With the one that runs, these are as many as one agent may have.
+    let (one, two, three) = tokio::join!(ask(), ask(), ask());
+    for late in [one, two, three] {
+        assert!(why(late).contains("safe to try again"));
+    }
+    assert!(!first.is_finished());
+    assert_eq!(desk.waiting(), 0, "nobody waits for them any more");
+    assert!(why(ask().await).contains("safe to try again"));
+    phone.trouble(Trouble::None);
+    first.await.unwrap();
     desk.close().await;
 }
 
@@ -4386,6 +4439,67 @@ async fn the_page_does_not_show_an_app_switcher_that_was_left_open() {
     assert!(shown.unwrap() >= Duration::from_millis(1500));
 }
 
+/// The page wants the names of the apps, and this iPhone never says them.
+#[tokio::test]
+async fn the_names_for_the_page_hold_nobody_up_for_long() {
+    let phone = Fake::with(Trouble::Apps);
+    let desk = desk_for(&phone, Switch::default());
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    desk.live().want_names();
+    wait_while!(phone.listings() == 0);
+    let began = std::time::Instant::now();
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    desk.close().await;
+}
+
+/// It was installed, or used for the first time, after the page got the names.
+#[tokio::test]
+async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
+    let live = Live::default();
+    let app = |name: &str, id: &str| App {
+        name: name.into(),
+        bundle_id: id.into(),
+    };
+    let uses = |id: &str| {
+        let input = live.queued(&caller(), &open(id));
+        live.aim(input, id);
+    };
+    let asks = |live: &Live| {
+        live.want_names();
+        live.should_ask_names()
+    };
+    tokio::time::pause();
+    uses("com.example.old");
+    assert!(asks(&live));
+    live.name_apps(Some(vec![app("Old", "com.example.old")]));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "every name is known");
+
+    uses("com.example.new");
+    assert!(asks(&live));
+    assert_eq!(
+        live.names(&live.events()).len(),
+        1,
+        "the old names stay meanwhile"
+    );
+    let both = vec![app("Old", "com.example.old"), app("New", "com.example.new")];
+    live.name_apps(Some(both.clone()));
+    assert_eq!(live.names(&live.events())["com.example.new"], "New");
+
+    // Some apps of iOS are in no list.
+    uses("com.example.nameless");
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(asks(&live));
+    live.name_apps(Some(both));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(!asks(&live), "asking again would not help");
+}
+
 #[test]
 fn an_iphone_that_does_not_name_its_apps_is_not_asked_all_the_time() {
     let live = Live::default();
@@ -4531,6 +4645,63 @@ fn hides_switcher(answer: &Answer) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Its name looks like a bundle ID. The ID behind it follows the same rules as any other.
+#[tokio::test]
+async fn an_agent_opens_an_app_with_a_dot_in_its_name() {
+    let (phone, store) = (Fake::default(), temporary());
+    phone.has_an_app_with_a_dot();
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = desk_for(&phone, store.clone());
+    let answer = desk.submit(me(), open("Example.com")).await;
+    assert_eq!(outcome(&answer), Outcome::Sent, "{answer:?}");
+    assert_eq!(phone.actions(), ["open com.example.dotted"]);
+
+    let protect = |s: &mut state::State| s.protected.insert("com.example.dotted".into());
+    store.update(protect).unwrap();
+    phone.show(app_in_front(APP));
+    let Answer::Acted(refused) = desk.submit(me(), open("Example.com")).await else {
+        panic!()
+    };
+    assert_eq!(refused.outcome, Outcome::NotSent, "{refused:?}");
+    assert!(refused.detail.unwrap().contains("protect"));
+    assert_eq!(phone.actions().len(), 1);
+    desk.close().await;
+}
+
+/// Whatever fails after a batch was sent, nobody may hear that it was not.
+#[tokio::test]
+async fn a_batch_that_was_sent_says_so_also_when_its_picture_cannot_be_shown() {
+    let mut without_picture = 0;
+    for checks in 1..=12 {
+        let (phone, access) = (Fake::default(), Switch::default());
+        let desk = desk_for(&phone, access.clone());
+        access.unreadable_after.store(checks, Ordering::SeqCst);
+        let order = Order::Batch {
+            steps: vec![Move::Open("com.example.orchard".into()), Move::Picture],
+            capture: None,
+            then: Then::Nothing,
+        };
+        let answer = desk.submit(caller(), order).await;
+        let Answer::Batch(batch) = answer else {
+            panic!("{answer:?}")
+        };
+        if !phone.actions().is_empty() {
+            assert_ne!(batch.outcome, Outcome::NotSent, "{batch:?}");
+            let is_done = (batch.outcome, batch.done) == (Outcome::Sent, 2);
+            without_picture += usize::from(is_done && batch.pictures.is_empty());
+        }
+        desk.close().await;
+    }
+    assert!(
+        without_picture > 0,
+        "the check at the end was never reached"
+    );
 }
 
 fn is_view(answer: &Answer) -> bool {
@@ -5357,4 +5528,21 @@ async fn a_server_that_stops_does_not_wait_for_those_who_wait() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_page_of_the_last_server_gets_no_new_address() {
+    let window = window().await;
+    let Window {
+        _view,
+        _serving,
+        store,
+        ..
+    } = window;
+    let old = view::address(&store).unwrap();
+    drop(_view);
+    drop(_serving);
+    let _next = handover::serve(&store).unwrap();
+    let now = view::address(&store);
+    assert!(now.is_err(), "old {old}, now {now:?}");
 }

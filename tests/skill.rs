@@ -369,6 +369,15 @@ async fn only_the_owner_changes_the_steps_in_an_editor() {
     );
     assert_eq!(steps(), before);
     std::fs::remove_file(dir.join(kept)).unwrap();
+    // Also what is no UTF-8, such as Korean from an old editor.
+    writes(r#"printf 'tap --name \307\317\n' > "$1""#);
+    let why = edits(Some("y")).await.0.unwrap_err();
+    let kept = left().pop().expect("what was written is gone");
+    assert!(why.contains(&kept) && why.contains("UTF-8"), "{why}");
+    let wrote = std::fs::read(dir.join(&kept)).unwrap();
+    assert_eq!(wrote, b"tap --name \xc7\xcf\n");
+    assert_eq!(steps(), before);
+    std::fs::remove_file(dir.join(kept)).unwrap();
 
     writes("sed 's/Search/Family/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"");
     let (done, asked) = edits(Some("y")).await;
