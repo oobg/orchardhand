@@ -21,6 +21,7 @@ use orchardhand::{
     hooks,
     notices::Kind,
     phone::{Error, Result},
+    plain,
     serve::{
         approval_warnings, certificate,
         handover::{self, LetGo},
@@ -244,13 +245,18 @@ pub async fn run(command: Manage) -> Result<()> {
                     }));
                     continue;
                 }
-                let from = device.map_or(String::new(), |device| format!("  from {device}"));
-                let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
-                let of = if *is_elsewhere { "  other iPhone" } else { "" };
+                let gap = plain::gap();
+                let from = device.map_or(String::new(), |device| format!("{gap}from {device}"));
+                let invited = connection
+                    .invitation
+                    .as_ref()
+                    .map_or(String::new(), |_| format!("{gap}invited"));
+                let of = is_elsewhere.then(|| format!("{gap}other iPhone"));
+                let of = of.unwrap_or_default();
                 let number = numbers.get(*id);
-                let number = number.map_or(String::new(), |number| format!("  number {number}"));
+                let number = number.map_or(String::new(), |number| format!("{gap}number {number}"));
                 println!(
-                    "{id}  {}  {}  since {}{from}{invited}{of}{number}",
+                    "{id}{gap}{}{gap}{}{gap}since {}{from}{invited}{of}{number}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
@@ -309,13 +315,14 @@ pub async fn run(command: Manage) -> Result<()> {
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
                 .map_err(|e| why::NO_ACTIVITY.error(&[&e.to_string()]))?;
+            let gap = plain::gap();
             for e in entries {
                 let times = match e.times {
                     1 => String::new(),
-                    times => format!("  {times} times"),
+                    times => format!("{gap}{times} times"),
                 };
                 println!(
-                    "{}  {}  {}  {}  {}{times}",
+                    "{}{gap}{}{gap}{}{gap}{}{gap}{}{times}",
                     date(e.time / 1_000_000),
                     e.connection,
                     e.app,
@@ -427,7 +434,7 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
     match invite::look(store) {
         Ok(serving) => {
             for address in serving.addresses {
-                println!("Address:      {address}");
+                println!("{}{address}", plain::left("Address: ", 14));
             }
             match serving.trust {
                 Trust::Own => {}
@@ -437,8 +444,8 @@ fn certificate(store: &Store, command: Option<Certificate>) -> Result<()> {
         }
         Err(why) => println!("{why}."),
     }
-    println!("SHA-256:      {}", public.fingerprint);
-    println!("Valid until:  {}", date(public.until));
+    println!("{}{}", plain::left("SHA-256: ", 14), public.fingerprint);
+    println!("{}{}", plain::left("Valid until: ", 14), date(public.until));
     Ok(())
 }
 
@@ -514,8 +521,8 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             let state = store.read()?;
             for id in &state.protected {
                 let note = match state.may_open(id) {
-                    true => heard::may_open(terminal.language()),
-                    false => "",
+                    true => format!("{}{}", plain::gap(), heard::may_open(terminal.language())),
+                    false => String::new(),
                 };
                 println!("{id}{note}");
             }
@@ -558,7 +565,8 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
         Hook::List => {
             let hooks = hooks::list(store.dir())?;
             for hook in &hooks {
-                println!("{}  {}  {:?}", hook.id, hook.on.name(), hook.command);
+                let gap = plain::gap();
+                println!("{}{gap}{}{gap}{:?}", hook.id, hook.on.name(), hook.command);
             }
             if hooks.is_empty() {
                 println!("{}", heard::no_hook(language()));

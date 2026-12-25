@@ -27,7 +27,10 @@ use super::{
     reason::Code,
     saved,
 };
-use crate::phone::{Error, Result};
+use crate::{
+    phone::{Error, Result},
+    plain,
+};
 
 const FILE: &str = "runs.json";
 /// How many runs are remembered for each name, and how many names for the person and
@@ -457,7 +460,7 @@ impl Entry {
             Some(app) => format!("by the agent {app}"),
             None => "by you".into(),
         };
-        format!("{}  {}  {when}  {by}", self.name, self.state.as_str())
+        [&self.name, self.state.as_str(), &when, &by].join(plain::gap())
     }
 }
 

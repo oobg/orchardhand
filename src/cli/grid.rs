@@ -141,7 +141,7 @@ pub fn put_on(dir: &Path, answer: &mut Answer, columns: u16) {
             size,
             app: answer.app.clone(),
         };
-        let saved = saved::replace(&dir.join(FILE), &grid);
+        let saved = saved::replace_record(&dir.join(FILE), &grid);
         saved.map_err(|e| e.to_string()).map(|()| (png, size))
     });
     match drawn {
