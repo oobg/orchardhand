@@ -723,6 +723,27 @@ pub struct TapRead {
     pub wait: Wait,
 }
 
+/// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
+#[derive(Clone)]
+pub struct Picker(Arc<PickFn>);
+
+type PickFn = dyn Fn(&Tree) -> Result<String, Unpicked> + Send + Sync;
+
+impl Picker {
+    pub fn new(pick: impl Fn(&Tree) -> Result<String, Unpicked> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(pick))
+    }
+}
+
+/// Why a [`Picker`] chose nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unpicked {
+    /// The next page may have it.
+    NotYet,
+    /// Reading the screen again changes nothing.
+    Never,
+}
+
 type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
 
 /// When a tap comes back to the caller. The checks before it are always the same,
@@ -923,6 +944,10 @@ pub enum Step {
     /// point is tapped at once, so wait for something before it if the screen
     /// is about to change.
     Tap { target: Target, press: Press },
+    /// Like [`Control::tap_read`]: reads the screen and taps what `pick` chooses there.
+    /// Waits until that is there and the screen holds still. A [`Field::Focused`] right
+    /// after it only types into the field that was tapped.
+    TapRead { pick: Picker, press: Press },
     /// Closes the input session, because the on-screen keyboard is hidden until
     /// then. The next input opens it again.
     Type {
@@ -932,6 +957,9 @@ pub enum Step {
         /// are refused until another app is opened, because the keyboard has moved
         /// the screen.
         field: Field,
+        /// Only with [`Field::Focused`]: types only while the field that this chooses has
+        /// the keyboard. Then the tap before may also be on a button that opens it.
+        into: Option<Picker>,
         clear: bool,
         submit: bool,
     },
@@ -965,7 +993,8 @@ impl Step {
     /// It does something on the iPhone and does not only look or wait.
     fn is_input(&self) -> bool {
         match self {
-            Self::Tap { .. } | Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Tap { .. } | Self::TapRead { .. } => true,
+            Self::Type { .. } | Self::Scroll { .. } => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
         }
@@ -977,6 +1006,7 @@ impl fmt::Debug for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tap { target, press } => write!(f, "Tap({target:?}, {press:?})"),
+            Self::TapRead { press, .. } => write!(f, "TapRead({press:?})"),
             Self::Type { text, field, .. } => {
                 write!(f, "Type({} characters, {field:?})", text.chars().count())
             }
@@ -1609,6 +1639,7 @@ impl Control {
                 };
                 Some(Track::queue(&self.hub, EventKind::Tap, None, point))
             }
+            Step::TapRead { .. } => Some(Track::queue(&self.hub, EventKind::Tap, None, None)),
             _ => None,
         });
         Tracks {

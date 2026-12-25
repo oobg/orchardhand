@@ -192,8 +192,8 @@ This was only tried with a pretend iPhone.
 
 | Step | What it does |
 | --- | --- |
-| `tap`, `scroll` | the same as the single tools. The batch then needs `capture` |
-| `type` | types into the field that the step before it tapped. The batch then needs `capture` |
+| `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, or `name` with an optional `type` |
+| `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
@@ -212,15 +212,18 @@ The answer has a picture of the end, unless `show` is false. Only that one count
   come. When no field is at the point of the tap before it, nothing is tapped. It also stops at a field for a password or
   one whose name does not say what it is for, unless it is a search field, and when the field ends up with another text. Nothing is
   tapped either when another field of the same type has the same name and left edge, or when the keyboard came up or closed since the
-  start of the batch. After a scroll, a tap at a point before a text is refused before the first step. Send single taps and look at a picture before each text then. If the app moves the cursor to such a field
+  start of the batch and the next tap is at a point. After a scroll, a tap at a point before a text is refused before the first step. Tap by name instead, or send single taps and look at a picture before each text then. If the app moves the cursor to such a field
   later, nobody notices.
-  Nothing is typed again. After it, a tap or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
+  Nothing is typed again. After it, a tap at a point or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
   or protecting any app ends a running batch.
 - Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
-- Finding elements by name is not possible in a batch yet.
+- `tap` with a `name` reads the screen right before, so it also works after a `type`, when points are refused. It needs the
+  permission to see the screen. It taps only when exactly one thing fits, and stops the batch at a name that may not be
+  undone, such as `Send`. No list knows every name. For a button that opens a field, give `type` the `name` of that field.
+  This was only tried with a pretend iPhone.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install

@@ -60,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Step | What it does |
 | --- | --- |
 | `Tap` | Taps a point, or an element once it is there and holds still |
+| `TapRead` | Reads the text of the screen and taps what your `Picker` chooses there, once it is there and holds still |
 | `Type` | Types into the focused field. With `Field::Focused`, right after the tap on it |
 | `Scroll` | Scrolls one step, or until an element is visible |
 | `Open` | Opens an app. The batch expects that app from then on |
@@ -69,10 +70,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `Pause` | Waits a fixed time |
 | `Capture` | Takes a picture for you to look at later. It does not allow further steps |
 
-**Steps cannot look for an element on a real iPhone yet.** There, a step or condition that needs one stops the batch.
-That leaves taps on points, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
+**A `Selector` finds nothing on a real iPhone yet.** There, a step or condition that needs one stops the batch.
+That leaves taps on points, `TapRead`, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
 screen. The tap before it has to be on a field, and only that field gets the text. When another one of the same type has
-the same name and left edge, nothing is tapped. If the app moves the cursor to such a field later, nobody notices. The batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
+the same name and left edge, nothing is tapped. If the app moves the cursor to such a field later, nobody notices. With
+`into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
+batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
 
 ## When it stops
 

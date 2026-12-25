@@ -2,7 +2,10 @@
 //! one. What it holds is only compared here and never leaves the control module.
 
 use super::{typing::check_length, *};
-use crate::control::tree::{Focus, FocusedField};
+use crate::control::{
+    Picker,
+    tree::{Focus, FocusedField, Tapped},
+};
 
 /// The field that has the keyboard, and which keyboard is up.
 pub(super) type Ready = (FocusedField, Option<Layout>);
@@ -64,12 +67,14 @@ impl Planned {
 
 impl<C: Connect> Worker<C> {
     /// Wait for a field that has the keyboard and can take the text. While another
-    /// one than `tapped` has it, the tap before has not worked.
+    /// one than `tapped` has it, the tap before has not worked. `into` chooses the one
+    /// that has to have it.
     pub(super) async fn find_field(
         &mut self,
         expect: &Expect,
         text: &str,
-        tapped: Option<&FocusedField>,
+        tapped: Option<&Tapped>,
+        into: Option<&Picker>,
     ) -> Result<Ready, Reason> {
         self.may_show()?;
         // While keys come from a computer, the on-screen keyboard hides.
@@ -89,13 +94,22 @@ impl<C: Connect> Worker<C> {
                 continue;
             };
             failures = 0;
+            let is_chosen = into.is_none_or(|into| {
+                let tree = Tree::new(tree.clone(), true, None);
+                let chosen = into.0(&tree);
+                chosen.is_ok_and(|id| {
+                    let mut elements = tree.elements.iter();
+                    elements.any(|e| e.id == id && e.focused == Some(true))
+                })
+            });
             let found = tree.ready_field().and_then(|(field, keyboard)| {
-                if tapped.is_some_and(|tapped| !field.is_tapped(tapped)) {
+                if !is_chosen || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
                 Planned::new(text, keyboard).map(|_| (field, keyboard))
             });
             match found {
+                Ok(ready) if tapped.is_some_and(|tapped| tapped.is_checked) => return Ok(ready),
                 Ok(ready) => match self.with_identifier(ready).await? {
                     Some(ready) => return Ok(ready),
                     None if Instant::now() >= until => return Err(Reason::FieldUnclear),

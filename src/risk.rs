@@ -699,6 +699,21 @@ pub fn only_leaves(name: &str, texts: &[&str]) -> bool {
     leaves.is_some_and(|(_, same)| !texts.iter().any(|text| Words::of(text).speak_of(same)))
 }
 
+/// The first of these texts that [`is_risky`].
+pub fn first_risky<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    texts.into_iter().find(|text| is_risky(text))
+}
+
+/// Whether a person has to agree before a button with this name is pressed on a screen
+/// with these texts.
+pub fn asks_on<'a>(name: &str, screen: impl IntoIterator<Item = &'a str>) -> bool {
+    match asks(name) {
+        Asks::Always => true,
+        Asks::NearRisk => first_risky(screen).is_some(),
+        Asks::Never => false,
+    }
+}
+
 /// The App Store writes only the price on the button that buys.
 fn has_price(text: &str) -> bool {
     let text: String = text.nfkc().filter(|c| !c.is_whitespace()).collect();

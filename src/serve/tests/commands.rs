@@ -587,6 +587,7 @@ async fn steps_that_take_too_long_are_refused_before_the_first() {
     );
     let typed = Request::Batch {
         steps: vec![Step::Type {
+            into: None,
             text: "가".repeat(4100),
             keyboard: None,
         }],

@@ -8,7 +8,10 @@ use super::{
     Command,
     answer::{Go, Keyboard, Move, Press, Way},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    elements::{Kind as ElementKind, Named},
+    phone::{Error, Result},
+};
 
 /// Splits a line like a shell does, with quotes and backslashes, and nothing
 /// else: no variables, no patterns and no programs.
@@ -103,10 +106,17 @@ pub fn step_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum StepCommand {
-    /// Tap a point
+    /// Tap a point, or what has exactly this name in `ohand screen`
     Tap {
-        x: f64,
-        y: f64,
+        #[arg(required_unless_present = "name")]
+        x: Option<f64>,
+        #[arg(required_unless_present = "name")]
+        y: Option<f64>,
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y"])]
+        name: Option<String>,
+        /// Only something of this type
+        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        kind: Option<ElementKind>,
         #[arg(long, conflicts_with = "hold")]
         double: bool,
         #[arg(long, value_name = "SECONDS")]
@@ -119,6 +129,12 @@ enum StepCommand {
         text: String,
         #[arg(long)]
         keyboard: Option<Keyboard>,
+        /// Only if the field with this name has the cursor
+        #[arg(long, value_name = "NAME", conflicts_with = "keyboard")]
+        name: Option<String>,
+        /// Only a field of this type
+        #[arg(long = "type", value_name = "TYPE", requires = "name")]
+        kind: Option<ElementKind>,
     },
     /// Bring an app to the front
     Open { app: String },
@@ -144,13 +160,36 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
             continue;
         };
         let step = match step {
-            StepCommand::Tap { x, y, double, hold } => Move::Tap {
+            StepCommand::Tap {
                 x,
                 y,
-                press: Press::from_options(double, hold),
-            },
+                name,
+                kind,
+                double,
+                hold,
+            } => {
+                let press = Press::from_options(double, hold);
+                match (name, x, y) {
+                    (Some(name), ..) => Move::TapNamed { name, kind, press },
+                    (None, Some(x), Some(y)) => Move::Tap { x, y, press },
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: give a point or a name"
+                        )));
+                    }
+                }
+            }
             StepCommand::Swipe { way } => Move::Swipe { way },
-            StepCommand::Type { text, keyboard } => Move::Type { text, keyboard },
+            StepCommand::Type {
+                text,
+                keyboard,
+                name,
+                kind,
+            } => Move::Type {
+                text,
+                keyboard,
+                into: name.map(|name| Named::only(name, kind)),
+            },
             StepCommand::Open { app } => Move::Open { app },
             StepCommand::Home => Move::Go { to: Go::Home },
             StepCommand::Back => Move::Go { to: Go::Back },
@@ -197,7 +236,20 @@ mod tests {
         let found = steps("open com.example.notes\n\n# then\nwait 0.5\ntap 0.5 0.5 --double\n");
         let numbers: Vec<usize> = found.unwrap().iter().map(|(n, _)| *n).collect();
         assert_eq!(numbers, [1, 4, 5]);
-        for bad in ["tap 0.5", "wait -1", "stop", "tap 0.5 0.5 --image x"] {
+        let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
+        assert!(steps(named).is_ok());
+        for bad in [
+            "tap 0.5",
+            "wait -1",
+            "stop",
+            "tap 0.5 0.5 --image x",
+            "tap",
+            "tap 0.5 0.5 --name Save",
+            "tap --type button",
+            "tap --name 7 --number 2",
+            "type hi --name To --keyboard english",
+            "type hi --type text_field",
+        ] {
             let error = steps(&format!("swipe up\n{bad}"))
                 .err()
                 .unwrap()

@@ -2106,6 +2106,7 @@ fn message_field(name: &str) -> RawTree {
 #[tokio::test(start_paused = true)]
 async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
     let text = || Move::Type {
+        into: None,
         text: "hi".into(),
         keyboard: None,
     };
@@ -2167,5 +2168,108 @@ async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
             _ => Ending::Sent,
         };
         assert_eq!(answer.outcome, ending, "{code:?}");
+    }
+}
+
+fn name_step(name: &str, kind: Option<Kind>) -> Move {
+    Move::TapNamed {
+        name: name.into(),
+        kind,
+        press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_taps_by_name_and_types_without_a_picture() {
+    let field = || {
+        let mut tree = message_field("Message");
+        tree.orientation = Some(Orientation::Portrait);
+        tree.elements.push(RawElement {
+            name: Some("New".into()),
+            frame: Some([20.0, 100.0, 350.0, 40.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        });
+        tree
+    };
+    let (phone, folder) = (Fake::new(), Folder::new());
+    phone.at().tree = Some(field());
+    let mut session = start(&phone, &folder);
+    let text = |into: Option<&str>| Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+        into: into.map(|name| Named::only(name.into(), None)),
+    };
+    let steps = || vec![name_step("Message", None), text(None)];
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 1);
+    // Only the one that every text ends with.
+    assert_eq!(phone.at().captures, 1);
+    assert_eq!(phone.at().keys, 2);
+
+    // Only a field with the name that the text gives.
+    phone.at().tree = Some(field());
+    let other = vec![name_step("New", Some(Kind::Button)), text(Some("Subject"))];
+    let answer = ask(&mut session, batch(other)).await;
+    assert_eq!(answer.reason.unwrap().code.as_str(), "field_unclear");
+    let same = vec![name_step("New", Some(Kind::Button)), text(Some("Message"))];
+    let answer = ask(&mut session, batch(same)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+
+    // A point still needs one.
+    let point = vec![name_step("Message", None), tap_step()];
+    assert_refused(&ask(&mut session, batch(point)).await, "no_capture");
+    // The rules hold like for any other input.
+    phone.at().front = Front::App(BANK.into());
+    let taps = phone.taps();
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_refused(&answer, "protected");
+    assert_eq!(phone.taps(), taps);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
+    let near = |tree: &mut RawTree| {
+        let mut element = tree.elements[2].clone();
+        element.name = Some("Pay $20 now".into());
+        element.frame = Some([20.0, 700.0, 350.0, 40.0]);
+        tree.elements.push(element);
+    };
+    let ok = |tree: &mut RawTree| tree.elements[2].name = Some("Continue".into());
+    let send = |tree: &mut RawTree| tree.elements[2].name = Some("Send".into());
+    type Change<'a> = &'a dyn Fn(&mut RawTree);
+    let both: Change = &|tree| {
+        ok(tree);
+        near(tree);
+    };
+    let cases: [(Change, &str, Option<&str>); 7] = [
+        (&|_| {}, "Save", None),
+        (&|_| {}, "7", Some("ambiguous")),
+        (&|_| {}, "Nowhere", Some("not_found")),
+        (&|_| {}, "Off", Some("not_tappable")),
+        (&send, "Send", Some("risky")),
+        (&ok, "Continue", None),
+        (both, "Continue", Some("risky")),
+    ];
+    for (change, name, code) in cases {
+        let (phone, folder) = with_keypad();
+        change(phone.at().tree.as_mut().unwrap());
+        let mut session = start(&phone, &folder);
+        let steps = vec![
+            name_step("7", Some(Kind::Button)),
+            name_step(name, None),
+            name_step("7", Some(Kind::Button)),
+        ];
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code, "{name}");
+        let (ends, taps) = match code {
+            None => ((Ending::Sent, Some(3)), 3),
+            Some(_) => ((Ending::Partial, Some(1)), 1),
+        };
+        assert_eq!((answer.outcome, answer.done), ends, "{name}");
+        assert_eq!(phone.taps(), taps, "{name}");
+        assert_eq!(answer.choices.len(), if name == "7" { 2 } else { 0 });
     }
 }

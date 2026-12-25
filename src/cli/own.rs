@@ -33,7 +33,7 @@ use crate::{
     control::tree::names_a_secret,
     elements::{self, Kind, Named, Part, written},
     phone::{Error, Result},
-    risk::{Asks, asks, is_risky, is_vague},
+    risk::{Asks, asks, first_risky, is_risky, is_vague},
     serve::state::is_bundle_id,
 };
 
@@ -533,7 +533,7 @@ impl Page {
     /// Something on it that may not be undone.
     fn risk(&self) -> Option<&str> {
         let texts = self.elements.iter().flat_map(|e| [&e.name, &e.value]);
-        texts.flatten().map(String::as_str).find(|t| is_risky(t))
+        first_risky(texts.flatten().map(String::as_str))
     }
 
     /// What is there of the same type, so that somebody sees what changed.

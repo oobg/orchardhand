@@ -12,7 +12,9 @@ mod choices;
 mod find;
 
 pub use choices::{Item, List, choices};
-pub use find::{Choice, Kind, Named, Unclear, find, picker};
+pub use find::{
+    Choice, Kind, Named, Unclear, WhyNot, field_for_batch, find, picker, picker_for_batch,
+};
 
 /// The screens that one reader was given, by their numbers. Others who use the same
 /// iPhone have other ones, and nobody can choose from a screen that they were not shown.
