@@ -12,8 +12,8 @@ pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
 pub(crate) use find::named;
 pub use find::{
-    Bounds, Choice, Kind, Named, Spot, Unclear, Wanted, WhyNot, field_for_batch, find, picker,
-    picker_for_batch, shown_for_batch, spot,
+    Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,
+    picker, picker_for_batch, says, shown_for_batch, spot,
 };
 
 mod outline;

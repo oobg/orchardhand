@@ -47,6 +47,7 @@ pub(crate) mod times;
 pub mod update;
 mod uses;
 pub mod versions;
+mod waiting;
 pub mod way;
 pub mod wire;
 pub mod zones;
@@ -85,12 +86,15 @@ use runs::Run;
 use saved::Address;
 use screen_state::ScreenState;
 use speak::{News, Speaker};
+use waiting::{End, Waited};
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
 /// How far apart two fingers are at most, as a part of the width of the screen.
 const WIDE: f64 = 0.6;
+/// How often a wait looks whether the owner took control.
+const RULES: Duration = Duration::from_millis(200);
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -471,7 +475,20 @@ pub enum Command {
     /// Wait until something happens
     Wait {
         /// What to wait for
-        event: Kind,
+        #[arg(required_unless_present_any = ["name", "kind"], conflicts_with_all = ["name", "kind"])]
+        event: Option<Kind>,
+        /// Wait until what has exactly this name in `ohand screen` changes
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Only something of this type. A search_field or a text_field needs no name
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", requires = "name", conflicts_with = "event", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        /// Wait until it says exactly this. For a switch: on or off
+        #[arg(long, value_name = "VALUE", conflicts_with = "event")]
+        value: Option<String>,
         /// Give up after this long
         #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
         timeout: u32,
@@ -1167,9 +1184,25 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             return Ok(ExitCode::SUCCESS);
         }
         Command::Wait {
-            event,
+            event: None,
+            name,
+            kind,
+            number,
+            value,
             timeout,
             json,
+        } => {
+            let mut named = Named::chosen(name, kind).map_err(|e| Error::Invalid(e.into()))?;
+            named.number = number.map(usize::from);
+            let address = saved_or(find(given)?)?;
+            let at_most = Duration::from_secs(timeout.into());
+            return wait_for_element(&dir, &address, named, value, at_most, json).await;
+        }
+        Command::Wait {
+            event: Some(event),
+            timeout,
+            json,
+            ..
         } => {
             // Only the process with the connection knows.
             let address = match event {
@@ -2322,6 +2355,75 @@ async fn wait(
         println!("{line}");
     }
     Ok(ExitCode::from(code))
+}
+
+/// Only looks. What it says never has the value or another text from the screen.
+async fn wait_for_element(
+    dir: &Path,
+    address: &Address,
+    named: Named,
+    value: Option<String>,
+    at_most: Duration,
+    as_json: bool,
+) -> Result<ExitCode> {
+    let mut rules = Rules::in_folder(dir.to_owned());
+    let (tell, news) = tokio::sync::watch::channel(());
+    let request = Request::Glance { named };
+    let say = |message: &str| eprintln!("{message}");
+    let look = async || {
+        let answer = keeper::ask(dir, address, &request, &say, &|| {}).await;
+        let answer = answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
+        match (answer.glance, answer.reason) {
+            (Some(glance), _) => Ok(glance),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(Why::new(Code::BadData, "the answer says nothing")),
+        }
+    };
+    let waited = match rules.arrive() {
+        Err(why) => Waited::stopped(why),
+        Ok(asked) => {
+            // From now on, taking control ends it, even if the owner returned it by then.
+            rules.asked_at(asked);
+            let ended = async {
+                loop {
+                    if let Err(why) = rules.permit() {
+                        return why;
+                    }
+                    tokio::time::sleep(RULES).await;
+                }
+            };
+            let waited = tokio::select! {
+                biased;
+                why = ended => Waited::stopped(why),
+                _ = tokio::signal::ctrl_c() => {
+                    Waited::stopped(Why::new(Code::Stopped, "you stopped it"))
+                }
+                waited = waiting::until_changed(value.as_deref(), at_most, news, look) => waited,
+                () = keeper::follow_moves(dir, address, tell) => unreachable!("never ends"),
+            };
+            rules.permit().map_or_else(Waited::stopped, |_| waited)
+        }
+    };
+    let code = ExitCode::from(waited.exit_code());
+    if as_json {
+        println!("{}", json(&waited)?);
+        return Ok(code);
+    }
+    let why = waited
+        .reason
+        .map(|why| format!("{} ({})", why.message, why.code));
+    let why = why.unwrap_or_default();
+    match waited.outcome {
+        End::Changed => println!("changed"),
+        End::Already => println!("already"),
+        End::TimedOut => println!(
+            "timed_out: no change was noticed in {} s",
+            at_most.as_secs()
+        ),
+        End::Left => println!("left: {why}. It may have changed before"),
+        End::Stopped => eprintln!("error: {why}"),
+    }
+    Ok(code)
 }
 
 /// For people. A kind that this version does not know still gets a line.
