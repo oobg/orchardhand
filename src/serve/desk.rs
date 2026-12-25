@@ -1390,6 +1390,18 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.access.let_go(takes, released);
     }
 
+    /// Before anything is remembered of a new connection. What the control module knows
+    /// too goes with the next reading, see [`Hands::tree`].
+    fn forget_gone(&mut self) {
+        let known = self.looked.keys().chain(self.captures.keys());
+        let known: HashSet<_> = known.chain(&self.must_look).cloned().collect();
+        for gone in self.access.ended(&known) {
+            self.looked.remove(&gone);
+            self.captures.remove(&gone);
+            self.must_look.remove(&gone);
+        }
+    }
+
     async fn handle(&mut self, job: Job, close: &CancellationToken) {
         let Job {
             caller,
@@ -1410,6 +1422,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let answer = refuse(&*access, caller, order, &why, taken);
             let _ = job.finish(&self.live, answer, None);
             return;
+        }
+        if !self.looked.contains_key(&caller.connection) {
+            self.forget_gone();
         }
         if let Some(run) = &job.run {
             let _ = run.send(runs::State::Running);
@@ -2771,7 +2786,7 @@ mod tests {
     use super::{
         super::{
             handover::{self, LetGo},
-            state::Store,
+            state::{Rights, State, Store, temporary},
             tests::*,
         },
         *,
@@ -2878,6 +2893,59 @@ mod tests {
         });
         worker.notice_take().await;
         assert_eq!(told(&mut events).await, [Kind::Taken]);
+    }
+
+    /// A server can run for months, and agents may come with a new connection each time.
+    #[tokio::test]
+    async fn nothing_is_kept_of_connections_that_ended() {
+        let store = temporary();
+        let phone = Fake::default();
+        let switch = Switch::default();
+        let (mut worker, _jobs) = worker(phone, &switch);
+        worker.access = Arc::new(store.clone());
+        worker.control();
+        worker.notice_take().await;
+        let connect = || {
+            let (now, name, resource) = (store.now(), "Test".to_owned(), "test".to_owned());
+            let connect =
+                |s: &mut State| s.connect(now, name, "test".into(), Rights::ALL, resource);
+            store.update(connect).unwrap().0
+        };
+        let close = CancellationToken::new();
+        let stays = connect();
+        for n in 0..5 {
+            let goes = connect();
+            for (id, leaves) in [(&stays, false), (&goes, n % 2 == 0)] {
+                let (reply, answer) = oneshot::channel();
+                let job = Job {
+                    caller: Caller {
+                        connection: id.clone(),
+                        app: "Test".into(),
+                    },
+                    order: Order::Screenshot,
+                    reply,
+                    fate: Fate::default(),
+                    takes: 0,
+                    came: Instant::now(),
+                    input: None,
+                    longest: None,
+                    run: None,
+                    _place: SharedPlace::default(),
+                };
+                worker.handle(job, &close).await;
+                assert!(matches!(answer.await.unwrap().0, Answer::View(_)));
+                if leaves {
+                    // As if it had left before it learned what its input did.
+                    worker.must_look.insert(id.clone());
+                }
+            }
+            store.update(|s| s.disconnect(&goes)).unwrap();
+        }
+        let is_left = |id: &String| *id == stays;
+        assert!(worker.looked.keys().filter(|id| !is_left(id)).count() <= 1);
+        assert!(worker.captures.keys().filter(|id| !is_left(id)).count() <= 1);
+        assert!(worker.must_look.len() <= 1);
+        assert!(worker.looked.contains_key(&stays), "it is still there");
     }
 
     #[tokio::test]
