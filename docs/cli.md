@@ -192,7 +192,7 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
   not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
-- Read aloud, each group of text from the app begins with "App text" and ends with "End of app text", both with the same
+- Read aloud, each group of text from the app begins with "App text" and ends with "Text ends", both with the same
   number. The number is a new one for each reading. The printed text stays the same.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
