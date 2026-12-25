@@ -215,6 +215,15 @@ pub struct Scene {
     pub is_still: bool,
     /// When a still screen last began to change.
     pub changed: Option<Instant>,
+    /// When it was last seen to be still again.
+    pub settled: Option<Instant>,
+}
+
+impl Scene {
+    /// The last time it is known to have moved, which can be long after it began to.
+    pub fn last_moved(&self) -> Option<Instant> {
+        self.changed.max(self.settled)
+    }
 }
 
 pub type Changes = watch::Receiver<Scene>;
