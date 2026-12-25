@@ -8,9 +8,11 @@ use crate::{check::is_hidden, control::tree::Tree};
 mod choices;
 mod find;
 
+pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, choices};
 pub use find::{
-    Choice, Kind, Named, Unclear, WhyNot, field_for_batch, find, picker, picker_for_batch,
+    Choice, Kind, Named, Spot, Unclear, Wanted, WhyNot, field_for_batch, find, picker,
+    picker_for_batch, spot,
 };
 
 mod outline;

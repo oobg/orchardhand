@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use orchardhand::{
     STACK_SIZE,
     cli::{
@@ -209,6 +209,13 @@ fn main() -> ExitCode {
             let root = help::dress(Cli::command());
             let matches = root.clone().get_matches();
             let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+            if let Some(Command::Phone(command)) = &cli.command
+                && let Err(e) = command.check()
+            {
+                root.clone()
+                    .error(ErrorKind::MissingRequiredArgument, e)
+                    .exit();
+            }
             start(cli, &root)
         })
         .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))

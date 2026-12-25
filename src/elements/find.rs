@@ -108,6 +108,96 @@ impl Named {
     }
 }
 
+/// Something in one app that was chosen once, to be found again later.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    /// A bundle ID.
+    pub app: String,
+    pub kind: Kind,
+    pub name: String,
+    /// The size of the screen in points.
+    pub screen: (f64, f64),
+    /// Where its middle was, as fractions of the screen.
+    pub at: (f64, f64),
+}
+
+impl Spot {
+    /// Its name and type have to be there. Only when several have them, the one that is
+    /// where this was is meant.
+    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+        let mut named = Named {
+            name: self.name.clone(),
+            kind: Some(self.kind),
+            number: None,
+            screen: None,
+        };
+        let unclear = match find(tree, &named) {
+            Err(unclear @ Unclear::Ambiguous(_)) => unclear,
+            found => return found,
+        };
+        if size_of(tree) != Some(self.screen) {
+            return Err(unclear);
+        }
+        let (x, y) = (self.at.0 * self.screen.0, self.at.1 * self.screen.1);
+        let is_there = |e: &&Element| {
+            e.frame.as_ref().is_some_and(|f| {
+                (f.x..f.x + f.width).contains(&x) && (f.y..f.y + f.height).contains(&y)
+            })
+        };
+        let same = tree.elements.iter().filter(|e| named.fits(e));
+        let there: Vec<usize> = same
+            .zip(1..)
+            .filter(|(e, _)| is_there(e))
+            .map(|(_, number)| number)
+            .collect();
+        let [number] = there[..] else {
+            return Err(unclear);
+        };
+        named.number = Some(number);
+        find(tree, &named)
+    }
+}
+
+fn size_of(tree: &Tree) -> Option<(f64, f64)> {
+    tree.screen.width.zip(tree.screen.height)
+}
+
+/// What finds this one again.
+pub fn spot(tree: &Tree, app: &str, wanted: &Named) -> Result<Spot, Unclear> {
+    let element = find(tree, wanted)?;
+    let (Some(at), Some(screen)) = (element.tap, size_of(tree)) else {
+        return Err(Unclear::NotTappable);
+    };
+    let spot = Spot {
+        app: app.into(),
+        kind: element.kind.into(),
+        name: element.name.clone().unwrap_or_default(),
+        screen,
+        at: (at.x / screen.0, at.y / screen.1),
+    };
+    // Two in the same place could not be told apart later.
+    match spot.find(tree)?.id == element.id {
+        true => Ok(spot),
+        false => Err(Unclear::NotTappable),
+    }
+}
+
+/// What a tap is for.
+#[derive(Debug, Clone)]
+pub enum Wanted {
+    Named(Named),
+    Spot(Spot),
+}
+
+impl Wanted {
+    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+        match self {
+            Self::Named(named) => find(tree, named),
+            Self::Spot(spot) => spot.find(tree),
+        }
+    }
+}
+
 /// One of several that fit. The name is the one that was asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
@@ -192,7 +282,7 @@ impl fmt::Display for Unclear {
 ///
 /// [`Control::tap_read`]: crate::control::Control::tap_read
 pub fn picker(
-    wanted: Named,
+    wanted: Wanted,
 ) -> (
     impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     impl FnOnce() -> Option<Unclear>,
@@ -200,7 +290,7 @@ pub fn picker(
     let unclear = Arc::new(Mutex::new(None));
     let kept = unclear.clone();
     let pick = move |tree: &Tree| {
-        find(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+        wanted.find(tree).map(|e| e.id.clone()).map_err(|why| {
             *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
             "it is not clear what to tap".into()
         })
