@@ -378,9 +378,8 @@ impl Status {
             let means = last.code.in_korean().0;
             lines.push(format!("마지막 실패는 {when} 있었습니다. {means}"));
         }
-        lines.extend(
-            known.map(|(cause, _)| format!("이제 이렇게 하세요. {}", cause.in_korean().1)),
-        );
+        lines
+            .extend(known.map(|(cause, _)| format!("이제 이렇게 하세요. {}", cause.in_korean().1)));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),

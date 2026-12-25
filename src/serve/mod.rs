@@ -70,7 +70,7 @@ use crate::{
     aloud::{warn, warn_once},
     cli::{
         saved::Address,
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         way,
         wire::Listener,
     },
@@ -332,10 +332,11 @@ fn ended(result: Result<()>, released: bool) -> Result<()> {
 }
 
 /// What the owner should know before approving this app.
-pub fn approval_warnings(asking: &state::Asking) -> Vec<String> {
-    url::Url::parse(&asking.returns_to)
+pub fn approval_warnings(asking: &state::Asking, language: Language) -> Vec<String> {
+    let warnings = url::Url::parse(&asking.returns_to)
         .map(|redirect| clients::warnings(&asking.client_id, &redirect))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    warnings.iter().map(|w| w.told_in(language)).collect()
 }
 
 /// Every address and name of this server. A public certificate is for names only.
