@@ -5,8 +5,9 @@ New here? Read the pages under Start in order.
 ## Start
 
 1. [Requirements and installation](start/install.md)
-2. [Connect an iPhone](start/connect.md)
-3. [First commands](start/first-commands.md)
+2. [`ohand setup`](reference/setup.md): connect your iPhone and invite your agent, one step at a time
+3. [Connect an iPhone](start/connect.md) by hand
+4. [First commands](start/first-commands.md)
 
 With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 
@@ -34,7 +35,6 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
 5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
 6. [Learned times](reference/learned-times.md): what `ohand stats` stores, and how it will be used
-7. [`ohand setup`](reference/setup.md): connect your iPhone, one step at a time
 
 ## Safety
 
