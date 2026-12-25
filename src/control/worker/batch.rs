@@ -659,6 +659,12 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// With apps to keep out of, a reading is only for the caller when it is clear what
+    /// was in front.
+    fn is_certain(&self, screen: &Screen) -> bool {
+        self.keep_out.is_empty() || !matches!(screen.front, Front::Unclear(_))
+    }
+
     /// Show the caller where the batch ended. The last step has often done that.
     /// An error says why nothing may be shown.
     async fn show_now(&mut self, report: &mut BatchReport, sent: bool) -> Result<(), Reason> {
@@ -675,6 +681,7 @@ impl<C: Connect> Worker<C> {
             report.capture = last.capture.take();
             last.front.clone()
         });
+        report.screen = report.screen.take().filter(|s| self.is_certain(s));
         if let Err(reason) = self.may_show() {
             report.front = shown;
             return Err(reason);
@@ -690,11 +697,11 @@ impl<C: Connect> Worker<C> {
             self.halt = Halt::default();
             self.deadline = Instant::now() + self.limits.settle;
             match self.read_settled(true).await {
-                Some((screen, _)) => {
+                Some((screen, _)) if self.is_certain(&screen) => {
                     report.front = Some(screen.front.clone());
                     report.screen = Some(screen);
                 }
-                None => {
+                _ => {
                     // A phone that answers slowly has to answer several times.
                     self.deadline = Instant::now() + self.limits.settle * 3;
                     let picture = if sent {

@@ -42,6 +42,9 @@ const COMPARE: Duration = Duration::from_secs(5);
 /// Without news for this long, a change is over. On a phone, there were up to 0.8
 /// seconds between two of the messages about one change.
 const OVER: Duration = Duration::from_millis(1500);
+/// The list should be there by then. Whoever asks next waits for it, but no longer than
+/// this.
+const LIST: Duration = Duration::from_secs(5);
 /// The list may be behind for a moment after a change.
 const AFTER_CHANGE: Duration = Duration::from_secs(2);
 
@@ -243,9 +246,12 @@ impl<A: Ask> Session<'_, A> {
                     let list = list.ok_or(io::ErrorKind::InvalidData)?;
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
+                        compare_at = match self.shown {
+                            None => Instant::now() + AFTER_CHANGE,
+                            Some(_) => Instant::now() + COMPARE,
+                        };
                         self.shown = Some(list);
                         self.tell();
-                        compare_at = Instant::now() + COMPARE;
                     }
                 }
                 () = sleep_until(beat_at), if !is_beating => {}
@@ -265,12 +271,14 @@ impl<A: Ask> Session<'_, A> {
                 // is missed between the list and the first of them.
                 let now = Instant::now();
                 let on_since = *on_since.get_or_insert(now);
-                // The list may be behind after a change.
+                let is_first = self.shown.is_none();
+                // The list may be behind after a change, also after one from just before
+                // the first list.
                 let calm_from = match self.changes {
-                    0 => on_since,
+                    0 if is_first => on_since,
+                    0 => on_since + AFTER_CHANGE,
                     _ => self.last_change + AFTER_CHANGE,
                 };
-                let is_first = self.shown.is_none();
                 let is_due = is_first || (compare_at <= now && calm_from <= now);
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
@@ -279,12 +287,14 @@ impl<A: Ask> Session<'_, A> {
                     && asked >= calm_from
                     && asked + COMPARE > now
                 {
+                    let again = if is_first { AFTER_CHANGE } else { COMPARE };
+                    compare_at = asked + again;
                     self.shown = Some(list);
                     self.tell();
-                    compare_at = asked + COMPARE;
                 } else if listing.is_none() && is_due && !ask.is_busy() {
                     changes_before = self.changes;
-                    listing = Some(Box::pin(ask.list()));
+                    let list = timeout(LIST, ask.list());
+                    listing = Some(Box::pin(async { list.await.ok().flatten() }));
                 }
             }
             if beat.is_none() && beat_at <= Instant::now() {
@@ -733,6 +743,7 @@ mod tests {
     async fn a_list_that_an_input_got_saves_another_one() {
         let s = setup().await;
         let asked = || s.phone.0.lock().unwrap().lists_asked;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
         let before = asked();
         // It has the change that no message told.
         sleep(COMPARE - BEAT * 2).await;
@@ -782,16 +793,61 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_first_list_is_compared_again_soon() {
+        let s = setup().await;
+        // It was behind.
+        s.phone.0.lock().unwrap().list.remove(&3);
+        sleep(AFTER_CHANGE + BEAT * 3).await;
+        assert_eq!(s.front(), Front::Home);
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+        sleep(COMPARE - BEAT * 4).await;
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_waits_long_for_a_list_that_never_comes() {
+        struct Silent(Arc<tokio::sync::Mutex<()>>);
+
+        impl Ask for Silent {
+            async fn list(&self) -> Option<HashMap<i64, Shown>> {
+                let _turn = self.0.lock().await;
+                std::future::pending().await
+            }
+
+            async fn is_locked(&self) -> Option<bool> {
+                Some(false)
+            }
+
+            fn front(&self, _: &HashMap<i64, Shown>) -> Front {
+                Front::Home
+            }
+        }
+
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let (ours, theirs) = duplex(1 << 16);
+        let (_orders, todo) = mpsc::unbounded_channel();
+        let (tx, _switched) = mpsc::unbounded_channel();
+        tokio::spawn(serve(theirs, todo, tx));
+        let listener = Listener::start(async { Ok(ours) }, Silent(turn.clone()));
+        sleep(BEAT * 2).await;
+        assert!(turn.try_lock().is_err());
+        assert!(timeout(LIST, turn.lock()).await.is_ok());
+        // Whoever listened has to ask in another way from now on.
+        assert!(listener.heard().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_list_from_around_a_change_does_not_undo_it() {
         let s = setup().await;
         // The list keeps the old state for a while.
+        sleep(AFTER_CHANGE + BEAT * 2).await;
         sleep(COMPARE - BEAT).await;
         s.hear(change(4, WEB, 8)).await;
         assert_eq!(s.hear(change(3, NOTES, 4)).await, app(WEB));
         sleep(AFTER_CHANGE - BEAT * 2).await;
         assert_eq!(
             (s.front(), s.phone.0.lock().unwrap().lists_asked),
-            (app(WEB), 1)
+            (app(WEB), 2)
         );
     }
 

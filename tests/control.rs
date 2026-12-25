@@ -6155,8 +6155,8 @@ async fn typing_stops_at_once_when_the_phone_tells_of_another_app() {
         let control = Control::start(Fake(phone.clone()), limits);
         let (typing, mut events) = typing_on(&phone, control).await;
         let asked = at(&phone).questions;
-        sleep(Duration::from_secs(3)).await;
-        // Slow answers would not matter, because nobody asks.
+        sleep(Duration::from_secs(2)).await;
+        // Slow answers would not matter, because nobody asks yet.
         assert_eq!(at(&phone).questions, asked);
         let gone = switch_to(&phone, front.clone());
         let report = typing.await.unwrap();
@@ -6545,6 +6545,91 @@ async fn after_a_while_letters_need_only_the_news() {
         assert!(more <= Limits::default().unproven_keys, "{late}: {more}");
         assert!(held_keys(&phone).is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn during_a_long_text_the_phone_is_asked_now_and_then_although_it_tells_by_itself() {
+    let phone = phone();
+    // It leaves out the change.
+    telling_late(&phone, Duration::from_secs(600));
+    at(&phone).front_delay = Duration::from_millis(1100);
+    let control = start(&phone);
+    at(&phone).elements = field();
+    control.type_text(typing("a")).await;
+    sleep(Limits::default().news_warm).await;
+    at(&phone).events.clear();
+    let text = "가나다라마바사아자차카타파하".repeat(20);
+    let typing = tokio::spawn(async move { control.type_text(typing(&text)).await });
+    while key_downs(&phone).len() < 100 {
+        sleep(Duration::from_millis(5)).await;
+    }
+    at(&phone).front = Front::Home;
+    let gone = Instant::now();
+    let report = typing.await.unwrap();
+    assert_eq!(report.outcome, Outcome::Unknown);
+    let most = Limits::default().recheck_news + Duration::from_millis(1300);
+    assert!(*key_downs(&phone).last().unwrap() <= gone + most);
+}
+
+const BANK: &str = "com.example.bank";
+
+#[tokio::test(start_paused = true)]
+async fn what_the_caller_gets_to_see_is_asked_from_the_phone() {
+    for late in [0, 400, 700, 1700] {
+        // In ms, with the reading from 1500 to 1800.
+        for came in [0, 800, 1200, 1450, 1600, 1750] {
+            for in_batch in [false, true] {
+                let phone = phone();
+                at(&phone).front_delay = Duration::from_millis(50);
+                let control = start(&phone);
+                telling_late(&phone, Duration::from_millis(late));
+                sleep(Duration::from_secs(6)).await;
+                at(&phone).read_delay = Duration::from_millis(300);
+                let p = phone.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(came)).await;
+                    at(&p).front = Front::App(BANK.into());
+                });
+                sleep(Duration::from_millis(1500)).await;
+                let case = format!("{late} {came} {in_batch}");
+                if in_batch {
+                    let batch = Batch {
+                        keep_out: vec![BANK.into()],
+                        expect: None,
+                        ..steps([Step::Pause(Duration::ZERO)])
+                    };
+                    let report = control.batch(batch).await;
+                    assert!(
+                        report.screen.is_none() && report.capture.is_none(),
+                        "{case}"
+                    );
+                } else {
+                    let read = control.read_tree(keep_out(BANK)).await;
+                    assert!(matches!(read, Err(Unread::Refused(_))), "{case}");
+                }
+                let front = control.front().await;
+                assert_eq!(front, Ok(Front::App(BANK.into())), "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_is_behind_the_news_is_asked_again() {
+    let phone = phone();
+    let control = start(&phone);
+    assert_eq!(control.front().await, Ok(here_front()));
+    // The list still has the app from before for a moment.
+    let bank = Front::App(BANK.into());
+    let heard = watch::Sender::new(None);
+    tell(&heard, bank.clone());
+    at(&phone).heard = Some(heard);
+    let p = phone.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(50)).await;
+        at(&p).front = Front::App(BANK.into());
+    });
+    assert_eq!(control.front().await, Ok(bank));
 }
 
 #[tokio::test(start_paused = true)]

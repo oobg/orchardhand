@@ -247,6 +247,7 @@ impl<C: Connect> Worker<C> {
             went: VecDeque::new(),
             question: None,
             next_question: known + self.limits.recheck,
+            asked: known,
             cleared: None,
             is_text,
         };
@@ -256,10 +257,10 @@ impl<C: Connect> Worker<C> {
             self.hold((last + frame.wait).saturating_duration_since(Instant::now()))
                 .await?;
             self.learn(&mut proof);
-            if proof.question.is_none()
-                && !self.keeps_up(&proof)
-                && Instant::now() >= proof.next_question
-            {
+            // News may also be missing altogether.
+            let is_due = Instant::now() >= proof.next_question
+                && (!self.keeps_up(&proof) || proof.asked.elapsed() >= self.limits.recheck_news);
+            if proof.question.is_none() && is_due {
                 self.ask_about(&mut proof)?;
             }
             if proof.is_answered() {
@@ -364,6 +365,7 @@ impl<C: Connect> Worker<C> {
 
     fn ask_about(&mut self, proof: &mut Proof) -> Result<(), Reason> {
         let at = Instant::now();
+        proof.asked = at;
         proof.next_question = at + self.limits.recheck;
         proof.question = Some(Asked {
             at,
@@ -410,6 +412,8 @@ struct Proof {
     went: VecDeque<(Instant, usize)>,
     question: Option<Asked>,
     next_question: Instant,
+    /// When the phone was asked last.
+    asked: Instant,
     /// Only letters, and no Return or shortcut.
     is_text: bool,
     /// Something unclear came at this time, and the right app was still in front.

@@ -173,6 +173,7 @@ use told::Guard;
 struct Pending {
     number: u64,
     front: Front,
+    began: Instant,
     asked_at: SystemTime,
     task: JoinHandle<Result<RawScreen, Fault>>,
 }
@@ -839,13 +840,8 @@ impl<C: Connect> Worker<C> {
         match job.ask {
             Ask::Front(tx) => {
                 let asked = Instant::now();
-                let front = self.front_now().await;
-                // What the phone told by itself is there again when it is needed.
-                self.told = match &front {
-                    Ok((front, false)) => Some((front.clone(), asked)),
-                    _ => None,
-                };
-                let front = front.map(|(front, _)| front);
+                let front = self.ask_now(None).await;
+                self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
                 let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
             }
             Ask::FrontAndPower(tx) => {
@@ -1147,6 +1143,7 @@ impl<C: Connect> Worker<C> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
+        let began = Instant::now();
         let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
             Front::Locked => return Err(Unread::Locked),
             front => front,
@@ -1165,7 +1162,8 @@ impl<C: Connect> Worker<C> {
         self.last_call = Instant::now();
         let raw = result?;
         // Another app may have come to the front meanwhile, and be what was read.
-        let after = self.front_or_unclear().await.map_err(Unread::Refused)?;
+        let after = self.front_after(&before, began).await;
+        let after = after.map_err(Unread::Refused)?;
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
@@ -1253,6 +1251,7 @@ impl<C: Connect> Worker<C> {
         wait: Duration,
         before: Option<Front>,
     ) -> Result<(Shot, Front), Reason> {
+        let began = Instant::now();
         // Getting ready is what starts the screen stream.
         let mut before = match before {
             Some(front) => Some(self.may_be_shown(front)?),
@@ -1296,14 +1295,9 @@ impl<C: Connect> Worker<C> {
         };
         let shot = self.capture(wait).await?;
         let taken = Instant::now();
-        // The screen may only seem still. Then the phone has to say it now, because
-        // news of another app may be on its way.
-        let mut after = if is_still && self.is_flickering() {
-            let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
-            self.may_be_shown(front)?
-        } else {
-            self.shown_front().await?
-        };
+        // The phone has to say it now, because news of another app may be on its way.
+        let after = self.ask_now(Some((&front, began))).await;
+        let mut after = self.may_be_shown(after.map_err(Reason::Phone)?)?;
         self.hold(PICTURE_AFTER.saturating_sub(taken.elapsed()))
             .await?;
         // A stream that broke off says nothing. Then this starts another one, and
@@ -1386,8 +1380,24 @@ impl<C: Connect> Worker<C> {
     /// Reading still helps when the app in front is not clear, so say so and go on.
     async fn front_or_unclear(&mut self) -> Result<Front, Reason> {
         let asked = Instant::now();
-        match self.front_now().await {
-            Ok((front, _)) => {
+        let front = self.front_now().await.map(|(front, _)| front);
+        self.or_unclear(front, asked)
+    }
+
+    /// The same after a reading that began then. With apps to keep out of, the phone has
+    /// to say it now, because one of them may be what was read.
+    async fn front_after(&mut self, before: &Front, began: Instant) -> Result<Front, Reason> {
+        if self.keep_out.is_empty() {
+            return self.front_or_unclear().await;
+        }
+        let asked = Instant::now();
+        let front = self.ask_now(Some((before, began))).await;
+        self.or_unclear(front, asked)
+    }
+
+    fn or_unclear(&mut self, front: Result<Front, Fault>, asked: Instant) -> Result<Front, Reason> {
+        match front {
+            Ok(front) => {
                 self.saw(front.clone(), asked);
                 Ok(front)
             }
@@ -1398,6 +1408,7 @@ impl<C: Connect> Worker<C> {
 
     async fn begin_reading(&mut self) -> Result<Pending, Reason> {
         self.may_show()?;
+        let began = Instant::now();
         let front = self.front_or_unclear().await?;
         let device = self
             .device
@@ -1407,6 +1418,7 @@ impl<C: Connect> Worker<C> {
         Ok(Pending {
             number: self.readings,
             front,
+            began,
             asked_at: SystemTime::now(),
             task: tokio::spawn(device.read()),
         })
@@ -1435,8 +1447,12 @@ impl<C: Connect> Worker<C> {
             let fault = Fault::Failed("the iPhone sent a broken list of elements".into());
             return Err(Reason::NoScreen(fault));
         }
-        let after = self.front_or_unclear().await?;
-        let front = if after == pending.front {
+        let after = self.front_after(&pending.front, pending.began).await?;
+        let kept_out = |front: &&Front| self.allowed(front).is_err();
+        let front = if let Some(front) = [&pending.front, &after].into_iter().find(kept_out) {
+            // Either may have been read.
+            front.clone()
+        } else if after == pending.front {
             after
         } else {
             Front::Unclear("the app changed during the reading".into())

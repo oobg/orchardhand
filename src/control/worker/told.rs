@@ -182,6 +182,44 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// What is in front, as the phone answers it now. News may be late, so silence is not
+    /// enough for what the caller gets to see. News since a time that something other than
+    /// `before` came is.
+    pub(super) async fn ask_now(
+        &mut self,
+        before: Option<(&Front, Instant)>,
+    ) -> Result<Front, Fault> {
+        let until = Instant::now() + self.limits.news;
+        loop {
+            let mut question = self.question().map_err(fault)?;
+            let answer = loop {
+                if let Some((before, from)) = before
+                    && let Some(heard) = self.news()
+                    && heard.since >= from
+                    && heard.front != *before
+                {
+                    return Ok(heard.front);
+                }
+                if self.unwanted().is_some() {
+                    return Err(Fault::Slow);
+                }
+                if let Some(answer) = self.answer(&mut question, NOTICE).await.map_err(fault)? {
+                    break answer?;
+                }
+            };
+            // The answer may be behind for a moment after a change, so ask again then.
+            let sent = self.question_sent.get().copied();
+            let is_behind = self.news().is_some_and(|heard| {
+                heard.front != answer
+                    && sent.is_some_and(|sent| heard.since + self.limits.news > sent)
+            });
+            if !is_behind || Instant::now() >= until {
+                return Ok(answer);
+            }
+            sleep(NOTICE).await;
+        }
+    }
+
     /// After news that the right app is in front, make sure that it is not old.
     pub(super) async fn prove(&mut self, expect: &Expect) -> Result<(), Reason> {
         if self.is_proven() {

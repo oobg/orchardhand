@@ -333,6 +333,9 @@ pub struct Limits {
     /// Ask again what is in front after this long while typing. The keys go on
     /// meanwhile, up to [`Limits::unproven_keys`].
     pub recheck: Duration,
+    /// The same while the phone tells by itself which app comes, in case it leaves
+    /// something out.
+    pub recheck_news: Duration,
     /// Where the phone tells on its own what is in front, input stops when the last
     /// sign that it still does is older than this, and the phone is asked.
     pub unseen: Duration,
@@ -386,6 +389,7 @@ impl Default for Limits {
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),
+            recheck_news: s(3),
             unseen: s(1),
             news: s(2),
             news_for_letters: s(1),
