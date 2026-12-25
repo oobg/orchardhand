@@ -59,7 +59,8 @@ pub trait Ask: Send + 'static {
     /// The processes in front, by their number.
     fn list(&self) -> impl Future<Output = Option<HashMap<i64, Shown>>> + Send;
     fn is_locked(&self) -> impl Future<Output = Option<bool>> + Send;
-    /// Somebody else is getting the list right now, and would have to wait for another.
+    /// Somebody else is getting the list right now or soon will, and would have to wait
+    /// for another.
     fn is_busy(&self) -> bool {
         false
     }

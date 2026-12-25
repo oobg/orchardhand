@@ -578,8 +578,18 @@ struct Questions {
     last_list: LastList,
 }
 
-/// When it was asked for, and what it had in front.
-type LastList = Arc<std::sync::Mutex<Option<(Instant, HashMap<i64, Shown>)>>>;
+/// The last list that an input got.
+type LastList = Arc<std::sync::Mutex<Option<Got>>>;
+
+struct Got {
+    asked: Instant,
+    answered: Instant,
+    shown: HashMap<i64, Shown>,
+}
+
+/// After an answer, an input often asks again within this time. Another question in
+/// between would make it wait for both.
+const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
@@ -610,7 +620,11 @@ impl Questions {
             .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
         self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         if let Some(shown) = shown_in(&list) {
-            *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some((asked, shown));
+            *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(Got {
+                asked,
+                answered: Instant::now(),
+                shown,
+            });
         }
         Ok(front_of(&list, locked, &self.system_screens))
     }
@@ -650,12 +664,16 @@ impl listen::Ask for Sidelines {
     }
 
     fn is_busy(&self) -> bool {
-        self.questions.try_lock().is_err()
+        let last = self.last_list.lock().unwrap_or_else(|e| e.into_inner());
+        let is_next_near = last
+            .as_ref()
+            .is_some_and(|got| got.answered.elapsed() < NEXT_QUESTION);
+        is_next_near || self.questions.try_lock().is_err()
     }
 
     fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
-        let last = self.last_list.lock();
-        last.unwrap_or_else(|e| e.into_inner()).clone()
+        let last = self.last_list.lock().unwrap_or_else(|e| e.into_inner());
+        last.as_ref().map(|got| (got.asked, got.shown.clone()))
     }
 
     async fn is_locked(&self) -> Option<bool> {
