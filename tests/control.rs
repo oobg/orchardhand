@@ -5688,7 +5688,8 @@ async fn typing_goes_on_by_asking_when_the_phone_tells_nothing_any_more() {
             assert!(held_keys(&phone).is_empty());
             if has_changed {
                 let last = *key_downs(&phone).last().unwrap();
-                let most = if is_closed { 100 } else { 1100 };
+                // Asked every 100 ms, and one key may go out until the answer.
+                let most = if is_closed { 150 } else { 1150 };
                 assert!(
                     last - silent <= Duration::from_millis(most),
                     "{:?}",

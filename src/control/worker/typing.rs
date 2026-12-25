@@ -291,11 +291,13 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    /// Whether news alone is enough. An answer takes longer than news that comes soon.
+    /// Whether news alone is enough, because it comes sooner than an answer would.
     fn keeps_up(&self, proof: &Proof) -> bool {
-        let few = proof.sent <= proof.proven + self.limits.unproven_keys / 2;
-        let is_soon = proof.is_text && self.news_for_letters() < self.limits.news;
-        self.is_guarded() && (few || is_soon)
+        let late = match proof.is_text {
+            true => self.news_for_letters(),
+            false => self.limits.news,
+        };
+        self.is_guarded() && late <= self.limits.news_for_letters
     }
 
     /// Whether more keys have to wait until it is known what is in front.

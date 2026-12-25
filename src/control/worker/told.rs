@@ -6,6 +6,13 @@
 use super::*;
 use crate::control::Heard;
 
+fn fault(reason: Reason) -> Fault {
+    match reason {
+        Reason::Phone(fault) => fault,
+        _ => Fault::Slow,
+    }
+}
+
 /// Input stops as soon as the phone tells that something else is in front.
 pub(super) struct Guard {
     pub fronts: Fronts,
@@ -148,31 +155,31 @@ impl<C: Connect> Worker<C> {
 
     /// What is in front after the last input, and whether the phone told it by itself.
     /// Right after an input, news about it may still be on its way. Then the phone is
-    /// asked, unless waiting for the news takes no longer than its answer.
+    /// asked as well, and whichever says it first is enough.
     pub(super) async fn front_now(&mut self) -> Result<(Front, bool), Fault> {
-        while let Some(heard) = self.news() {
-            let is_after = self
-                .last_input
-                .is_none_or(|at| heard.since >= at || heard.asked >= at + self.limits.news);
-            // Then it may still become another app, and an answer takes no longer.
-            if heard.moving_since.is_some() && !matches!(heard.front, Front::Locked) {
-                break;
-            }
-            if is_after {
-                return Ok((heard.front, true));
+        let mut question = None;
+        loop {
+            if let Some(heard) = self.news() {
+                let is_after = self
+                    .last_input
+                    .is_none_or(|at| heard.since >= at || heard.asked >= at + self.limits.news);
+                // While something is coming, it may still become another app.
+                let is_clear = heard.moving_since.is_none() || heard.front == Front::Locked;
+                if is_after && is_clear {
+                    return Ok((heard.front, true));
+                }
             }
             if self.unwanted().is_some() {
                 return Err(Fault::Slow);
             }
-            let answer = Duration::from_millis(self.answer_ms.load(Ordering::Acquire));
-            let told_at = self.last_input.map(|at| at + self.limits.news);
-            if told_at.is_some_and(|at| at > Instant::now() + answer) {
-                break;
+            let asked = match &mut question {
+                Some(asked) => asked,
+                None => question.insert(self.question().map_err(fault)?),
+            };
+            if let Some(answer) = self.answer(asked, NOTICE).await.map_err(fault)? {
+                return answer.map(|front| (front, false));
             }
-            sleep(NOTICE).await;
         }
-        let front = ask!(self, self.limits.call, ask_front())?;
-        Ok((front, false))
     }
 
     /// After news that the right app is in front, make sure that it is not old.
