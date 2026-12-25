@@ -1328,7 +1328,7 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
                 true => Words::with(Line::DraftSaved, name),
                 false => Line::DraftNotSaved.into(),
             };
-            println!("{}", words.told_in(language, "ohand"));
+            println!("{}", words.told_in(language, &setup::words::this_program()));
         }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {

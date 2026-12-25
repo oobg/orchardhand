@@ -375,9 +375,8 @@ impl Trail {
                 Move::Go { .. } => self.other(ELSEWHERE),
                 Move::Wait { .. } => {}
                 Move::Swipe { .. } => self.other("a preset cannot swipe"),
-                Move::Tap { .. } | Move::Type { .. } => {
-                    self.other("it was in a batch, which taps places and not names");
-                }
+                // A new kind of step may not go missing either.
+                _ => self.other("it was in a batch"),
             }
         }
     }
