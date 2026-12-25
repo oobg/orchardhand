@@ -61,6 +61,10 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+`pinch X Y --zoom 2` opens two fingers around a point to twice as far apart, and `--zoom 0.5` closes them to half.
+It goes from 0.2 to 5. `rotate X Y --by 90` turns two fingers clockwise around a point. Both take half a second, or
+`--time SECONDS`. If they are cut short, both fingers are lifted and the result is `unknown`.
+
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
 switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
 `ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
@@ -369,7 +373,7 @@ ohand zone remove feed
 `ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
 
 - It counts for every finger that `ohand` puts on the iPhone while that app is in front: taps at a point, by name and by a
-  saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
+  saved place, swipes and sliders that go through it, both fingers of `pinch` and `rotate`, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
   the reason is `off_limits`.
 - **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
   else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return

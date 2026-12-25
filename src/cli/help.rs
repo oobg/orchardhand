@@ -464,6 +464,36 @@ pub const MORE: &[More] = &[
         ],
     },
     More {
+        command: "pinch",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "For a map, a photo or a page: 2 makes it about twice as large, 0.5 about half. How far it goes is up to the app.",
+            "The fingers are up to 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand pinch 0.5 0.5 --zoom 2 --image now.png",
+            "ohand pinch 0.5 0.5 --zoom 0.5",
+        ],
+    },
+    More {
+        command: "rotate",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "Up to 360 degrees at a time.",
+            "The fingers are 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand rotate 0.5 0.5 --by 90 --image now.png",
+            "ohand rotate 0.5 0.5 --by -45",
+        ],
+    },
+    More {
         command: "slide",
         group: "Touch and type",
         time: "about as long as two taps with --name, and longer when it has to be corrected",
