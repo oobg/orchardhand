@@ -1,56 +1,55 @@
-//! Presets: a few presses in one app under a name, with blanks to fill.
+//! Built-in presets: a few presses in one app under a name, with blanks to fill.
 //!
-//! These press saved positions. Those that the owner makes are in [`super::own`] and use
-//! the names of buttons. The positions are measured once on an iPhone, and used only while every place still
-//! looks the way it did then. That tells large digits apart, but not small words
-//! such as Save and Delete. So there are only built-in presets.
+//! Like those that the owner makes, see [`super::own`], they find a key by its name on
+//! the screen and never by its place. Before the first press every key has to be there,
+//! so that a page with only one button of the same name is not taken for the keys.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use tokio::time::{Instant, sleep};
 
 use super::{
     alias::{check_name, plain},
-    answer::{Move, Press},
-    links,
-    picture::{self, Look},
-    saved::{self, Address},
+    answer::{self, Answer, Ending, Press, Request, Wait, Why},
+    ask, links,
+    own::{Page, overall, word},
+    reason::Code,
+    saved::Address,
 };
 use crate::{
     control::Limits,
-    phone::{Error, Point, Result},
+    elements::{Kind, Named, written},
+    phone::{Error, Result},
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const BUILT_IN: [(&str, &str); 1] = [("calc", include_str!("presets/calc.json"))];
+/// How long the keys may take to appear.
+const PATIENCE: Duration = Duration::from_secs(8);
+const PAUSE: Duration = Duration::from_millis(300);
+/// What a key can be on the screen.
+const KINDS: [Kind; 2] = [Kind::Key, Kind::Button];
 
-/// What a saved position depends on and nobody can ask the iPhone for yet.
-pub const UNCHECKED: [&str; 3] = ["text size", "iOS version", "app version"];
+/// The type and the name of a key on the screen, or why it is not clear.
+type Found = std::result::Result<(Kind, String), String>;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
     version: u32,
     pub about: String,
     /// A bundle ID.
     pub app: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub values: Vec<Blank>,
-    /// `press PLACE`, `press-each {VALUE}` for a place per character, and
-    /// `wait SECONDS`.
-    pub steps: Vec<String>,
-    /// Where to look for each place when measuring, as fractions of the screen.
-    pub places: BTreeMap<String, (f64, f64)>,
-    /// Places whose look changes. The others have to stand for them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changing: Vec<String>,
+    /// `press KEY`, and `press-each {VALUE}` for a key per character.
+    steps: Vec<String>,
+    /// The names that each key may have on the screen.
+    keys: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Blank {
     pub name: String,
@@ -61,7 +60,6 @@ pub struct Blank {
 enum Step {
     Press(String),
     PressEach(usize),
-    Wait(f64),
 }
 
 fn invalid<T>(why: impl Into<String>) -> Result<T> {
@@ -80,36 +78,20 @@ impl Preset {
         if self.version != VERSION {
             return invalid("this preset is for another version of ohand");
         }
-        if !self.app.contains('.') || self.app.contains(char::is_whitespace) {
-            return invalid("give the app as a bundle ID from `ohand apps`");
-        }
-        for (x, y) in self.places.values() {
-            Point::new(*x, *y)?;
-        }
-        if let Some(name) = self.changing.iter().find(|n| !self.places.contains_key(*n)) {
-            return invalid(format!("there is no place {name}"));
-        }
-        if self.places.len() <= self.changing.len() {
-            return invalid("at least one place has to look the same every time");
-        }
         for blank in &self.values {
             check_name(&blank.name)?;
         }
         let steps = self.parsed()?;
-        if !steps.iter().any(|step| !matches!(step, Step::Wait(_))) {
-            return invalid("a preset has to press something");
-        }
-        for step in &steps {
-            let missing = match step {
-                Step::Press(place) => (!self.places.contains_key(place)).then(|| place.clone()),
-                Step::PressEach(value) => {
-                    let mut letters = self.values[*value].letters.chars().map(String::from);
-                    letters.find(|letter| !self.places.contains_key(letter))
-                }
-                Step::Wait(_) => None,
-            };
-            if let Some(place) = missing {
-                return invalid(format!("there is no place {place}"));
+        let pressed = steps.iter().flat_map(|step| match step {
+            Step::Press(key) => vec![key.clone()],
+            Step::PressEach(value) => {
+                let letters = self.values[*value].letters.chars();
+                letters.map(String::from).collect()
+            }
+        });
+        for key in pressed {
+            if self.keys.get(&key).is_none_or(Vec::is_empty) {
+                return invalid(format!("there is no key {key}"));
             }
         }
         Ok(())
@@ -118,17 +100,12 @@ impl Preset {
     fn parsed(&self) -> Result<Vec<Step>> {
         let parse = |line: &String| {
             let step = match line.split_once(' ') {
-                Some(("press", place)) => Some(Step::Press(place.into())),
+                Some(("press", key)) => Some(Step::Press(key.into())),
                 Some(("press-each", value)) => {
                     let name = value.strip_prefix('{').and_then(|v| v.strip_suffix('}'));
                     let at = self.values.iter().position(|v| Some(&*v.name) == name);
                     at.map(Step::PressEach)
                 }
-                Some(("wait", seconds)) => seconds
-                    .parse()
-                    .ok()
-                    .filter(|s| (0.0..=60.0).contains(s))
-                    .map(Step::Wait),
                 _ => None,
             };
             step.ok_or_else(|| Error::Invalid(format!("this step is not known: {line}")))
@@ -136,9 +113,9 @@ impl Preset {
         self.steps.iter().map(parse).collect()
     }
 
-    /// The presses for these values. Errors leave the values out, because they
+    /// The keys to press for these values. Errors leave the values out, because they
     /// may be private.
-    pub fn moves(&self, values: &[String], measured: &Measured) -> Result<Vec<Move>> {
+    fn presses(&self, values: &[String]) -> Result<Vec<String>> {
         if values.len() != self.values.len() {
             let names: Vec<_> = self.values.iter().map(|v| v.name.as_str()).collect();
             return invalid(match names.is_empty() {
@@ -151,37 +128,24 @@ impl Preset {
                 return invalid(format!("{} can only have {}", blank.name, blank.letters));
             }
         }
-        let press = |place: &str| -> Result<Move> {
-            let at = measured.places.get(place).ok_or_else(|| not_measured(""))?;
-            Ok(Move::Tap {
-                x: at.x,
-                y: at.y,
-                press: Press::Once,
-            })
-        };
-        let mut moves = Vec::new();
+        let mut keys = Vec::new();
         for step in self.parsed()? {
             match step {
-                Step::Press(place) => moves.push(press(&place)?),
-                Step::PressEach(value) => {
-                    for letter in values[value].chars() {
-                        moves.push(press(&letter.to_string())?);
-                    }
-                }
-                Step::Wait(seconds) => moves.push(Move::Wait { seconds }),
+                Step::Press(key) => keys.push(key),
+                Step::PressEach(value) => keys.extend(values[value].chars().map(String::from)),
             }
         }
         let most = Limits::default().batch_steps;
-        if moves.len() > most {
+        if keys.len() > most {
             return invalid(format!(
                 "this makes {} steps, and at most {most} are possible",
-                moves.len()
+                keys.len()
             ));
         }
-        Ok(moves)
+        Ok(keys)
     }
 
-    /// For people, before they run what someone else wrote.
+    /// For people, before they run it.
     pub fn describe(&self) -> String {
         let mut text = format!("{}\napp: {}\n", self.about, self.app);
         for blank in &self.values {
@@ -191,7 +155,57 @@ impl Preset {
         for step in &self.steps {
             text += &format!("  {step}\n");
         }
+        text += "names on the screen, one of:\n";
+        for (key, names) in &self.keys {
+            text += &format!("  {key}: {}\n", names.join(", "));
+        }
         text.trim_end().into()
+    }
+
+    /// What each key is on this page, or why it is not clear.
+    fn found(&self, page: &Page) -> Vec<(&str, Found)> {
+        let find = |names: &[String]| {
+            let all = page.any(&KINDS, names);
+            match all[..] {
+                [] => Err("not there".into()),
+                [one] if one.enabled == Some(false) => Err("turned off".into()),
+                [one] => Ok((one.kind, one.name.clone().unwrap_or_default())),
+                _ => Err(format!("there {} times", all.len())),
+            }
+        };
+        let each = self.keys.iter();
+        each.map(|(key, names)| (key.as_str(), find(names)))
+            .collect()
+    }
+
+    /// The type and the name of every key, or why nothing may be pressed on this page.
+    fn keys_on(&self, page: &Page) -> std::result::Result<BTreeMap<&str, (Kind, String)>, String> {
+        page.is_whole(&self.app)?;
+        let (mut keys, mut unclear) = (BTreeMap::new(), Vec::new());
+        for (key, found) in self.found(page) {
+            match found {
+                Ok(found) => {
+                    keys.insert(key, found);
+                }
+                Err(why) => unclear.push(format!("{key} is {why}")),
+            }
+        }
+        match unclear.is_empty() {
+            true => Ok(keys),
+            false => Err(format!(
+                "not every key was found by its name: {}",
+                unclear.join(", ")
+            )),
+        }
+    }
+
+    /// Says what the screen has instead, unless another app is there.
+    fn differs(&self, page: &Page, outcome: Ending, why: String) -> Answer {
+        let mut answer = Answer::new(outcome, Some(Why::new(Code::ScreenDiffers, why)));
+        if page.is_of(&self.app) {
+            answer.screen = Some(page.names_of(&KINDS));
+        }
+        answer
     }
 }
 
@@ -201,7 +215,7 @@ pub fn load(name: &str) -> Result<Preset> {
     let (_, text) = BUILT_IN
         .iter()
         .find(|(known, _)| *known == name)
-        .ok_or_else(|| Error::Invalid("this preset has no places to measure".into()))?;
+        .ok_or_else(|| Error::Invalid("this preset presses nothing".into()))?;
     Preset::read(text)
 }
 
@@ -212,162 +226,174 @@ pub fn is_built_in(name: &str) -> bool {
     }
 }
 
-/// Name and what it is for, of those that press places.
+/// Name and what it is for, of those that press keys.
 pub fn list() -> Result<Vec<(&'static str, String)>> {
     let each = BUILT_IN.iter();
     each.map(|(name, text)| Ok((*name, Preset::read(text)?.about)))
         .collect()
 }
 
-// --- Positions on one iPhone ---
+// --- Using one ---
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Place {
-    x: f64,
-    y: f64,
-    look: Look,
+/// Compares it with the screen that is in front now, and presses nothing. Also one line
+/// for each key, unless the screen could not be read.
+pub async fn look(
+    dir: &Path,
+    address: &Address,
+    preset: &Preset,
+) -> Result<(Answer, Option<String>)> {
+    let mut answer = ask(dir, address, &Page::request()).await?;
+    if answer.outcome != Ending::Ok {
+        return Ok((answer, None));
+    }
+    let page = Page::of(&mut answer)?;
+    if let Err(why) = preset.keys_on(&page) {
+        let differs = preset.differs(&page, Ending::Failed, why);
+        answer = Answer {
+            app: answer.app,
+            timing: answer.timing,
+            ..differs
+        };
+    }
+    if !page.is_of(&preset.app) {
+        return Ok((answer, None));
+    }
+    let line = |(key, found): (&str, Found)| match found {
+        Ok((kind, name)) => format!("{key}: {} \"{}\"\n", word(kind), written(&name)),
+        Err(why) => format!("{key}: {why}\n"),
+    };
+    let lines = preset.found(&page).into_iter().map(line).collect();
+    Ok((answer, Some(lines)))
 }
 
-/// Where the places of a preset are on one iPhone.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Measured {
-    version: u32,
-    address: Address,
-    /// It was made for this one, so a changed preset is measured again.
-    preset: Preset,
-    /// Pixels. A turned screen has them the other way around.
-    size: (u32, u32),
-    places: BTreeMap<String, Place>,
-    /// Tells its marked picture from others, so that nobody accepts places that
-    /// another program measured after they looked.
-    number: String,
-    /// Someone looked at the marked picture.
-    accepted: bool,
+struct Running<'a> {
+    dir: &'a Path,
+    address: &'a Address,
+    preset: &'a Preset,
+    /// How many keys were pressed.
+    done: usize,
+    timing: Vec<answer::Step>,
 }
 
-fn not_measured(name: &str) -> Error {
-    Error::Invalid(format!(
-        "nothing was pressed: the positions were not measured on this iPhone. Run `ohand preset \
-         measure {name} --image marked.png`, look at the picture, then run what it says"
-    ))
+/// Opens the app and presses the keys. Errors leave the values out.
+pub async fn run(
+    dir: &Path,
+    address: &Address,
+    preset: &Preset,
+    values: &[String],
+    show: bool,
+) -> Result<Answer> {
+    // Before anything is sent.
+    let presses = preset.presses(values)?;
+    let mut running = Running {
+        dir,
+        address,
+        preset,
+        done: 0,
+        timing: Vec::new(),
+    };
+    let mut answer = match running.go(&presses, show).await {
+        // An error does not say that some keys were pressed already.
+        Err(error) if running.done > 0 => {
+            let why = Why::new(Code::Refused, error.to_string());
+            Answer::new(Ending::Partial, Some(why))
+        }
+        answer => answer?,
+    };
+    answer.done = Some(running.done);
+    answer.timing = running.timing;
+    Ok(answer)
 }
 
-/// Four digits.
-fn number() -> String {
-    let random = uuid::Uuid::new_v4().as_u128() % 9000;
-    (1000 + random).to_string()
-}
-
-impl Measured {
-    fn file(dir: &Path, name: &str) -> PathBuf {
-        dir.join("measured").join(format!("{name}.json"))
+impl Running<'_> {
+    async fn ask(&mut self, request: &Request) -> Result<Answer> {
+        let mut answer = ask(self.dir, self.address, request).await?;
+        self.timing.append(&mut answer.timing);
+        Ok(answer)
     }
 
-    /// `moved` replaces positions of the preset. Also gives the picture with a
-    /// mark on every place.
-    pub fn new(
-        preset: &Preset,
-        address: &Address,
-        png: &[u8],
-        moved: &[(String, (f64, f64))],
-    ) -> Result<(Self, Vec<u8>)> {
-        let mut at = preset.places.clone();
-        for (name, point) in moved {
-            match at.get_mut(name) {
-                Some(place) => *place = *point,
-                None => return invalid(format!("there is no place {name}")),
+    /// Ends it with this answer. What was pressed before counts too.
+    fn stopped(&self, mut answer: Answer) -> Answer {
+        answer.outcome = overall(answer.outcome, self.done > 0);
+        answer.text = None;
+        answer
+    }
+
+    async fn go(&mut self, presses: &[String], show: bool) -> Result<Answer> {
+        let open = Request::Open {
+            app: self.preset.app.clone(),
+            show: false,
+        };
+        let mut result = self.ask(&open).await?;
+        if result.outcome != Ending::Sent || result.reason.is_some() {
+            return Ok(self.stopped(result));
+        }
+        let mut page = None;
+        for (at, key) in presses.iter().enumerate() {
+            let is_last = at + 1 == presses.len();
+            result = self.press(key, &mut page, show && is_last).await?;
+            if result.outcome != Ending::Sent {
+                return Ok(self.stopped(result));
             }
+            self.done += 1;
         }
-        let points: Vec<Point> = at
-            .values()
-            .map(|(x, y)| Point::new(*x, *y))
-            .collect::<Result<_>>()?;
-        let unreadable = || Error::Invalid("the picture cannot be read".into());
-        let (size, looks) = picture::looks(png, &points).ok_or_else(unreadable)?;
-        if size.0 > size.1 {
-            return invalid("turn the iPhone upright first");
+        Ok(result)
+    }
+
+    /// Every tap names the page on which all keys were found. If the screen says something
+    /// else by then, nothing is tapped, and all keys are looked for again.
+    async fn press(&mut self, key: &str, page: &mut Option<Page>, show: bool) -> Result<Answer> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let answer = self.try_press(key, page, show).await?;
+            let again = [Code::ScreenChanged, Code::AppChanged, Code::ScreenDiffers];
+            let again = again.map(Code::as_str);
+            let is_again = answer.outcome != Ending::Sent
+                && matches!(&answer.reason, Some(why) if again.contains(&&*why.code));
+            let is_sure = matches!(answer.outcome, Ending::NotSent | Ending::Failed);
+            if !(is_again && is_sure) || Instant::now() >= until {
+                return Ok(answer);
+            }
+            *page = None;
+            sleep(PAUSE).await;
         }
-        let marked = picture::mark(png, &points).ok_or_else(unreadable)?;
-        let places = at
-            .into_iter()
-            .zip(looks)
-            .map(|((name, (x, y)), look)| (name, Place { x, y, look }));
-        let measured = Self {
-            version: VERSION,
-            address: address.clone(),
-            preset: preset.clone(),
-            size,
-            places: places.collect(),
-            number: number(),
-            accepted: false,
+    }
+
+    async fn try_press(
+        &mut self,
+        key: &str,
+        page: &mut Option<Page>,
+        show: bool,
+    ) -> Result<Answer> {
+        let on = match page.take() {
+            Some(page) => page,
+            None => {
+                let mut read = self.ask(&Page::request()).await?;
+                if read.outcome != Ending::Ok {
+                    return Ok(read);
+                }
+                Page::of(&mut read)?
+            }
         };
-        Ok((measured, marked))
-    }
-
-    pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
-        saved::replace(&Self::file(dir, name), self)
-    }
-
-    pub fn number(&self) -> &str {
-        &self.number
-    }
-
-    pub fn accept(
-        dir: &Path,
-        name: &str,
-        preset: &Preset,
-        address: &Address,
-        number: &str,
-    ) -> Result<()> {
-        let mut measured = Self::find(dir, name, preset, address)?;
-        if measured.number != number {
-            return invalid(
-                "that is not the number of the newest picture, so nothing was accepted. Measure \
-                 again and look at the new picture",
-            );
-        }
-        measured.accepted = true;
-        measured.save(dir, name)
-    }
-
-    /// Only one that fits this iPhone and this version of the preset, and that
-    /// someone has looked at.
-    pub fn load(dir: &Path, name: &str, preset: &Preset, address: &Address) -> Result<Self> {
-        let measured = Self::find(dir, name, preset, address)?;
-        if !measured.accepted {
-            return Err(not_measured(name));
-        }
-        Ok(measured)
-    }
-
-    fn find(dir: &Path, name: &str, preset: &Preset, address: &Address) -> Result<Self> {
-        let data = fs::read(Self::file(dir, name)).map_err(|_| not_measured(name))?;
-        serde_json::from_slice::<Self>(&data)
-            .ok()
-            .filter(|m| m.version == VERSION && m.preset == *preset && m.address == *address)
-            .ok_or_else(|| not_measured(name))
-    }
-
-    /// Why the positions do not fit this picture, if they do not.
-    pub fn differs(&self, png: &[u8]) -> Option<String> {
-        let (points, saved): (Vec<_>, Vec<_>) = self
-            .places
-            .iter()
-            .filter(|(name, _)| !self.preset.changing.contains(name))
-            .filter_map(|(name, p)| Some((Point::new(p.x, p.y).ok()?, (name, &p.look))))
-            .unzip();
-        let Some((size, looks)) = picture::looks(png, &points) else {
-            return Some("the picture cannot be read".into());
+        let found = match self.preset.keys_on(&on) {
+            Ok(mut keys) => keys.remove(key),
+            Err(why) => return Ok(self.preset.differs(&on, Ending::NotSent, why)),
         };
-        if size != self.size {
-            return Some("the screen has another size or is turned".into());
-        }
-        let other: Vec<_> = saved
-            .iter()
-            .zip(&looks)
-            .filter(|((_, saved), look)| !saved.is_like(look))
-            .map(|((name, _), _)| name.as_str())
-            .collect();
-        (!other.is_empty()).then(|| format!("these places look different: {}", other.join(" ")))
+        let Some((kind, name)) = found else {
+            return invalid(format!("there is no key {key}"));
+        };
+        let tap = Request::TapNamed {
+            named: Named {
+                name,
+                kind: Some(kind),
+                number: None,
+                screen: Some(on.screen_id.clone()),
+            },
+            press: Press::Once,
+            wait: Wait::Seen,
+            show,
+        };
+        *page = Some(on);
+        self.ask(&tap).await
     }
 }
