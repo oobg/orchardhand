@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Hidden, Move, Order},
+    desk::{Answer, Hidden, Move, Order, Then},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -2019,6 +2019,126 @@ async fn agents_leave_settings_by_themselves() {
         let left = result(server.call("iphone_batch", steps)).await;
         assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
         assert_eq!(server.phone.front_now(), front, "{way}");
+    }
+}
+
+/// The ways to leave an app without touching anything in it, and without a picture of
+/// what comes next.
+fn leaving() -> [(&'static str, Value); 3] {
+    let steps = |way: &str| json!({ "steps": [{ "action": way }], "show": false });
+    [
+        ("iphone_batch", steps("home")),
+        ("iphone_batch", steps("back")),
+        ("iphone_open_app", json!({ "app": APP, "show": false })),
+    ]
+}
+
+#[tokio::test]
+async fn settings_that_an_agent_did_not_open_is_left_to_the_owner() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let is_refused = async |token: &str, when: &str| {
+        let open = ("iphone_open_app", json!({ "app": state::SETTINGS }));
+        for (tool, arguments) in leaving().into_iter().chain([open]) {
+            let before = server.phone.actions();
+            let got = result(server.call_as(Some(token), tool, arguments)).await;
+            assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{when}");
+            assert!(got.to_string().contains("neither see nor use"), "{got}");
+            assert_eq!(server.phone.actions(), before, "{when}");
+        }
+    };
+    let settings = || server.phone.show(app_in_front(state::SETTINGS));
+    server.look().await;
+    settings();
+    is_refused(&server.tokens.access, "the owner opened it").await;
+
+    let open = json!({ "app": state::SETTINGS });
+    server.phone.show(Front::Home);
+    let opened = server.outcome("iphone_open_app", open.clone()).await;
+    assert_eq!(opened.0, "sent");
+    is_refused(&other.access, "another agent opened it").await;
+    server.phone.show(app_in_front(APP));
+    server.look().await;
+    settings();
+    is_refused(&server.tokens.access, "something else was in front").await;
+
+    server.phone.show(Front::Home);
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+    let home = json!({ "steps": [{ "action": "home" }] });
+    assert_eq!(server.outcome("iphone_batch", home).await.0, "sent");
+    settings();
+    is_refused(&server.tokens.access, "it left already").await;
+}
+
+#[tokio::test]
+async fn an_agent_leaves_settings_without_a_look_after_the_owner_gave_control_back() {
+    for (tool, arguments) in leaving() {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+        for app in [APP, state::SETTINGS] {
+            let open = json!({ "app": app });
+            assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+        }
+        server.store.update(|s| s.take()).unwrap();
+        server.store.update(|s| s.give()).unwrap();
+        let left = result(server.call(tool, arguments)).await;
+        assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
+        // Every other input still needs it.
+        let before = server.phone.actions();
+        for (tool, arguments) in leaving() {
+            let refused = result(server.call(tool, arguments)).await;
+            assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+            let why = "the user had control of the iPhone";
+            assert!(refused.to_string().contains(why), "{refused}");
+        }
+        assert_eq!(server.phone.actions(), before);
+        server.look().await;
+        assert_eq!(
+            server.outcome("iphone_open_app", open_app()).await.0,
+            "sent"
+        );
+    }
+    // Control came back in another app.
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.look().await;
+    server.store.update(|s| s.take()).unwrap();
+    server.store.update(|s| s.give()).unwrap();
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "not_sent"
+    );
+    server.phone.show(app_in_front(state::SETTINGS));
+    for (tool, arguments) in leaving() {
+        assert_eq!(server.outcome(tool, arguments).await.0, "not_sent");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_missed_the_answer_in_settings_can_leave_it() {
+    // It is still opening when the agent hangs up.
+    let server = start(Fake::with(Trouble::Slow)).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": server.look().await });
+    let tap = ("iphone_tap", tap);
+    let is_refused = async |(tool, arguments): (&str, Value)| {
+        let before = server.phone.actions();
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+        let why = "your connection ended before";
+        assert!(refused.to_string().contains(why), "{refused}");
+        assert_eq!(server.phone.actions(), before);
+    };
+    let open = json!({ "app": state::SETTINGS });
+    abandon(&server, "iphone_open_app", open).await;
+    assert_eq!(server.phone.front_now(), app_in_front(state::SETTINGS));
+    is_refused(tap.clone()).await;
+    let [(tool, home), ..] = leaving();
+    assert_eq!(server.outcome(tool, home).await.0, "sent");
+    // Everywhere else it still has to look.
+    for order in leaving().into_iter().chain([tap]) {
+        is_refused(order).await;
     }
 }
 
@@ -4115,7 +4235,7 @@ async fn the_page_shows_a_batch_as_one_action() {
         let batch = Order::Batch {
             steps,
             capture: None,
-            show: false,
+            then: Then::Nothing,
         };
         window.desk.submit(caller.clone(), batch).await;
         let last = |now: &Value| now["events"].as_array().unwrap().last().cloned();
@@ -4183,7 +4303,7 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     let batch = |steps: Vec<Move>| Order::Batch {
         steps,
         capture: None,
-        show: true,
+        then: Then::Picture,
     };
 
     for leave in [Move::Open("com.example.other".into()), Move::Home] {
@@ -4787,7 +4907,7 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
     let batch = Order::Batch {
         steps: vec![Move::Open("com.example.other".into())],
         capture: None,
-        show: false,
+        then: Then::Nothing,
     };
     for order in [open("com.example.next"), batch] {
         let (left, meanwhile) = std::sync::mpsc::channel();

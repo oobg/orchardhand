@@ -635,6 +635,37 @@ pub struct Overlap {
     pub kind: Kind,
     /// X, y, width and height in whole points.
     pub frame: [i32; 4],
+    /// Where the tap would have gone.
+    pub aim: Aim,
+}
+
+/// What the iPhone says of the point to tap in an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    /// A point of its own.
+    Own,
+    /// Only the middle, which it may give for any element. So it does not say that nothing
+    /// is over it.
+    Middle,
+    /// None that lies in the element, so the middle was used.
+    Missing,
+}
+
+impl Aim {
+    fn of(element: &Element, tap: Place) -> Self {
+        if tap.source == Source::Center {
+            return Self::Missing;
+        }
+        let is_middle = |frame: Frame| {
+            let x = frame.x + frame.width / 2.0;
+            let y = frame.y + frame.height / 2.0;
+            (tap.x - x).abs() <= ROUNDING && (tap.y - y).abs() <= ROUNDING
+        };
+        match element.frame.is_some_and(is_middle) {
+            true => Self::Middle,
+            false => Self::Own,
+        }
+    }
 }
 
 impl std::fmt::Display for Overlap {
@@ -642,8 +673,13 @@ impl std::fmt::Display for Overlap {
         let [x, y, width, height] = self.frame;
         write!(
             f,
-            "{} at {x},{y}, {width} wide and {height} high",
-            self.kind
+            "{} at {x},{y}, {width} wide and {height} high. {}",
+            self.kind,
+            match self.aim {
+                Aim::Own => "The point that the iPhone gives for the tap is in there too",
+                Aim::Middle => "For the tap, the iPhone only gives the middle",
+                Aim::Missing => "The iPhone gives no point for the tap",
+            }
         )
     }
 }
@@ -880,6 +916,13 @@ impl Tree {
         self.warnings.push(why);
     }
 
+    /// Gives the elements that are left the references of a screen with nothing else on it.
+    pub(crate) fn number_again(&mut self) {
+        for (element, number) in self.elements.iter_mut().zip(1..) {
+            element.id = format!("e{number}");
+        }
+    }
+
     /// The phone confirmed that it stopped reading its screen.
     pub(super) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
@@ -918,8 +961,9 @@ impl Tree {
         self.not_requested.contains(&"identifier")
     }
 
-    /// Where to tap this element. The list does not say what is on top, so nothing
-    /// else may be there, but for what is [`Self::is_under`] it.
+    /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
+    /// list does not say what is on top, so nothing else may be at that point, but for what is
+    /// [`Self::is_under`] it. No other point is tried instead.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
@@ -941,6 +985,7 @@ impl Tree {
             return Err(Reason::Overlapped(Overlap {
                 kind: over.kind,
                 frame: over.frame.map(Frame::rounded).unwrap_or_default(),
+                aim: Aim::of(element, tap),
             }));
         }
         Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
@@ -2063,6 +2108,33 @@ mod tests {
         }
         let two = placed(&[BUTTON], Some("완료"), [26.0, 51.0, 36.0, 36.0]);
         assert!(taps_last(vec![two, search()]).is_err());
+    }
+
+    #[test]
+    fn only_the_point_of_the_tap_has_to_be_free() {
+        let two = |point: Option<[f64; 2]>| {
+            let below = RawElement {
+                point,
+                ..placed(&[BUTTON], Some("Tab"), [16.0, 40.0, 190.0, 200.0])
+            };
+            taps_last(vec![
+                placed(&[BUTTON], Some("Bar"), [0.0, 100.0, 428.0, 80.0]),
+                below,
+            ])
+        };
+        // Away from the bar, although their frames overlap.
+        assert_eq!(two(Some([111.0, 220.0])), Ok(()));
+        for (point, aim) in [
+            (Some([111.0, 110.0]), Aim::Own),
+            (Some([111.0, 140.4]), Aim::Middle),
+            (Some([0.0, 0.0]), Aim::Missing),
+            (None, Aim::Missing),
+        ] {
+            let Err(Reason::Overlapped(what)) = two(point) else {
+                panic!("{point:?}")
+            };
+            assert_eq!((what.frame, what.aim), ([0, 100, 428, 80], aim));
+        }
     }
 
     /// The part of the document's first example that has to come out the same.

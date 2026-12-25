@@ -132,6 +132,7 @@ async fn a_named_picture_has_to_be_the_last_one() {
         orchardhand::control::Touch::Down(at)
         | orchardhand::control::Touch::Move(at)
         | orchardhand::control::Touch::Up(at) => at.y(),
+        orchardhand::control::Touch::Several(fingers) => fingers.at()[0].y(),
     };
     assert!(y(&touches[0]) > y(&touches[5]));
 }
@@ -773,7 +774,7 @@ async fn settings_can_be_opened_and_read_in_part() {
         tap(),
         typing("hi"),
         key(Key::VolumeUp),
-        named("Airplane", None, None),
+        named("Airplane Mode", None, None),
         batch(vec![tap_step()]),
     ] {
         let answer = ask(&mut session, request).await;
@@ -784,6 +785,24 @@ async fn settings_can_be_opened_and_read_in_part() {
     let hidden = ask(&mut session, named("Somebody", None, None)).await;
     assert_eq!(hidden.outcome, Ending::NotSent);
     assert_eq!(phone.taps(), 0);
+
+    // Something that is not told is in the same place.
+    let whole = phone.at().tree.clone().unwrap();
+    let mut covered = whole.clone();
+    covered.elements[0].frame = covered.elements[2].frame;
+    phone.at().tree = Some(covered);
+    let refused = ask(&mut session, named("General", None, None)).await;
+    let why = refused.reason.unwrap();
+    assert_eq!(
+        (refused.outcome, &*why.code),
+        (Ending::NotSent, "overlapped")
+    );
+    assert!(
+        !why.message.contains("button") && !why.message.contains("300"),
+        "{}",
+        why.message
+    );
+    phone.at().tree = Some(whole);
 
     let opened = ask(&mut session, named("General", None, None)).await;
     assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
@@ -1006,6 +1025,68 @@ fn with_keypad() -> (Fake, Folder) {
     let phone = Fake::new();
     phone.at().tree = Some(keypad());
     (phone, Folder::new())
+}
+
+fn two_fingers(from: f64, to: f64, turn: f64) -> Request {
+    Request::Swipe {
+        path: Path::Two {
+            around: (0.5, 0.4),
+            from,
+            to,
+            turn,
+            seconds: 0.5,
+        },
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_fingers_go_out_with_a_picture_and_are_lifted_together() {
+    for (from, to, turn) in [(0.3, 0.6, 0.0), (0.6, 0.3, 0.0), (0.6, 0.6, -45.0)] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let unseen = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_refused(&unseen, "no_capture");
+        ask(&mut session, Request::Screen).await;
+        let answer = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        let touches = phone.at().touches.clone();
+        let fingers = touches.iter().map(|touch| match touch {
+            Touch::Several(fingers) => (fingers.at().len(), fingers.are_down),
+            other => panic!("{other:?}"),
+        });
+        let fingers: Vec<_> = fingers.collect();
+        let (last, down) = fingers.split_last().unwrap();
+        assert_eq!(*last, (2, false));
+        assert!(down.len() > 10 && down.iter().all(|f| *f == (2, true)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_takes_a_drag_and_two_fingers() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let drag = Path::Points {
+        from: (0.2, 0.7),
+        to: (0.8, 0.3),
+        seconds: 0.3,
+        hold: 0.5,
+    };
+    let Request::Swipe { path: zoom, .. } = two_fingers(0.3, 0.6, 0.0) else {
+        unreachable!()
+    };
+    let moves = || [&drag, &zoom].map(|path| Move::Swipe { path: path.clone() });
+    // They are at a point, so somebody has to have seen the screen.
+    let unseen = ask(&mut session, batch(moves().into())).await;
+    assert_refused(&unseen, "no_capture");
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, batch(moves().into())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    let touches = phone.at().touches.clone();
+    let is_two = |touch: &&Touch| matches!(touch, Touch::Several(_));
+    assert!(matches!(touches[0], Touch::Down(at) if (at.x(), at.y()) == (0.2, 0.7)));
+    assert!(touches.iter().filter(is_two).count() > 10);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2283,6 +2364,54 @@ fn no_command_goes_around_tailscale() {
         }
     }
     run(&folder, &["stop"]);
+}
+
+#[test]
+fn a_new_address_names_the_parts_that_are_off_limits_only_at_the_old_one() {
+    use orchardhand::cli::{
+        saved::{self, Address},
+        zones::{Area, Zone, Zones},
+    };
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    saved::write_new(&file, b"x").unwrap();
+    let choose = |host: &str| {
+        let out = run(
+            &folder,
+            &["use", host, "--pairing-file", file.to_str().unwrap()],
+        );
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let add = |host: &str, name: &str, is_off_limits| {
+        let address = Address::new(host.parse().unwrap(), 1, &file).unwrap();
+        let area = Area {
+            left: 0.1,
+            top: 0.1,
+            right: 0.2,
+            bottom: 0.2,
+            is_off_limits,
+        };
+        let app = "com.example.shop".into();
+        Zones::change(&folder.0, |zones| {
+            zones.add(&address, name, Zone { app, area })
+        })
+        .unwrap();
+    };
+    let (old, new) = ("100.64.0.1", "100.64.0.2");
+    choose(old);
+    add(old, "feed", false);
+    assert!(!choose(new).contains("off limits"));
+    choose(old);
+    add(old, "buy", true);
+    // The same address again.
+    assert!(!choose(old).contains("off limits"));
+    let said = choose(new);
+    assert!(said.contains("buy in com.example.shop"), "{said}");
+    assert!(!said.contains("feed"), "{said}");
+    choose(old);
+    add(new, "buy", true);
+    assert!(!choose(new).contains("off limits"));
 }
 
 #[test]

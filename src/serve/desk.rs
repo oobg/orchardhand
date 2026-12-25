@@ -64,11 +64,13 @@ use crate::{
 
 mod batch;
 mod command;
+mod guiding;
 mod learn;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
+use guiding::Guiding;
 use learn::Tasks;
 
 /// Requests that wait or run, of all agents and of one connection.
@@ -158,8 +160,7 @@ pub enum Order {
         steps: Vec<Move>,
         /// Needed for taps and scrolls.
         capture: Option<u64>,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     /// The steps that this agent just did, for a draft. Asks the iPhone nothing.
     Draft,
@@ -194,7 +195,8 @@ impl Order {
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
-            | Self::Type { then, .. } => then,
+            | Self::Type { then, .. }
+            | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
         }
     }
@@ -350,6 +352,7 @@ impl Answer {
         match self {
             Self::Text(text) => Some(text),
             Self::Acted(acted) => acted.text.as_deref(),
+            Self::Batch(batch) => batch.text.as_deref(),
             _ => None,
         }
     }
@@ -369,7 +372,8 @@ impl Answer {
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
-                has_picture = true;
+                let had_picture = batch.view.is_some() || !batch.pictures.is_empty();
+                has_picture = batch.text.take().is_none() || had_picture;
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
@@ -793,6 +797,7 @@ impl Desk {
                         captures: HashMap::new(),
                         looks: HashMap::new(),
                         must_look: HashSet::new(),
+                        guiding: Guiding::default(),
                         numbers: 0,
                         latest: None,
                         dead: false,
@@ -876,6 +881,10 @@ impl Desk {
     /// What is known about the screen, for a command on this computer.
     pub(super) fn screen(&self, rules: &Rules) -> ScreenState {
         self.switcher.state(rules)
+    }
+
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
     }
 
     /// Whether the screen may be shown while this is in front. `None` when the iPhone
@@ -1056,6 +1065,7 @@ struct Worker<F> {
     looks: HashMap<String, Look>,
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
+    guiding: Guiding,
     numbers: u64,
     /// The only picture that the control module accepts.
     latest: Option<ShotId>,
@@ -1184,9 +1194,11 @@ const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
 the rows that are known, and iphone_tap with `name` opens some of them. There is no picture. Ask the user to do the \
-rest, or open another app";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app. Ask the \
-user to do the rest";
+rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened or last read it, for \
+at most 5 minutes after you opened it, or within 5 minutes after the user gave control back in it with `ohand take` \
+and `ohand give`";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, and nothing \
+while the user types. Ask the user to do the rest";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -1330,6 +1342,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             && let Some(control) = &self.control
         {
             control.hand_back();
+            self.guiding.given(&*self.access, control);
         }
         // It began while the owner had control. From now on it is like any other server.
         if !taken && self.control.is_none() {
@@ -1347,6 +1360,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.captures.clear();
         self.tasks.clear();
         self.looks.clear();
+        self.guiding.end();
         // Without a connection nothing can be held down.
         let released = match &self.control {
             // Before the first request there is nothing to hand over.
@@ -1452,6 +1466,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             lists: &mut self.lists,
             readers: &mut self.readers,
             must_look: &self.must_look,
+            guiding: &self.guiding,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
             dead: &mut self.dead,
@@ -1692,6 +1707,7 @@ struct Hands<'a> {
     lists: &'a mut HashMap<String, Lists>,
     readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
+    guiding: &'a Guiding,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
     dead: &'a mut bool,
@@ -1718,8 +1734,8 @@ impl Hands<'_> {
             Order::Batch {
                 steps,
                 capture,
-                show,
-            } => Box::pin(self.batch(run, reply, (steps, *capture, *show)))
+                then,
+            } => Box::pin(self.batch(run, reply, (steps, *capture, then)))
                 .await
                 .map(|batch| Answer::Batch(Box::new(batch))),
             Order::Draft => self.draft(run).map(|kept| Answer::Drafted(Box::new(kept))),
@@ -1773,34 +1789,38 @@ impl Hands<'_> {
         }
     }
 
-    /// Like [`Self::front`], for an input that only leaves it. That is also fine for a
-    /// protected app that agents may open, or they could not get out of it again.
-    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<Front, String> {
+    /// Like [`Self::front`], but it can also be the protected app that agents may open.
+    /// Then it is named, because [`guide`] says what may be told and pressed there.
+    async fn front_there(&mut self, run: &Run<'_>) -> Result<(Front, Option<String>), String> {
         let front = self.phone.front().await.map_err(|reason| {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
         })?;
         self.switcher.saw(&front);
         match &front {
-            Front::App(id) if self.access.may_open(id)? => {
+            Front::App(id) if self.access.is_protected(id)? && self.access.may_open(id)? => {
                 run.apps.borrow_mut().clear();
-                Ok(front)
+                let guided = id.clone();
+                Ok((front, Some(guided)))
             }
-            _ => self.may_use(run, front),
+            _ => Ok((self.may_use(run, front)?, None)),
         }
     }
 
-    /// The protected app that is in front, once agents may see a part of it.
-    fn guided(&self, front: &Front) -> Result<Option<String>, String> {
-        match front {
-            Front::App(id) if self.access.is_protected(id)? => Ok(Some(id.clone())),
-            _ => Ok(None),
+    /// For an input that only leaves what is in front. Also says whether that is the app
+    /// that agents may only open, see [`Guiding`].
+    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
+        let (front, guided) = self.front_there(run).await?;
+        if guided.is_some() && !self.guiding.may_leave(&run.caller.connection).await {
+            return Err(GUIDED.into());
         }
+        Ok((front, guided.is_some()))
     }
 
     /// The same, unless it is or could be a protected app.
     fn may_use(&self, run: &Run<'_>, front: Front) -> Result<Front, String> {
         run.apps.borrow_mut().clear();
+        self.guiding.saw(&front);
         match &front {
             Front::App(id) => {
                 check_protected(&**self.access, std::slice::from_ref(id))?;
@@ -1885,14 +1905,14 @@ impl Hands<'_> {
     }
 
     /// Everything on the screen after an action, or a short list for `goal`, if `expected`
-    /// is still in front. Also whether it is the same as before, if that can be told.
+    /// is still in front. After a batch, any app may be. Also whether it is the same as before, if that can be told.
     async fn read_result(
         &mut self,
         run: &Run<'_>,
-        expected: &Front,
+        expected: Option<&Front>,
         goal: Option<&str>,
     ) -> Result<(Text, Option<bool>), String> {
-        let is_opened = matches!(run.order, Order::Open { .. });
+        let is_opened = matches!(run.order, Order::Open { .. } | Order::Batch { .. });
         // An app shows a picture of its own at first.
         if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
@@ -1902,7 +1922,7 @@ impl Hands<'_> {
             Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
             read => read?,
         };
-        if front != *expected {
+        if expected.is_some_and(|expected| front != *expected) {
             return Err(OTHER_APP.into());
         }
         let looks = run.before.get().text.zip(self.saw(run, &tree));
@@ -1932,10 +1952,15 @@ impl Hands<'_> {
             Err(why) if why == GUIDED => {}
             read => return read,
         }
-        let front = self.front_to_leave(run).await?;
-        let guided = self.guided(&front)?.ok_or(CHANGED_WHILE_READING)?;
+        let (_, guided) = self.front_there(run).await?;
+        let guided = guided.ok_or(CHANGED_WHILE_READING)?;
+        let asked = Instant::now();
         let (front, tree) = self.tree_of(run, true, true, Some(&guided)).await?;
-        Ok((front, guide::view(&tree)))
+        // What did not arrive could be the keyboard.
+        if tree.has_all_elements() && !guide::is_typing(&tree) {
+            self.guiding.read(&run.caller.connection, asked);
+        }
+        Ok((front, guide::told(&tree)))
     }
 
     /// With `guided`, only that protected app is read, and all of it.
@@ -1949,7 +1974,7 @@ impl Hands<'_> {
         // The reading itself makes sure of the app in front, but knows no app switcher.
         if self.switcher.is_open() || self.switcher.memory.watch.is_leaving() {
             let before = match guided {
-                Some(_) => self.front_to_leave(run).await?,
+                Some(_) => self.front_there(run).await?.0,
                 None => self.front(run).await?,
             };
             if self.switcher.memory.watch.is_leaving() {
@@ -1974,6 +1999,7 @@ impl Hands<'_> {
                     | Order::TapNamed { .. }
                     | Order::Pick { .. }
                     | Order::Type { .. }
+                    | Order::Batch { .. }
             ),
         };
         let asked = self.switcher.memory.asks();
@@ -1990,7 +2016,7 @@ impl Hands<'_> {
             Err(Unread::Refused(reason)) => {
                 // What is in front now says more.
                 match guided {
-                    Some(_) => self.front_to_leave(run).await?,
+                    Some(_) => self.front_there(run).await?.0,
                     None => self.front(run).await?,
                 };
                 return Err(match &reason {
@@ -2013,7 +2039,9 @@ impl Hands<'_> {
             Some(_) => return Err(CHANGED_WHILE_READING.into()),
             None => self.may_use(run, front)?,
         };
-        self.switcher.memory.was_told(&tree, asked);
+        if guided.is_none() {
+            self.switcher.memory.was_told(&tree, asked);
+        }
         Ok((front, tree))
     }
 
@@ -2187,7 +2215,8 @@ impl Hands<'_> {
     }
 
     async fn act(&mut self, run: &Run<'_>, reply: &Reply) -> Result<Acted, String> {
-        if self.must_look.contains(&run.caller.connection) {
+        let must_look = self.must_look.contains(&run.caller.connection);
+        if must_look && !matches!(run.order, Order::Open { .. }) {
             return Err(LEFT.into());
         }
         let mut then = run.order.then().clone();
@@ -2236,15 +2265,19 @@ impl Hands<'_> {
             | Order::Type { capture, .. } => Some(*capture),
             _ => None,
         };
-        let front = match opened {
+        let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
             None if chosen.is_some() => {
-                let front = self.front_to_leave(run).await?;
-                guided = self.guided(&front)?;
-                front
+                let (front, app) = self.front_there(run).await?;
+                guided = app;
+                (front, false)
             }
-            None => self.front_for(run, named).await?,
+            None => (self.front_for(run, named).await?, false),
         };
+        // It is left without a look, see [`Guiding`].
+        if must_look && !in_guided {
+            return Err(LEFT.into());
+        }
         if front == Front::Locked {
             return Err(LOCKED.into());
         }
@@ -2266,7 +2299,7 @@ impl Hands<'_> {
             | Order::Scroll { capture, .. }
             | Order::Type { capture, .. } => Some(self.seen(run, *capture, &front).await?),
             // Nobody can look before something was opened.
-            Order::Open { .. } if self.may_be_in_switcher() => None,
+            Order::Open { .. } if in_guided || self.may_be_in_switcher() => None,
             _ => {
                 self.check_looked(run)?;
                 None
@@ -2308,6 +2341,14 @@ impl Hands<'_> {
         let task = self
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
+        let grants = match guided {
+            Some(_) if opened.is_some() => None,
+            Some(_) => {
+                self.guiding.tapped(&run.caller.connection);
+                None
+            }
+            None => Some(self.guiding.end()),
+        };
         run.give(&**self.access);
         let mut found = None;
         let report = match (run.order.clone(), chosen) {
@@ -2346,16 +2387,23 @@ impl Hands<'_> {
                 let (mut pick, why) = elements::picker(elements::Wanted::Named(named));
                 let (steps, app) = (task.clone(), learn::app_of(&front));
                 let pick = move |tree: &Tree| {
-                    let known = is_guided.then(|| guide::view(tree));
-                    let picked = pick(known.as_ref().unwrap_or(tree))?;
-                    if is_guided && !guide::may_press(tree, &picked) {
-                        return Err(ONLY_ROWS.into());
-                    }
+                    let known = is_guided.then(|| guide::told(tree));
+                    let mut picked = pick(known.as_ref().unwrap_or(tree))?;
                     let named = elements::named(known.as_ref().unwrap_or(tree), &picked);
+                    if is_guided {
+                        picked = guide::to_press(tree, &picked).ok_or(ONLY_ROWS)?;
+                    }
                     steps.note(|trail| trail.aims(app.clone(), named));
                     Ok(picked)
                 };
                 let mut report = control.tap_read(tap, pick).await;
+                if is_guided {
+                    // They could show more than is told.
+                    (report.screen, report.capture) = (None, None);
+                    if matches!(report.reason, Some(Reason::Overlapped(_))) {
+                        report.reason = Some(Reason::Covered);
+                    }
+                }
                 if report.outcome == Outcome::NotSent && report.reason == Some(Reason::ScreenMoved)
                 {
                     // Its own words are about a picture.
@@ -2367,7 +2415,7 @@ impl Hands<'_> {
                         None => return Err(ONLY_ROWS.into()),
                     },
                     (_, Some(tree)) => {
-                        let tree = if is_guided { guide::view(&tree) } else { tree };
+                        let tree = if is_guided { guide::told(&tree) } else { tree };
                         let list = again.and_then(|goal| self.list(run, &tree, &goal).ok());
                         let text = match list {
                             Some(list) => list.text,
@@ -2427,6 +2475,13 @@ impl Hands<'_> {
             return Err("it was stopped".into());
         }
         let is_still = is_still_after(&mut events, report.input).await;
+        match (report.outcome, grants) {
+            (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
+            (Outcome::Sent, None) if opened.is_some() && !in_guided => {
+                self.guiding.opened(&run.caller.connection)
+            }
+            _ => {}
+        }
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
         let is_opened = matches!(run.order, Order::Open { .. });
         if guided.is_some() && (is_opened || hides_picture) && acted.outcome == Outcome::Sent {
@@ -2434,7 +2489,7 @@ impl Hands<'_> {
         }
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
-            self.front_to_leave(run).await?;
+            self.front_there(run).await?;
             acted.detail = Some(why.into());
             acted.found = Some(found);
         }
@@ -2566,7 +2621,7 @@ impl Hands<'_> {
             if may_look && report.outcome == Outcome::Sent {
                 let front = if opened { report.front.as_ref() } else { None };
                 let front = front.unwrap_or(before);
-                match self.read_result(run, front, goal).await {
+                match self.read_result(run, Some(front), goal).await {
                     Ok((text, is_same)) => {
                         acted.text = Some(Box::new(text));
                         if let Some(is_same) = is_same {
@@ -2809,6 +2864,7 @@ mod tests {
             captures: HashMap::new(),
             looks: HashMap::new(),
             must_look: HashSet::new(),
+            guiding: Guiding::default(),
             numbers: 0,
             latest: None,
             dead: false,
@@ -2971,6 +3027,10 @@ mod tests {
             stopped: None,
             pictures: vec![(0, vec![1])],
             view: view(),
+            text: Some(Box::new(Text {
+                text: "a".into(),
+                is_complete: true,
+            })),
             ..Batched::failed(1, true, String::new())
         }));
         for answer in [&mut acted, &mut only_text, &mut batch] {

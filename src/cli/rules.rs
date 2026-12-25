@@ -14,7 +14,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{answer::Why, reason::Code};
-use crate::serve::state::{Marks, State, has};
+use crate::serve::state::{Marks, State, has, is_guided};
 
 const VERSION: u32 = 1;
 
@@ -75,9 +75,9 @@ impl Policy {
         has(&self.protected, bundle_id)
     }
 
-    /// For a protected app that is all that is allowed.
+    /// For a protected app that is all that is allowed, and only Settings can be one.
     pub fn may_open(&self, bundle_id: &str) -> bool {
-        !self.protects(bundle_id) || has(&self.guided, bundle_id)
+        !self.protects(bundle_id) || is_guided(&self.guided, bundle_id)
     }
 
     /// What a link does in an app is more than opening it.
@@ -184,6 +184,7 @@ fn broken(why: &str) -> Why {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::state::SETTINGS;
 
     #[test]
     fn only_a_missing_file_means_the_defaults() {
@@ -196,17 +197,20 @@ mod tests {
 
         let write = |text: &str| std::fs::write(dir.join("state.json"), text).unwrap();
         let mut state = State::default();
-        state.protected = ["com.example.bank".into()].into();
+        state.protected = ["com.example.bank".into(), SETTINGS.into()].into();
         let good = serde_json::to_string(&state).unwrap();
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
         let mut guided = state.clone();
         guided.guide("com.example.bank");
+        guided.guide(SETTINGS);
         write(&serde_json::to_string(&guided).unwrap());
         let open = rules.permit().unwrap();
-        assert!(open.protects("com.example.bank") && open.may_open("com.example.BANK"));
-        assert!(!open.may_follow_links("com.example.bank"));
+        assert!(open.protects(SETTINGS) && open.may_open("com.apple.preferences"));
+        assert!(!open.may_follow_links(SETTINGS));
+        // No other app, whatever the file says.
+        assert!(open.protects("com.example.bank") && !open.may_open("com.example.bank"));
         assert!(open.may_follow_links("com.apple.calculator"));
         // Whoever began while it could be opened has to stop.
         assert!(policy.protects_more_than(&open) && !open.protects_more_than(&policy));

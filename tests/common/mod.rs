@@ -252,7 +252,7 @@ impl Fake {
 
     /// Whether a finger is still down.
     pub fn is_held(&self) -> bool {
-        !matches!(self.at().touches.last(), None | Some(Touch::Up(_)))
+        self.at().touches.last().is_some_and(|touch| !touch.is_up())
     }
 }
 
@@ -443,17 +443,17 @@ impl Device for Fake {
             if std::mem::take(&mut phone.breaks) {
                 return Err(Fault::Lost("cut".into()));
             }
-            if phone.keeps_finger && matches!(touch, Touch::Up(_)) {
+            if phone.keeps_finger && touch.is_up() {
                 return Err(Fault::Failed("no answer".into()));
             }
             phone.touches.push(touch);
-            if matches!(touch, Touch::Up(_))
+            if touch.is_up()
                 && let Some(mut on_lift) = phone.on_lift.take()
             {
                 on_lift(&mut phone);
                 phone.on_lift = Some(on_lift);
             }
-            if phone.reacts && matches!(touch, Touch::Up(_)) {
+            if phone.reacts && touch.is_up() {
                 let changes = phone.changes.clone();
                 // As fast as a real one.
                 tokio::spawn(async move {

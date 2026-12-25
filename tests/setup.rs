@@ -23,6 +23,7 @@ use orchardhand::{
         },
         versions,
         way::{Iphone, Tailnet},
+        zones::{Area, Zone, Zones},
     },
     pair::{Event, NOBODY, TOO_MANY},
     phone::{Error, Result},
@@ -1135,6 +1136,30 @@ async fn a_new_address_needs_no_new_pairing() {
     let now = saved(&folder);
     assert_eq!((now.host, now.port, world.pairs.get()), (FIRST, 1, 0));
     assert!(now.pairing_file.ends_with("mine.plist"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_address_names_the_parts_that_are_off_limits_only_at_the_old_one() {
+    let folder = Folder::new();
+    save(&folder, SECOND);
+    let area = Area {
+        left: 0.1,
+        top: 0.1,
+        right: 0.2,
+        bottom: 0.2,
+        is_off_limits: true,
+    };
+    let app = "com.example.shop".into();
+    let old = saved(&folder);
+    Zones::change(&folder.0, |zones| {
+        zones.add(&old, "buy", Zone { app, area })
+    })
+    .unwrap();
+    let world = Pretend::ready();
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert_eq!(world.count(Line::ZonesLeftBehind), 1);
+    assert!(world.heard("buy in com.example.shop"), "{:?}", world.said);
 }
 
 #[tokio::test]
