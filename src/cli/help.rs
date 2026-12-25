@@ -213,12 +213,14 @@ pub const MORE: &[More] = &[
             "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "To compare, save a report first, and later open the same screen in the same state. Things are matched by kind, size and place, so a person has to judge what changed.",
+            "The files for people say for each thing where it is, what happens to a person, how to fix it, which WCAG rule is closest and whether a person has to judge it. Only JSON can be compared later.",
             "Nothing found does not mean that the app is easy to use. The answer always lists what was not checked.",
             "Tried with a pretend iPhone only.",
         ],
         examples: &[
             "ohand check",
             "ohand check --save before.json",
+            "ohand check --save report.html",
             "ohand check --compare before.json",
             "ohand check --json",
         ],
@@ -259,8 +261,13 @@ pub const MORE: &[More] = &[
             "Only a hint from what other commands read, `age_ms` ago. Look at the screen before you rely on it.",
             "What nobody knows is `unknown`. Null means that there is none, for example no keyboard. An app that the owner protects is `hidden`.",
             "`covered_by` is `system` when something of iOS such as Control Center is on top of the app. Nobody can tell which.",
+            "--watch does not ask the iPhone either. It only tells what other commands find out.",
         ],
-        examples: &["ohand state", "ohand state --json"],
+        examples: &[
+            "ohand state",
+            "ohand state --json",
+            "ohand state --watch --json",
+        ],
         ..NONE
     },
     More {
@@ -272,7 +279,7 @@ pub const MORE: &[More] = &[
             "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
-            "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+            "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
             "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[
@@ -459,6 +466,36 @@ pub const MORE: &[More] = &[
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
             "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
+        ],
+    },
+    More {
+        command: "pinch",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "For a map, a photo or a page: 2 makes it about twice as large, 0.5 about half. How far it goes is up to the app.",
+            "The fingers are up to 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand pinch 0.5 0.5 --zoom 2 --image now.png",
+            "ohand pinch 0.5 0.5 --zoom 0.5",
+        ],
+    },
+    More {
+        command: "rotate",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "Up to 360 degrees at a time.",
+            "The fingers are 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand rotate 0.5 0.5 --by 90 --image now.png",
+            "ohand rotate 0.5 0.5 --by -45",
         ],
     },
     More {
@@ -692,17 +729,20 @@ pub const MORE: &[More] = &[
             "screen",
             "reason",
             "next",
+            "walk",
         ],
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
             "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
+            "--walk says for each step of your preset whether a screen reader gets what it taps, and where it cannot go on. It taps like without it. It cannot tell where a screen reader is after something opens.",
         ],
         examples: &[
             "ohand do calc \"12+3\" --image now.png",
             "ohand do web example.com --image now.png",
             "ohand do maps \"coffee\"",
+            "ohand do family \"On my way\" --walk",
         ],
         ..NONE
     },
@@ -831,6 +871,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "preset list",
+        notes: &[
+            "For your own ones it says how often they worked and when they were used last. A ! marks one that did not fit the screen the last time, or that was not used for 30 days.",
+        ],
         examples: &["ohand preset list"],
         ..NONE
     },
@@ -910,6 +953,14 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "skill edit",
+        notes: &[
+            "It opens the program in VISUAL or EDITOR, and then asks the same as `ohand preset save`. So it needs a person at a terminal.",
+        ],
+        examples: &["ohand skill edit note"],
+        ..NONE
+    },
+    More {
         command: "skill remove",
         notes: &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
@@ -971,6 +1022,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "history clear",
+        notes: &["It also forgets how your own presets went."],
         examples: &["ohand history clear"],
         ..NONE
     },
@@ -1225,6 +1277,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "unchecked",
         "array",
         "What a preset relied on without being able to check it",
+    ),
+    (
+        "walk",
+        "array",
+        "Only with --walk, for each step: `reached` (yes, no, not_known or not_reached), how many elements come `before` it, `why` it cannot go on, `said_as` another type, how many of its type are `without_name`, and whether the reading `changed` after a tap",
     ),
     (
         "input",

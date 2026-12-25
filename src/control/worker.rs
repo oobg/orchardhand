@@ -18,10 +18,10 @@ use tokio::{
 
 use super::{
     App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Front, Fronts, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link,
-    Listing, Look, MOST_SCREENS, Method, Outcome, Permit, Pick, Power, Powering, Press, Reason,
-    Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target,
-    Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
+    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, Launch,
+    Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit, Pick,
+    Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot, ShotId,
+    Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
@@ -76,6 +76,11 @@ const TAP_READINGS: u32 = 3;
 const SWIPE: (f64, f64) = (0.70, 0.35);
 const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
+/// How far apart two fingers can be, as a part of the width.
+const APART: std::ops::RangeInclusive<f64> = 0.1..=1.0;
+/// The height of an iPhone with a notch divided by its width, for when the screen could
+/// not be read.
+const TALL: f64 = 2.16;
 /// Without the Home Screen after this long, press Home once more.
 const HOME_AGAIN: Duration = Duration::from_millis(1200);
 /// Between two presses that each mean the Home Screen, or iOS takes them for one
@@ -938,6 +943,11 @@ impl<C: Connect> Worker<C> {
             Ask::Swipe(swipe, tx) => {
                 self.name(swipe.seen);
                 let result = self.drag(swipe).await;
+                self.finish(result, tx).await;
+            }
+            Ask::Gesture(gesture, tx) => {
+                self.name(gesture.seen);
+                let result = self.move_fingers(gesture).await;
                 self.finish(result, tx).await;
             }
             Ask::Go(go, keep_out, tx) => {
@@ -2237,19 +2247,31 @@ impl<C: Connect> Worker<C> {
     /// Put a finger down, follow the path and lift it. Whatever goes wrong
     /// after it is down, it is lifted.
     async fn gesture(&mut self, expect: &Expect, path: &[(Point, Duration)]) -> Result<(), Reason> {
-        let mut at = path[0].0;
+        let touch = |(i, &(point, pause)): (usize, &(Point, Duration))| match i {
+            0 => (Touch::Down(point), pause),
+            _ => (Touch::Move(point), pause),
+        };
+        let path: Vec<_> = path.iter().enumerate().map(touch).collect();
+        self.follow_path(expect, &path).await
+    }
+
+    /// Every finger that goes down does so here, one or several.
+    async fn follow_path(
+        &mut self,
+        expect: &Expect,
+        path: &[(Touch, Duration)],
+    ) -> Result<(), Reason> {
+        let mut last = path[0].0;
         let mut result = Ok(());
-        let way: Vec<_> = path.iter().map(|(point, _)| *point).collect();
-        self.may_touch(Some(expect), &way)?;
+        // The whole way of each finger.
+        for finger in 0..last.places().len() {
+            let places = path.iter().map(|(touch, _)| touch.places()[finger]);
+            self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
+        }
         self.permitted()?;
         self.begin_input();
-        for (i, &(point, pause)) in path.iter().enumerate() {
-            at = point;
-            let touch = if i == 0 {
-                Touch::Down(point)
-            } else {
-                Touch::Move(point)
-            };
+        for &(touch, pause) in path {
+            last = touch;
             result = ask!(self, self.limits.event, touch(touch)).map_err(Reason::Phone);
             if result.is_ok() {
                 result = self.hold(pause).await;
@@ -2258,7 +2280,7 @@ impl<C: Connect> Worker<C> {
                 break;
             }
         }
-        let lifted = self.let_go(|_| Event::Touch(Touch::Up(at)), 1).await;
+        let lifted = self.let_go(|_| Event::Touch(last.lifted()), 1).await;
         self.last_up = Some(Instant::now());
         self.last_input = self.last_up;
         result.and(lifted)
@@ -2736,6 +2758,24 @@ impl<C: Connect> Worker<C> {
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
         self.gesture(&expect, &path).await?;
+        self.aftermath(&expect, before.as_ref(), After::Settled)
+            .await
+    }
+
+    async fn move_fingers(&mut self, gesture: Gesture) -> Result<Report, Reason> {
+        let expect = self.expected(gesture.expect.clone())?;
+        // Refused before the phone is asked for anything.
+        paths_of(&gesture, TALL)?;
+        let before = self.read_screen().await.ok();
+        if before.as_ref().is_some_and(Screen::is_landscape) {
+            return Err(Reason::Landscape);
+        }
+        let shape = before.as_ref().map(|screen| screen.size.1 / screen.size.0);
+        let path = paths_of(&gesture, shape.unwrap_or(TALL))?;
+        self.uncovered(before.as_ref())?;
+        self.arm_touch(&expect).await?;
+        self.stay_in(&expect);
+        self.follow_path(&expect, &path).await?;
         self.aftermath(&expect, before.as_ref(), After::Settled)
             .await
     }
@@ -3471,20 +3511,85 @@ fn check_press(press: Press) -> Result<(), Reason> {
     }
 }
 
+/// Where the fingers are at each step. `tall` is the height of the screen divided by its
+/// width: a circle is only round when both count.
+fn paths_of(gesture: &Gesture, tall: f64) -> Result<Vec<(Touch, Duration)>, Reason> {
+    let invalid = |why: &str| Err(Reason::Invalid(why.into()));
+    match &gesture.fingers {
+        Moves::Two { from, to, turn, .. } => {
+            if ![from, to].iter().all(|apart| APART.contains(*apart)) {
+                return invalid("two fingers are between 0.1 and 1 of the width apart");
+            }
+            if !turn.is_finite() || turn.abs() > 360.0 {
+                return invalid("two fingers turn by up to 360 degrees");
+            }
+            if from == to && *turn == 0.0 {
+                return invalid("the two fingers have to move");
+            }
+        }
+        Moves::Paths(paths) => {
+            if !(2..=MAX_FINGERS).contains(&paths.len()) {
+                return invalid("give the paths of 2 to 5 fingers");
+            }
+        }
+    }
+    let steps = steps_of(gesture.time, gesture.hold)?;
+    let mut path = (0..steps)
+        .map(|i| {
+            let part = f64::from(i) / f64::from(steps - 1);
+            let between = |a: f64, b: f64| a + (b - a) * part;
+            let places = match &gesture.fingers {
+                Moves::Two {
+                    around,
+                    from,
+                    to,
+                    turn,
+                } => {
+                    let (sin, cos) = (turn * part).to_radians().sin_cos();
+                    let away = between(*from, *to) / 2.0;
+                    let (x, y) = (away * cos, away * sin / tall);
+                    vec![
+                        (around.x() - x, around.y() - y),
+                        (around.x() + x, around.y() + y),
+                    ]
+                }
+                Moves::Paths(paths) => paths
+                    .iter()
+                    .map(|(a, b)| (between(a.x(), b.x()), between(a.y(), b.y())))
+                    .collect(),
+            };
+            let places = places
+                .into_iter()
+                .map(|(x, y)| Point::new(x, y))
+                .collect::<Result<Vec<_>, _>>();
+            match places.ok().and_then(|places| Fingers::down(&places)) {
+                Some(fingers) => Ok((Touch::Several(fingers), gesture.time / steps)),
+                None => Err(Reason::Invalid("a finger would leave the screen".into())),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    path[0].1 += gesture.hold;
+    Ok(path)
+}
+
+fn steps_of(time: Duration, hold: Duration) -> Result<u32, Reason> {
+    if time < 2 * SWIPE_FRAME || time.saturating_add(hold) > MAX_LONG_PRESS {
+        return Err(Reason::Invalid(format!(
+            "a swipe lasts between {} milliseconds and {} seconds, with the hold",
+            (2 * SWIPE_FRAME).as_millis(),
+            MAX_LONG_PRESS.as_secs()
+        )));
+    }
+    Ok((time.as_millis() / SWIPE_FRAME.as_millis()) as u32)
+}
+
 /// Even steps after the hold, with the finger at the end for the last one.
 fn path_of(swipe: &Swipe) -> Result<Vec<(Point, Duration)>, Reason> {
     let invalid = |why: String| Err(Reason::Invalid(why));
     if swipe.from == swipe.to {
         return invalid("a swipe needs two different points".into());
     }
-    if swipe.time < 2 * SWIPE_FRAME || swipe.time.saturating_add(swipe.hold) > MAX_LONG_PRESS {
-        return invalid(format!(
-            "a swipe lasts between {} milliseconds and {} seconds, with the hold",
-            (2 * SWIPE_FRAME).as_millis(),
-            MAX_LONG_PRESS.as_secs()
-        ));
-    }
-    let steps = (swipe.time.as_millis() / SWIPE_FRAME.as_millis()) as u32;
+    let steps = steps_of(swipe.time, swipe.hold)?;
     let (from, to) = (swipe.from, swipe.to);
     let mut path = (0..steps)
         .map(|i| {

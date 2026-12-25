@@ -86,7 +86,7 @@ async fn work(desk: Desk, caller: Caller) {
         let batch = Order::Batch {
             steps: vec![step(0.3), step(0.6), Move::Home],
             capture: Some(capture),
-            show: false,
+            then: Then::Nothing,
         };
         // A capture is good for one input, and opening an app needs none.
         let input = match round % 3 {
