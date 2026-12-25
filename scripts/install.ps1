@@ -348,7 +348,11 @@ try {
     New-Item -ItemType Directory -Force -Path $Programs | Out-Null
     $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 } finally {
-    if ($new -and (Test-Path -LiteralPath $new)) { Remove-Item -LiteralPath $new -Force }
+    # Windows can hold a program for a moment after it ended.
+    for ($i = 0; $new -and $i -lt 50 -and (Test-Path -LiteralPath $new); $i++) {
+        if ($i) { Start-Sleep -Milliseconds 100 }
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    }
     if ($work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
 if ($replaced) { Remove-Old }
