@@ -6,6 +6,18 @@
 use super::*;
 use crate::control::Heard;
 
+/// How long after an answer about the app in front the next check may still use it. A new
+/// question would hardly go out sooner.
+const IN_HAND: Duration = Duration::from_millis(100);
+
+/// The last answer of the phone about the app in front. News are none.
+pub(super) struct Answer {
+    front: Front,
+    /// When the question went out. The answer may be about any time since then.
+    sent: Instant,
+    came: Instant,
+}
+
 fn fault(reason: Reason) -> Fault {
     match reason {
         Reason::Phone(fault) => fault,
@@ -153,6 +165,41 @@ impl<C: Connect> Worker<C> {
             && since.max(self.last_input.unwrap_or(since)) + self.limits.news <= heard.asked
     }
 
+    fn keep_in_hand(&mut self, front: &Front) {
+        self.in_hand = self.question_sent.get().map(|sent| Answer {
+            front: front.clone(),
+            sent: *sent,
+            came: Instant::now(),
+        });
+    }
+
+    /// The answer that came a moment ago, and when it was asked for. Only for a check that
+    /// would ask the same again with nothing in between: not after a reading or an input,
+    /// and not before a caller gets to see the screen.
+    ///
+    /// Any answer is as old as the way from the phone, and the check right after it goes by
+    /// it all the same. This adds no more than [`IN_HAND`], and the question still has to be
+    /// younger than [`WHILE_OPENING`]. If the screen moved since the question, or the phone
+    /// told of anything else, there has to be a new one. A pulse that is always on the
+    /// screen does not count as moving: a new question would not notice either what is too
+    /// small to stand out from it.
+    pub(super) fn just_answered(&mut self) -> Option<(Front, Instant)> {
+        let Answer { front, sent, came } = self.in_hand.as_ref()?;
+        let (front, sent, came) = (front.clone(), *sent, *came);
+        let is_young = came.elapsed() <= IN_HAND && sent.elapsed() <= WHILE_OPENING;
+        let has_moved = self
+            .scene()
+            .is_some_and(|scene| !scene.is_still || scene.changed.is_some_and(|at| at >= sent));
+        let fronts = self.device.as_mut().and_then(Device::fronts);
+        let is_doubtful = fronts.is_some_and(|fronts| {
+            let heard = fronts.borrow();
+            let heard = heard.as_ref();
+            heard.is_some_and(|heard| heard.front != front || heard.moving_since.is_some())
+        });
+        let has_input = self.last_input.is_some_and(|at| at >= sent);
+        (is_young && !has_moved && !is_doubtful && !has_input).then_some((front, sent))
+    }
+
     /// What is in front after the last input, and whether the phone told it by itself.
     /// Right after an input, news about it may still be on its way. Then the phone is
     /// asked as well, and whichever says it first is enough.
@@ -177,7 +224,9 @@ impl<C: Connect> Worker<C> {
                 None => question.insert(self.question().map_err(fault)?),
             };
             if let Some(answer) = self.answer(asked, NOTICE).await.map_err(fault)? {
-                return answer.map(|front| (front, false));
+                let front = answer?;
+                self.keep_in_hand(&front);
+                return Ok((front, false));
             }
         }
     }
@@ -214,6 +263,7 @@ impl<C: Connect> Worker<C> {
                     && sent.is_some_and(|sent| heard.since + self.limits.news > sent)
             });
             if !is_behind {
+                self.keep_in_hand(&answer);
                 return Ok(answer);
             }
             if Instant::now() >= until {

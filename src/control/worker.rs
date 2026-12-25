@@ -433,6 +433,8 @@ pub(super) struct Worker<C: Connect> {
     asking: Arc<Mutex<()>>,
     /// When the last of these questions went out.
     question_sent: Arc<OnceLock<Instant>>,
+    /// See [`Worker::just_answered`].
+    in_hand: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
     batch_watch: Option<(Changes, Instant, bool)>,
     /// The last reading for a tap had everything but the identifiers.
@@ -517,6 +519,7 @@ impl<C: Connect> Worker<C> {
             answer_ms: Arc::default(),
             asking: Arc::default(),
             question_sent: Arc::default(),
+            in_hand: None,
             batch_watch: None,
             lacks_ids: false,
         }
@@ -744,6 +747,7 @@ impl<C: Connect> Worker<C> {
         self.front = None;
         self.checking = None;
         self.told = None;
+        self.in_hand = None;
     }
 
     /// False when it took too long, so that something may still be open.
@@ -983,6 +987,7 @@ impl<C: Connect> Worker<C> {
         self.touched = true;
         self.may_send();
         self.told = None;
+        self.in_hand = None;
         self.input_at = Some(Instant::now());
         self.shot = None;
         self.last_input = Some(Instant::now());
@@ -1199,7 +1204,7 @@ impl<C: Connect> Worker<C> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
         let watched = watched.filter(|(scene, _)| scene.is_still && !is_open);
-        let (tree, front, ended) = self.read_tree(how.clone()).await?;
+        let (tree, front, ended) = self.read_tree(how.clone(), true).await?;
         let is_sure = match watched {
             None => is_open,
             Some((scene, changes)) => {
@@ -1217,13 +1222,25 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Also what was in front both before and after the reading, if that is known, and
-    /// when the reading ended.
-    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>, Instant), Unread> {
+    /// when the reading ended. `is_shown`: a caller gets to see it.
+    async fn read_tree(
+        &mut self,
+        how: Read,
+        is_shown: bool,
+    ) -> Result<(Tree, Option<Front>, Instant), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
         let began = Instant::now();
-        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
+        let just_answered = self.just_answered().filter(|_| !is_shown);
+        let before = match just_answered {
+            Some((front, asked)) => {
+                self.saw(front.clone(), asked);
+                front
+            }
+            None => self.front_or_unclear().await.map_err(Unread::Refused)?,
+        };
+        let before = match before {
             Front::Locked => return Err(Unread::Locked),
             front => front,
         };
@@ -1819,9 +1836,31 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    fn is_just_there(&mut self, expect: &Expect) -> bool {
+        let answer = self.just_answered();
+        answer.is_some_and(|(front, _)| self.judge(front, expect).is_ok())
+    }
+
     /// Get ready for a touch and make sure that the right app is in front. Gives
     /// the time of the question that said so.
     async fn arm_touch(&mut self, expect: &Expect) -> Result<Instant, Reason> {
+        // Often the check at the end of a reading has just said it.
+        if self.armed_at.is_some() && self.is_just_there(expect) {
+            self.still_wanted()?;
+            self.prepare(Input::Touch).await?;
+            // That may have taken a while.
+            let mut answer = self.just_answered();
+            if answer.is_none() {
+                let asked = Instant::now();
+                self.check_front(expect).await?;
+                answer = Some((expected_front(expect), asked));
+            }
+            if let Some((front, asked)) = answer {
+                self.judge(front, expect)?;
+                self.still_wanted()?;
+                return Ok(asked);
+            }
+        }
         // Both at once, because each waits for the phone. This is only for an app
         // that was in front a moment ago, so that a refused input still hardly ever
         // shows on the phone.
@@ -2442,7 +2481,8 @@ impl<C: Connect> Worker<C> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let changes = changes.filter(|changes| changes.borrow().is_still);
         let began = Instant::now();
-        let (tree, front, _) = self.read_tree(how.clone()).await.map_err(unread_to_tap)?;
+        let read = self.read_tree(how.clone(), false).await;
+        let (tree, front, _) = read.map_err(unread_to_tap)?;
         let arrived = Instant::now();
         // Otherwise nobody knows what was read.
         let front = front.ok_or(Reason::Moved)?;

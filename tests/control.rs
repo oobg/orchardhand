@@ -5712,9 +5712,14 @@ fn unreadable() -> Shared {
     phone
 }
 
+/// For this long, the last answer about the app in front is enough for the next check.
+const IN_HAND: Duration = Duration::from_millis(100);
+
 async fn two_taps(control: &Control) -> BatchReport {
+    let seen = control.capture().await.unwrap().id;
+    sleep(IN_HAND * 2).await;
     let batch = Batch {
-        seen: Some(control.capture().await.unwrap().id),
+        seen: Some(seen),
         keep_out: vec!["com.example.bank".into()],
         ..steps([point(), point()])
     };
@@ -7063,10 +7068,18 @@ async fn another_app_is_neither_picked_from_nor_tapped() {
     let report = control.tap_read(kept_out, |_| panic!()).await;
     assert_not_sent(&report, &phone);
     assert!(matches!(report.reason, Some(Reason::KeptOut(_))));
+    sleep(IN_HAND * 2).await;
     at(&phone).front = Front::Locked;
     let report = control.tap_read(reading(), |_| panic!()).await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
+    // Right after an answer, that is found at the end of the reading.
+    let phone = self::phone();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    at(&phone).front = Front::Locked;
+    let report = control.tap_read(reading(), |_| panic!()).await;
+    assert_not_sent(&report, &phone);
 }
 
 /// A phone with one slider in the middle of its way.
@@ -7319,6 +7332,100 @@ async fn a_watched_screen_is_read_again_only_after_a_change() {
     let report = start(&phone).tap_read(reading(), first).await;
     assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
     assert_eq!(at(&phone).trees_read, 3);
+}
+
+/// A phone on which each answer about the app in front takes a while, ready for a touch, and
+/// how many questions one more tap by name takes.
+async fn questions_of_a_tap(phone: &Shared, control: &Control, asks_first: bool) -> usize {
+    let report = control.tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    sleep(Duration::from_secs(3)).await;
+    let before = at(phone).questions;
+    if asks_first {
+        control.front().await.unwrap();
+    }
+    let _ = control.tap_read(reading(), first).await;
+    sleep(Duration::from_secs(3)).await;
+    // The last one goes out after the tap.
+    at(phone).questions - before - 1
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_just_came_is_enough_for_the_check_right_after_it() {
+    // Also where a pulse is on the screen all the time.
+    for flickers in [false, true] {
+        for asks_first in [false, true] {
+            let phone = watched();
+            at(&phone).flickers = flickers;
+            at(&phone).front_delay = Duration::from_millis(900);
+            let control = start(&phone);
+            // One before the reading and one after it.
+            let count = questions_of_a_tap(&phone, &control, asks_first).await;
+            assert_eq!(count, 2, "{flickers} {asks_first}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_not_used_again_when_it_is_old() {
+    let slow_to_answer: Then = |p| p.front_delay = Duration::from_millis(1600);
+    let slow_to_get_ready: Then = |p| p.arm_delay = Duration::from_millis(150);
+    for (name, change) in [("answer", slow_to_answer), ("ready", slow_to_get_ready)] {
+        let phone = watched();
+        at(&phone).flickers = true;
+        at(&phone).front_delay = Duration::from_millis(900);
+        change(&mut at(&phone));
+        let control = start(&phone);
+        let count = questions_of_a_tap(&phone, &control, false).await;
+        assert!(count > 2, "{name}: {count}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
+    // The phone tells of it, or the whole screen changes, or both.
+    for (tells, moves) in [(true, false), (false, true), (true, true)] {
+        let phone = watched();
+        at(&phone).flickers = true;
+        at(&phone).front_delay = Duration::from_millis(900);
+        let heard = watch::Sender::new(None);
+        tell(&heard, Front::App(APP.into()));
+        at(&phone).heard = tells.then_some(heard);
+        let control = start(&phone);
+        let report = control.tap_read(reading(), first).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        sleep(Duration::from_secs(3)).await;
+        let sent = at(&phone).events.len();
+        // Right after the answer that ends the reading.
+        let other = phone.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(900 + 1000 + 900)).await;
+            let mut p = at(&other);
+            p.front = Front::App("com.example.bank".into());
+            if let Some(heard) = &p.heard {
+                tell(heard, p.front.clone());
+            }
+            if moves {
+                flicker(&mut p);
+            }
+        });
+        let report = control.tap_read(reading(), first).await;
+        assert_ne!(report.outcome, Outcome::Sent, "{tells} {moves}");
+        assert_eq!(at(&phone).events.len(), sent, "{tells} {moves}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn before_a_caller_gets_to_see_the_screen_the_phone_is_always_asked() {
+    let phone = watched();
+    at(&phone).front_delay = Duration::from_millis(900);
+    let control = start(&phone);
+    control.tap_read(reading(), first).await;
+    sleep(Duration::from_secs(3)).await;
+    let before = at(&phone).questions;
+    control.front().await.unwrap();
+    control.read_tree(Read::default()).await.unwrap();
+    assert_eq!(at(&phone).questions - before, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -7769,6 +7876,7 @@ async fn a_screen_of_another_app_is_another_screen() {
             at(&phone).front = read_in;
             let control = start(&phone);
             let tree = control.read_tree(Read::default()).await.unwrap();
+            sleep(IN_HAND * 2).await;
             at(&phone).front = tapped_in.clone();
             let tap = TapRead {
                 seen: Some(tree.screen_id),
