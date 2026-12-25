@@ -1449,6 +1449,26 @@ async fn nobody_is_told_that_something_withheld_changed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_the_owner_does_while_the_screen_is_read_counts_for_the_tap() {
+    for (paused, apps, code) in [
+        (true, &[BANK][..], "taken_over"),
+        (false, &[BANK, APP], "protected"),
+    ] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let owner = Folder(folder.0.clone());
+        phone.at().after_tree = Some(Box::new(move || {
+            owner.protect(paused, apps);
+            std::mem::forget(owner);
+        }));
+        let answer = ask(&mut session, named("Save", None, None)).await;
+        assert_eq!(answer.outcome, Ending::NotSent);
+        assert_eq!(answer.reason.unwrap().code, code);
+        assert_eq!(phone.taps(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
     for (front, code) in [
         (Front::App(BANK.into()), "protected"),

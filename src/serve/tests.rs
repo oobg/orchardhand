@@ -1786,8 +1786,9 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(!text.contains("value:56"), "{text}");
     let read = |part| result(server.call("iphone_read_screen", part));
     let outline = read(json!({ "outline": true })).await.to_string();
-    assert!(outline.contains("start: 3 of 3 elements"), "{outline}");
-    assert!(!outline.contains("Pick"), "{outline}");
+    // So short that an outline would save nothing.
+    assert!(outline.contains("this is the whole screen"), "{outline}");
+    assert!(outline.contains("Pick"), "{outline}");
     let section = read(json!({ "section": "start" })).await.to_string();
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
@@ -2046,12 +2047,12 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             let phone = keypad();
             let server = start(phone).await;
             let screen = read_now(&server).await;
-            server.phone.trouble(Trouble::Slow);
-            let later = async {
-                sleep(Duration::from_millis(200)).await;
-                server.store.update(change).unwrap();
-            };
-            let (tap, ()) = tokio::join!(result(server.call("iphone_tap", tap(screen))), later);
+            let store = server.store.clone();
+            // Too late for anything that only looks at the rules now and then.
+            server
+                .phone
+                .after_reading(move || store.update(change).unwrap());
+            let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
             assert!(!tap.to_string().contains("195"), "{tap}");
             server.assert_untouched();

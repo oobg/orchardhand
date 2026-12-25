@@ -17,7 +17,8 @@ ohand tap 0.5 0.25               # fractions of the screen, from the top left
 
 - **Are you an agent with your own cloud computer, or do you use one?** Follow [Use a cloud
   agent](docs/guides/cloud-agent.md).
-- **You use VoiceOver?** Start with [Set up without looking at the screen](docs/start/without-looking.md).
+- **You use VoiceOver?** `ohand setup` is made to be heard, but was not checked with a screen reader yet. [Set up without
+  looking at the screen](docs/start/without-looking.md) has every step by hand.
 
 > **Early experiment.** It was tried on two iPhones (iOS 27.2.1) from a Mac. Windows and Linux builds pass their tests,
 > but no iPhone was controlled from them.
@@ -40,32 +41,37 @@ refuses on cellular data, and the next ones use it again.
 
 ## Install
 
-There are no downloads yet. Build it with [Rust](https://rustup.rs) 1.89 or later:
+There are no downloads yet. This builds `ohand` with [Rust](https://rustup.rs) 1.89 or later and installs it for your user:
 
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-cargo build --release            # makes target/release/ohand
+scripts/install.sh               # Windows: scripts\install.ps1
 ```
 
-`scripts/install.sh`, or `scripts\install.ps1` on Windows, [installs it for your user](docs/start/install.md#install).
 Building also needs Perl: [Strawberry Perl](https://strawberryperl.com) on Windows, `perl` on Linux.
 For the cable, Windows also needs Apple's Apple Devices app, and Linux needs `usbmuxd`.
 
+An agent that installs `ohand` needs `scripts/install.sh --no-setup`, because the setup waits for a person. [More about the
+installation](docs/start/install.md)
+
 ## First steps
 
-1. Turn on Developer Mode on the iPhone, in Settings > Privacy & Security.
-2. Turn on [Tailscale](https://tailscale.com) on the computer and the iPhone.
-3. [Pair once on the same Wi-Fi](docs/start/connect.md#3-pair-for-tailscale), without a cable, and save the iPhone's
-   Tailscale address:
+You need [Tailscale](https://tailscale.com) on the computer and the iPhone, and both on the same Wi-Fi once. The installer
+then starts the setup. You can also start it yourself, at any time:
 
-   ```sh
-   ohand pair ~/iphone.plist
-   ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist
-   ohand status
-   ```
+```sh
+ohand setup
+```
 
-[Connect an iPhone](docs/start/connect.md) explains each step and what to do when one fails.
+It says one thing at a time, in English or Korean, and goes on by itself when you have done it:
+
+1. It pairs the iPhone and finds it in Tailscale.
+2. It checks Developer Mode and looks at the screen once.
+3. It starts the server for agents and helps you invite your agent.
+
+The setup was tested only with a pretend iPhone so far. If it gets stuck, [connect the iPhone by
+hand](docs/start/connect.md). [Everything the setup does](docs/reference/setup.md)
 
 To try the server for agents without an iPhone, start Tailscale and run `ohand serve --fake`. Then run `ohand invite`
 and [give the text to your agent](docs/access.md#invite-an-agent).

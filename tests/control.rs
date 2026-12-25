@@ -6278,6 +6278,31 @@ async fn nothing_goes_down_without_permission() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn no_key_goes_down_without_permission() {
+    let phone = phone();
+    at(&phone).elements = field();
+    let control = no_more_than(0, &start(&phone));
+    let paste = Type {
+        method: Method::Paste,
+        ..typing("👍")
+    };
+    let again = Type {
+        clear: true,
+        ..typing("hi")
+    };
+    let why = Reason::Refused("not now".into());
+    for text in [typing("hi"), paste, again] {
+        let report = control.type_text(text).await;
+        assert_eq!(report.reason, Some(why.clone()));
+        assert_not_sent(&report, &phone);
+    }
+    let report = control.press_key(key(Key::Return)).await;
+    assert_eq!(report.reason, Some(why));
+    assert_not_sent(&report, &phone);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_input_of_a_request_needs_its_own_permission() {
     for allowed in 0..4 {
         let phone = phone();
