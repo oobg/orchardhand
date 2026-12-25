@@ -839,6 +839,11 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
+    /// Make a draft of an agent a note. Only the owner does this
+    Accept {
+        /// From `ohand note list`
+        name: String,
+    },
     /// Bring one back that was put away
     Restore {
         /// From `ohand note list --away`
@@ -990,7 +995,10 @@ impl Command {
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Vault { action } => matches!(action, VaultAction::Allow { .. }),
             Self::Note { action } => {
-                matches!(action, NoteAction::Add { .. } | NoteAction::Remove { .. })
+                matches!(
+                    action,
+                    NoteAction::Add { .. } | NoteAction::Accept { .. } | NoteAction::Remove { .. }
+                )
             }
             Self::Skill { action } => matches!(
                 action,
@@ -1962,14 +1970,31 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
             });
         }
         NoteAction::List { away } => {
-            for (name, about) in notes::list(dir, away)? {
+            let drafts = match away {
+                true => Ok(Vec::new()),
+                false => notes::list_drafts(dir),
+            };
+            let notes = notes::list(dir, away);
+            // One damaged file does not hide the other.
+            for (name, about) in drafts.iter().chain(&notes).flatten() {
                 println!("{name}  {about}");
             }
-            if !away && let Some(hint) = notes::hint(dir)? {
+            if !away && let Ok(Some(hint)) = notes::hint(dir) {
                 println!("{hint}");
             }
+            if let (Err(why), Err(_)) = (&drafts, &notes) {
+                complain!("{why}");
+            }
+            notes.and(drafts)?;
         }
         NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
+        NoteAction::Accept { name } => {
+            let saved = notes::accept(dir, &name, own::person().as_ref()).await?;
+            Terminal::of_a_command().say(&match saved {
+                Some(name) => Words::with(Line::NoteAccepted, name),
+                None => Line::DraftNotSaved.into(),
+            });
+        }
         NoteAction::Restore { name } => {
             notes::restore(dir, &name)?;
             println!("It is back in the list, and agents get it again.");

@@ -708,6 +708,9 @@ lines! {
     PresetHidden
         "Agents do not see it any more. What they saw before, they may remember."
         "이제 에이전트에게 보이지 않습니다. 전에 본 것은 기억하고 있을 수 있습니다.";
+    NoteAccepted
+        "Saved as {detail}. Agents get it when they use the app."
+        "{detail} 이름으로 저장했습니다. 에이전트가 그 앱을 쓸 때 이 메모를 받습니다.";
     NoteSaved
         "Saved as {detail}."
         "{detail} 이름으로 저장했습니다.";

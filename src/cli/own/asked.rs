@@ -231,6 +231,28 @@ pub(in crate::cli) fn show_to_agents(
     }
 }
 
+/// Whether other agents get what one of them wrote. `maker` is what that one says it is.
+pub(in crate::cli) fn accept_note(maker: &str, note: &str, language: Language) -> String {
+    match language {
+        Language::English => format!(
+            "by an agent that calls itself {maker}\n  {note}\nAn agent wrote this, and may have \
+             copied it from a page. Other agents will read it.\nDo not accept it if it tells \
+             somebody to do something, if it is not true, or if it has a name or something else \
+             that is private. ohand cannot tell.\nEvery agent that you let see the screen gets \
+             this note when it uses the app, and so does the service behind it.\nSave it? [y/N] "
+        ),
+        Language::Korean => format!(
+            "에이전트가 쓴 메모입니다. 이 에이전트가 스스로 밝힌 이름은 {maker}입니다.\n  {note}\n\
+             에이전트가 웹 페이지 같은 곳에서 옮겨 적은 글일 수 있습니다. 다른 에이전트도 이 \
+             메모를 읽게 됩니다.\n누구에게 무엇을 하라고 시키는 글이거나, 사실이 아니거나, 이름 \
+             같은 개인 정보가 있으면 받아들이지 마세요. ohand는 그것을 알아내지 못합니다.\n\
+             화면을 보게 한 모든 에이전트가 이 앱을 쓸 때 이 메모를 받습니다. 그 뒤의 서비스도 \
+             받습니다.\n저장할까요? {}",
+            yes("저장하려면")
+        ),
+    }
+}
+
 /// Whether agents get this note about an app.
 pub(in crate::cli) fn save_note(note: &str, language: Language) -> String {
     match language {
