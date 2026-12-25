@@ -42,7 +42,7 @@ use crate::{
     elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
-    vault::{OnePassword, Vault},
+    vault::{Failure, OnePassword, Vault},
 };
 
 /// How often a running input looks whether the owner took control.
@@ -183,7 +183,7 @@ impl Session {
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
         let session = Self::over(control, calls, rules, switcher, fresh, Steps::default());
-        session.with_vault(Arc::new(OnePassword::default()))
+        session.with_vault(Arc::new(OnePassword))
     }
 
     /// Takes passwords from there instead.
@@ -1600,7 +1600,12 @@ impl Session {
         let field = control.password_field(expect.clone()).await;
         field.map_err(|reason| Why::from(&reason))?;
         let place = allowed.place();
-        let secret = self.while_permitted(vault.password(&place)).await?;
+        logins::asking(&dir, &allowed)?;
+        let secret = vault.password(&allowed.program, &place);
+        let secret = self.while_permitted(secret).await?;
+        if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
+            logins::came(&dir, &allowed)?;
+        }
         let secret = secret.map_err(|e| Why::new(Code::VaultFailed, e.to_string()))?;
         // The owner may have taken it back meanwhile.
         logins::begin(&dir, &allowed)?;

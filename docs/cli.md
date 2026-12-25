@@ -414,14 +414,24 @@ itself when the app shows it. The time that the command takes also says how long
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
   yet.
-- **One try.** `ohand` never repeats it. The same entry works again after 10 minutes, and after a try that was cut off
-  only when you allow it again (`tried_already`).
+- **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
+  60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
+  since the last reading can still land in another field. An app that leaves the page by itself after the
+  last character ends as `unknown` too. Each reading takes the iPhone one to two seconds.
+- **One try.** `ohand` never repeats it. The same item works again after 10 minutes, and after a try that was cut off or
+  ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
+- **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
+  item for 10 minutes, unless you allow the entry again.
 - **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banking, payments, wallets,
   passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
   names, so it can miss one.
 - A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
   the app below it.
 - Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
+  `ohand` compares the places of its letters. It cannot tell a keyboard that has the same letters and other signs, such as
+  English (UK), so use English (US).
+- `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
+  whole path are left out. If `op` moves, allow the entry again.
 - It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
 - `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
   with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.

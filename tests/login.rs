@@ -4,7 +4,7 @@
 mod common;
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -47,9 +47,14 @@ struct Pretend {
 }
 
 impl Vault for Pretend {
-    fn password<'a>(&'a self, place: &'a Place) -> Asked<'a, Secret> {
+    fn program(&self) -> Result<PathBuf, Failure> {
+        Ok("/opt/pretend/op".into())
+    }
+
+    fn password<'a>(&'a self, program: &'a Path, place: &'a Place) -> Asked<'a, Secret> {
         Box::pin(async move {
             self.asked.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(program, Path::new("/opt/pretend/op"));
             assert_eq!((&*place.vault, &*place.item), ("v1", "shop1"));
             sleep(self.takes).await;
             match self.fails {
@@ -59,7 +64,7 @@ impl Vault for Pretend {
         })
     }
 
-    fn entries(&self) -> Asked<'_, Vec<Entry>> {
+    fn entries<'a>(&'a self, _: &'a Path) -> Asked<'a, Vec<Entry>> {
         let entry = |item: &str, title: &str, site: &str| Entry {
             place: Place {
                 vault: "v1".into(),
@@ -70,7 +75,7 @@ impl Vault for Pretend {
             sites: vec![site.into()],
         };
         let entries = vec![
-            entry("shop1", "Shop", "https://shop.example"),
+            entry("shop1", "Shop", "https://me:word@shop.example/in?token=1"),
             entry("two1", "Twice", ""),
             entry("two2", "Twice", ""),
             entry("apple1", "Mine", "https://appleid.apple.com"),
@@ -88,9 +93,27 @@ fn element(name: &str, traits: u64, y: f64) -> RawElement {
     }
 }
 
+const QWERTY: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
+fn keyboard(rows: [&str; 3]) -> Vec<RawElement> {
+    let row = |(y, row): (usize, &str)| {
+        let keys = row.chars().enumerate().map(move |(x, key)| RawElement {
+            frame: Some([
+                (x * 36 + y * 10) as f64,
+                600.0 + (y * 50) as f64,
+                30.0,
+                40.0,
+            ]),
+            ..element(&key.to_string(), 1 << 33 | 1 << 5, 0.0)
+        });
+        keys.collect::<Vec<_>>()
+    };
+    rows.into_iter().enumerate().flat_map(row).collect()
+}
+
 /// A page with these, and an English keyboard.
 fn page(elements: Vec<RawElement>) -> RawTree {
-    let keys = ["a", "s", "d"].map(|key| element(key, 1 << 33 | 1 << 5, 700.0));
+    let keys = keyboard(QWERTY);
     RawTree {
         size: Some((390.0, 844.0)),
         app_name: Some("Notes".into()),
@@ -402,6 +425,114 @@ async fn a_try_that_is_cut_off_is_not_repeated() {
     assert_eq!(entry.unwrap_err().code, "tried_already");
 }
 
+/// What the app does once so many keys went out.
+async fn after_keys(phone: Fake, keys: usize, change: impl FnOnce(&mut RawTree)) {
+    wait_while!(phone.at().keys < keys);
+    change(phone.at().tree.as_mut().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_stops_when_the_field_changes_between_keys() {
+    type Changes = fn(&mut RawTree);
+    let to_name: Changes = |tree| {
+        tree.elements[0].traits = Some(FIELD | CURSOR);
+        tree.elements[1].traits = Some(SECRET);
+    };
+    let cases: [(&str, Changes); 5] = [
+        ("the cursor goes to another field", to_name),
+        ("no cursor", |tree| tree.elements[1].traits = Some(SECRET)),
+        ("no mark", |tree| {
+            tree.elements[1].traits = Some(FIELD | CURSOR);
+        }),
+        ("another name", |tree| {
+            tree.elements[1].name = Some("New password".into());
+        }),
+        ("another place", |tree| {
+            tree.elements[1].frame = Some([60.0, 200.0, 310.0, 40.0]);
+        }),
+    ];
+    for (what, change) in cases {
+        // In the second group, so that the field held something before.
+        for submit in [false, true] {
+            let mut all = Setting::new().await;
+            let change = after_keys(all.phone.clone(), 7, change);
+            let (answer, ()) = tokio::join!(all.ask(login(submit)), change);
+            // The last key of the group is the last one of all: no other, and no Return.
+            println!("{what}, {:?}", answer.reason);
+            assert_eq!(answer.outcome, Ending::Unknown, "{what}");
+            assert_eq!(answer.reason.unwrap().code, "field_changed", "{what}");
+            assert_eq!(all.phone.at().keys, 10, "{what}");
+            let entry = logins::find(&all.folder.0, "Shop");
+            assert_eq!(entry.unwrap_err().code, "tried_already");
+        }
+    }
+    // A new page with the same field, which is empty.
+    let mut all = Setting::new().await;
+    let change = after_keys(all.phone.clone(), 10, |tree| tree.elements[1].value = None);
+    let (answer, ()) = tokio::join!(all.ask(login(true)), change);
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(all.phone.at().keys, 10);
+    // In the first group, half of it is held back.
+    let mut all = Setting::new().await;
+    let change = after_keys(all.phone.clone(), 3, to_name);
+    let (answer, ()) = tokio::join!(all.ask(login(true)), change);
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(all.phone.at().keys, 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_only_fills_is_the_same() {
+    let mut all = Setting::new().await;
+    let before = all.phone.at().trees;
+    // It hides what it holds, and a button to show it takes some of the width.
+    let fills = after_keys(all.phone.clone(), 3, |tree| {
+        tree.elements[1].value = Some("•••".into());
+        tree.elements[1].frame = Some([20.0, 150.0, 300.0, 40.0]);
+    });
+    let (answer, ()) = tokio::join!(all.ask(login(true)), fills);
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(all.phone.at().keys, PASSWORD.len() + 1);
+    // Before the vault is asked, before typing, with the keyboard, and after both groups.
+    assert_eq!(all.phone.at().trees - before, 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_that_says_nothing_is_repeated_before_more_keys() {
+    let mut all = Setting::new().await;
+    let phone = all.phone.clone();
+    let gaps = async move {
+        wait_while!(phone.at().keys < 3);
+        phone.at().tree.as_mut().unwrap().has_gaps = true;
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(phone.at().keys, 5);
+        phone.at().tree.as_mut().unwrap().has_gaps = false;
+    };
+    let (answer, ()) = tokio::join!(all.log_in(), gaps);
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(all.typed(), PASSWORD);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_name_of_an_item_gives_no_other_try() {
+    let other = || Request::Login {
+        entry: "shop1".into(),
+        submit: false,
+    };
+    let mut all = Setting::new().await;
+    allow_as(Some("yes"), &all.folder.0, "shop1", APP)
+        .await
+        .unwrap();
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+    let keys = all.phone.at().keys;
+    // Not even when the name that was used is gone.
+    for _ in 0..2 {
+        let again = all.ask(other()).await;
+        assert_eq!(again.reason.unwrap().code, "tried_already");
+        let _ = logins::remove(&all.folder.0, "Shop");
+    }
+    assert_eq!(all.phone.at().keys, keys);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_vault_can_refuse() {
     let mut all = Setting::with(Pretend {
@@ -409,23 +540,108 @@ async fn the_vault_can_refuse() {
         ..Pretend::default()
     })
     .await;
+    allow_as(Some("yes"), &all.folder.0, "shop1", APP)
+        .await
+        .unwrap();
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");
-    // Nothing was typed, so it may be tried again.
-    assert!(logins::find(&all.folder.0, "Shop").is_ok());
+    // The owner is not asked again at once, under any name.
+    for name in ["Shop", "shop1"] {
+        let why = logins::find(&all.folder.0, name).unwrap_err();
+        assert_eq!(why.code, "tried_already");
+    }
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "tried_already");
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
+    // The owner can allow it at once, for all names.
+    allow(&all.folder.0).await;
+    assert!(logins::find(&all.folder.0, "shop1").is_ok());
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "vault_failed");
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_is_not_asked_again_after_no_answer() {
+    for (fails, code) in [
+        (Failure::Late, "tried_already"),
+        // Then nobody was asked.
+        (Failure::NotInstalled, "vault_failed"),
+    ] {
+        let vault = Pretend {
+            fails: Some(fails),
+            ..Pretend::default()
+        };
+        let mut all = Setting::with(vault).await;
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, "vault_failed");
+        let answer = all.log_in().await;
+        all.assert_refused(&answer, code);
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn letters_need_the_english_keyboard() {
+    for rows in [
+        [
+            "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ",
+            "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ",
+            "ㅋㅌㅊㅍㅠㅜㅡ",
+        ],
+        ["azertyuiop", "qsdfghjklm", "wxcvbn"],
+        ["qwertzuiop", "asdfghjkl", "yxcvbnm"],
+        ["pyfgcrl", "aoeuidhtns", "qjkxbmwvz"],
+        ["qwertyuiop", "asdfghjklñ", "zxcvbnm"],
+        ["", "asd", ""],
+        ["", "", ""],
+    ] {
+        let mut all = Setting::new().await;
+        let mut tree = sign_in();
+        tree.elements.truncate(2);
+        tree.elements.extend(keyboard(rows));
+        all.phone.at().tree = Some(tree);
+        let answer = all.log_in().await;
+        println!("{rows:?}");
+        let code = match rows[1].is_empty() {
+            true => "no_password_field",
+            false => "screen_unreadable",
+        };
+        all.assert_refused(&answer, code);
+        assert!(logins::find(&all.folder.0, "Shop").is_ok());
+    }
+    // Shift changes how the keys look, not where they are.
     let mut all = Setting::new().await;
     let mut tree = sign_in();
     tree.elements.truncate(2);
-    let keys = ["ㅁ", "ㄴ", "ㅇ"].map(|key| element(key, 1 << 33 | 1 << 5, 700.0));
-    tree.elements.extend(keys);
+    let capitals = QWERTY.map(str::to_uppercase);
+    tree.elements
+        .extend(keyboard(capitals.each_ref().map(|row| &**row)));
     all.phone.at().tree = Some(tree);
-    let answer = all.log_in().await;
-    all.assert_refused(&answer, "screen_unreadable");
-    assert!(logins::find(&all.folder.0, "Shop").is_ok());
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
+#[tokio::test]
+async fn the_question_says_what_it_is_about() {
+    let folder = Folder::new();
+    let asked = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut questions = Vec::new();
+    for (entry, app) in [("Shop", APP), ("Shop", "com.example.other"), ("two1", APP)] {
+        let said = asked.clone();
+        let person: Box<logins::Person> = Box::new(move |question| {
+            *said.lock().unwrap() = question;
+            Box::pin(async { Some("yes".into()) })
+        });
+        let vault = Pretend::default();
+        let done = logins::allow(&folder.0, &vault, Some(&*person), entry, app).await;
+        done.unwrap();
+        questions.push(asked.lock().unwrap().clone());
+    }
+    let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
+    let has = |at: usize, part: &str| questions[at].contains(part);
+    assert!(has(0, "for shop.example\n") && has(0, "/opt/pretend/op"));
+    assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
+    assert!(!has(0, "This replaces") && has(1, &replaces));
+    assert!(has(2, "without a site") && !has(2, "This replaces"));
 }
 
 #[tokio::test]

@@ -144,7 +144,7 @@ codes! {
         "The owner did not allow this entry for an app, or took it back."
         "Ask the owner, who allows it in a terminal with `ohand vault allow`. Do not run that yourself.";
     TriedAlready "tried_already"
-        "The password of this entry was typed a moment ago, or the last try was cut off. ohand does not repeat it, because an app may lock the account."
+        "The password of this entry was typed a moment ago, the vault did not give it a moment ago, or the last try was cut off. ohand does not repeat that so soon, under any name of the item."
         "Look at the app. If it did not accept the password, leave it to the owner.";
     VaultFailed "vault_failed"
         "The password vault did not give the password, so nothing was typed."

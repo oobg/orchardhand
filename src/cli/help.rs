@@ -591,12 +591,13 @@ pub const MORE: &[More] = &[
     More {
         command: "login",
         group: "Touch and type",
-        time: "a few seconds, or as long as the owner needs to agree in 1Password",
+        time: "5 to 30 s, and as long as the owner needs to agree in 1Password",
         fields: &["app", "reason", "next"],
         notes: &[
             "The owner allows one entry for one app with `ohand vault allow`. 1Password may still ask the owner on this computer.",
             "Open the app and tap its password field first. There has to be exactly one on the screen, empty and with the cursor. The app has to say that it is for a password, which not every app does.",
-            "ohand types the password key by key, once, and never repeats it. The same entry works again after 10 minutes. After a try that was cut off, the owner has to allow it again.",
+            "ohand types the password a few keys at a time, once, and never repeats it. In between, and before Return, it reads the field again. If that is another one, it stops and says unknown, but the last few keys may be there.",
+            "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
             "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
             "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
@@ -1011,7 +1012,7 @@ pub const MORE: &[More] = &[
         command: "vault allow",
         notes: &[
             "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
-            "It needs the 1Password command `op`. ohand saves where the entry is, and never its password.",
+            "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one.",
             "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
         ],
         examples: &["ohand vault allow Shop --app com.example.shop"],

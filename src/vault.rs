@@ -3,7 +3,16 @@
 //! Only the process that types it ever has it. Nothing here gives it a `Debug`, a copy
 //! or a form that can be sent or saved, and no error repeats any of it.
 
-use std::{future::Future, io, path::PathBuf, pin::Pin, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    fs,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
@@ -48,7 +57,9 @@ impl Secret {
 /// the vault says may quote something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
-    #[error("the 1Password command `op` was not found on this computer")]
+    #[error(
+        "the 1Password command `op` was not found. If it moved, the owner allows the entry again with `ohand vault allow`"
+    )]
     NotInstalled,
     #[error(
         "1Password gave nothing. It may be locked, nobody may have agreed, or the entry may be gone. The owner can see why with `op vault list` in a terminal"
@@ -86,20 +97,15 @@ pub struct Entry {
 pub type Asked<'a, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send + 'a>>;
 
 pub trait Vault: Send + Sync {
-    fn password<'a>(&'a self, place: &'a Place) -> Asked<'a, Secret>;
-    fn entries(&self) -> Asked<'_, Vec<Entry>>;
+    /// The program that asks the vault. The owner allows an entry together with it, so that
+    /// no other one is started later.
+    fn program(&self) -> Result<PathBuf, Failure>;
+    fn password<'a>(&'a self, program: &'a Path, place: &'a Place) -> Asked<'a, Secret>;
+    fn entries<'a>(&'a self, program: &'a Path) -> Asked<'a, Vec<Entry>>;
 }
 
 /// 1Password through its own command, which asks the owner.
-pub struct OnePassword {
-    program: PathBuf,
-}
-
-impl Default for OnePassword {
-    fn default() -> Self {
-        Self::at("op")
-    }
-}
+pub struct OnePassword;
 
 /// The settings of `op` that say how it signs in. Others could make it say more.
 const FOR_OP: &[&str] = &[
@@ -112,19 +118,42 @@ const FOR_OP: &[&str] = &[
     "OP_SESSION",
 ];
 
-impl OnePassword {
-    pub fn at(program: impl Into<PathBuf>) -> Self {
-        Self {
-            program: program.into(),
-        }
-    }
+/// Looks for it as a shell does, but only in folders with a whole path. Another one depends on
+/// where the command runs.
+fn find_op(folders: &OsStr) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "op.exe" } else { "op" };
+    let folders = std::env::split_paths(folders).filter(|folder| folder.is_absolute());
+    let mut programs = folders.map(|folder| folder.join(name));
+    programs.find(|program| is_program(program))
+}
 
+fn is_program(file: &Path) -> bool {
+    let Ok(about) = fs::metadata(file) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        about.is_file() && about.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    about.is_file()
+}
+
+impl OnePassword {
     /// Runs it, and gives what it printed.
-    async fn run(&self, arguments: &[&str], longest: usize) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    async fn run(
+        program: &Path,
+        arguments: &[&str],
+        longest: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, Failure> {
+        if !program.is_absolute() {
+            return Err(Failure::NotInstalled);
+        }
         let is_for_op = |name: &str| FOR_OP.contains(&name) || name.starts_with("OP_SESSION_");
         let passed = std::env::vars_os()
             .filter(|(name, _)| hooks::is_passed(name) || name.to_str().is_some_and(is_for_op));
-        let mut command = Command::new(&self.program);
+        let mut command = Command::new(program);
         command
             .args(arguments)
             .env_clear()
@@ -181,25 +210,28 @@ fn is_id(id: &str) -> bool {
 }
 
 impl Vault for OnePassword {
-    fn password<'a>(&'a self, place: &'a Place) -> Asked<'a, Secret> {
+    fn program(&self) -> Result<PathBuf, Failure> {
+        let folders = std::env::var_os("PATH").unwrap_or_default();
+        find_op(&folders).ok_or(Failure::NotInstalled)
+    }
+
+    fn password<'a>(&'a self, program: &'a Path, place: &'a Place) -> Asked<'a, Secret> {
         Box::pin(async move {
             if !is_id(&place.vault) || !is_id(&place.item) {
                 return Err(Failure::Refused);
             }
             let address = format!("op://{}/{}/password", place.vault, place.item);
             // Room for the end of a line.
-            let said = self
-                .run(&["read", "--no-newline", &address], LONGEST + 2)
-                .await?;
-            Secret::new(said)
+            let arguments = ["read", "--no-newline", &address];
+            Secret::new(Self::run(program, &arguments, LONGEST + 2).await?)
         })
     }
 
-    fn entries(&self) -> Asked<'_, Vec<Entry>> {
+    fn entries<'a>(&'a self, program: &'a Path) -> Asked<'a, Vec<Entry>> {
         Box::pin(async move {
             let arguments = ["item", "list", "--categories", "Login,Password"];
             let arguments = [&arguments[..], &["--format", "json"]].concat();
-            let said = self.run(&arguments, LONGEST_LIST as usize).await;
+            let said = Self::run(program, &arguments, LONGEST_LIST as usize).await;
             let said = said.map_err(|e| match e {
                 Failure::CannotType => Failure::BadList,
                 e => e,
@@ -358,20 +390,31 @@ pub(crate) fn names_apple_account(text: &str) -> bool {
     APPLE.iter().any(|words| text.contains(words))
 }
 
-/// Whether an entry is for the Apple account, by its sites.
-pub fn is_for_apple(sites: &[String]) -> bool {
-    sites.iter().any(|site| {
+/// Only the names of the sites of an entry. The rest of an address can hold a secret.
+pub fn hosts(sites: &[String]) -> Vec<String> {
+    let host = |site: &String| {
         let whole = match site.contains("://") {
             true => site.clone(),
             false => format!("https://{site}"),
         };
-        let host = url::Url::parse(&whole).ok();
-        let host = host.and_then(|url| url.host_str().map(str::to_ascii_lowercase));
-        host.is_some_and(|host| {
-            ["apple.com", "icloud.com"]
-                .iter()
-                .any(|own| host == *own || host.strip_suffix(own).is_some_and(|h| h.ends_with('.')))
-        })
+        let url = url::Url::parse(&whole).ok()?;
+        url.host_str().map(str::to_ascii_lowercase)
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    for host in sites.iter().filter_map(host) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// Whether an entry is for the Apple account, by its sites.
+pub fn is_for_apple(sites: &[String]) -> bool {
+    hosts(sites).iter().any(|host| {
+        ["apple.com", "icloud.com"]
+            .iter()
+            .any(|own| host == own || host.strip_suffix(own).is_some_and(|h| h.ends_with('.')))
     })
 }
 
@@ -459,6 +502,16 @@ mod tests {
         assert!(!names_apple_account("Sign in with Apple"));
         let is = |site: &str| is_for_apple(&[site.to_owned()]);
         assert!(is("https://appleid.apple.com/sign-in") && is("icloud.com"));
+        let sites = [
+            "https://me:word@Shop.example/reset?token=1",
+            "shop.example",
+            "b.example#x",
+            "",
+        ];
+        assert_eq!(
+            hosts(&sites.map(String::from)),
+            ["shop.example", "b.example"]
+        );
         assert!(!is("https://pineapple.com") && !is("https://apple.com.example.org") && !is(""));
     }
 
@@ -499,8 +552,9 @@ mod tests {
                 Self(dir)
             }
 
-            fn vault(&self) -> OnePassword {
-                OnePassword::at(self.0.join("op"))
+            async fn password(&self, item: &str) -> Result<Secret, Failure> {
+                let program = self.0.join("op");
+                OnePassword.password(&program, &place(item)).await
             }
 
             fn arguments(&self) -> String {
@@ -524,7 +578,7 @@ mod tests {
         #[tokio::test]
         async fn it_reads_one_password_by_its_ids() {
             let op = Stand::that("printf 'open sesame'");
-            let secret = op.vault().password(&place("i1")).await.ok().unwrap();
+            let secret = op.password("i1").await.ok().unwrap();
             assert_eq!(secret.chars().collect::<String>(), "open sesame");
             assert_eq!(op.arguments(), "read --no-newline op://v1/i1/password\n");
         }
@@ -532,21 +586,38 @@ mod tests {
         #[tokio::test]
         async fn a_failure_never_says_what_the_program_said() {
             let op = Stand::that("echo 'open sesame'; echo 'open sesame' >&2; exit 1");
-            let failure = op.vault().password(&place("i1")).await.err().unwrap();
+            let failure = op.password("i1").await.err().unwrap();
             assert_eq!(failure, Failure::Refused);
             assert!(!failure.to_string().contains("sesame"));
             let long = Stand::that("head -c 5000 /dev/zero | tr '\\0' a");
-            let failure = long.vault().password(&place("i1")).await.err();
+            let failure = long.password("i1").await.err();
             assert_eq!(failure, Some(Failure::CannotType));
-            let none = OnePassword::at("/nowhere/op").password(&place("i1")).await;
-            assert_eq!(none.err(), Some(Failure::NotInstalled));
+            for program in ["/nowhere/op", "op", "./op", ""] {
+                let none = OnePassword.password(Path::new(program), &place("i1")).await;
+                assert_eq!(none.err(), Some(Failure::NotInstalled), "{program}");
+            }
             // Not another entry, and not another field.
             let op = Stand::that("printf x");
             for item in ["", "../i2", "i1/username", "i1?attribute=otp"] {
-                let failure = op.vault().password(&place(item)).await.err();
+                let failure = op.password(item).await.err();
                 assert_eq!(failure, Some(Failure::Refused), "{item}");
             }
             assert!(!op.0.join("args").exists(), "it was not even asked");
+        }
+
+        #[test]
+        fn the_program_is_only_looked_for_in_folders_with_a_whole_path() {
+            let (op, other) = (Stand::that(""), Stand::that(""));
+            let no_program = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(other.0.join("op"), no_program).unwrap();
+            let here = std::env::current_dir().unwrap();
+            let up = "../".repeat(here.components().count());
+            let relative = Path::new(&up).join(op.0.strip_prefix("/").unwrap());
+            assert!(relative.join("op").exists());
+            let find = |folders: &[&Path]| find_op(&std::env::join_paths(folders).unwrap());
+            assert_eq!(find(&[&relative, Path::new(""), Path::new(".")]), None);
+            let found = find(&[&relative, &other.0, &op.0]);
+            assert_eq!(found, Some(op.0.join("op")));
         }
     }
 }
