@@ -95,11 +95,11 @@ lines! {
         "The list of paired devices may show an orchardhand from before. Leave that one alone."
         "\"페어링된 기기\" 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
     Came
-        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device. Then press Return here."
-        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다. 그때는 여기서 Return을 누르세요.";
+        "An iPhone answered. If yours asks for its passcode, type it there. If yours shows nothing, this may be another device. Then press Return here."
+        "아이폰이 응답했습니다. 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다. 그때는 여기서 Return을 누르세요.";
     CameAlone
-        "The iPhone is here, and the digits are not ready yet. If it asks for its passcode, type it on the iPhone. If the iPhone shows nothing, this may be another device."
-        "아이폰이 왔고, 숫자는 아직 나오지 않았습니다. 아이폰이 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다.";
+        "An iPhone answered. If yours asks for its passcode, type it there. If yours shows nothing, this may be another device."
+        "아이폰이 응답했습니다. 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다.";
     LetGo
         "I let that one go, and wait again. Choose \"Pair with orchardhand\" on the iPhone."
         "그 연결을 끊고 다시 기다립니다. 아이폰에서 \"Pair with orchardhand\" 단추를 누르세요.";
@@ -314,8 +314,8 @@ lines! {
         "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
         "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
     OtherWays
-        "To do it another way, type one letter and press Return. The letter c copies the invitation here, a tells you a short address, and q shows a QR code."
-        "다른 방법을 쓰려면 글자 하나를 넣고 Return을 누르세요. c는 초대를 여기서 복사하고, a는 짧은 주소를 알려 주고, q는 QR 코드를 보여 줍니다.";
+        "If your agent is on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
+        "에이전트가 이 컴퓨터에 있으면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
     NoPage
         "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
         "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
@@ -323,8 +323,8 @@ lines! {
         "Opening the invitation on the iPhone."
         "아이폰에 초대 화면을 여는 중입니다.";
     IsOpen
-        "The invitation is open on the iPhone. Choose Invite an agent there, then Copy, and paste it to your agent."
-        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기, 복사하기를 차례로 누르고 에이전트에게 붙여 넣으세요.";
+        "The invitation is open on the iPhone. Choose Invite an agent there."
+        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기를 누르세요.";
     PageLocked
         "The iPhone is locked. Unlock it, and the invitation opens."
         "아이폰이 잠겨 있습니다. 잠금을 풀면 초대 화면이 열립니다.";
@@ -341,8 +341,8 @@ lines! {
         "This computer has no clipboard. Give your agent the text below. It works once, for 10 minutes."
         "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
     OnlyOnce
-        "The invitation is made already, and I give its text only once. To start again, press Control-C and run `{ohand} invite`."
-        "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 `{ohand} invite` 명령을 실행하세요.";
+        "The invitation is made already, and I give its text only once. To start again, press Control-C and run the same command again."
+        "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     ShortAddress
         "On the iPhone, open {detail} in Safari."
         "아이폰의 Safari에서 {detail} 주소를 여세요.";
