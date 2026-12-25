@@ -33,7 +33,7 @@ use crate::{
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
-        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
+        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead, Target,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
@@ -386,6 +386,9 @@ impl Session {
                     tapped => tapped,
                 }
             }
+            Request::SwipeRead { way, screen, show } => {
+                self.swipe_read(*way, screen, *show, timer).await
+            }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
             Request::TapSpot {
@@ -463,6 +466,15 @@ impl Session {
             .any(|name| !is_bundle_id(name) && names::is_too_long(name))
         {
             return Err(Why::from(&Reason::AppChoice(Vec::new())));
+        }
+        // The iPhone may not answer with a list, and still open what is known already.
+        let known = self.control.known_apps();
+        let sure = wanted.iter().map(|name| match is_bundle_id(name) {
+            true => Some(Located::sure(name)),
+            false => names::known(&known, name).map(|app| Located::sure(&app.bundle_id)),
+        });
+        if let Some(sure) = sure.collect::<Option<Vec<_>>>() {
+            return Ok(sure);
         }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
@@ -1269,30 +1281,13 @@ impl Session {
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
-        let changed = done.0.tree.take().filter(|_| done.1.is_none());
-        if let Some(tree) = &changed {
-            self.still_permitted()?;
-            self.front().await?;
-            tree.told.set();
-        }
+        let changed = self.changed(&mut done).await?;
         if let Some(why) = &why {
             self.still_permitted()?;
             self.front().await?;
             done.1 = Some(Why::from(why));
         }
-        // These say something about pictures and keyboards elsewhere.
-        if done.1.is_none() {
-            done.1 = match &done.0.reason {
-                // Without the new screen, it was another app.
-                Some(Reason::ScreenMoved) | Some(Reason::Moved) if changed.is_none() => {
-                    Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
-                }
-                Some(reason @ Reason::NoScreen(_)) => {
-                    Some(Why::new(Code::NoData, reason.to_string()))
-                }
-                _ => None,
-            };
-        }
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
         let was_sent = done.0.outcome != Outcome::NotSent;
         let mut answer = self.conclude(done, show, timer).await;
         if let Some(Unclear::Ambiguous(choices)) = why {
@@ -1302,6 +1297,57 @@ impl Session {
             self.seen = seen;
         }
         Ok((answer, changed))
+    }
+
+    /// The new screen, if it changed before an input.
+    async fn changed(&mut self, done: &mut (Report, Option<Why>)) -> Result<Option<Tree>, Why> {
+        let changed = done.0.tree.take().filter(|_| done.1.is_none());
+        if let Some(tree) = &changed {
+            self.still_permitted()?;
+            self.front().await?;
+            tree.told.set();
+        }
+        Ok(changed)
+    }
+
+    /// The control module reads the screen and swipes in one go.
+    async fn swipe_read(
+        &mut self,
+        way: Way,
+        screen: &str,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        timer.time("front", self.front()).await?;
+        let swipe = SwipeRead {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+                reader: READER.into(),
+                ..Read::default()
+            },
+            seen: screen.into(),
+            direction: direction(way),
+            wait: match show {
+                true => control::Wait::Settled,
+                false => control::Wait::Drawn,
+            },
+        };
+        let seen = self.seen.take();
+        let control = self.asking();
+        let mut done = timer
+            .time("input", self.watched(control.swipe_read(swipe)))
+            .await;
+        let changed = self.changed(&mut done).await?;
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
+        let was_sent = done.0.outcome != Outcome::NotSent;
+        let mut answer = self.conclude(done, show, timer).await;
+        if !was_sent {
+            self.seen = seen;
+        }
+        answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
@@ -2102,6 +2148,18 @@ fn field(keyboard: Option<Keyboard>) -> Field {
         Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
         Some(Keyboard::English) => Field::Vouched(Layout::English),
         None => Field::Focused,
+    }
+}
+
+/// The usual words are about pictures and keyboards.
+fn after_reading(report: &Report, has_new_screen: bool) -> Option<Why> {
+    match &report.reason {
+        // Without the new screen, it was another app.
+        Some(Reason::ScreenMoved | Reason::Moved) if !has_new_screen => {
+            Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
+        }
+        Some(reason @ Reason::NoScreen(_)) => Some(Why::new(Code::NoData, reason.to_string())),
+        _ => None,
     }
 }
 
