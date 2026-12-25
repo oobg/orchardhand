@@ -17,6 +17,7 @@ mod names;
 pub mod net;
 pub mod own;
 pub(crate) mod picture;
+mod points;
 pub(crate) mod preset;
 pub mod reason;
 pub mod rules;
@@ -59,6 +60,7 @@ use crate::{
 use alias::{Alias, Aliases};
 use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
 use grid::Grid;
+use points::{Points, Target};
 use preset::{Measured, Preset};
 use reason::Code;
 use rules::Rules;
@@ -117,25 +119,24 @@ pub enum Command {
     /// Tap a point, given as fractions of the screen (0.5 0.5 is the center), or
     /// something by its name
     Tap {
-        /// How far from the left, from 0 to 1
-        #[arg(required_unless_present = "name")]
-        x: Option<f64>,
+        /// How far from the left, from 0 to 1, or a place such as @calc.7
+        #[arg(required_unless_present = "name", value_name = "X")]
+        at: Option<Target>,
         /// How far from the top, from 0 to 1
-        #[arg(required_unless_present = "name")]
         y: Option<f64>,
         /// Tap what has exactly this name in `ohand screen`. Needs no picture
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y", "capture"])]
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y", "capture"])]
         name: Option<String>,
         /// Only something of this type, like in `ohand screen`
-        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["at", "y"])]
         kind: Option<ElementKind>,
         /// Which one, if several have that name: 1 is the first
-        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["x", "y"], value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["at", "y"], value_parser = clap::value_parser!(u16).range(1..))]
         number: Option<u16>,
         /// The number after "screen" in what `ohand screen` printed. Taps only if the
         /// screen still says the same. Without it, the same name in another dialog that
         /// opened since is tapped
-        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["x", "y"])]
+        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
@@ -286,6 +287,11 @@ pub enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Name buttons, to tap them as @calc.7
+    Point {
+        #[command(subcommand)]
+        action: PointAction,
     },
     /// Short names for apps and commands
     Alias {
@@ -460,6 +466,31 @@ pub enum HistoryAction {
 }
 
 #[derive(Subcommand)]
+pub enum PointAction {
+    /// Give a name to something in the app in front, such as: set calc.7 --name 7
+    Set {
+        /// The new name: a group, a dot and a place
+        place: String,
+        /// What it is called in `ohand screen`
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Only something of this type, like in `ohand screen`
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<ElementKind>,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+    },
+    /// List the places on this iPhone
+    List,
+    /// Remove a place
+    Remove {
+        /// Its name, with or without @
+        place: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AliasAction {
     /// Add or replace one, such as: add calc com.apple.calculator
     Add {
@@ -543,6 +574,18 @@ fn choice(text: &str) -> std::result::Result<(String, usize), String> {
 }
 
 impl Command {
+    /// What clap cannot tell: whether a number or a place needs a second word.
+    pub fn check(&self) -> std::result::Result<(), &'static str> {
+        match self {
+            Self::Tap {
+                at: Some(Target::Across(_)),
+                y: None,
+                ..
+            } => Err("a point has two numbers, such as 0.5 0.25"),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether it uses the saved iPhone and not a runner.
     pub fn needs_no_runner(&self) -> bool {
         matches!(
@@ -560,6 +603,11 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Tap {
+                    at: Some(Target::Place(_)),
+                    ..
+                }
+                | Self::Point { .. }
         )
     }
 
@@ -815,6 +863,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
+        Command::Point { action } => return use_points(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -849,6 +898,31 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             });
             let kind = history::kind(&request);
             return finish(&dir, kind, answer, None, out, began);
+        }
+        Command::Tap {
+            at: Some(Target::Place(place)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            if look.capture.is_some() {
+                return Err(Error::Invalid(
+                    "a place needs no picture, so leave out --capture".into(),
+                ));
+            }
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapSpot {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                press: Press::from_options(double, hold),
+                wait,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
         }
         command => {
             let mut asked = request(command)?;
@@ -1046,6 +1120,53 @@ fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn use_points(
+    dir: &Path,
+    action: PointAction,
+    address: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let address = saved_or(address()?)?;
+    match action {
+        PointAction::Set {
+            place,
+            name,
+            kind,
+            number,
+        } => {
+            let place = place.trim_start_matches('@');
+            // Before the iPhone is asked.
+            if !matches!(format!("@{place}").parse()?, Target::Place(_)) {
+                return Err(Error::Invalid("this place always is the center".into()));
+            }
+            let named = Named {
+                name,
+                kind,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            let answer = ask(dir, &address, &Request::Spot { named }).await?;
+            let Some(spot) = answer.spot.clone() else {
+                let out = Out::default();
+                return finish(dir, "point", Ok(answer), None, out, Instant::now());
+            };
+            let app = spot.app.clone();
+            Points::change(dir, |points| points.add(&address, place, spot))?;
+            println!("Saved @{place} for {app}. Use it like this: ohand tap @{place}");
+        }
+        PointAction::List => {
+            for (place, spot) in Points::load(dir)?.list(&address) {
+                println!("@{place}  {}", spot.app);
+            }
+        }
+        PointAction::Remove { place } => {
+            let place = place.trim_start_matches('@');
+            Points::change(dir, |points| points.remove(&address, place))?;
+            println!("Removed.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
@@ -1545,7 +1666,7 @@ fn request(command: Command) -> Result<Asked> {
         }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
         Command::Tap {
-            x,
+            at,
             y,
             name,
             kind,
@@ -1559,7 +1680,7 @@ fn request(command: Command) -> Result<Asked> {
         } => {
             let press = Press::from_options(double, hold);
             let show = look.image.is_some();
-            let request = match (x, y, name) {
+            let request = match (at, y, name) {
                 (_, _, Some(name)) => Request::TapNamed {
                     named: Named {
                         name,
@@ -1571,7 +1692,7 @@ fn request(command: Command) -> Result<Asked> {
                     wait,
                     show,
                 },
-                (Some(x), Some(y), None) => Request::Tap {
+                (Some(Target::Across(x)), Some(y), None) => Request::Tap {
                     x,
                     y,
                     press,
@@ -1579,7 +1700,22 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                _ => return Err(Error::Invalid("give a point or --name".into())),
+                (Some(Target::Center), None, None) => Request::Tap {
+                    x: 0.5,
+                    y: 0.5,
+                    press,
+                    wait,
+                    capture: look.capture,
+                    show,
+                },
+                (Some(Target::Place(_)), None, None) => {
+                    return Err(Error::Invalid("a place does not work here".into()));
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "give two numbers, a place such as @calc.7, or --name".into(),
+                    ));
+                }
             };
             (request, look.image, out)
         }
@@ -1665,6 +1801,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Labs { .. }
         | Command::History { .. }
         | Command::Alias { .. }
+        | Command::Point { .. }
         | Command::Stats { .. }
         | Command::Forget
         | Command::Do { .. }

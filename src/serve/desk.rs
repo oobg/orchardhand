@@ -1415,6 +1415,7 @@ impl Hands<'_> {
             Some(why) => why,
             None => match self.front(run).await {
                 Ok(Front::Locked) => LOCKED.into(),
+                Ok(_) if self.phone.are_apps_silent() => explain(&Reason::AppsSilent),
                 Ok(_) => "ready".into(),
                 Err(why) => why,
             },
@@ -1798,7 +1799,7 @@ impl Hands<'_> {
                     press,
                     wait: then.wait(Wait::Checked),
                 };
-                let (pick, why) = elements::picker(named);
+                let (pick, why) = elements::picker(elements::Wanted::Named(named));
                 let mut report = control.tap_read(tap, pick).await;
                 if report.outcome == Outcome::NotSent && report.reason == Some(Reason::ScreenMoved)
                 {

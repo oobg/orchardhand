@@ -26,8 +26,8 @@ use super::{
     screen_state::{ScreenState, Shown},
 };
 use crate::control::{
-    App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
-    Input, Launch, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step, Touch,
+    Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
+    Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step, Touch,
     TreeReading, tree::RawTree,
 };
 
@@ -485,8 +485,8 @@ impl<D: Device> Device for Watched<D> {
         self.inner.capture().await
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        self.inner.apps().await
+    fn apps(&mut self) -> Listing {
+        self.inner.apps()
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
