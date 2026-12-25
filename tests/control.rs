@@ -4021,12 +4021,16 @@ async fn quick_taps_wait_where_another_app_has_a_part_that_is_off_limits() {
 
 #[tokio::test(start_paused = true)]
 async fn quick_taps_go_on_where_nothing_is_off_limits() {
-    // Whether some app has such a part there, and how long the taps may take.
-    for (has_part, most) in [(false, 3000), (true, 15000)] {
+    // How slow the answers are, whether some app has such a part there, and how long the taps may take.
+    for (delay, has_part, most) in [
+        (1100, false, 3000),
+        (1100, true, 15000),
+        (2500, true, 30000),
+    ] {
         let phone = phone();
         let control = start(&phone);
         control.front().await.unwrap();
-        at(&phone).front_delay = Duration::from_millis(1100);
+        at(&phone).front_delay = Duration::from_millis(delay);
         control.avoiding(move |front, _| match front {
             None if has_part => Err(Reason::OffLimits),
             _ => Ok(()),
