@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::TryStreamExt;
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
     core_device::{
@@ -804,7 +805,12 @@ async fn try_apps(
         Some(client) => client,
         None => media::open_service(adapter, rsd).await?,
     };
-    let apps = client.list_apps(false, true, false, false, true).await?;
+    // On a phone, this came in 0.07 seconds while the list in one piece never did. It has
+    // to be read to its end before the service can be used again.
+    let apps: Vec<_> = client
+        .stream_apps(false, true, false, false, true)
+        .try_collect()
+        .await?;
     *service = Some(client);
     Ok(apps
         .into_iter()
