@@ -621,7 +621,8 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     let out = run(&on.folder, &["do", "note"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
     assert_eq!(on.phone.taps(), 1);
-    let out = run(&on.folder, &["preset", "check", "note"]).await;
+    let measure = ["preset", "measure", "note", "--accept", "1"];
+    let out = run(&on.folder, &measure).await;
     assert!(text(&out.stderr).contains("only built-in presets"));
 
     // Whoever changes the file does not get around the question.
@@ -643,4 +644,139 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     );
     let out = run(&on.folder, &["do", "note"]).await;
     assert!(text(&out.stderr).contains("no such preset"));
+}
+
+/// Saves these steps as `mine` and compares them with the screen. Gives the exit code
+/// and what it printed.
+async fn check(on: &Setup, steps: &str) -> (Option<i32>, String) {
+    let own = Own::read(APP, steps).unwrap();
+    own.save(&on.folder.0, "mine").unwrap();
+    let output = run(&on.folder, &["preset", "check", "mine"]).await;
+    let said = text(&output.stdout) + &text(&output.stderr);
+    (output.status.code(), said)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_compares_only_what_this_screen_can_tell() {
+    let on = Setup::new(&[page(&[
+        ("Notes", TEXT),
+        ("New", BUTTON),
+        // The page after the first tap could look different.
+        ("Body", FIELD | FOCUSED),
+    ])])
+    .await;
+    let steps = "see --type text --name Notes\ntap --type button --name New\n\
+                 type {text} --name Body --keyboard english\ntap --type button --name Send\n\
+                 see --type text --name Sent";
+    let (code, said) = check(&on, steps).await;
+    assert_eq!(code, Some(0), "{said}");
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines[0], "1. see text \"Notes\": fits");
+    assert_eq!(lines[1], "2. tap button \"New\": fits");
+    for later in &lines[2..5] {
+        assert!(
+            later.contains(": cannot be told from this screen"),
+            "{said}"
+        );
+    }
+    assert!(lines[3].ends_with("! asks a person each time"), "{said}");
+    assert_eq!(lines[5], "It fits up to step 2. The rest is not known.");
+    assert_eq!((on.phone.taps(), on.phone.at().keys), (0, 0));
+    assert!(on.phone.at().launched.is_empty());
+    // Text is read twice when there are protected apps, but it does not wait for more.
+    assert!(on.phone.at().trees <= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_says_which_step_does_not_fit() {
+    let steps = "see --type text --name Notes\ntap --type button --name New";
+    let on = Setup::new(&[page(&[("New", BUTTON), ("New", BUTTON), ("Old", TEXT)])]).await;
+    let (code, said) = check(&on, steps).await;
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("1. see text \"Notes\": does not fit, there is no"),
+        "{said}"
+    );
+    assert!(
+        said.contains("2. tap button \"New\": does not fit, 2 have the name"),
+        "{said}"
+    );
+    assert!(
+        said.contains("screen_differs") && said.contains("text \"Old\""),
+        "{said}"
+    );
+    assert!(!said.contains("It fits"), "{said}");
+
+    // Another app may show the same names, and what it shows is not told.
+    on.phone.at().tree = Some(page(&[("Notes", TEXT), ("New", BUTTON), ("Secret", TEXT)]));
+    on.phone.at().front = Front::App("com.example.other".into());
+    let (code, said) = check(&on, steps).await;
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("another app is in front") && !said.contains("Secret"),
+        "{said}"
+    );
+    assert_eq!(on.phone.taps(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_says_that_this_screen_would_make_it_ask() {
+    let steps = "tap --type button --name Next\ntap --type button --name Next";
+    let steps = steps.replace("tap", "see --type text --name Notes\ntap");
+    let on = Setup::new(&[page(&[("Notes", TEXT), ("Next", BUTTON)])]).await;
+    let (code, said) = check(&on, &steps).await;
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!((code, lines[1]), (Some(0), "2. tap button \"Next\": fits"));
+    assert!(
+        lines[3].ends_with("? asks if the screen has a word like delete"),
+        "{said}"
+    );
+    let risky = page(&[("Notes", TEXT), ("Next", BUTTON), ("Pay $10", TEXT)]);
+    on.phone.at().tree = Some(risky);
+    let (_, said) = check(&on, &steps).await;
+    assert!(
+        said.contains("fits   ! asks a person on this screen"),
+        "{said}"
+    );
+
+    // A name that ends something, when the screen asks about just that.
+    let steps = "tap --type button --name Cancel\ntap --type button --name Cancel";
+    let asks = page(&[("Cancel your subscription?", TEXT), ("Cancel", BUTTON)]);
+    on.phone.at().tree = Some(asks);
+    let (code, said) = check(&on, steps).await;
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        lines[0].ends_with("fits   ! asks a person on this screen"),
+        "{said}"
+    );
+    assert!(
+        lines[1].ends_with("? asks if the screen asks about ending something"),
+        "{said}"
+    );
+    on.phone.at().tree = Some(page(&[("Search", TEXT), ("Cancel", BUTTON)]));
+    let (_, said) = check(&on, steps).await;
+    assert!(said.contains("Cancel\": fits\n"), "{said}");
+    assert_eq!((on.asked(), on.phone.taps()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_follows_the_rules_of_a_reading() {
+    let steps = "tap --type button --name New";
+    let on = Setup::new(&[page(&[("New", BUTTON)])]).await;
+    on.phone.at().front = Front::App(BANK.into());
+    let (code, said) = check(&on, steps).await;
+    assert!(
+        code == Some(1) && said.contains("protected"),
+        "{code:?} {said}"
+    );
+    assert!(!said.contains("1. tap"), "{said}");
+    on.phone.at().front = Front::App(APP.into());
+    on.folder.rules(true);
+    let (code, said) = check(&on, steps).await;
+    assert!(
+        code == Some(1) && said.contains("taken_over"),
+        "{code:?} {said}"
+    );
+    assert!(!said.contains("1. tap"), "{said}");
 }

@@ -108,14 +108,14 @@ pub fn step_command() -> clap::Command {
 enum StepCommand {
     /// Tap a point, or what has exactly this name in `ohand screen`
     Tap {
-        #[arg(required_unless_present = "name")]
+        #[arg(required_unless_present_any = ["name", "kind"])]
         x: Option<f64>,
-        #[arg(required_unless_present = "name")]
+        #[arg(required_unless_present_any = ["name", "kind"])]
         y: Option<f64>,
         #[arg(long, value_name = "NAME", conflicts_with_all = ["x", "y"])]
         name: Option<String>,
-        /// Only something of this type
-        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["x", "y"])]
+        /// Only something of this type. Without a name, the only search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["x", "y"])]
         kind: Option<ElementKind>,
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -132,8 +132,8 @@ enum StepCommand {
         /// Only if the field with this name has the cursor
         #[arg(long, value_name = "NAME", conflicts_with = "keyboard")]
         name: Option<String>,
-        /// Only a field of this type
-        #[arg(long = "type", value_name = "TYPE", requires = "name")]
+        /// Only a field of this type. Without a name, the only one there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with = "keyboard")]
         kind: Option<ElementKind>,
     },
     /// Bring an app to the front
@@ -159,6 +159,9 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
         let Some(StepLine { step }) = step else {
             continue;
         };
+        let chosen = |name, kind| {
+            Named::chosen(name, kind).map_err(|why| Error::Invalid(format!("line {number}: {why}")))
+        };
         let step = match step {
             StepCommand::Tap {
                 x,
@@ -169,13 +172,11 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
                 hold,
             } => {
                 let press = Press::from_options(double, hold);
-                match (name, x, y) {
-                    (Some(name), ..) => Move::TapNamed { name, kind, press },
-                    (None, Some(x), Some(y)) => Move::Tap { x, y, press },
+                match (x, y) {
+                    (Some(x), Some(y)) => Move::Tap { x, y, press },
                     _ => {
-                        return Err(Error::Invalid(format!(
-                            "line {number}: give a point or a name"
-                        )));
+                        let Named { name, kind, .. } = chosen(name, kind)?;
+                        Move::TapNamed { name, kind, press }
                     }
                 }
             }
@@ -188,7 +189,10 @@ pub fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
             } => Move::Type {
                 text,
                 keyboard,
-                into: name.map(|name| Named::only(name, kind)),
+                into: match (&name, kind) {
+                    (None, None) => None,
+                    _ => Some(chosen(name, kind)?),
+                },
             },
             StepCommand::Open { app } => Move::Open { app },
             StepCommand::Home => Move::Go { to: Go::Home },
@@ -248,7 +252,8 @@ mod tests {
             "tap --type button",
             "tap --name 7 --number 2",
             "type hi --name To --keyboard english",
-            "type hi --type text_field",
+            "type hi --type button",
+            "type hi --type text_field --keyboard english",
         ] {
             let error = steps(&format!("swipe up\n{bad}"))
                 .err()
