@@ -647,7 +647,16 @@ pub enum AliasAction {
 #[derive(Subcommand)]
 pub enum PresetAction {
     /// List them
-    List,
+    List {
+        /// Only the ones of yours that were put away, because nobody used them for 90 days
+        #[arg(long)]
+        away: bool,
+    },
+    /// Bring one back that was put away
+    Restore {
+        /// From `ohand preset list --away`
+        name: String,
+    },
     /// Show what it does
     Show {
         /// From `ohand preset list`
@@ -1703,6 +1712,9 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
             for (name, about) in skill::list(dir) {
                 println!("{name}  {about}");
             }
+            if let Some(hint) = own::hint(dir) {
+                println!("{hint}");
+            }
         }
         SkillAction::Show { name } => println!("{}", skill::show(dir, &name)?),
         SkillAction::Accept { name } => {
@@ -1745,7 +1757,16 @@ async fn use_preset(
     find: impl FnOnce() -> Result<Option<Address>>,
 ) -> Result<ExitCode> {
     match action {
-        PresetAction::List => {
+        PresetAction::List { away: true } => {
+            for (name, about) in own::list_away(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        PresetAction::Restore { name } => match own::restore(dir, &name)? {
+            true => println!("It is back in the list, and agents see its name and its app again."),
+            false => println!("It is back in the list."),
+        },
+        PresetAction::List { away: false } => {
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
@@ -1754,6 +1775,9 @@ async fn use_preset(
             }
             for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
+            }
+            if let Some(hint) = own::hint(dir) {
+                println!("{hint}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
