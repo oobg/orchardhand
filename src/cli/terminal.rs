@@ -1,11 +1,15 @@
 //! The owner at the terminal: what they hear, in the language of this computer, and
 //! what they type.
 
-use std::io::IsTerminal;
+use std::{
+    io::{BufRead, IsTerminal},
+    iter,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use tokio::sync::{Mutex, mpsc};
 
-use super::setup::words::{self, Language, Words};
+use super::setup::words::{self, Language, Line, Words};
 
 pub struct Terminal {
     language: Language,
@@ -15,6 +19,8 @@ pub struct Terminal {
     /// Every line that someone types. Reading cannot be stopped, so it has one thread
     /// for all of the command, and no Return is lost between two questions.
     lines: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    /// The owner knows that nothing more can be typed.
+    is_told: AtomicBool,
 }
 
 impl Terminal {
@@ -24,6 +30,7 @@ impl Terminal {
             ohand: words::this_program(),
             is_there: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             lines: Mutex::default(),
+            is_told: AtomicBool::new(false),
         }
     }
 
@@ -51,7 +58,12 @@ impl Terminal {
     /// The next line that someone types. `None` when there will be none.
     pub async fn line(&self) -> Option<String> {
         let mut lines = self.lines.lock().await;
-        lines.get_or_insert_with(read_lines).recv().await
+        let line = lines.get_or_insert_with(read_lines).recv().await;
+        // Otherwise everything they type would be lost without a word.
+        if line.is_none() && self.is_there && !self.is_told.swap(true, Ordering::Relaxed) {
+            self.say(&Line::HearsNoMore.into());
+        }
+        line
     }
 
     /// Forgets what was typed before a question, which was not an answer to it.
@@ -76,13 +88,28 @@ fn print(text: &str) {
 fn read_lines() -> mpsc::UnboundedReceiver<String> {
     let (typed, lines) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+        for line in typed_lines(std::io::stdin().lock()) {
+            // What is left of a letter that was only half erased.
+            let line = line.replace(char::REPLACEMENT_CHARACTER, "");
             if typed.send(line).is_err() {
                 break;
             }
         }
     });
     lines
+}
+
+/// Every line until the end. One that is not all text is still one: some terminals erase
+/// only a part of a Korean letter.
+pub fn typed_lines(mut from: impl BufRead) -> impl Iterator<Item = String> {
+    iter::from_fn(move || {
+        let mut line = Vec::new();
+        // Nothing at all is the end.
+        from.read_until(b'\n', &mut line).ok().filter(|n| *n > 0)?;
+        let line = String::from_utf8_lossy(&line);
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        Some(line.strip_suffix('\r').unwrap_or(line).to_owned())
+    })
 }
 
 /// What was typed, also when the keyboard was still on Korean.
@@ -97,4 +124,16 @@ pub fn letter(line: &str) -> String {
         other => other,
     };
     latin.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goes_on_after_a_line_that_is_not_all_text() {
+        let typed = b"a\n\xe3\x85c\r\n\n\xff\nlast";
+        let lines: Vec<_> = typed_lines(&typed[..]).collect();
+        assert_eq!(lines, ["a", "\u{fffd}c", "", "\u{fffd}", "last"]);
+    }
 }

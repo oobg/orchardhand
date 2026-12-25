@@ -1553,7 +1553,7 @@ async fn shell(given: Option<Address>) -> Result<ExitCode> {
     let (lines, mut typed) = tokio::sync::mpsc::channel(1);
     // Waiting for a line cannot be stopped, so it gets a thread of its own.
     std::thread::spawn(move || {
-        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+        for line in terminal::typed_lines(std::io::stdin().lock()) {
             if lines.blocking_send(line).is_err() {
                 break;
             }
