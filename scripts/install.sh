@@ -81,11 +81,29 @@ record() {
 
 in_path() { [[ ":$PATH:" == *":$1:"* || ":$PATH:" == *":$1/:"* ]]; }
 
+# Whether the access list of this folder on macOS lets someone else change it.
+is_listed() {
+  [ "$OS" = macos ] || return 1
+  /bin/ls -lde "$1/." | awk -v me="user:$(id -un)" -v place="$2" '
+    NR > 1 && sub(/^ [0-9]+: /, "") && match($0, / allow [a-z_,]+$/) {
+      can = "," substr($0, RSTART + 7) ","
+      who = substr($0, 1, RSTART - 1)
+      sub(/ inherited$/, "", who)
+      if (who == me || who == "user:root") next
+      # Some are only for what is made in it later.
+      if (place == "above" && can ~ /,only_inherit,/) next
+      if (can ~ /,(write|add_file|append|add_subdirectory|delete|delete_child|writesecurity|chown),/) found = 1
+    }
+    END { exit !found }'
+}
+
 # Whether other users can change what is in this folder, also through a folder above it
 # or where a link points. What is above the home folder is not looked at.
 is_shared() {
   local dir=$1 place=${2:-last} mode uid gid target
   while :; do
+    # With a slash at the end, a link does not look like one.
+    while [[ "$dir" == ?*/ ]]; do dir=${dir%/}; done
     if [ -d "$dir" ]; then
       # shellcheck disable=SC2012 # the name is not read
       read -r mode _ uid gid _ < <(ls -ldn "$dir/.")
@@ -97,6 +115,7 @@ is_shared() {
         [[ "$mode" != ?????w* ]] ||
           { [ "$gid" = "$(id -g)" ] && [ "$(id -gn)" = "$(id -un)" ]; } || return 0
       fi
+      ! is_listed "$dir" "$place" || return 0
       if [ "$dir" -ef "$HOME" ] || [ "$dir" -ef / ]; then return 1; fi
       if [ -L "$dir" ]; then
         target=$(readlink "$dir")
@@ -110,7 +129,7 @@ is_shared() {
 }
 not_shared() {
   ! is_shared "$1" ||
-    die "other users can change $1 or a folder above it, so ohand is not safe there. Look at it with: ls -ld"
+    die "other users can change $1 or a folder above it, so ohand is not safe there. Look at it with: $LOOK"
 }
 
 # Folders of tools that come and go with a version or a project are not for this.
@@ -303,8 +322,8 @@ linux_hint() {
 # -----------------------------------------------------------------------------
 
 case "$(uname -s)" in
-  Darwin) OS=macos AUTOSTART=$PLIST ;;
-  Linux) OS=linux AUTOSTART=$UNIT_FILE ;;
+  Darwin) OS=macos AUTOSTART=$PLIST LOOK='ls -lde' ;;
+  Linux) OS=linux AUTOSTART=$UNIT_FILE LOOK='ls -ld' ;;
   *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" ;;
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
@@ -401,6 +420,8 @@ if [ "$autostart" = on ]; then
     autostart=keep
     echo "Keeping the arguments of the autostart that is there."
   fi
+elif [ "$autostart" = keep ] && is_ours autostart "$AUTOSTART" && is_shared "$BIN_DIR"; then
+  echo "warning: ohand starts by itself from $BIN_DIR, but other users can change that folder or one above it. Look at it with: $LOOK" >&2
 fi
 # Whether this user can make FILE.
 can_make() {

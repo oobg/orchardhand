@@ -240,7 +240,7 @@ scripts\install.ps1 -Uninstall
   and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
   and does not change PATH. A folder that other users can change is left out.
 - `--autostart` (`-Autostart`) refuses such a folder, also when you chose it. It looks at the folders above it and where
-  links point, up to your home folder.
+  links point, up to your home folder. An update of an autostart that is there goes on, with a warning.
 - The scripts record what they installed, in `~/.config/orchardhand/installed` or
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.

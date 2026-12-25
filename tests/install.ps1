@@ -67,6 +67,15 @@ try {
     & $install -From $Ohand -InstallDir $dir -NoAutostart
     Assert (-not (Get-Task)) 'still registered'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake'
+    # An update goes on where others can change the folder, but says so.
+    $said = @(& $install -Check -From $Ohand -InstallDir $dir 3>&1) -join "`n"
+    Assert ($said -notlike '*other users can change*') "warned about a safe folder: $said"
+    & icacls $dir /grant '*S-1-1-0:(OI)(CI)M' | Out-Null
+    foreach ($check in $true, $false) {
+        $said = @(& $install -Check:$check -From $Ohand -InstallDir $dir 3>&1) -join "`n"
+        Assert ($said -like '*other users can change*') "no warning, -Check is $check`: $said"
+    }
+    Assert ([bool] (Get-Task)) 'the update lost the autostart'
     & $install -Uninstall -InstallDir $dir
     & $install -Uninstall -InstallDir $dir      # again
     Assert (-not (Get-Task)) 'still registered after uninstall'

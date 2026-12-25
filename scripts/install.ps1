@@ -250,6 +250,9 @@ if (Test-Path -LiteralPath $Bin) {
 $runsAtLogin = $Autostart
 # Also when it was installed there before, or the owner named the folder.
 if ($runsAtLogin) { Assert-NotShared $InstallDir }
+elseif (-not $NoAutostart -and -not $Uninstall -and (Get-Autostart) -and (Test-Shared $InstallDir)) {
+    Write-Warning "ohand starts by itself from $InstallDir, but other users can change that folder or one above it. Look at it with: icacls"
+}
 if ($Autostart -and (Get-Task) -and -not (Get-Autostart)) {
     throw "The task $TaskName was not made by this script, or was changed since. Rename it first."
 }
