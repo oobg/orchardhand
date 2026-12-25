@@ -64,6 +64,8 @@ const DRAWN: Duration = Duration::from_millis(300);
 const PICTURE_TRIES: u32 = 3;
 const PICTURE_CALM: Duration = Duration::from_secs(1);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
+/// The same for text: how often to read a screen that does not stay still.
+const TEXT_READINGS: u32 = 3;
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
 /// One scroll step, as positions down the screen. It ends with a pause, so the
@@ -271,6 +273,13 @@ struct Known {
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
     is_quick: bool,
+}
+
+/// A reading that a caller may get if `is_sure`.
+struct Glance {
+    tree: Tree,
+    front: Option<Front>,
+    is_sure: bool,
 }
 
 /// A reading to tap on.
@@ -1032,24 +1041,86 @@ impl<C: Connect> Worker<C> {
     /// watches as long as [`Self::picture_of_result`], and also reads again only once.
     async fn read(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
         if !how.is_result {
-            return self.read_tree(how).await;
+            return self.read_shown(how, None).await;
         }
         let begun = Instant::now();
-        let first = self.read_tree(how.clone()).await;
+        let first = self.read_watched(&how).await;
         let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
         let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
         let _ = self.hold(left.unwrap_or_default()).await;
         let changed = self.scene().and_then(|scene| scene.changed);
         if changed < Some(begun) {
-            return first;
+            return self.read_shown(how, Some(first?)).await;
         }
         let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
         drawn.map_err(Unread::Refused)?;
-        self.read_tree(how).await
+        self.read_shown(how, None).await
     }
 
-    /// Also what was in front both before and after the reading, if that is known.
-    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
+    /// What a caller may get. The answers about the app in front are from moments before
+    /// and after the reading. With apps to keep out of, only a screen that never moved in
+    /// between shows that no other app was there meanwhile. Some never rest, such as a
+    /// video. Of those it gives what two readings in a row have in common.
+    /// `first` is the first reading, if there was one.
+    async fn read_shown(
+        &mut self,
+        how: Read,
+        mut first: Option<Glance>,
+    ) -> Result<(Tree, Option<Front>), Unread> {
+        let mut earlier: Option<Glance> = None;
+        let mut shared = None;
+        for _ in 0..TEXT_READINGS {
+            let now = match first.take() {
+                Some(first) => first,
+                None => self.read_watched(&how).await?,
+            };
+            if now.is_sure {
+                return Ok((now.tree, now.front));
+            }
+            if let Some(earlier) = earlier.filter(|earlier| earlier.front == now.front) {
+                let mut tree = now.tree.clone();
+                let has_all = tree.keep_shared(&earlier.tree);
+                // Of two different screens there may be only a few buttons left.
+                let is_enough = 2 * tree.elements.len() >= now.tree.elements.len();
+                shared = is_enough.then(|| (tree, now.front.clone()));
+                if has_all && let Some(shared) = shared {
+                    return Ok(shared);
+                }
+            } else {
+                shared = None;
+            }
+            earlier = Some(now);
+        }
+        shared.ok_or(Unread::Refused(Reason::KeptChanging))
+    }
+
+    /// Also whether the screen surely showed the same all the time. Without a stream that
+    /// is not known. This starts none, because that shows on the phone.
+    async fn read_watched(&mut self, how: &Read) -> Result<Glance, Unread> {
+        let is_open = how.keep_out.is_empty();
+        let changes = self.device.as_mut().and_then(Device::changes);
+        let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
+        let watched = watched.filter(|(scene, _)| scene.is_still && !is_open);
+        let (tree, front, ended) = self.read_tree(how.clone()).await?;
+        let is_sure = match watched {
+            None => is_open,
+            Some((scene, changes)) => {
+                // News of a change comes later than the change.
+                let left = PICTURE_AFTER.saturating_sub(ended.elapsed());
+                self.hold(left).await.map_err(Unread::Refused)?;
+                changes.has_changed().is_ok() && *changes.borrow() == scene
+            }
+        };
+        Ok(Glance {
+            tree,
+            front,
+            is_sure,
+        })
+    }
+
+    /// Also what was in front both before and after the reading, if that is known, and
+    /// when the reading ended.
+    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>, Instant), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
@@ -1068,7 +1139,8 @@ impl<C: Connect> Worker<C> {
             result = timeout(self.limits.read, reading) => result,
         };
         let result = result.unwrap_or(Err(Unread::NoData(self.limits.read)));
-        self.last_call = Instant::now();
+        let ended = Instant::now();
+        self.last_call = ended;
         let raw = result?;
         // Another app may have come to the front meanwhile, and be what was read.
         let after = self.front_or_unclear().await.map_err(Unread::Refused)?;
@@ -1077,7 +1149,8 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         let front = (after == before).then_some(after);
-        Ok((Tree::new(raw, how.quick, front.as_ref()), front))
+        let tree = Tree::new(raw, how.quick, front.as_ref());
+        Ok((tree, front, ended))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -2025,11 +2098,21 @@ impl<C: Connect> Worker<C> {
             // Another app may say the same.
             self.judge(shown.front.clone(), &of)?;
             if shows != Some(shown.tree.shows()) {
-                return Ok(self.moved(shown, &how));
+                return self.moved(&how, shown).await;
             }
         }
         let says = shown.tree.says();
-        let picked = choose(&mut pick, &shown.tree)?;
+        let picked = match choose(&mut pick, &shown.tree) {
+            Ok(picked) => picked,
+            Err(reason) if self.keep_out.is_empty() => return Err(reason),
+            // What it says about the choice comes from the reading.
+            Err(_) => {
+                let moved = self.moved(&how, shown).await?;
+                let tree = moved.tree.as_ref();
+                tree.map_or(Ok(()), |tree| choose(&mut pick, tree).map(drop))?;
+                return Ok(moved);
+            }
+        };
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
@@ -2048,26 +2131,33 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Ok(self.moved(shown, &how));
+                return self.moved(&how, shown).await;
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
             if !is_same {
-                return Ok(self.moved(shown, &how));
+                return self.moved(&how, shown).await;
             }
             readings += 1;
         }
     }
 
     /// The caller can choose again from what is there now.
-    fn moved(&mut self, shown: Shown, how: &Read) -> Report {
-        self.keep(&shown.tree, Some(shown.front), how);
-        Report {
-            tree: Some(shown.tree),
+    async fn moved(&mut self, how: &Read, shown: Shown) -> Result<Report, Reason> {
+        let first = Glance {
+            tree: shown.tree,
+            front: Some(shown.front),
+            is_sure: self.keep_out.is_empty(),
+        };
+        let shown = self.read_shown(how.clone(), Some(first)).await;
+        let (tree, front) = shown.map_err(unread_to_tap)?;
+        self.keep(&tree, front, how);
+        Ok(Report {
+            tree: Some(tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
-        }
+        })
     }
 
     /// Keeps only what its reader got to know, and not too much of it.
@@ -2118,14 +2208,7 @@ impl<C: Connect> Worker<C> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let changes = changes.filter(|changes| changes.borrow().is_still);
         let began = Instant::now();
-        let (tree, front) = self
-            .read_tree(how.clone())
-            .await
-            .map_err(|unread| match unread {
-                Unread::Refused(reason) => reason,
-                Unread::Locked => Reason::NotInFront(Front::Locked),
-                unread => Reason::NoScreen(Fault::Failed(unread.to_string())),
-            })?;
+        let (tree, front, _) = self.read_tree(how.clone()).await.map_err(unread_to_tap)?;
         let arrived = Instant::now();
         // Otherwise nobody knows what was read.
         let front = front.ok_or(Reason::Moved)?;
@@ -3022,6 +3105,15 @@ fn after_tap(wait: Wait) -> After {
         Wait::Checked => After::Once,
         Wait::Drawn => After::Drawn,
         Wait::Settled => After::Settled,
+    }
+}
+
+/// Why there is nothing to tap on.
+fn unread_to_tap(unread: Unread) -> Reason {
+    match unread {
+        Unread::Refused(reason) => reason,
+        Unread::Locked => Reason::NotInFront(Front::Locked),
+        unread => Reason::NoScreen(Fault::Failed(unread.to_string())),
     }
 }
 
