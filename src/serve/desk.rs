@@ -157,8 +157,7 @@ pub enum Order {
         steps: Vec<Move>,
         /// Needed for taps and scrolls.
         capture: Option<u64>,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     /// The steps that this agent just did, for a draft. Asks the iPhone nothing.
     Draft,
@@ -193,7 +192,8 @@ impl Order {
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
-            | Self::Type { then, .. } => then,
+            | Self::Type { then, .. }
+            | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
         }
     }
@@ -349,6 +349,7 @@ impl Answer {
         match self {
             Self::Text(text) => Some(text),
             Self::Acted(acted) => acted.text.as_deref(),
+            Self::Batch(batch) => batch.text.as_deref(),
             _ => None,
         }
     }
@@ -368,7 +369,8 @@ impl Answer {
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
-                has_picture = true;
+                let had_picture = batch.view.is_some() || !batch.pictures.is_empty();
+                has_picture = batch.text.take().is_none() || had_picture;
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
@@ -877,23 +879,34 @@ impl Desk {
         self.switcher.state(rules)
     }
 
-    /// Whether the screen may be shown right now. It waits for its turn behind an
-    /// input that is running.
-    pub async fn may_show(&self) -> Result<(), Hidden> {
-        let control = self.started.get().ok_or(Hidden::NotConnected)?;
-        let front = control.front().await.map_err(|_| Hidden::NoAnswer)?;
-        if self.switcher.is_open() && protects_any(&*self.access) {
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
+    }
+
+    /// Whether the screen may be shown while this is in front. `None` when the iPhone
+    /// has not told. It asks nothing.
+    pub fn may_show(&self, front: Option<&Front>) -> Result<Shows, Hidden> {
+        self.started.get().ok_or(Hidden::NotConnected)?;
+        if !protects_any(&*self.access) {
+            return Ok(Shows::Everything);
+        }
+        if self.switcher.is_open() {
             return Err(Hidden::Switcher);
         }
-        match front {
-            Front::App(id) => match self.access.is_protected(&id) {
-                Ok(false) => Ok(()),
+        match front.ok_or(Hidden::NoAnswer)? {
+            Front::App(id) => match self.access.is_protected(id) {
+                Ok(false) => Ok(Shows::ThisApp),
                 Ok(true) => Err(Hidden::Protected),
                 Err(_) => Err(Hidden::Unclear),
             },
-            Front::Home | Front::Locked => Ok(()),
+            Front::Home | Front::Locked => Ok(Shows::ThisApp),
             Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
         }
+    }
+
+    /// How late the iPhone may tell of another app.
+    pub fn late_news(&self) -> Duration {
+        self.limits.news
     }
 
     /// How many requests wait for their turn.
@@ -1109,6 +1122,15 @@ impl Switcher {
     fn is_open(&self) -> bool {
         self.memory.is_open()
     }
+}
+
+/// What the owner's page may show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    /// No app is protected.
+    Everything,
+    /// Only what is in front now.
+    ThisApp,
 }
 
 /// Why the owner's page may not show the screen. Agents on the same computer could
@@ -1675,8 +1697,8 @@ impl Hands<'_> {
             Order::Batch {
                 steps,
                 capture,
-                show,
-            } => Box::pin(self.batch(run, reply, (steps, *capture, *show)))
+                then,
+            } => Box::pin(self.batch(run, reply, (steps, *capture, then)))
                 .await
                 .map(|batch| Answer::Batch(Box::new(batch))),
             Order::Draft => self.draft(run).map(|kept| Answer::Drafted(Box::new(kept))),
@@ -1817,14 +1839,14 @@ impl Hands<'_> {
     }
 
     /// Everything on the screen after an action, or a short list for `goal`, if `expected`
-    /// is still in front. Also whether it is the same as before, if that can be told.
+    /// is still in front. After a batch, any app may be. Also whether it is the same as before, if that can be told.
     async fn read_result(
         &mut self,
         run: &Run<'_>,
-        expected: &Front,
+        expected: Option<&Front>,
         goal: Option<&str>,
     ) -> Result<(Text, Option<bool>), String> {
-        let is_opened = matches!(run.order, Order::Open { .. });
+        let is_opened = matches!(run.order, Order::Open { .. } | Order::Batch { .. });
         // An app shows a picture of its own at first.
         if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
@@ -1834,7 +1856,7 @@ impl Hands<'_> {
             Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
             read => read?,
         };
-        if front != *expected {
+        if expected.is_some_and(|expected| front != *expected) {
             return Err(OTHER_APP.into());
         }
         let looks = run.before.get().text.zip(self.saw(run, &tree));
@@ -1885,6 +1907,7 @@ impl Hands<'_> {
                     | Order::TapNamed { .. }
                     | Order::Pick { .. }
                     | Order::Type { .. }
+                    | Order::Batch { .. }
             ),
         };
         let asked = self.switcher.memory.asks();
@@ -2419,7 +2442,7 @@ impl Hands<'_> {
             if may_look && report.outcome == Outcome::Sent {
                 let front = if opened { report.front.as_ref() } else { None };
                 let front = front.unwrap_or(before);
-                match self.read_result(run, front, goal).await {
+                match self.read_result(run, Some(front), goal).await {
                     Ok((text, is_same)) => {
                         acted.text = Some(Box::new(text));
                         if let Some(is_same) = is_same {
@@ -2816,6 +2839,10 @@ mod tests {
             stopped: None,
             pictures: vec![(0, vec![1])],
             view: view(),
+            text: Some(Box::new(Text {
+                text: "a".into(),
+                is_complete: true,
+            })),
             ..Batched::failed(1, true, String::new())
         }));
         for answer in [&mut acted, &mut only_text, &mut batch] {

@@ -347,3 +347,81 @@ async fn nothing_touches_a_part_that_is_off_limits() {
     on.sends("screen --image FILE").await;
     on.refuses("tap 0.5 0.5", "refused").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tap_by_name_can_be_limited_to_a_zone() {
+    const OTHER: &str = "com.example.other";
+    let on = Setup::new().await;
+    let button = |name: &str, y: f64| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    let page = |elements| RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Shop".into()),
+        elements,
+        has_ended: true,
+        ..RawTree::default()
+    };
+    let (top, low) = (button("Open", 180.0), button("Close", 580.0));
+    on.phone.at().tree = Some(page(vec![top.clone(), low.clone()]));
+    on.sends("grid screen --image FILE --size 10").await;
+    // Between 64% and 82% of the way down.
+    on.sends("zone set feed A15:J18").await;
+    on.sends("point set shop.open --name Open").await;
+    on.sends("point set shop.close --name Close").await;
+
+    for line in ["tap --name Close --in feed", "tap @shop.close --in feed"] {
+        on.sends(line).await;
+        assert_eq!(on.ends().last(), Some(&(0.5, 0.75)), "{line}");
+    }
+    for line in ["tap --name Open --in feed", "tap @shop.open --in feed"] {
+        on.refuses(line, "outside_zone").await;
+    }
+    // It does not choose one of several.
+    on.phone.at().tree = Some(page(vec![top.clone(), button("Open", 580.0)]));
+    on.refuses("tap --name Open --in feed", "ambiguous").await;
+    on.sends("tap --name Open --number 2 --in feed").await;
+    on.refuses("tap --name Open --number 1 --in feed", "outside_zone")
+        .await;
+    on.phone.at().tree = Some(page(vec![top, low]));
+
+    // The same in a run, which stops there.
+    let file = on.folder.0.join("steps.txt");
+    let steps = async |lines: &str| {
+        std::fs::write(&file, lines).unwrap();
+        run(&on.folder, &["run", file.to_str().unwrap(), "--json"]).await
+    };
+    for name in ["--name Open", "@shop.open"] {
+        let before = on.phone.taps();
+        let lines = format!("tap --name Close --in feed\ntap {name} --in feed\ntap --name Close");
+        let out = steps(&lines).await;
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["reason"]["code"], "outside_zone", "{said}");
+        assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    }
+
+    // What makes no sense is refused before anything is asked.
+    let before = on.phone.taps();
+    for bad in [
+        "tap 0.5 0.75 --in feed",
+        "tap @screen.center --in feed",
+        "tap @shop.close+(0,0.01) --in feed",
+        "tap --name Close --in other",
+    ] {
+        assert!(!on.run(bad).await.status.success(), "{bad}");
+        assert!(!steps(bad).await.status.success(), "{bad}");
+    }
+    assert_eq!(on.phone.taps(), before);
+
+    // It belongs to one app.
+    on.phone.at().front = Front::App(OTHER.into());
+    on.refuses("tap --name Close --in feed", "wrong_app").await;
+    let out = steps("tap --name Close --in feed").await;
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"]["code"], "wrong_app", "{said}");
+    assert_eq!(on.phone.taps(), before);
+}

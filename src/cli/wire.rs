@@ -49,6 +49,11 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// The same, and again whenever something else is known.
+    Follow {
+        version: String,
+        address: Address,
+    },
     /// Reads what a Safari tab sends and receives.
     Net {
         version: String,

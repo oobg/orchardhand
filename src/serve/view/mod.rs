@@ -43,7 +43,7 @@ use tokio_util::{
 };
 
 use super::{
-    desk::{Desk, Hidden},
+    desk::{Desk, Hidden, Shows},
     handover,
     live::{Event, Working},
     only,
@@ -52,6 +52,7 @@ use super::{
 use crate::{
     aloud::{warn, warn_once},
     cli::setup::words::{Line, Words},
+    control::{Fronts, Heard},
     phone::{Error, Result},
 };
 
@@ -75,14 +76,15 @@ const STUCK: Duration = Duration::from_secs(20);
 const BUFFER: usize = 256 * 1024;
 /// How often to look which app is in front while somebody watches.
 const LOOK: Duration = Duration::from_millis(100);
-/// What was in front longer ago than this says nothing about the time between.
-const GAP: Duration = Duration::from_secs(1);
-/// Pictures arrive a little late, so one could still show a protected app.
-const LATE: Duration = Duration::from_millis(500);
-/// How many frames may wait for the next look.
-const HELD_BACK: usize = 120;
-/// How long a still picture waits for it.
-const STILL: Duration = Duration::from_secs(3);
+/// Even the fastest packet takes a while, so a picture is this much older than it seems.
+/// Until then, one could still show a protected app.
+const LATE: Duration = Duration::from_secs(2);
+/// How many frames may wait until they can be shown, about five seconds.
+const HELD_BACK: usize = 300;
+/// How long a still picture waits for that.
+const STILL: Duration = Duration::from_secs(5);
+/// From one request for a key frame to the next.
+const ASK_KEY: Duration = Duration::from_secs(1);
 
 /// One picture of the video, HEVC with start codes (Annex B).
 #[derive(Clone)]
@@ -91,6 +93,9 @@ pub struct Frame {
     /// parameter sets.
     pub is_key: bool,
     pub data: Arc<[u8]>,
+    /// The iPhone made it before this, see [`crate::control::watching::VideoFrame`].
+    pub made: Option<Instant>,
+    pub came: Instant,
 }
 
 /// The screen of one iPhone. Looking at it must not disturb the agents.
@@ -98,6 +103,10 @@ pub trait Screen: Send + Sync + 'static {
     /// Everything until the first key frame is skipped, so one has to come soon.
     /// Browsers show a frame only once the next one or two are there.
     fn watch(&self) -> broadcast::Receiver<Frame>;
+    /// Another key frame is needed, because the last ones could not be shown.
+    fn wants_key(&self);
+    /// What the iPhone tells on its own about the app in front. `None` while it does not.
+    fn fronts(&self) -> Option<Fronts>;
     /// A PNG, for browsers that cannot show the video.
     fn still(&self) -> Option<Vec<u8>>;
 }
@@ -165,19 +174,28 @@ pub fn close(store: &Store) -> Result<bool> {
     Ok(true)
 }
 
-/// When the screen may be shown. Every picture needs a look at the app in front
-/// before and after it, like the pictures for agents.
+/// When the screen may be shown. While an app is protected, a picture waits until the
+/// iPhone would have told of another app in front at the time it was made. So the video
+/// is behind by a little more than [`Desk::late_news`].
 #[derive(Clone)]
 struct Curtain {
     seen: Arc<watch::Sender<Seen>>,
     watching: Arc<AtomicUsize>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Seen {
-    /// Pictures from this time are fine. `None` when they are not.
-    fine: Option<(Instant, Instant)>,
+    fine: Fine,
     hidden: Option<Hidden>,
+}
+
+/// Which pictures may be shown, by the time at which they were made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fine {
+    All,
+    None,
+    /// From the first time on. Nobody can tell yet about any after the second.
+    Between(Instant, Instant),
 }
 
 /// Somebody watches, until this is dropped.
@@ -191,12 +209,8 @@ impl Drop for Watching {
 
 impl Curtain {
     fn new() -> Self {
-        let seen = Seen {
-            fine: None,
-            hidden: None,
-        };
         Self {
-            seen: Arc::new(watch::Sender::new(seen)),
+            seen: Arc::new(watch::Sender::new(Seen::NOTHING)),
             watching: Arc::default(),
         }
     }
@@ -206,71 +220,92 @@ impl Curtain {
         Watching(self.watching.clone())
     }
 
-    /// Looks at the app in front for as long as somebody watches, and a little
-    /// longer. Never ends.
-    async fn follow(&self, desk: &Desk) {
-        // Until when pictures were fine, and when that was last known.
-        let mut last: Option<(Instant, Instant)> = None;
-        let mut was_hidden = false;
+    /// Follows what the iPhone tells for as long as somebody watches, and a little
+    /// longer. It asks the iPhone nothing. Never ends.
+    async fn follow(&self, desk: &Desk, screen: &dyn Screen) {
+        // When pictures were last forbidden for a reason that the iPhone does not tell.
+        let mut forbidden = None;
         let mut watched = Instant::now();
         loop {
+            let now = Instant::now();
             if self.watching.load(Ordering::SeqCst) > 0 {
-                watched = Instant::now();
+                watched = now;
             } else if watched.elapsed() > LINGER {
-                (last, was_hidden) = (None, false);
-                self.seen.send_replace(Seen {
-                    fine: None,
-                    hidden: None,
-                });
+                self.seen.send_replace(Seen::NOTHING);
                 sleep(LOOK).await;
                 continue;
             }
-            let asked = Instant::now();
-            let result = desk.may_show().await;
-            let now = Instant::now();
-            let seen = match result {
-                Ok(()) => {
-                    let since = match last {
-                        Some((since, known)) if now - known <= GAP => since,
-                        _ if was_hidden => now + LATE,
-                        _ => now,
-                    };
-                    (last, was_hidden) = (Some((since, now)), false);
-                    Seen {
-                        fine: Some((since, asked)),
-                        hidden: None,
-                    }
-                }
+            let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
+            let result = desk.may_show(heard.as_ref().map(|heard| &heard.front));
+            if result == Err(Hidden::Switcher) {
+                forbidden = Some(now);
+            }
+            let before = self.seen.borrow().hidden;
+            self.seen.send_replace(match result {
+                Ok(Shows::Everything) => Seen {
+                    fine: Fine::All,
+                    hidden: None,
+                },
+                Ok(Shows::ThisApp) => Seen {
+                    fine: heard.map_or(Fine::None, |heard| {
+                        Fine::so_far(&heard, forbidden, desk.late_news())
+                    }),
+                    hidden: None,
+                },
                 // What is on the page already may stay there.
-                Err(hidden) => {
-                    last = None;
-                    was_hidden |= hidden != Hidden::NoAnswer;
-                    let before = self.seen.borrow().hidden;
-                    Seen {
-                        fine: None,
-                        hidden: match hidden {
-                            Hidden::NoAnswer => before,
-                            hidden => Some(hidden),
-                        },
-                    }
-                }
-            };
-            self.seen.send_replace(seen);
+                Err(Hidden::NoAnswer) => Seen {
+                    fine: Fine::None,
+                    hidden: before,
+                },
+                Err(hidden) => Seen {
+                    fine: Fine::None,
+                    hidden: Some(hidden),
+                },
+            });
             sleep(LOOK).await;
         }
     }
 }
 
-impl Seen {
-    /// Whether a picture from then may be shown. `None` when the next look tells.
-    fn allows(&self, at: Instant) -> Option<bool> {
-        match self.fine {
-            None => Some(false),
-            Some((since, _)) if at < since => Some(false),
-            Some((_, until)) if at <= until => Some(true),
-            Some(_) => None,
+impl Fine {
+    /// While this is in front, and it may be shown.
+    fn so_far(heard: &Heard, forbidden: Option<Instant>, late_news: Duration) -> Self {
+        let since = heard.since.into_std();
+        let since = forbidden.map_or(since, |at| at.max(since)) + LATE;
+        // Something that is coming may already be on the screen.
+        let calm = heard
+            .moving_since
+            .map_or(heard.asked, |at| at.min(heard.asked));
+        match calm.into_std().checked_sub(late_news) {
+            Some(until) => Self::Between(since, until),
+            None => Self::None,
         }
     }
+
+    /// Whether a picture may be shown that was made at that time, as far as its
+    /// timestamp tells, and surely before it came. `None` when a later look tells.
+    fn allows(self, made: Option<Instant>, came: Instant) -> Option<bool> {
+        match (self, made) {
+            (Self::All, _) => Some(true),
+            (Self::None, _) | (_, None) => Some(false),
+            (Self::Between(since, _), Some(made)) if made.min(came) < since => Some(false),
+            // A timestamp that is too early must not make it wait less.
+            (Self::Between(_, until), Some(_)) => (came <= until).then_some(true),
+        }
+    }
+
+    /// Whether a picture that is made now can be shown, now or later.
+    fn allows_new(self) -> bool {
+        let now = Instant::now();
+        self.allows(Some(now), now) != Some(false)
+    }
+}
+
+impl Seen {
+    const NOTHING: Self = Self {
+        fine: Fine::None,
+        hidden: None,
+    };
 }
 
 /// The page of one iPhone, until this is dropped.
@@ -323,10 +358,17 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
     };
     let closed = stop.clone();
     let (curtain, desk) = (page.curtain.clone(), page.desk.clone());
+    let screen = page.screen.clone();
+    let follow = async move {
+        match screen {
+            Some(screen) => curtain.follow(&desk, &*screen).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::spawn(async move {
         tokio::select! {
             () = closed.cancelled() => {}
-            () = curtain.follow(&desk) => {}
+            () = follow => {}
             result = axum::serve(listener, router(page)) => {
                 if let Err(e) = result {
                     warn_once(Words::because(Line::NoView, &e), || {
@@ -490,6 +532,8 @@ struct Now {
     waiting: usize,
     connected: Option<bool>,
     has_picture: bool,
+    /// The picture waits for news of another app.
+    is_late: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
     /// Names of the apps in the events, by bundle ID.
@@ -521,13 +565,15 @@ impl Page {
         let screen = self.screen.as_ref()?;
         let _watching = self.curtain.watch();
         let mut seen = self.curtain.seen.subscribe();
-        seen.wait_for(|seen| seen.allows(Instant::now()) != Some(false))
-            .await
-            .ok()?;
+        seen.wait_for(|seen| seen.fine.allows_new()).await.ok()?;
+        // Only the pretend iPhone has any, and it takes them at this moment. For a real one,
+        // the time at which it was taken has to come with the picture.
         let png = screen.still()?;
-        let at = Instant::now();
-        let seen = seen.wait_for(|seen| seen.allows(at).is_some()).await.ok()?;
-        (seen.allows(at) == Some(true)).then_some(png)
+        let made = Instant::now();
+        let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
+        let is_known = |seen: &Seen| allows(seen).is_some();
+        let seen = seen.wait_for(is_known).await.ok()?;
+        (allows(&seen) == Some(true)).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -535,6 +581,7 @@ impl Page {
         let live = self.desk.live();
         live.want_names();
         let events = live.events();
+        let seen = *self.curtain.seen.borrow();
         // Read once, so that the two below never contradict each other.
         let released = state
             .as_ref()
@@ -550,7 +597,8 @@ impl Page {
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
-            hidden: self.curtain.seen.borrow().hidden,
+            is_late: matches!(seen.fine, Fine::Between(..)),
+            hidden: seen.hidden,
             names: live.names(&events),
             events,
         }
@@ -608,7 +656,7 @@ async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> R
 /// Every frame comes after a byte that says if it is a key frame, and its length
 /// in four bytes. A length of zero is a sign of life.
 async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> Response {
-    let Some(screen) = &page.screen else {
+    let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut frames = screen.watch();
@@ -618,7 +666,8 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
         let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
-        let mut held = VecDeque::<(Instant, Frame)>::new();
+        let mut held = VecDeque::<Frame>::new();
+        let mut asked: Option<Instant> = None;
         let mut sent = Instant::now();
         loop {
             tokio::select! {
@@ -627,7 +676,7 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                         held.clear();
                         needs_key = true;
                     }
-                    Ok(frame) => held.push_back((Instant::now(), frame)),
+                    Ok(frame) => held.push_back(frame),
                     // This page is too slow. What comes next needs the lost frames.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         held.clear();
@@ -641,10 +690,10 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                     sent = Instant::now();
                 }
             }
-            let now = *seen.borrow();
-            while let Some((at, _)) = held.front()
-                && let Some(is_fine) = now.allows(*at)
-                && let Some((_, frame)) = held.pop_front()
+            let fine = seen.borrow().fine;
+            while let Some(next) = held.front()
+                && let Some(is_fine) = fine.allows(next.made, next.came)
+                && let Some(frame) = held.pop_front()
             {
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
@@ -657,6 +706,255 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                 send(&mut to, &frame.data).await?;
                 sent = Instant::now();
             }
+            // Only once a new one can be shown.
+            let has_key = !needs_key || held.iter().any(|frame| frame.is_key);
+            if !has_key && fine.allows_new() && asked.is_none_or(|at| at.elapsed() > ASK_KEY) {
+                screen.wants_key();
+                asked = Some(Instant::now());
+            }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Front, iphone::Reel, watching::Film};
+
+    const NEWS: Duration = Duration::from_secs(2);
+
+    /// Everything in milliseconds since the beginning.
+    fn at(ms: u64) -> tokio::time::Instant {
+        static BEGAN: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
+        *BEGAN.get_or_init(|| tokio::time::Instant::now() + NEWS) + Duration::from_millis(ms)
+    }
+
+    fn fine(since: u64, asked: u64, moving: Option<u64>, forbidden: Option<u64>) -> Fine {
+        let heard = Heard {
+            front: Front::Home,
+            since: at(since),
+            asked: at(asked),
+            moving_since: moving.map(at),
+        };
+        Fine::so_far(&heard, forbidden.map(|ms| at(ms).into_std()), NEWS)
+    }
+
+    fn allows(fine: Fine, made: u64) -> Option<bool> {
+        let made = at(made).into_std();
+        fine.allows(Some(made), made)
+    }
+
+    #[test]
+    fn a_picture_waits_until_the_iphone_would_have_told_of_another_app() {
+        let fine = fine(0, 10_000, None, None);
+        assert_eq!(allows(fine, 8000), Some(true));
+        assert_eq!(allows(fine, 8001), None);
+        // Something is coming since then.
+        let fine = self::fine(0, 10_000, Some(9000), None);
+        assert_eq!(allows(fine, 7000), Some(true));
+        assert_eq!(allows(fine, 7001), None);
+    }
+
+    #[test]
+    fn pictures_from_before_this_app_came_are_not_shown() {
+        // Another one was there for a moment, and the news of it came late.
+        let fine = fine(9000, 20_000, None, None);
+        for made in [6000, 7000, 9000, 10_999] {
+            assert_eq!(allows(fine, made), Some(false), "{made}");
+        }
+        assert_eq!(allows(fine, 11_000), Some(true));
+        // The app switcher may have been open until then.
+        let fine = self::fine(0, 20_000, None, Some(12_000));
+        assert_eq!(allows(fine, 13_999), Some(false));
+        assert_eq!(allows(fine, 14_000), Some(true));
+    }
+
+    #[test]
+    fn a_picture_that_nobody_knows_the_time_of_is_only_shown_without_protected_apps() {
+        let came = at(5000).into_std();
+        let fine = fine(0, 10_000, None, None);
+        assert_eq!(fine.allows(None, came), Some(false));
+        assert_eq!(Fine::None.allows(None, came), Some(false));
+        assert_eq!(Fine::All.allows(None, came), Some(true));
+    }
+
+    #[test]
+    fn a_picture_that_says_it_is_old_waits_as_long_as_any_other() {
+        let fine = fine(0, 10_000, None, None);
+        let allows = |made: u64, came: u64| {
+            let [made, came] = [made, came].map(|ms| at(ms).into_std());
+            fine.allows(Some(made), came)
+        };
+        assert_eq!(allows(5000, 8001), None);
+        assert_eq!(allows(5000, 8000), Some(true));
+        assert_eq!(allows(999, 8000), Some(false));
+    }
+
+    /// The timestamps of the iPhone from a moment on, in milliseconds.
+    #[derive(Debug, Clone, Copy)]
+    enum Off {
+        Never,
+        /// They go back by this much, and the reports with them or not.
+        Back(u64, bool),
+        /// They stand still for this long, and go on where they are.
+        Stops(u64),
+        /// One picture is ahead.
+        Ahead(u64),
+        /// They are ahead for good, and the reports with them or not.
+        Jumps(u64, bool),
+        /// They run at this speed, in percent, and the reports with them or not.
+        Speed(u64, bool),
+    }
+
+    impl Off {
+        /// What a picture and a report say that are made `ms` after the beginning.
+        fn says(self, from: u64, ms: u64) -> (u64, u64) {
+            let Some(after) = ms.checked_sub(from) else {
+                return (ms, ms);
+            };
+            let both = |said, with_reports| (said, if with_reports { said } else { ms });
+            match self {
+                Self::Never => (ms, ms),
+                Self::Back(by, with_reports) => both(ms - by, with_reports),
+                Self::Stops(long) => (ms - after.min(long), ms),
+                Self::Ahead(by) if after < 16 => (ms + by, ms),
+                Self::Ahead(_) => (ms, ms),
+                Self::Jumps(by, with_reports) => both(ms + by, with_reports),
+                Self::Speed(percent, with_reports) => {
+                    both(from + after * percent / 100, with_reports)
+                }
+            }
+        }
+    }
+
+    /// A protected app is on the screen for three seconds, and pictures come over the
+    /// network, sometimes late. Gives how many of it get out, and how many others.
+    fn goes_out(off: Off, from: u64, news_late: u64, stall: Option<(u64, u64)>) -> (usize, usize) {
+        const CAME: u64 = 20_000;
+        const GONE: u64 = 23_000;
+        const END: u64 = 32_000;
+        const PICTURE: u8 = 20 << 1;
+        let film = Film::default();
+        let mut reel = Reel::new(film.clone(), 1);
+        let mut viewer = film.watch();
+        // All in the order in which it comes: when, and the packet.
+        let mut packets = Vec::new();
+        let mut number = 0_u16;
+        for n in 0..END * 60 / 1000 {
+            let ms = n * 1000 / 60;
+            let (says, reported) = off.says(from, ms);
+            let is_secret = (CAME..GONE).contains(&ms);
+            let come = match stall {
+                Some((begins, long)) if (begins..begins + long).contains(&ms) => begins + long,
+                _ => ms,
+            } + 60;
+            let mut send = |head: &[u8], says: u64, body: &[u8]| {
+                let mut packet = head.to_vec();
+                packet.extend(((says * 24) as u32).to_be_bytes());
+                packet.extend(9_u32.to_be_bytes());
+                packet.extend(body);
+                packets.push((come, packet));
+            };
+            if n % 60 == 0 {
+                let time = (3_900_000_000 << 32) + (ms << 32) / 1000;
+                let mut head = vec![0x80, 200, 0, 6];
+                head.extend(9_u32.to_be_bytes());
+                head.extend(time.to_be_bytes());
+                // What `send` adds after the timestamp stands for the counts.
+                send(&head, reported, &[0; 4]);
+            }
+            // Every picture stands alone, so that each could be shown.
+            for unit in [
+                &[32 << 1, 1][..],
+                &[33 << 1, 1],
+                &[34 << 1, 1],
+                &[20 << 1, 1, u8::from(is_secret)],
+            ] {
+                let [high, low] = number.to_be_bytes();
+                send(&[0x80, 100, high, low], says, unit);
+                number = number.wrapping_add(1);
+            }
+        }
+        let mut packets = packets.into_iter().peekable();
+        let mut held = VecDeque::new();
+        let (mut secret, mut others) = (0, 0);
+        for now in (0..END + 5000).step_by(10) {
+            while let Some((come, packet)) = packets.next_if(|(come, _)| *come <= now) {
+                reel.take(&packet, at(come), true);
+                held.extend(std::iter::from_fn(|| viewer.frames.try_recv().ok()));
+            }
+            // As `follow` does it.
+            if now % 100 != 0 {
+                continue;
+            }
+            let fine = if (CAME + news_late..GONE + news_late).contains(&now) {
+                Fine::None
+            } else {
+                let since = if now < CAME + news_late {
+                    0
+                } else {
+                    GONE + news_late
+                };
+                self::fine(since, now, None, None)
+            };
+            while let Some(next) = held.front()
+                && let made = next.made.map(tokio::time::Instant::into_std)
+                && let Some(is_fine) = fine.allows(made, next.came.into_std())
+                && let Some(frame) = held.pop_front()
+            {
+                if !is_fine {
+                    continue;
+                }
+                // There can be several in one.
+                for unit in frame.data.windows(7) {
+                    match unit {
+                        [0, 0, 0, 1, PICTURE, 1, 1] => secret += 1,
+                        [0, 0, 0, 1, PICTURE, 1, _] => others += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (secret, others)
+    }
+
+    #[test]
+    fn no_picture_of_a_protected_app_goes_out_whatever_the_timestamps_say() {
+        let mut offs = vec![Off::Never, Off::Ahead(2500)];
+        offs.extend([1200, 8200, 8500, 10_000].map(Off::Stops));
+        for with_reports in [true, false] {
+            offs.extend([500, 1000, 2000].map(|by| Off::Back(by, with_reports)));
+            offs.extend([200, 1000, 2500].map(|by| Off::Jumps(by, with_reports)));
+            offs.extend([26, 97, 103, 150, 375].map(|speed| Off::Speed(speed, with_reports)));
+        }
+        for off in offs {
+            for from in [12_000, 19_000, 19_500, 20_500, 22_900] {
+                for news_late in [300, 1000, 1900] {
+                    for stall in [
+                        None,
+                        Some((18_500, 5000)),
+                        Some((21_500, 1700)),
+                        Some((22_000, 4500)),
+                    ] {
+                        let (secret, _) = goes_out(off, from, news_late, stall);
+                        assert_eq!(secret, 0, "{off:?} {from} {news_late} {stall:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_others_go_out_again_soon_after_the_timestamps_were_off() {
+        let (_, all) = goes_out(Off::Never, 0, 1000, None);
+        assert!(all > 60 * 22, "{all}");
+        for off in [
+            Off::Ahead(2500),
+            Off::Back(500, true),
+            Off::Back(500, false),
+        ] {
+            let (_, others) = goes_out(off, 10_000, 1000, None);
+            assert!(others > all - 60 * 5, "{off:?}: {others} of {all}");
+        }
+    }
 }
