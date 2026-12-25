@@ -704,6 +704,14 @@ fn name_step(name: &str) -> Value {
     json!({ "action": "tap", "name": name })
 }
 
+/// What a real iPhone gives there has only a space as the name of the app.
+fn on_home() -> RawTree {
+    RawTree {
+        app_name: Some(" ".into()),
+        ..keypad_tree()
+    }
+}
+
 fn wait_step(name: &str, seconds: f64) -> Value {
     json!({ "action": "wait_for_name", "name": name, "seconds": seconds })
 }
@@ -777,12 +785,14 @@ async fn a_name_that_does_not_come_ends_a_batch() {
     assert_eq!(server.phone.actions().len(), 2);
 
     // On the Home Screen nothing has a name, so nobody waits there.
+    server.phone.shows(on_home());
     let answer = server
         .batch(json!([act("home"), wait_step("Next page", 10.0)]))
         .await;
     let why = &answer["structuredContent"]["stopped"]["reason"];
     assert!(why.to_string().contains("Home Screen"), "{answer}");
     server.phone.show(app_in_front(APP));
+    server.phone.shows(keypad_tree());
     assert_eq!(server.phone.actions().len(), 3);
 
     for bad in [
