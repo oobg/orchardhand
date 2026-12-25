@@ -110,9 +110,9 @@ async fn an_input_ends_what_was_read() {
 async fn it_is_not_sure_when_a_change_can_go_unnoticed() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    // The screen is watched from the first input on.
-    let opened = run(&folder, &["open", "com.example.web"]).await;
-    assert!(opened.status.success());
+    // The screen is watched from the first press or touch on.
+    let pressed = run(&folder, &["home"]).await;
+    assert!(pressed.status.success(), "{}", text(&pressed.stderr));
     for flickers in [false, true, false] {
         phone.at().flickers = flickers;
         assert!(run(&folder, &["screen"]).await.status.success());
