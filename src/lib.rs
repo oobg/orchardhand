@@ -38,6 +38,7 @@ pub mod developer_mode;
 pub mod elements;
 mod ending;
 pub mod fake;
+mod guide;
 pub mod hooks;
 pub mod identity;
 mod image_restore;
