@@ -15,7 +15,7 @@ use super::{
     saved::{self, Address},
 };
 use crate::{
-    control::Reason,
+    control::{Expect, Reason},
     phone::{Error, Point, Result},
 };
 
@@ -183,8 +183,17 @@ impl Zones {
         Ok(())
     }
 
-    /// Of this app, or of all.
-    pub fn remove(&mut self, address: &Address, name: &str, app: Option<&str>) -> Result<()> {
+    /// Of this app, or of all. What nothing may touch stays, unless the owner has agreed.
+    pub fn remove(
+        &mut self,
+        address: &Address,
+        name: &str,
+        app: Option<&str>,
+        has_agreed: bool,
+    ) -> Result<()> {
+        if !has_agreed && self.is_off_limits(address, name, app) {
+            return Err(only_the_owner());
+        }
         let mut found = false;
         if let Some(apps) = self.phones.get_mut(&address.host.to_string()) {
             for (_, zones) in apps
@@ -229,9 +238,9 @@ impl Zones {
 pub fn off_limits(
     dir: PathBuf,
     address: &Address,
-) -> impl Fn(&str, &[Point]) -> std::result::Result<(), Reason> + Send + Sync + 'static {
+) -> impl Fn(Option<&Expect>, &[Point]) -> std::result::Result<(), Reason> + Send + Sync + 'static {
     let address = address.clone();
-    move |app, way| {
+    move |front, way| {
         // Agents of the server hear this too, so it does not say where the file is.
         let zones = Zones::load(&dir).map_err(|_| {
             Reason::Refused(
@@ -239,14 +248,27 @@ pub fn off_limits(
                     .into(),
             )
         })?;
+        let is_there = |id: &str| match front {
+            Some(Expect::App(app)) => id.eq_ignore_ascii_case(app),
+            Some(Expect::Home) => false,
+            None => true,
+        };
         let is_touched = |(id, _, area): (&str, &str, &Area)| {
-            area.is_off_limits && id.eq_ignore_ascii_case(app) && area.is_touched(way)
+            area.is_off_limits && is_there(id) && area.is_touched(way)
         };
         match zones.list(&address).any(is_touched) {
             true => Err(Reason::OffLimits),
             false => Ok(()),
         }
     }
+}
+
+pub fn only_the_owner() -> Error {
+    Error::Invalid(
+        "only the owner removes a part that nothing may touch, at a terminal, because this asks a \
+         question"
+            .into(),
+    )
 }
 
 fn unknown(name: &str) -> Error {
@@ -351,10 +373,21 @@ mod tests {
         }
         assert_eq!(zones.named(&mine, "feed").unwrap().len(), 2);
         assert!(zones.named(&other, "feed").is_err());
-        zones.remove(&mine, "feed", Some("a.b")).unwrap();
-        assert!(zones.remove(&mine, "feed", Some("a.b")).is_err());
+        zones.remove(&mine, "feed", Some("a.b"), false).unwrap();
+        assert!(zones.remove(&mine, "feed", Some("a.b"), false).is_err());
         assert_eq!(zones.named(&mine, "feed").unwrap()[0].app, "a.c");
-        zones.remove(&mine, "feed", None).unwrap();
+        zones.remove(&mine, "feed", None, false).unwrap();
+        assert_eq!(zones.list(&mine).count(), 0);
+        // Only when the owner has agreed.
+        let area = Area {
+            is_off_limits: true,
+            ..half
+        };
+        let app = "a.b".into();
+        zones.add(&mine, "buy", Zone { app, area }).unwrap();
+        assert!(zones.remove(&mine, "buy", None, false).is_err());
+        assert_eq!(zones.list(&mine).count(), 1);
+        zones.remove(&mine, "buy", None, true).unwrap();
         assert_eq!(zones.list(&mine).count(), 0);
     }
 }

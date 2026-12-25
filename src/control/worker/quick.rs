@@ -189,6 +189,13 @@ impl<C: Connect> Worker<C> {
             Some(watch) => {
                 self.uncovered(before.as_ref())?;
                 self.keep_watch(batch, watch, end - i, report).await?;
+                let certain_from = self.last_up.map(|up| up + APP_KNOWN);
+                if certain_from.is_some_and(|from| watch.known < from) {
+                    match self.may_touch(None, &[point]) {
+                        Err(Reason::OffLimits) => self.be_certain(batch, watch, report).await?,
+                        other => other?,
+                    }
+                }
                 watch
             }
             None => {
@@ -305,6 +312,33 @@ impl<C: Connect> Worker<C> {
                 Some(Err(fault)) => return Err(Reason::Phone(fault)),
             }
         }
+    }
+
+    /// Wait for an answer that also counts for the last tap.
+    async fn be_certain(
+        &mut self,
+        batch: &Batch,
+        watch: &mut Watch,
+        report: &mut BatchReport,
+    ) -> Result<(), Reason> {
+        // Its answer would be too old.
+        watch.question = None;
+        while self.last_up.is_some_and(|up| up.elapsed() < APP_KNOWN) {
+            self.go_on()?;
+            self.hold(NOTICE).await?;
+        }
+        let asked = Instant::now();
+        let mut question = self.question()?;
+        while asked.elapsed() <= self.limits.fresh {
+            self.go_on()?;
+            match self.answer(&mut question, NOTICE).await? {
+                None => {}
+                Some(Ok(front)) => return self.hear(batch, watch, asked, front, report),
+                Some(Err(Fault::Slow)) => break,
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            }
+        }
+        Err(Reason::TooSlow)
     }
 
     /// Draw the conclusions from an answer.

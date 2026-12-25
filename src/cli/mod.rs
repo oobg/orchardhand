@@ -1428,21 +1428,19 @@ async fn use_zones(
             }
         }
         ZoneAction::Remove { name, app } => {
-            if Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref()) {
-                let person = own::person().ok_or_else(|| {
-                    Error::Invalid(
-                        "only the owner removes a part that nothing may touch, at a terminal, \
-                         because this asks a question"
-                            .into(),
-                    )
-                })?;
+            let asks = Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref());
+            if asks {
+                let person = own::person().ok_or_else(zones::only_the_owner)?;
                 let question = format!("Let fingers touch {name} again? [y/N] ");
                 if !own::agrees(&person, question).await {
                     println!("Nothing was removed.");
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            Zones::change(dir, |zones| zones.remove(&address, &name, app.as_deref()))?;
+            // It may have become off limits since then.
+            Zones::change(dir, |zones| {
+                zones.remove(&address, &name, app.as_deref(), asks)
+            })?;
             println!("Removed.");
         }
     }

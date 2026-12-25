@@ -51,6 +51,9 @@ const STILL_GOOD: Duration = Duration::from_millis(500);
 /// No change is from a tap sooner than this after the touch, as long as nobody
 /// knows how fast the phone answers. On a real one it took at least 132 ms.
 const SOONEST: Duration = Duration::from_millis(100);
+/// From a tap until the phone says for certain that it opened another app. On a real one
+/// that took up to 190 ms.
+const APP_KNOWN: Duration = Duration::from_millis(500);
 /// How often to look again while waiting for the screen or an app.
 const POLL: Duration = Duration::from_millis(300);
 /// Without a readable screen, the most to wait until it shows what an input did.
@@ -2197,15 +2200,18 @@ impl<C: Connect> Worker<C> {
         self.avoid.clone()
     }
 
+    /// For [`Control::avoiding`](super::Control::avoiding).
+    fn may_touch(&self, front: Option<&Expect>, way: &[Point]) -> Result<(), Reason> {
+        self.avoid.get().map_or(Ok(()), |avoid| avoid(front, way))
+    }
+
     /// Put a finger down, follow the path and lift it. Whatever goes wrong
     /// after it is down, it is lifted.
     async fn gesture(&mut self, expect: &Expect, path: &[(Point, Duration)]) -> Result<(), Reason> {
         let mut at = path[0].0;
         let mut result = Ok(());
-        if let (Some(avoid), Expect::App(app)) = (self.avoid.get(), expect) {
-            let way: Vec<_> = path.iter().map(|(point, _)| *point).collect();
-            avoid(app, &way)?;
-        }
+        let way: Vec<_> = path.iter().map(|(point, _)| *point).collect();
+        self.may_touch(Some(expect), &way)?;
         self.permitted()?;
         self.begin_input();
         for (i, &(point, pause)) in path.iter().enumerate() {

@@ -3933,6 +3933,68 @@ async fn only_a_few_quick_taps_go_out_after_the_app_has_gone() {
     }
 }
 
+/// No finger goes to the middle of this app.
+fn keep_out_of_the_middle(control: &Control, of: &'static str) {
+    control.avoiding(move |front, _| match front {
+        None => Err(Reason::OffLimits),
+        Some(Expect::App(app)) if app == of => Err(Reason::OffLimits),
+        Some(_) => Ok(()),
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_wait_where_another_app_has_a_part_that_is_off_limits() {
+    const OTHER: &str = "com.example.web";
+    for from in [here(), Some(Expect::Home)] {
+        // How slow the answers are, and how long the other app takes to come.
+        for (delay, late) in [(50, 0), (50, 200), (300, 200), (1100, 0), (2500, 200)] {
+            for lifted in 1..=4 {
+                let phone = phone();
+                if from == Some(Expect::Home) {
+                    at(&phone).front = Front::Home;
+                }
+                at(&phone).front_delay = Duration::from_millis(delay);
+                let control = start(&phone);
+                keep_out_of_the_middle(&control, OTHER);
+                let batch = Batch {
+                    expect: from.clone(),
+                    ..many_points(&phone, &control, 8).await
+                };
+                let opens = async {
+                    wait_while!(taps(&phone) < lifted, Duration::from_millis(1));
+                    sleep(Duration::from_millis(late)).await;
+                    at(&phone).front = Front::App(OTHER.into());
+                };
+                let (report, ()) = tokio::join!(control.batch(batch), opens);
+                assert_eq!(taps(&phone), lifted, "{from:?} {delay} {late}");
+                let stopped = report.stopped.unwrap();
+                let why = stopped.report.reason;
+                assert!(matches!(why, Some(Reason::WrongApp { .. })), "{why:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_taps_go_on_where_nothing_is_off_limits() {
+    // Whether some app has such a part there, and how long the taps may take.
+    for (has_part, most) in [(false, 3000), (true, 15000)] {
+        let phone = phone();
+        let control = start(&phone);
+        control.front().await.unwrap();
+        at(&phone).front_delay = Duration::from_millis(1100);
+        control.avoiding(move |front, _| match front {
+            None if has_part => Err(Reason::OffLimits),
+            _ => Ok(()),
+        });
+        let report = control.batch(many_points(&phone, &control, 6).await).await;
+        assert_eq!((report.done.len(), report.stopped), (6, None));
+        let p = at(&phone);
+        let time = *p.times.last().unwrap() - p.times[0];
+        assert!(time < Duration::from_millis(most), "{time:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
     for how in 0..3 {
@@ -7914,8 +7976,8 @@ async fn the_whole_way_of_a_finger_is_asked_about_before_it_goes_down() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let is_refused = Arc::new(AtomicBool::new(true));
     let (kept, refuses) = (asked.clone(), is_refused.clone());
-    control.avoiding(move |app, way| {
-        kept.lock().unwrap().push((app.to_owned(), way.to_vec()));
+    control.avoiding(move |front, way| {
+        kept.lock().unwrap().push((front.cloned(), way.to_vec()));
         if refuses.load(Ordering::SeqCst) {
             return Err(Reason::OffLimits);
         }
@@ -7954,7 +8016,7 @@ async fn the_whole_way_of_a_finger_is_asked_about_before_it_goes_down() {
                 _ => control.scroll(scroll_to(Some("없음"))).await,
             };
             let asked = asked.lock().unwrap();
-            assert!(asked.iter().all(|(app, _)| app == APP), "{kind}");
+            assert!(asked.iter().all(|(front, _)| *front == here()), "{kind}");
             if refused {
                 assert_not_sent(&report, &phone);
                 assert_eq!(report.reason, Some(Reason::OffLimits), "{kind}");

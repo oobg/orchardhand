@@ -278,6 +278,8 @@ async fn nothing_touches_a_part_that_is_off_limits() {
     on.sends("grid screen --image FILE --size 10").await;
     // Between 64% and 82% of the way down.
     on.sends("zone set buy A15:J18 --off-limits").await;
+    on.sends("point set shop.red --name Red").await;
+    on.sends("point set shop.more --name More").await;
     let list = on.sends("zone list").await;
     assert!(list.trim_end().ends_with(", off limits"), "{list}");
     let look = "grid screen --image FILE --size 10";
@@ -296,24 +298,37 @@ async fn nothing_touches_a_part_that_is_off_limits() {
         "swipe up",
         "swipe up --in buy",
         "tap --name Red",
+        "tap @shop.red",
+        "tap @shop.more+(0,0.5)",
     ] {
         on.sends(look).await;
         on.refuses(line, "off_limits").await;
     }
     // Everything else still works.
-    for line in ["tap 0.5 0.5", "swipe 0.5 0.6 0.5 0.3", "tap --name More"] {
+    for line in [
+        "tap 0.5 0.5",
+        "swipe 0.5 0.6 0.5 0.3",
+        "tap --name More",
+        "tap @shop.more",
+        "tap @shop.more+(0,0.2)",
+    ] {
         on.sends(look).await;
         on.sends(line).await;
     }
     // A run stops there.
     let steps = on.folder.0.join("steps.txt");
-    std::fs::write(&steps, "tap 0.5 0.2\ntap 0.5 0.75\ntap 0.5 0.3\n").unwrap();
-    on.sends(look).await;
-    let before = on.phone.taps();
-    let out = run(&on.folder, &["run", steps.to_str().unwrap(), "--json"]).await;
-    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(said["reason"]["code"], "off_limits", "{said}");
-    assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    for lines in [
+        "tap 0.5 0.2\ntap 0.5 0.75\ntap 0.5 0.3\n",
+        "tap @shop.more\ntap @shop.red\ntap @shop.more\n",
+    ] {
+        std::fs::write(&steps, lines).unwrap();
+        on.sends(look).await;
+        let before = on.phone.taps();
+        let out = run(&on.folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["reason"]["code"], "off_limits", "{said}");
+        assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    }
     // Nobody at a terminal says that it may go.
     for line in ["zone remove buy", "zone set buy A1:B2"] {
         assert!(!on.run(line).await.status.success(), "{line}");
@@ -327,5 +342,8 @@ async fn nothing_touches_a_part_that_is_off_limits() {
     // Whether something is off limits is not known then.
     std::fs::write(on.folder.0.join("zones.json"), "{").unwrap();
     on.sends(look).await;
+    on.refuses("tap 0.5 0.5", "refused").await;
+    on.phone.at().front = Front::Home;
+    on.sends("screen --image FILE").await;
     on.refuses("tap 0.5 0.5", "refused").await;
 }

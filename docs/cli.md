@@ -364,11 +364,13 @@ ohand zone remove feed
   saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
   the reason is `off_limits`.
 - **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
-  else. Protect the app if nobody should use it. Keys such as Return still work.
+  else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return
+  still work.
 - A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
   terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
-- While the file with the zones is damaged, nothing is touched at all.
-- It does not count with `--runner`, or for a server that was started without the saved iPhone.
+- Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
+- It does not count with `--runner` or `--fake`.
 
 ## Several steps
 
