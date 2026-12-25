@@ -133,7 +133,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
 - It is no picture, so a swipe or a tap at a point still needs one from `--image`. [A tap by name](#tap-by-name) does
   not.
-- The rules for protected apps and for the app switcher are the same as for pictures.
+- The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
+  has what two readings in a row had in common.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). Without `--ids`, it has `identifier` in
   `not_requested`. If the screen could not be read, the answer has
   a `reason` like that of any other command.

@@ -5635,9 +5635,7 @@ async fn of_a_screen_that_never_rests_only_what_stays_is_given() {
         let control = start(&phone);
         let changing = async {
             for (read, next) in [(1, second), (2, third)] {
-                while at(&phone).trees_read < read {
-                    sleep(Duration::from_millis(1)).await;
-                }
+                wait_while!(at(&phone).trees_read < read, Duration::from_millis(1));
                 at(&phone).tree.as_mut().unwrap().elements = screen(&next);
             }
         };
