@@ -2442,14 +2442,12 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
         },
     ];
     for change in changes {
-        let server = start(Fake::with(Trouble::Slow)).await;
-        let later = async {
-            wait_while!(server.phone.connections() == 0);
-            sleep(Duration::from_millis(200)).await;
-            server.store.update(change).unwrap();
-        };
-        let call = result(server.call("iphone_read_screen", json!({})));
-        let (read, ()) = tokio::join!(call, later);
+        let server = start(Fake::default()).await;
+        let store = server.store.clone();
+        server
+            .phone
+            .after_reading(move || store.update(change).unwrap());
+        let read = result(server.call("iphone_read_screen", json!({}))).await;
         assert_eq!(read["isError"], true, "{read}");
         assert!(!read.to_string().contains("Pick"), "{read}");
     }
