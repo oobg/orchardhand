@@ -34,6 +34,9 @@ pub trait Home {
     fn running(&self) -> Result<Running>;
     /// An agent was let in some other time.
     fn has_agent(&self) -> Result<bool>;
+    /// It is not known for which iPhone some agent was let in. The next server takes it
+    /// over for the saved one, without asking.
+    fn adopts_agents(&self) -> Result<bool>;
     /// Runs the server in this process until `end`, and lets go of the iPhone then.
     fn serve(&self, end: impl Future<Output = ()>) -> impl Future<Output = Result<()>>;
     fn is_ready(&self) -> impl Future<Output = Result<()>>;
@@ -75,6 +78,7 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
             home.say(&Line::StartIt.into());
             return Ok(true);
         }
+        say_adopted(home)?;
         let is_on = start_at_login(home).await;
         if is_on {
             home.say(&Line::InviteLater.into());
@@ -82,6 +86,7 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
         return Ok(is_on);
     }
 
+    say_adopted(home)?;
     let stop = CancellationToken::new();
     let mut server = pin!(home.serve(stop.cancelled()));
     let ended = |ended: Result<()>| {
@@ -126,6 +131,14 @@ pub async fn finish(home: &impl Home, at_login: bool) -> Result<bool> {
             ended(server.await)
         }
     }
+}
+
+/// Before the server does it, because it does it only once.
+fn say_adopted(home: &impl Home) -> Result<()> {
+    if home.adopts_agents()? {
+        home.say(&Line::AdoptsAgents.into());
+    }
+    Ok(())
 }
 
 fn because(line: Line, why: &crate::phone::Error) -> Words {
@@ -222,6 +235,13 @@ impl Home for Real<'_> {
         Ok(state.connections.values().any(|c| c.is_live(now)))
     }
 
+    fn adopts_agents(&self) -> Result<bool> {
+        let now = self.store.now();
+        let state = self.store.read()?;
+        let mut agents = state.connections.values();
+        Ok(!state.knows_its_iphone() && agents.any(|c| c.is_live(now)))
+    }
+
     async fn serve(&self, end: impl Future<Output = ()>) -> Result<()> {
         begin::here(self.store.clone(), end).await
     }
@@ -282,6 +302,25 @@ mod tests {
         journal::Kind,
         state::{State, temporary},
     };
+
+    #[test]
+    fn says_once_that_agents_of_an_unknown_iphone_count_for_this_one() {
+        let terminal = Terminal::new();
+        let store = temporary();
+        let home = Real {
+            store: store.clone(),
+            terminal: &terminal,
+        };
+        assert!(!home.adopts_agents().unwrap());
+        let connect = |s: &mut State| {
+            let [name, client, here] = ["Agent", "client", "here"].map(String::from);
+            s.connect(store.now(), name, client, Rights::ALL, here);
+        };
+        store.update(connect).unwrap();
+        assert!(home.adopts_agents().unwrap());
+        assert_eq!(store.update(|s| s.serves("one").adopted).unwrap(), 1);
+        assert!(!home.adopts_agents().unwrap());
+    }
 
     #[test]
     fn only_an_input_of_the_new_agent_counts() {
