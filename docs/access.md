@@ -376,7 +376,8 @@ Do not add it to the certificates that a whole computer trusts. Whoever has the 
 
 ### Use a public certificate
 
-Apps that cannot be given a certificate need one that everyone accepts. `tailscale cert` makes one. **It puts the
+Apps that cannot be given a certificate need one that everyone accepts. `tailscale cert` makes one. On a Mac, the command
+may only be inside the app, as `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. **It puts the
 name of this computer and of your tailnet in public logs, and they stay there.** If the name should not be public, rename
 the computer in Tailscale first. HTTPS has to be
 [turned on for the tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates). Then run:

@@ -116,7 +116,7 @@ As JSON, one event looks like this. The values are made up.
 | `command.partial` | The first steps were sent, and the rest was not |
 | `command.unclear` | Nobody knows if it arrived |
 
-`reason` is a [code](results.md). `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+`reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
 
 ## Spoken
 
