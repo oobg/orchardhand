@@ -7871,14 +7871,14 @@ async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
         assert_eq!(at(&phone).trees_read - before, 2, "{name}");
     }
     // The stream ended after the caller had read, and the screen is another one.
-    let phone = watched();
-    let control = start(&phone);
+    let ended = watched();
+    let control = start(&ended);
     let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
-    ends(&mut at(&phone));
-    tree_of(&mut at(&phone)).elements[0].name = Some("삭제".into());
+    ends(&mut at(&ended));
+    tree_of(&mut at(&ended)).elements[0].name = Some("삭제".into());
     let report = swiped(&control, &seen).await;
     assert_eq!(report.reason, Some(Reason::Moved));
-    assert_not_sent(&report, &phone);
+    assert_not_sent(&report, &ended);
     // Another app says the same.
     let phone = phone();
     at(&phone).stream = None;
