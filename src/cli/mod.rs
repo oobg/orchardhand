@@ -707,6 +707,11 @@ pub enum SkillAction {
         /// From `ohand skill list`
         name: String,
     },
+    /// Change the steps of a preset in your editor. Only the owner does this
+    Edit {
+        /// From `ohand skill list`
+        name: String,
+    },
     /// Remove a draft or a preset. Only the owner removes a preset
     Remove {
         /// From `ohand skill list`
@@ -839,7 +844,7 @@ impl Command {
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
-                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+                SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
             ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
@@ -1700,6 +1705,14 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
                 false => Line::DraftNotSaved.into(),
             };
             println!("{}", words.told_in(language, &setup::words::this_program()));
+        }
+        SkillAction::Edit { name } => {
+            let person = own::person();
+            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was changed.");
+            }
         }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {
