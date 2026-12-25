@@ -155,6 +155,7 @@ pub enum Order {
     Scroll {
         direction: Direction,
         capture: u64,
+        then: Then,
     },
     Open {
         /// A bundle ID or the exact name of an installed app.
@@ -207,6 +208,7 @@ impl Order {
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
+            | Self::Scroll { then, .. }
             | Self::Type { then, .. }
             | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
@@ -2003,7 +2005,7 @@ impl Hands<'_> {
     ) -> Result<Answer, String> {
         let (front, tree) = self.tree(run, ids, *part != Part::All).await?;
         self.saw(run, &tree);
-        let text = elements::part(&tree, part, sizes).map_err(|none| match none {
+        let text = elements::part_for_agent(&tree, part, sizes).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
             NoSection::Incomplete => {
                 "a part of the screen did not arrive, and what did has no section with this name. \
@@ -2097,7 +2099,7 @@ impl Hands<'_> {
             let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
             return Ok((list.of(&front), is_same));
         }
-        let text = elements::text(&tree);
+        let text = elements::text_for_agent(&tree);
         run.told.replace(Some(tree.told.clone()));
         let text = Text {
             text,
@@ -2601,7 +2603,7 @@ impl Hands<'_> {
                             Some(list) => list.text,
                             None => {
                                 run.told.replace(Some(tree.told.clone()));
-                                elements::text(&tree)
+                                elements::text_for_agent(&tree)
                             }
                         };
                         Some((CHOOSE_AGAIN, text))
