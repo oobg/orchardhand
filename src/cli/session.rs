@@ -1568,6 +1568,7 @@ impl Session {
             .as_ref()
             .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
         let stops = report.stopped.is_some();
+        let added = report.added_to().map(|_| Reason::TextAdded);
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -1577,6 +1578,9 @@ impl Session {
                     .ok_or_else(|| Why::new(Code::Refused, "there was nothing to do"))?;
                 // Waiting sends nothing, but the steps before it did.
                 last.outcome = Outcome::Sent;
+                if matches!(last.reason, None | Some(Reason::TextAdded)) {
+                    last.reason = added;
+                }
                 last
             }
             Some(stopped) => {

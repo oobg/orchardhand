@@ -621,6 +621,13 @@ pub enum Reason {
         "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
     )]
     Restyled,
+    /// All of the text is there. Only its field had more in it before.
+    #[error("the text is there, but the field already held something, and both are in it now")]
+    TextAdded,
+    #[error(
+        "the field holds something else than when the text was checked, so Return was not pressed"
+    )]
+    ChangedSince,
     /// Counted from 1. The text has no words in it, because it may be kept.
     #[error(
         "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
@@ -1437,6 +1444,17 @@ pub struct BatchReport {
     /// Why there is neither `screen` nor `capture`, although [`Batch::show`] asked
     /// for one. The steps may still have worked.
     pub not_shown: Option<Reason>,
+}
+
+impl BatchReport {
+    /// The first step whose text went behind something that the field already held.
+    /// Several texts one after the other belong together.
+    pub fn added_to(&self) -> Option<usize> {
+        let is_text = |i: usize| self.done.get(i).is_some_and(|step| step.typed.is_some());
+        (0..self.done.len()).find(|&i| {
+            self.done[i].reason == Some(Reason::TextAdded) && !i.checked_sub(1).is_some_and(is_text)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
