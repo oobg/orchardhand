@@ -248,7 +248,7 @@ You change the setting yourself. No other protected app can be opened like this.
   `ohand give`.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
-  and the way back. They can [wait until you turn on](reference/events.md#one-element) one of these switches.
+  and the way back. The commands can also [wait until you turn on](reference/events.md#one-element) one of these switches.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap nothing, not even the way back.
