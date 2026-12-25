@@ -141,6 +141,19 @@ async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> R
     done.map(drop).map_err(|e| e.to_string())
 }
 
+/// The owner agrees. Gives what they were asked.
+async fn question(dir: &Path, entry: &str, app: &str) -> String {
+    let asked = Arc::new(std::sync::Mutex::new(String::new()));
+    let said = asked.clone();
+    let person: Box<logins::Person> = Box::new(move |question| {
+        *said.lock().unwrap() = question;
+        Box::pin(async { Some("yes".into()) })
+    });
+    let done = logins::allow(dir, &Pretend::default(), Some(&*person), entry, app).await;
+    done.unwrap();
+    asked.lock().unwrap().clone()
+}
+
 async fn allow(dir: &Path) {
     allow_as(Some("yes"), dir, "Shop", APP).await.unwrap();
 }
@@ -224,6 +237,32 @@ async fn the_password_goes_into_the_field_and_nowhere_else() {
     for part in [PASSWORD, "Xq7", "Zebra"] {
         assert!(!said.contains(part));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_process_with_a_password_leaves_no_core_dump() {
+    let limit = || {
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        // SAFETY: it only writes to this one.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
+        limit
+    };
+    // So that the login has something to lower, where the system allows one.
+    let mut before = limit();
+    before.rlim_cur = before.rlim_max;
+    // SAFETY: it only reads this one.
+    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &before) };
+    let mut all = Setting::new().await;
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+    assert_eq!(limit().rlim_cur, 0);
+    assert_eq!(limit().rlim_max, before.rlim_max);
+    #[cfg(target_os = "linux")]
+    // SAFETY: it only reads a mark of this process.
+    assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -553,8 +592,12 @@ async fn the_vault_can_refuse() {
     let answer = all.log_in().await;
     all.assert_refused(&answer, "tried_already");
     assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
-    // The owner can allow it at once, for all names.
-    allow(&all.folder.0).await;
+    // The owner can allow it at once, for all names, and hears which.
+    let names = "the same login as shop1, which can then be typed again at once too.";
+    let asked = question(&all.folder.0, "Shop", APP).await;
+    assert!(asked.contains(names), "{asked}");
+    let asked = question(&all.folder.0, "Shop", APP).await;
+    assert!(!asked.contains("same login"), "nothing waits any more");
     assert!(logins::find(&all.folder.0, "shop1").is_ok());
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");
@@ -623,18 +666,9 @@ async fn letters_need_the_english_keyboard() {
 #[tokio::test]
 async fn the_question_says_what_it_is_about() {
     let folder = Folder::new();
-    let asked = Arc::new(std::sync::Mutex::new(String::new()));
     let mut questions = Vec::new();
     for (entry, app) in [("Shop", APP), ("Shop", "com.example.other"), ("two1", APP)] {
-        let said = asked.clone();
-        let person: Box<logins::Person> = Box::new(move |question| {
-            *said.lock().unwrap() = question;
-            Box::pin(async { Some("yes".into()) })
-        });
-        let vault = Pretend::default();
-        let done = logins::allow(&folder.0, &vault, Some(&*person), entry, app).await;
-        done.unwrap();
-        questions.push(asked.lock().unwrap().clone());
+        questions.push(question(&folder.0, entry, app).await);
     }
     let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
     let has = |at: usize, part: &str| questions[at].contains(part);

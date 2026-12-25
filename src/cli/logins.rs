@@ -249,7 +249,8 @@ pub async fn allow(
         return Err(Error::Invalid(why.into()));
     }
     let name = plain(wanted);
-    let before = load(dir)?.allowed.into_iter().find(|a| a.entry == name);
+    let saved = load(dir)?.allowed;
+    let before = saved.iter().find(|a| a.entry == name);
     let failed = |e: Failure| Error::Invalid(e.to_string());
     let program = vault.program().map_err(failed)?;
     let entries = vault.entries(&program).await.map_err(failed)?;
@@ -265,13 +266,21 @@ pub async fn allow(
             before.app
         )
     });
+    let unlocks = unlocked(&saved, &name, &entry.place);
+    let unlocks = (!unlocks.is_empty()).then(|| {
+        format!(
+            "This is the same login as {}, which can then be typed again at once too.\n",
+            unlocks.join(" and ")
+        )
+    });
     let question = format!(
-        "From now on, everyone who can run ohand here may have the password of\n  {}, in the vault {}, {}\ntyped into {app}, without another question. The password can show on the iPhone afterwards.\nohand gets it with {}, and with no other program.\n{}To allow it, type yes: ",
+        "From now on, everyone who can run ohand here may have the password of\n  {}, in the vault {}, {}\ntyped into {app}, without another question. The password can show on the iPhone afterwards.\nohand gets it with {}, and with no other program.\n{}{}To allow it, type yes: ",
         plain(&entry.title),
         plain(&entry.vault),
         for_sites(&entry.sites),
         plain(&program.to_string_lossy()),
         replaces.unwrap_or_default(),
+        unlocks.unwrap_or_default(),
     );
     let answer = person(question).await;
     if answer.as_deref().map(str::trim) != Some("yes") {
@@ -305,6 +314,13 @@ pub async fn allow(
     Ok(format!(
         "Allowed. `ohand login` types {name} into {app}. Take it back with `ohand vault remove`."
     ))
+}
+
+/// The other names of this item that wait until it may be typed again.
+fn unlocked(saved: &[Allowed], name: &str, place: &Place) -> Vec<String> {
+    let waits = |a: &&Allowed| a.entry != name && a.place() == *place && a.ready(now()).is_err();
+    let names = saved.iter().filter(waits);
+    names.map(|a| plain(&a.entry)).collect()
 }
 
 fn choose<'a>(entries: &'a [Entry], wanted: &str) -> Result<&'a Entry> {

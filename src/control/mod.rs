@@ -678,6 +678,8 @@ pub enum Reason {
     Halted,
     #[error("ran out of time")]
     OutOfTime,
+    #[error("too little time is left to type all of it, so none of it was typed")]
+    TooLittleTime,
     #[error("the screen could not be read: {0}")]
     NoScreen(Fault),
     #[error("{APPS_SILENT}. Restarting the iPhone helped the one time that this was seen")]

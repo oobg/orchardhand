@@ -622,7 +622,7 @@ impl From<&Reason> for Why {
                      nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
                 );
             }
-            Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
+            Reason::OutOfTime | Reason::TooLittleTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
