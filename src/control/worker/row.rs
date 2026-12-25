@@ -24,6 +24,7 @@ impl<C: Connect> Worker<C> {
         mut pick: PickRow,
         tx: oneshot::Sender<RowReport>,
     ) {
+        let began = Instant::now();
         self.halt = row.halt.clone();
         let mut times = Times::new();
         let input = self.tracks.batch.as_ref().map(|track| track.input);
@@ -49,9 +50,9 @@ impl<C: Connect> Worker<C> {
                     ..Batch::default()
                 };
                 let mut run = Run::on(ready.ground, ready.expect.clone());
-                let (began, all) = (Instant::now(), (0, row.count));
+                let (first_tap, all) = (Instant::now(), (0, row.count));
                 Box::pin(self.quick(&mut batch, all, &mut run, &mut taps)).await;
-                times.push(("taps", began.elapsed()));
+                times.push(("taps", first_tap.elapsed()));
                 sent = run.sent;
                 if taps.stopped.is_none() {
                     let began = Instant::now();
@@ -65,7 +66,7 @@ impl<C: Connect> Worker<C> {
                 }
             }
         }
-        self.end_tracks(&mut taps, sent).await;
+        self.end_tracks(&mut taps, began, sent).await;
         let last = match &taps.stopped {
             Some(stopped) => Some(&stopped.report),
             None => taps.done.last(),
@@ -156,6 +157,7 @@ impl<C: Connect> Worker<C> {
         pick: &mut PickRow,
         ready: &Row,
     ) -> Result<(), Reason> {
+        // The question from after the last tap is also the one before this reading.
         let mut expect = Some(ready.expect.clone());
         let shown = match self.read_to_tap(&row.how, &mut expect).await {
             // The last tap may still have changed the screen meanwhile.

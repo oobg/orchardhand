@@ -19,6 +19,7 @@ use super::{
 use crate::{
     control::Limits,
     phone::{Error, Result},
+    plain,
 };
 
 /// What the definition of a command does not say.
@@ -590,13 +591,16 @@ pub const MORE: &[More] = &[
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
+            "--keep-words is for commands and names that auto-correction would change. It costs two more keys for each word, Left and Right. The last word gets none when nothing follows it, so Return may still change that one.",
+            "It works only in an ordinary text or message field that ohand can read. For a search, an address or an unclear field it ends with no_words_kept, and nothing is typed.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For text_added it is there too, but the field already held something: empty it first if only the text should be there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
             "ohand type \"hello\" --screen 7f3a9c21-12",
+            "ohand type \"grep -r ohand\" --keep-words --image now.png",
         ],
     },
     More {
@@ -730,7 +734,7 @@ pub const MORE: &[More] = &[
         fields: &["name", "by", "state", "began", "ended", "once_per"],
         notes: &[
             "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
-            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "by is the agent, and null for ohand run. A name is the same routine for you and for every agent.",
             "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
             "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
         ],
@@ -1057,13 +1061,24 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "note accept",
+        notes: &[
+            "It shows the whole text and asks a question, so it needs a person at a terminal.",
+            "The note stays marked as proposed by an agent, also for the agents that get it.",
+        ],
+        examples: &["ohand note accept n3f9a"],
+        ..NONE
+    },
+    More {
         command: "note restore",
         examples: &["ohand note restore n3f9a"],
         ..NONE
     },
     More {
         command: "note remove",
-        notes: &["It asks a question, so it needs a person at a terminal."],
+        notes: &[
+            "A draft goes at once. A note asks a question, so it needs a person at a terminal.",
+        ],
         examples: &["ohand note remove n3f9a"],
         ..NONE
     },
@@ -1075,6 +1090,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "labs on",
+        notes: &["Only the owner turns labs on."],
         examples: &["ohand labs on NAME"],
         ..NONE
     },
@@ -1294,7 +1310,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. So far they run for `control.taken` and `control.returned`.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` and `control.lost` yet.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE
@@ -1315,7 +1331,12 @@ pub const MORE: &[More] = &[
     More {
         command: "help",
         group: "Help",
-        examples: &["ohand help agent", "ohand help tap", "ohand help --json"],
+        examples: &[
+            "ohand help agent",
+            "ohand help agent --all",
+            "ohand help tap",
+            "ohand help --json",
+        ],
         ..NONE
     },
 ];
@@ -1421,13 +1442,13 @@ const RESULTS: [(Ending, &str, &str, &str); 6] = [
         Ending::Unknown,
         "unknown",
         "It may have arrived.",
-        "Never repeat it. Take a picture and see what it did.",
+        "Never repeat it. Look with `ohand screen` and see what it did.",
     ),
     (
         Ending::Partial,
         "partial",
         "Some steps went out and the rest did not.",
-        "Do not run all steps again. Take a picture, then do only the rest.",
+        "Do not run all steps again. Look with `ohand screen`, then do only the rest.",
     ),
 ];
 
@@ -1528,20 +1549,20 @@ Labs are features to try before they are finished. All are off until the owner t
 const INTRO: &str = "\
 ohand controls one real iPhone from this computer. Every command does one thing and then says how it ended.
 
-It can: take pictures of the screen, list its texts and buttons, tap, swipe, type with the keyboard, press keys and buttons, open apps, go home, go
-back to the app before, and run several steps at once.
+It can: take pictures of the screen, list its texts and buttons, tap, swipe, type with the keyboard, press keys and buttons, zoom and turn with
+two fingers, open apps, go home, go back to the app before, and run several steps at once.
 
 It cannot:
 - unlock the iPhone or confirm payments. Leave these to the owner
 - type passwords, except one that the owner allowed for the app in front, with `ohand login`
 - read the data of other apps, install apps, or run a shell on the iPhone
-- turn, zoom or pinch. It works with the iPhone upright
+- work while the iPhone is held sideways. Hold it upright
 ";
 
 const READY: &str = "\
 1. Is it connected? The line has to say `connected`:
      ohand devices
-   Nothing there? The owner has to set it up once: see `ohand pair` and `ohand use` below.
+   Nothing there? The owner has to set it up once: see `ohand help pair` and `ohand help use`.
 2. Is it unlocked, and may you use it?
      ohand screen --image now.png
    `ok` means yes. `locked` means that the owner has to unlock it. `taken_over` means that the owner has the iPhone.
@@ -1581,9 +1602,10 @@ the middle, 1 1 the bottom right.
 From a picture: divide by its size. A button at pixel 603, 1311 of a picture with 1206 x 2622 pixels is at 0.5 0.5.
 If your tool shows the picture smaller, divide by the size that it shows.
 
-The points in the examples below are from another iPhone. Always measure in your own picture.
+The points in all examples are from another iPhone. Always measure in your own picture.
 
-Aliases are short names for apps and commands. Presets are ready-made presses with blanks. Both are explained below.
+Aliases are short names for apps and commands. Presets are ready-made presses with blanks. See `ohand help
+alias` and `ohand help preset`.
 ";
 
 const RULES: &str = "\
@@ -1671,6 +1693,7 @@ const PROBLEMS: &str = "\
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
 - `app_not_found`: the iPhone lists some apps in English. 노션 finds Notion by its sound, but a name that means the same
   in another language does not. Look in `ohand apps`, use the bundle ID, and add a short name for the next time.
+- `ios_asks`: iOS asks something, such as whether an app may use the location. Ask the owner to answer it on the iPhone.
 - `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
 - Digits and spaces: both keyboards type them, so name the one that you see.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,
@@ -1679,8 +1702,7 @@ const PROBLEMS: &str = "\
   permission or a payment.
 - It is slow: every command asks the iPhone which app is in front, which takes about a second. A picture of a page full
   of photos is large and can take 7 seconds, or 20 for the whole command. Add --timing to see where the time goes.
-- `not_connected`: the iPhone may be asleep, off, or outside of the Tailscale network. `ohand stop` and a new try helps
-  when only the connection is stuck.
+- `not_connected`: tell the owner what the line `Next:` says. `ohand status` says it again, and why.
 ";
 
 const FIRST_STEPS: &str = "\
@@ -1818,8 +1840,12 @@ fn usage(command: &clap::Command) -> String {
     usage.trim_start_matches("Usage: ").trim().into()
 }
 
-/// Two columns, the first as wide as its widest entry up to a limit.
+/// Two columns, the first as wide as its widest entry up to a limit. With `--plain`, one line
+/// for each without columns.
 fn table(rows: &[(String, String)], indent: usize) -> String {
+    if plain::is_on() {
+        return rows.iter().map(|(a, b)| format!("{a}: {b}\n")).collect();
+    }
     let width = rows
         .iter()
         .map(|(a, _)| a.chars().count())
@@ -1858,7 +1884,11 @@ pub fn overview(root: &clap::Command) -> String {
         &[
             (
                 "ohand help agent".into(),
-                "Everything on one page. Agents start here".into(),
+                "What an agent has to know, on one page. Agents start here".into(),
+            ),
+            (
+                "ohand help agent --all".into(),
+                "Everything on one page".into(),
             ),
             (
                 "ohand help results".into(),
@@ -1908,13 +1938,14 @@ pub fn dress(root: clap::Command) -> clap::Command {
             command.mut_subcommand(name, |sub| {
                 let page = sub.clone().render_help().to_string();
                 let page = page.replace(" (see more with '--help')", "");
-                shorten(sub).override_help(page)
+                shorten(sub).override_help(plain::page(page))
             })
         })
     }
-    let mut root = walk("", root);
+    // Below the option instead of in a column.
+    let mut root = walk("", root).next_line_help(plain::is_on());
     root.build();
-    let page = overview(&root);
+    let page = plain::page(overview(&root));
     shorten(root).override_help(page)
 }
 
@@ -2060,7 +2091,7 @@ fn all_commands(root: &clap::Command) -> String {
             writeln!(text, "  {example}").ok();
         }
     }
-    text += "\nOptions that every command takes, not needed after `ohand use`:\n";
+    text += "\nOptions that every command takes. Those for another iPhone are not needed after `ohand use`:\n";
     let rows: Vec<_> = root
         .get_arguments()
         .filter(|arg| arg.is_global_set())
@@ -2068,6 +2099,76 @@ fn all_commands(root: &clap::Command) -> String {
         .collect();
     text += &table(&rows, 4);
     text
+}
+
+/// One line for each command. Everything else is one `ohand help` away.
+fn command_list(root: &clap::Command) -> String {
+    let rows: Vec<_> = commands(root)
+        .into_iter()
+        .map(|(name, command)| {
+            let mut line = first_sentence(&about(command)).to_owned();
+            let notes = more(&name).map_or(NONE.notes, |more| more.notes);
+            if notes.iter().any(|note| note.starts_with("Only the owner")) {
+                line += " (only the owner)";
+            }
+            (name, line)
+        })
+        .collect();
+    format!(
+        "`ohand help tap` shows the options of a command, with examples.\n\n{}",
+        table(&rows, 2)
+    )
+}
+
+/// Without what comes after it. "e.g." ends none.
+fn first_sentence(text: &str) -> &str {
+    let ends = text
+        .match_indices(". ")
+        .find(|(at, _)| text[at + 2..].starts_with(char::is_uppercase));
+    ends.map_or(text, |(at, _)| &text[..at])
+}
+
+/// How a command can end. The reasons come with a `Next:` of their own.
+fn endings() -> String {
+    let rows: Vec<_> = RESULTS
+        .iter()
+        .map(|(_, name, means, next)| ((*name).to_owned(), format!("{means} {next}")))
+        .collect();
+    format!(
+        "The first word of the output says how a command ended. After a refusal, the line `Next:` says what to do.\n\n{}",
+        table(&rows, 2)
+    )
+}
+
+/// What an agent needs before its first command. Many tools cut a longer text.
+fn short_guide(root: &clap::Command, dir: &Path) -> Vec<(&'static str, String)> {
+    let more = [
+        (
+            "ohand help agent --all",
+            "Everything on one page, about 90 KB",
+        ),
+        (
+            "ohand help <command>",
+            "One command, with its options and examples",
+        ),
+        (
+            "ohand help results",
+            "All reasons, and the fields of --json",
+        ),
+    ];
+    let more = more.map(|(line, about)| (line.to_owned(), about.to_owned()));
+    vec![
+        ("What it is", INTRO.into()),
+        ("Is it ready?", READY.into()),
+        ("Rules", RULES.into()),
+        ("Look, act, check", LOOP.into()),
+        ("Points and names", PLACES.into()),
+        ("Problems", PROBLEMS.into()),
+        ("Results", endings()),
+        ("Commands", command_list(root)),
+        ("More", table(&more, 2)),
+        ("This computer", here_text(dir)),
+    ]
 }
 
 /// What is set up on this computer. Asks nobody and shows no address.
@@ -2212,16 +2313,21 @@ fn guide(root: &clap::Command, dir: &Path) -> Vec<(&'static str, String)> {
 /// The text for `ohand help` with these words after it.
 pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        [] => Ok(overview(root)),
-        ["agent"] => {
-            let mut text = String::from("# ohand, the whole guide\n");
-            for (title, body) in guide(root, dir) {
+    let text = match words[..] {
+        [] => overview(root),
+        ["agent"] | ["agent", "--all"] => {
+            let (title, parts) = if words.len() == 1 {
+                ("the guide for agents", short_guide(root, dir))
+            } else {
+                ("the whole guide", guide(root, dir))
+            };
+            let mut text = format!("# ohand, {title}\n");
+            for (title, body) in parts {
                 write!(text, "\n## {title}\n\n{body}").ok();
             }
-            Ok(text)
+            text
         }
-        ["results"] => Ok(results()),
+        ["results"] => results(),
         _ => {
             let mut command = root;
             for word in words {
@@ -2229,9 +2335,10 @@ pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String
                     .find_subcommand(word)
                     .ok_or_else(|| unknown(root, word))?;
             }
-            Ok(command.clone().render_help().to_string())
+            command.clone().render_help().to_string()
         }
-    }
+    };
+    Ok(plain::page(text))
 }
 
 /// The same content with types.
@@ -2294,12 +2401,16 @@ pub fn as_json(root: &clap::Command, dir: &Path) -> Value {
     })
 }
 
+/// They stop agents or let them go on, so only a very close word suggests them.
+const SWITCHES: [&str; 5] = ["take", "give", "stop", "lock", "disconnect"];
+
 /// For a word that is no command. Names the one that was probably meant.
 pub fn unknown(root: &clap::Command, word: &str) -> Error {
     let near = root
         .get_subcommands()
         .filter(|command| !command.is_hide_set())
         .map(|command| (distance(word, command.get_name()), command.get_name()))
+        .filter(|(far, name)| *far <= 1 || !SWITCHES.contains(name))
         .min()
         .filter(|(far, name)| *far <= 2 && *far < name.len().min(word.chars().count()));
     Error::Invalid(match near {

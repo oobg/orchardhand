@@ -67,6 +67,14 @@ pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
     }
 }
 
+/// After a protected app in the list.
+pub fn may_open(language: Language) -> &'static str {
+    match language {
+        English => "(agents may open it)",
+        Korean => "에이전트가 열 수 있습니다.",
+    }
+}
+
 pub fn view(language: Language) -> &'static str {
     match language {
         English => {

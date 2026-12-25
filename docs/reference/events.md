@@ -21,6 +21,9 @@ There are four ways to hear what happens, besides the Rust module:
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
 | `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
 
+`iphone_wait_event` only lists the events that `ohand` notices today and that are not only for hooks. Asking for another one
+is answered at once with `unknown` and the reason.
+
 ```sh
 ohand wait control.returned --timeout 300
 ohand hook add control.taken -- say "You have the iPhone"
@@ -159,7 +162,7 @@ As JSON, one event looks like this. The values are made up.
 | `command.partial` | The first steps were sent, and the rest was not |
 | `command.unclear` | Nobody knows if it arrived |
 
-`reason` is a [code](results.md). `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+`reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
 
 ## Spoken
 

@@ -9,7 +9,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::{Fake, Folder, keep, ohand, text};
-use orchardhand::cli::cause::{Cause, LastFailure};
+use orchardhand::cli::cause::{Cause, LastFailure, by_line};
+use orchardhand::control::Fault;
 #[cfg(unix)]
 use orchardhand::control::{Front, Power};
 use serde_json::Value;
@@ -300,6 +301,20 @@ async fn an_iphone_that_stays_silent_is_a_failure() {
     );
     assert_eq!(now["next"], Cause::NoAnswer.next());
     assert_eq!(LastFailure::load(&folder.0).unwrap().code, Cause::NoAnswer);
+}
+
+/// Not only the status. Each step is on a line of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_says_what_to_do_when_the_iphone_is_silent() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().no_front = Some(Fault::Slow);
+    for args in [&["screen"][..], &["tap", "--name", "OK"]] {
+        let out = common::run(&folder, args).await;
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(said.contains(&by_line(Cause::NoAnswer.next())), "{said}");
+    }
+    assert!(phone.at().touches.is_empty());
 }
 
 /// The file does not say which iPhone it was.

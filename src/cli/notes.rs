@@ -1,17 +1,20 @@
 //! Short facts about an app that the owner wrote down, such as "search is behind the icon
 //! at the top right". `ohand serve` gives them to agents that use the app.
 //!
-//! Nothing is noted by itself, and nothing here comes from the screen.
+//! Nothing is noted by itself. An agent can propose one, and no agent gets that before the
+//! owner has read and accepted it.
 
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    own::{Person, agrees, by_owner},
+    own::{By, Person, accept_note, agrees, by_owner, remove_note, save_note},
     room::{self, Listed, Room},
     saved,
+    skill::{MOST_OF_AGENT, folder, maker},
     uses::{self, Went},
 };
 use crate::{
@@ -22,6 +25,8 @@ use crate::{
 };
 
 const FILE: &str = "app-notes.json";
+/// As the owner sees it, see [`folder`].
+const DRAFTS: &str = "drafts/app-notes.json";
 /// In characters.
 const LONGEST: usize = 200;
 const ROOM: Room = Room {
@@ -37,6 +42,12 @@ pub struct Note {
     text: String,
     /// In seconds since 1970.
     saved: u64,
+    /// Only in a draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<By>,
+    /// Whether an agent proposed it. Not which one, because every agent gets the note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_agent: bool,
 }
 
 /// By a short name that `ohand` chose. It says nothing, also not how many there are.
@@ -71,17 +82,59 @@ fn check_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn load(dir: &Path) -> Result<Notes> {
+/// What an agent may not propose, as far as that can be told. The owner reads the rest.
+fn check_private(text: &str) -> Result<()> {
+    const CODE: usize = 4;
+    // Some signs only look different, such as a wide @.
+    let text: String = text.nfkc().collect();
+    let mut digits = 0;
+    let has_code = text.chars().any(|c| {
+        match c {
+            c if c.is_numeric() => digits += 1,
+            ' ' | '-' => {}
+            _ => digits = 0,
+        }
+        digits >= CODE
+    });
+    let small = text.to_lowercase();
+    let has_sign = ["@", "://", "www."].iter().any(|sign| small.contains(sign));
+    if has_code || has_sign || has_dotted_word(&text) {
+        return invalid(
+            "a note has no address, no dot inside a word and no long number. Write only how the \
+             app works, and nothing about the user",
+        );
+    }
+    Ok(())
+}
+
+/// Such as `example.com`, but not `27.2` or `e.g.`.
+fn has_dotted_word(text: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    text.windows(4).any(|part| {
+        part[0].is_alphanumeric() && part[1] == '.' && part[2..].iter().all(|c| c.is_alphabetic())
+    })
+}
+
+/// `damaged`: what to say then.
+fn read(dir: &Path, name: &str, damaged: &str) -> Result<Notes> {
     match fs::read(dir.join(FILE)) {
         // What serde says would quote the file.
-        Ok(data) => serde_json::from_slice(&data).map_err(|_| {
-            Error::Invalid(format!(
-                "{FILE} is damaged, so agents get no notes. Delete it to start over"
-            ))
-        }),
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|_| Error::Invalid(format!("{name} is damaged{damaged}"))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Notes::new()),
-        Err(e) => invalid(format!("cannot read {FILE}: {e}")),
+        Err(e) => invalid(format!("cannot read {name}: {e}")),
     }
+}
+
+fn load(dir: &Path) -> Result<Notes> {
+    let damaged = ", so agents get no notes. Delete it to start over";
+    read(dir, FILE, damaged)
+}
+
+fn load_drafts(dir: &Path) -> Result<Notes> {
+    let damaged = ". It has only what agents proposed, and your notes are in another file. Delete \
+                   it to start over with the drafts";
+    read(&folder(dir), DRAFTS, damaged)
 }
 
 fn change<T>(dir: &Path, change: impl FnOnce(&mut Notes) -> Result<T>) -> Result<T> {
@@ -89,6 +142,15 @@ fn change<T>(dir: &Path, change: impl FnOnce(&mut Notes) -> Result<T>) -> Result
     let mut notes = load(dir)?;
     let changed = change(&mut notes)?;
     saved::replace(&dir.join(FILE), &notes)?;
+    Ok(changed)
+}
+
+fn change_drafts<T>(dir: &Path, change: impl FnOnce(&mut Notes) -> T) -> Result<T> {
+    let folder = folder(dir);
+    let _lock = saved::lock(&folder, FILE)?;
+    let mut drafts = load_drafts(dir)?;
+    let changed = change(&mut drafts);
+    saved::replace(&folder.join(FILE), &drafts)?;
     Ok(changed)
 }
 
@@ -112,18 +174,39 @@ impl Note {
         is_bundle_id(&self.app) && check_text(&self.text).is_ok()
     }
 
+    /// The same with who made it, which is what that agent says.
+    fn drafted(&self) -> String {
+        let by = self.maker();
+        format!("by an agent that calls itself {by}\n  {}", self.shown())
+    }
+
+    fn maker(&self) -> String {
+        self.by.as_ref().map_or("nobody".into(), maker)
+    }
+
     /// Everything in it can be seen.
     fn shown(&self) -> String {
-        let damaged = match self.is_sound() {
-            true => "",
-            false => "  ! agents do not get it, because it is damaged",
-        };
-        format!(
-            "{}  \"{}\"{damaged}",
-            written(&self.app),
-            written(&self.text)
-        )
+        let gap = crate::plain::gap();
+        let mut line = format!("{}{gap}\"{}\"", written(&self.app), written(&self.text));
+        if self.by_agent {
+            line += gap;
+            line += "proposed by an agent";
+        }
+        if !self.is_sound() {
+            line += gap;
+            line += "! agents do not get it, because it is damaged";
+        }
+        line
     }
+}
+
+/// What waits for the owner. No agent may hear of it.
+pub fn list_drafts(dir: &Path) -> Result<Vec<(String, String)>> {
+    let notes = load_drafts(dir)?.into_iter();
+    let about = |note: &Note| format!("draft, not accepted: {}", note.drafted());
+    Ok(notes
+        .map(|(id, note)| (written(&id), about(&note)))
+        .collect())
 }
 
 /// The name and what it says. `away`: only the ones that were put away.
@@ -145,9 +228,25 @@ fn find<'a>(notes: &'a mut Notes, id: &str) -> Result<&'a mut Note> {
     note.ok_or_else(|| Error::Invalid("there is no such note; `ohand note list` shows all".into()))
 }
 
-pub fn show(dir: &Path, id: &str) -> Result<String> {
+/// The note with this name, if it is no draft. When the drafts cannot be read, that is why
+/// a name is missing.
+fn note_or_draft(dir: &Path, id: &str) -> Result<std::result::Result<Note, Note>> {
+    let drafts = load_drafts(dir).map(|mut drafts| drafts.remove(id));
+    if let Ok(Some(draft)) = drafts {
+        return Ok(Err(draft));
+    }
     let mut notes = load(dir)?;
-    let note = find(&mut notes, id)?;
+    if !notes.contains_key(id) {
+        drafts?;
+    }
+    Ok(Ok(find(&mut notes, id)?.clone()))
+}
+
+pub fn show(dir: &Path, id: &str) -> Result<String> {
+    let note = match note_or_draft(dir, id)? {
+        Ok(note) => note,
+        Err(draft) => return Ok(format!("draft, not accepted: {}", draft.drafted())),
+    };
     let away = match note.is_away(dir, id) {
         true => format!(
             "\nIt was put away, so agents do not get it. `ohand note restore {id}` brings it back."
@@ -167,14 +266,97 @@ fn check_room(dir: &Path, notes: &Notes, app: &str) -> Result<()> {
     ROOM.check(dir, app, others.collect())
 }
 
-fn new_id(notes: &Notes) -> String {
+/// That neither a note nor a draft has.
+fn new_id(notes: &Notes, others: &Notes) -> String {
     loop {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let id = format!("n{}", &id[..4]);
-        if !notes.contains_key(&id) {
+        if !notes.contains_key(&id) && !others.contains_key(&id) {
             return id;
         }
     }
+}
+
+/// Why a proposal was not kept.
+#[derive(Debug)]
+pub enum Unsaved {
+    /// What is wrong with it, for the agent.
+    Refused(String),
+    /// This can name files of this computer, which is nothing for an agent.
+    Failed(Error),
+}
+
+/// Keeps what an agent proposes as a draft, and gives back its name. This can wait for
+/// another process.
+pub fn propose(dir: &Path, app: &str, text: &str, by: By) -> std::result::Result<String, Unsaved> {
+    let checked = check_text(text).and_then(|()| check_private(text));
+    checked.map_err(|why| Unsaved::Refused(why.to_string()))?;
+    let connection = by.connection.clone();
+    let is_from_it = |note: &&Note| {
+        let by = note.by.as_ref();
+        by.is_some_and(|by| by.connection == connection)
+    };
+    let note = Note {
+        app: app.into(),
+        text: text.into(),
+        saved: now(),
+        by: Some(by),
+        by_agent: false,
+    };
+    // It needs only their names, and `accept` looks again.
+    let notes = load(dir).unwrap_or_default();
+    let id = change_drafts(dir, |drafts| {
+        // Only its own ones, so that it hears of no others.
+        if drafts.values().filter(is_from_it).count() >= MOST_OF_AGENT {
+            return None;
+        }
+        let id = new_id(drafts, &notes);
+        drafts.insert(id.clone(), note);
+        Some(id)
+    });
+    id.map_err(Unsaved::Failed)?.ok_or_else(|| {
+        Unsaved::Refused(format!(
+            "{MOST_OF_AGENT} of your notes wait for the user already. Ask them to accept or \
+             remove some with `ohand note` on their computer"
+        ))
+    })
+}
+
+/// Makes a draft a note, if the owner says so. Gives back its name.
+pub async fn accept(dir: &Path, id: &str, person: Option<&Person>) -> Result<Option<String>> {
+    let person = by_owner(person)?;
+    let Some(draft) = load_drafts(dir)?.remove(id) else {
+        return invalid("there is no such draft; `ohand note list` shows all");
+    };
+    if !draft.is_sound() {
+        return invalid(format!(
+            "this draft is damaged. `ohand note remove {id}` removes it"
+        ));
+    }
+    check_room(dir, &load(dir)?, &draft.app)?;
+    let question = accept_note(&draft.maker(), &draft.shown(), person.language());
+    if !agrees(person, question).await {
+        return Ok(None);
+    }
+    // Only what the owner read, whatever became of the file.
+    let note = Note {
+        saved: now(),
+        by: None,
+        by_agent: true,
+        ..draft
+    };
+    let name = change(dir, |notes| {
+        check_room(dir, notes, &note.app)?;
+        // Another note may have got this name meanwhile.
+        let name = match notes.contains_key(id) {
+            true => new_id(notes, &Notes::new()),
+            false => id.into(),
+        };
+        notes.insert(name.clone(), note);
+        Ok(name)
+    })?;
+    change_drafts(dir, |drafts| drafts.remove(id))?;
+    Ok(Some(name))
 }
 
 /// Only the owner does this, at a terminal. Gives back its name.
@@ -192,30 +374,33 @@ pub async fn add(
         app: app.into(),
         text: text.into(),
         saved: now(),
+        by: None,
+        by_agent: false,
     };
     check_text(text)?;
     check_room(dir, &load(dir)?, app)?;
-    let question = format!(
-        "{}\nEvery agent that you let see the screen gets this note when it uses the app, and so \
-         does the service behind it.\nSave it? [y/N] ",
-        note.shown()
-    );
+    let question = save_note(&note.shown(), person.language());
     if !agrees(person, question).await {
         return Ok(None);
     }
     change(dir, |notes| {
         check_room(dir, notes, app)?;
-        let id = new_id(notes);
+        let id = new_id(notes, &load_drafts(dir).unwrap_or_default());
         notes.insert(id.clone(), note);
         Ok(Some(id))
     })
 }
 
-/// Only the owner does this, at a terminal.
+/// Only the owner does this, at a terminal. A draft goes at once.
 pub async fn remove(dir: &Path, id: &str, person: Option<&Person>) -> Result<bool> {
-    let shown = find(&mut load(dir)?, id)?.shown();
+    let Ok(note) = note_or_draft(dir, id)? else {
+        // Nobody uses it.
+        change_drafts(dir, |drafts| drafts.remove(id))?;
+        return Ok(true);
+    };
+    let shown = note.shown();
     let person = by_owner(person)?;
-    if !agrees(person, format!("{shown}\nRemove this note? [y/N] ")).await {
+    if !agrees(person, remove_note(&shown, person.language())).await {
         return Ok(false);
     }
     change(dir, |notes| Ok(notes.remove(id)))?;
@@ -236,20 +421,36 @@ pub fn restore(dir: &Path, id: &str) -> Result<()> {
     })
 }
 
-/// What an agent gets that uses this app: the names and the texts. Not more than the owner
-/// could save, whatever is in the file.
-pub fn for_agent(dir: &Path, app: &str) -> Vec<(String, String)> {
+/// What an agent gets of a note.
+#[derive(Debug, PartialEq)]
+pub struct Told {
+    id: String,
+    pub text: String,
+    /// Whether an agent proposed it.
+    pub by_agent: bool,
+}
+
+/// The notes for an agent that uses this app, the ones that the owner wrote first. Not more
+/// than the owner could save, whatever is in the file.
+pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
     let notes = load(dir).unwrap_or_default().into_iter();
     let wanted = notes.filter(|(id, note)| {
         note.app.eq_ignore_ascii_case(app) && note.is_sound() && !note.is_away(dir, id)
     });
-    let wanted = wanted.map(|(id, note)| (id, note.text));
-    wanted.take(ROOM.most_for_app).collect()
+    let wanted = wanted.map(|(id, note)| Told {
+        id,
+        text: note.text,
+        by_agent: note.by_agent,
+    });
+    let mut wanted: Vec<_> = wanted.collect();
+    wanted.sort_by_key(|note| note.by_agent);
+    wanted.truncate(ROOM.most_for_app);
+    wanted
 }
 
 /// They were of use, because an agent used their app.
-pub fn note_use(dir: &Path, notes: &[(String, String)]) {
-    for (id, text) in notes {
+pub fn note_use(dir: &Path, notes: &[Told]) {
+    for Told { id, text, .. } in notes {
         if let Err(why) = uses::note(dir, &used_as(id), std::slice::from_ref(text), Went::Worked) {
             complain!("warning: cannot remember that a note was used: {why}");
         }
@@ -259,13 +460,18 @@ pub fn note_use(dir: &Path, notes: &[(String, String)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cli::history, serve::state::temporary};
+    use crate::{
+        cli::{history, setup::words::Language},
+        serve::state::temporary,
+    };
 
     const APP: &str = "com.example.notes";
     const DAY: u64 = 24 * 60 * 60;
 
     fn says(answer: &'static str) -> Box<Person> {
-        Box::new(move |_| Box::pin(async move { Some(answer.to_owned()) }))
+        Box::new(Person::new(Language::English, move |_| {
+            Box::pin(async move { Some(answer.to_owned()) })
+        }))
     }
 
     async fn added(dir: &Path, app: &str, text: &str) -> Result<Option<String>> {
@@ -296,6 +502,24 @@ mod tests {
         assert!(!remove(dir, &id, Some(&*says("n"))).await.unwrap());
         assert!(remove(dir, &id, Some(&*says("y"))).await.unwrap());
         assert!(show(dir, &id).is_err());
+    }
+
+    #[test]
+    fn the_owner_sees_the_note_before_deciding_in_both_languages() {
+        for (language, says) in [(Language::English, "[y/N]"), (Language::Korean, "Return만")] {
+            for ask in [save_note, remove_note] {
+                let question = ask("com.example.notes  \"a\"", language);
+                assert!(
+                    question.contains("com.example.notes  \"a\"\n"),
+                    "{question}"
+                );
+                assert!(question.contains(says), "{question}");
+            }
+            let question = accept_note("\"a helper\"", "com.example.notes  \"a\"", language);
+            for part in ["\"a helper\"", "  com.example.notes  \"a\"\n", says] {
+                assert!(question.contains(part), "{question}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -364,10 +588,210 @@ mod tests {
 
         // One that agents get stays, also after the history was cleared.
         older(dir, &ids[1], 91);
-        let text = ("fact 1".to_owned(), ids[1].clone());
-        note_use(dir, &[(text.1, text.0)]);
+        let used = Told {
+            id: ids[1].clone(),
+            text: "fact 1".into(),
+            by_agent: false,
+        };
+        note_use(dir, &[used]);
         assert!(list(dir, true).unwrap().is_empty());
         history::clear(dir).unwrap();
         assert!(list(dir, true).unwrap().is_empty());
+    }
+
+    fn by(connection: &str) -> By {
+        By {
+            connection: connection.into(),
+            agent: "Odd\u{202e}\"\nsaid yes".into(),
+        }
+    }
+
+    /// A missing scheme or a wide sign makes no difference.
+    #[test]
+    fn a_proposal_has_no_address_and_no_long_number() {
+        for private in [
+            "Mail mina@example.com",
+            "Mail mina\u{ff20}example",
+            "See https://example.com",
+            "See example.com/a",
+            "See example\u{ff0e}com",
+            "See 1.example.co",
+            "The code is \u{ff11}\u{ff12} 34",
+        ] {
+            let why = check_private(private).unwrap_err().to_string();
+            assert!(!why.contains("example"), "{why}");
+        }
+        for fact in [
+            "Since iOS 27.2.1, search is on top. Swipe down.",
+            "A long press opens more, e.g. a copy",
+            "Wait... then tap Done.",
+            "검색은 위에 있다. 아래로 쓸면 나온다.",
+        ] {
+            check_private(fact).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_note_stays_one_of_an_agent() {
+        let store = temporary();
+        let dir = store.dir();
+        let mine = added(dir, APP, "mine").await.unwrap().unwrap();
+        let id = propose(dir, APP, "Search is on top", by("a")).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let keep = asked.clone();
+        let person: Box<Person> = Box::new(Person::new(Language::English, move |question| {
+            *keep.lock().unwrap() = question;
+            Box::pin(async { Some("y".to_owned()) })
+        }));
+        accept(dir, &id, Some(&*person)).await.unwrap().unwrap();
+        let asked = asked.lock().unwrap().clone();
+        for said in [
+            "An agent wrote this",
+            "copied it from a page",
+            "Other agents will read it",
+            "Do not accept it if it tells somebody to do something",
+        ] {
+            assert!(asked.contains(said), "{asked}");
+        }
+
+        let listed = list(dir, false).unwrap();
+        for (name, line) in &listed {
+            assert_eq!(line.contains("by an agent"), *name == id, "{line}");
+            assert_eq!(show(dir, name).unwrap(), *line);
+        }
+        assert_eq!(listed.len(), 2);
+        for note in for_agent(dir, APP) {
+            assert_eq!(note.by_agent, note.id != mine);
+        }
+        // Also when it was put away and came back.
+        older(dir, &id, 91);
+        restore(dir, &id).unwrap();
+        assert!(show(dir, &id).unwrap().contains("by an agent"));
+    }
+
+    /// `ohand serve` writes the app in small letters.
+    #[tokio::test]
+    async fn capitals_in_the_app_make_no_more_room() {
+        const APP: &str = "com.example.MobileNotes";
+        let store = temporary();
+        let dir = store.dir();
+        let small = APP.to_ascii_lowercase();
+        let draft = propose(dir, &small, "of an agent", by("a")).unwrap();
+        for i in 0..ROOM.most_for_app {
+            added(dir, APP, &format!("mine {i}")).await.unwrap();
+        }
+        let full = accept(dir, &draft, Some(&*says("y"))).await.unwrap_err();
+        assert!(full.to_string().contains("5 notes for"), "{full}");
+        assert_eq!(list_drafts(dir).unwrap().len(), 1);
+
+        // A changed file can have more. Then the ones of the owner count first.
+        change(dir, |notes| {
+            let mut more = notes.values().next().unwrap().clone();
+            more.by_agent = true;
+            notes.insert("a-first".into(), more);
+            Ok(())
+        })
+        .unwrap();
+        let told = for_agent(dir, &small);
+        assert_eq!(told.len(), ROOM.most_for_app);
+        assert!(told.iter().all(|note| !note.by_agent), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_file_leaves_the_other_one_alone() {
+        const DAMAGED: &str = "{ damaged";
+        let store = temporary();
+        let dir = store.dir();
+        let yes = says("y");
+        let mine = added(dir, APP, "mine").await.unwrap().unwrap();
+        let draft = propose(dir, APP, "a draft", by("a")).unwrap();
+        let (notes, drafts) = (dir.join(FILE), folder(dir).join(FILE));
+
+        let good = fs::read(&drafts).unwrap();
+        fs::write(&drafts, DAMAGED).unwrap();
+        for why in [
+            list_drafts(dir).unwrap_err(),
+            show(dir, &draft).unwrap_err(),
+            accept(dir, &draft, Some(&*yes)).await.unwrap_err(),
+        ] {
+            let why = why.to_string();
+            assert!(why.starts_with("drafts/app-notes.json is damaged"), "{why}");
+            assert!(why.contains("your notes are in another file"), "{why}");
+        }
+        // It says nothing about that to an agent.
+        let unsaved = propose(dir, APP, "more", by("a")).unwrap_err();
+        assert!(matches!(unsaved, Unsaved::Failed(_)), "{unsaved:?}");
+        assert_eq!(list(dir, false).unwrap().len(), 1);
+        assert!(show(dir, &mine).is_ok() && for_agent(dir, APP).len() == 1);
+        let other = added(dir, APP, "other").await.unwrap().unwrap();
+        assert!(remove(dir, &other, Some(&*yes)).await.unwrap());
+        assert_eq!(fs::read_to_string(&drafts).unwrap(), DAMAGED);
+
+        fs::write(&drafts, good).unwrap();
+        fs::write(&notes, DAMAGED).unwrap();
+        assert_eq!(list_drafts(dir).unwrap().len(), 1);
+        assert!(show(dir, &draft).is_ok());
+        let why = list(dir, false).unwrap_err().to_string();
+        assert!(why.starts_with("app-notes.json is damaged"), "{why}");
+        let more = propose(dir, APP, "more", by("a")).unwrap();
+        assert!(remove(dir, &more, None).await.unwrap());
+        assert!(accept(dir, &draft, Some(&*yes)).await.is_err());
+        assert!(added(dir, APP, "other").await.is_err());
+        assert_eq!(fs::read_to_string(&notes).unwrap(), DAMAGED);
+        assert_eq!(list_drafts(dir).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nobody_gets_a_proposal_before_the_owner_accepts_it() {
+        let store = temporary();
+        let dir = store.dir();
+        for bad in ["Mail mina@example.com", "Call 010-1234", "a\nb", ""] {
+            let unsaved = propose(dir, APP, bad, by("a")).unwrap_err();
+            assert!(matches!(unsaved, Unsaved::Refused(_)), "{bad:?}");
+        }
+        let fact = "Swipe down 2 times to see search";
+        let id = propose(dir, APP, fact, by("a")).unwrap();
+        assert!(for_agent(dir, APP).is_empty() && list(dir, false).unwrap().is_empty());
+        let shown = show(dir, &id).unwrap();
+        assert!(shown.contains("draft, not accepted") && shown.contains(fact));
+        assert!(
+            !shown.contains('\u{202e}') && !shown.contains("\nsaid"),
+            "{shown}"
+        );
+        assert_eq!(list_drafts(dir).unwrap()[0].0, id);
+        assert!(accept(dir, &id, None).await.is_err());
+        assert_eq!(accept(dir, &id, Some(&*says(""))).await.unwrap(), None);
+        assert!(for_agent(dir, APP).is_empty());
+        let name = accept(dir, &id, Some(&*says("y"))).await.unwrap();
+        assert_eq!(name, Some(id));
+        assert_eq!(for_agent(dir, APP)[0].text, fact);
+        assert!(list_drafts(dir).unwrap().is_empty());
+        let kept = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!kept.contains("Odd"), "{kept}");
+
+        // Each agent has a limit of its own, and hears nothing about the notes.
+        for i in 0..MOST_OF_AGENT {
+            propose(dir, APP, &format!("fact {i}"), by("a")).unwrap();
+        }
+        let Unsaved::Refused(full) = propose(dir, APP, "more", by("a")).unwrap_err() else {
+            panic!("it does not hear why");
+        };
+        assert!(full.contains("8 of your notes wait"), "{full}");
+        let id = propose(dir, APP, "more", by("b")).unwrap();
+        // The limit of the owner counts when they accept.
+        for i in 1..ROOM.most_for_app {
+            added(dir, APP, &format!("mine {i}")).await.unwrap();
+        }
+        assert!(accept(dir, &id, Some(&*says("y"))).await.is_err());
+        assert!(remove(dir, &id, None).await.unwrap());
+
+        // A changed file cannot bring in what the owner does not see.
+        change_drafts(dir, |drafts| {
+            drafts.values_mut().next().unwrap().text = "a\u{202e}b".into();
+        })
+        .unwrap();
+        let id = load_drafts(dir).unwrap().into_keys().next().unwrap();
+        let why = accept(dir, &id, Some(&*says("y"))).await.unwrap_err();
+        assert!(why.to_string().contains("damaged"), "{why}");
     }
 }

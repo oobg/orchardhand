@@ -284,7 +284,8 @@ fn find_repeated(data: &[u8], entry: &Entry) -> Option<(usize, usize, u64)> {
     None
 }
 
-/// The latest lines of every connection, with the same space for each.
+/// The latest lines of every connection, with the same space for each. When there are so
+/// many connections that no line fits into its share, the latest lines of all.
 fn shares(data: &[u8], size: usize) -> Vec<u8> {
     let lines: Vec<(&[u8], String)> = data
         .split_inclusive(|b| *b == b'\n')
@@ -304,6 +305,14 @@ fn shares(data: &[u8], size: usize) -> Vec<u8> {
         if *left > 0 {
             kept.push(line);
         }
+    }
+    if kept.is_empty() {
+        let mut left = size;
+        let latest = lines.iter().rev().map(|(line, _)| *line);
+        kept.extend(latest.map_while(|line| {
+            left = left.checked_sub(line.len())?;
+            Some(line)
+        }));
     }
     kept.reverse();
     kept.concat()
@@ -491,6 +500,23 @@ mod tests {
         let first = 1000 - (entries.len() as u64 - 1);
         let times: Vec<_> = entries[1..].iter().map(|e| e.0).collect();
         assert_eq!(times, (first..1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn many_connections_with_one_entry_each_do_not_empty_the_log() {
+        let store = temporary();
+        for n in 0..1000 {
+            let one = entry(n, &format!("connection-{n}"), "tap");
+            add(&store, Kind::Action, one, 2000).unwrap();
+            let last = got(&store).pop().map(|e| e.0);
+            assert_eq!(last, Some(n));
+        }
+        let size = fs::metadata(store.dir().join(Kind::Action.file())).unwrap();
+        assert!(size.len() <= 2000);
+        let times: Vec<_> = got(&store).iter().map(|e| e.0).collect();
+        assert!(times.len() > 5);
+        // The latest ones, without a gap.
+        assert_eq!(times, (1000 - times.len() as u64..1000).collect::<Vec<_>>());
     }
 
     #[test]

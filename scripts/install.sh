@@ -469,8 +469,12 @@ if [ -z "$from" ] && [ "$download" = yes ]; then
 elif [ -z "$from" ]; then
   command -v cargo >/dev/null ||
     die "building needs Rust (https://rustup.rs). To install a built ohand use --download"
-  cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"
-  from="$repo/target/release/ohand"
+  # With a target in the settings of cargo, it goes to a folder of its own.
+  built=$(cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target" \
+    --message-format=json-render-diagnostics |
+    sed -nE 's|.*"executable":".*/target/(([^/"]+/)?release/ohand)".*|\1|p')
+  [ -n "$built" ] || die "cargo did not say where it put ohand"
+  from="$repo/target/$built"
 fi
 [ -f "$from" ] || die "there is no file $from"
 
