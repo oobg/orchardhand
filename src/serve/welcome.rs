@@ -488,6 +488,9 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
             _ => Line::InviteStopped.into(),
         });
     }
+    if done == Some(false) {
+        terminal.say(&Line::InviteLater.into());
+    }
     Ok(done.unwrap_or(false))
 }
 
@@ -636,6 +639,7 @@ impl<O: Owner> Talk<'_, O> {
 
     /// Until an agent is connected or it is over.
     async fn follow(&self) -> Result<Option<String>> {
+        self.say(Line::MustReach);
         self.say_ways();
         let url = self.url();
         let mut opening: Option<Opening> = None;

@@ -23,6 +23,8 @@ It goes through these steps:
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
+   It first says that the computer of your agent has to reach this one over Tailscale. For an agent in the cloud, see
+   [Use a cloud agent](../guides/cloud-agent.md).
    You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
    The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
    on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An

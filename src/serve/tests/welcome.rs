@@ -899,10 +899,11 @@ async fn pressing_return_opens_the_page_and_the_rest_comes_by_itself() {
     );
     assert!(!said.contains('█') && !said.contains("http"), "{said}");
     assert_eq!(someone.count(Line::NotOpen), 0);
-    let first = &someone.lines_said.lock().unwrap()[..4];
+    let first = &someone.lines_said.lock().unwrap()[..5];
     let expected = [
         Line::MayBoth,
         Line::OthersWait,
+        Line::MustReach,
         Line::PressReturn,
         Line::OtherWays,
     ];
