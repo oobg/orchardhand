@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use common::{Fake, Folder, keep, ohand, run, text};
 use orchardhand::cli::runs::{self, State};
-use tokio::time::sleep;
 
 const LONG: Duration = Duration::from_secs(600);
 
