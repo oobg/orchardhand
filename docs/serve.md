@@ -236,8 +236,19 @@ This was only tried with a pretend iPhone.
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
+| `if_name` | looks whether something with this `name`, `type` or both is on the screen, and does the steps in `then` or those in `else` |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
+
+```json
+{ "action": "if_name", "name": "Not now", "then": [{ "action": "tap", "name": "Not now" }] }
+```
+
+`if_name` looks once. With `seconds`, at most 10, it waits that long before the name counts as missing. If it is not clear what is on
+the screen, the batch stops and does neither. Each of its steps is checked like any other, and none of them can be another
+`if_name`. It counts as one step, followed by those of `then` and then those of `else`. `left_out` in the answer has the numbers
+of the steps that were not done. If nothing at all had to be done, the outcome is `not_sent` without a `stopped`.
+A `type` needs its tap in the same row of steps.
 
 A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
 name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.

@@ -1,6 +1,6 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
-use std::sync::PoisonError;
+use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
@@ -17,6 +17,66 @@ enum Chosen {
     NoText(Reason),
 }
 
+/// Whether the screen has what a [`Picker`] looks for.
+enum Seen {
+    There(Front),
+    /// Surely not.
+    Missing,
+    /// Another reading may tell.
+    Unclear(Reason),
+}
+
+/// What is known about the steps before one, whichever of them were done.
+#[derive(Clone, Copy, Default)]
+struct Path {
+    sent: bool,
+    in_switcher: bool,
+    has_moved: bool,
+    last: LastInput,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LastInput {
+    #[default]
+    None,
+    /// The step before it in the same row.
+    Tap,
+    Other,
+}
+
+impl Path {
+    /// At the start or end of a row of steps that may be left out.
+    fn apart(self) -> Self {
+        let last = match self.last {
+            LastInput::None => LastInput::None,
+            _ => LastInput::Other,
+        };
+        Self { last, ..self }
+    }
+
+    fn or(self, other: Self) -> Self {
+        let last = match (self.last, other.last) {
+            (LastInput::None, LastInput::None) => LastInput::None,
+            _ => LastInput::Other,
+        };
+        Self {
+            sent: self.sent || other.sent,
+            in_switcher: self.in_switcher || other.in_switcher,
+            has_moved: self.has_moved || other.has_moved,
+            last,
+        }
+    }
+}
+
+/// The two rows of steps of a [`Step::If`].
+struct Rows {
+    /// Where the second one starts.
+    other: usize,
+    end: usize,
+    before: Path,
+    after_first: Path,
+}
+
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
     pub expect: Option<Expect>,
@@ -30,6 +90,8 @@ pub(super) struct Run {
     pub before_text: bool,
     /// The field that such a tap was on.
     pub tapped: Option<Tapped>,
+    /// What the last [`Step::If`] saw.
+    holds: Option<bool>,
 }
 
 impl Run {
@@ -63,6 +125,7 @@ impl<C: Connect> Worker<C> {
             sent: false,
             before_text: false,
             tapped: None,
+            holds: None,
         };
         let mut report = BatchReport {
             input: self.tracks.batch.as_ref().map(|track| track.input),
@@ -85,8 +148,20 @@ impl<C: Connect> Worker<C> {
         }
         let count = batch.steps.len();
         let mut i = 0;
+        let mut left_out: Range<usize> = 0..0;
         while i < count && report.stopped.is_none() {
-            let quick = self.quick_steps(&batch.steps[i..]);
+            if left_out.contains(&i) {
+                let step = Report::new(Outcome::NotSent, Some(Reason::LeftOut));
+                if let Some(gate) = &batch.gate {
+                    gate.after(i, &step);
+                }
+                report.done.push(step);
+                i += 1;
+                continue;
+            }
+            // What comes after steps that are left out does not follow on this one.
+            let end = Some(left_out.start).filter(|at| *at > i).unwrap_or(count);
+            let quick = self.quick_steps(&batch.steps[i..end]);
             if quick > 1 {
                 run.last = i + quick == count;
                 // Boxed, because the futures of all steps together are large.
@@ -95,7 +170,7 @@ impl<C: Connect> Worker<C> {
                 continue;
             }
             run.last = i + 1 == count;
-            run.before_text = needs_field(&batch.steps[i + 1..]);
+            run.before_text = needs_field(&batch.steps[i + 1..end]);
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
@@ -112,6 +187,14 @@ impl<C: Connect> Worker<C> {
                 gate.after(i, &step);
             }
             run.sent |= self.touched;
+            if let (Step::If { then, other, .. }, Some(holds)) = (&batch.steps[i], run.holds.take())
+            {
+                let middle = i + 1 + then;
+                left_out = match holds {
+                    true => middle..middle + other,
+                    false => i + 1..middle,
+                };
+            }
             if goes_on(&step) {
                 report.done.push(step);
             } else {
@@ -206,11 +289,34 @@ impl<C: Connect> Worker<C> {
             let why = format!("a batch has between 1 and {most} steps");
             return Err((0, Reason::Invalid(why)));
         }
-        let mut sent = false;
-        let mut in_switcher = false;
-        let mut last_input: Option<&Step> = None;
-        let mut has_moved = false;
+        let mut path = Path::default();
+        let mut rows: Option<Rows> = None;
         for (i, step) in steps.iter().enumerate() {
+            if let Some(rows) = rows.as_mut().filter(|rows| rows.other == i) {
+                rows.after_first = std::mem::replace(&mut path, rows.before);
+            }
+            if let Some(rows) = rows.take_if(|rows| rows.end == i) {
+                path = path.or(rows.after_first);
+            }
+            let row_end = match &rows {
+                Some(rows) if i < rows.other => rows.other,
+                Some(rows) => rows.end,
+                None => steps.len(),
+            };
+            if let Step::If { then, other, .. } = step {
+                let end = i + 1 + then + other;
+                if rows.is_some() || then + other == 0 || end > steps.len() {
+                    let why = "the steps of a condition come right after it, and none of them can be another condition";
+                    return Err((i, Reason::Invalid(why.into())));
+                }
+                path = path.apart();
+                rows = Some(Rows {
+                    other: i + 1 + then,
+                    end,
+                    before: path,
+                    after_first: path,
+                });
+            }
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
             let is_harmless = match step {
@@ -221,30 +327,30 @@ impl<C: Connect> Worker<C> {
                 return Err((i, Reason::LookFirst));
             }
             let leaves = matches!(step, Step::Open(_) | Step::Go(_));
-            if in_switcher && !leaves {
+            if path.in_switcher && !leaves {
                 return Err((i, Reason::AppSwitcher));
             }
-            in_switcher = matches!(step, Step::Go(Go::Recents));
-            self.check_step(step, sent, most_time)
+            path.in_switcher = matches!(step, Step::Go(Go::Recents));
+            self.check_step(step, path.sent, most_time)
                 .map_err(|reason| (i, reason))?;
             if leaves {
-                has_moved = false;
+                path.has_moved = false;
             }
             // Any step may have moved the fields. An app can also open with its keyboard up.
-            if i > 0 && is_point(step) && needs_field(&steps[i + 1..]) {
+            if i > 0 && is_point(step) && needs_field(&steps[i + 1..row_end]) {
                 let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
                 return Err((i, Reason::Invalid(why.into())));
             }
             let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
-            if has_moved && is_blind {
+            if path.has_moved && is_blind {
                 let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
                 return Err((i, Reason::Invalid(why.into())));
             }
             if is_for_focused(step) {
-                has_moved = match last_input {
-                    None => false,
-                    Some(Step::Tap { .. } | Step::TapRead { .. }) => true,
-                    Some(_) => {
+                path.has_moved = match path.last {
+                    LastInput::None => false,
+                    LastInput::Tap => true,
+                    LastInput::Other => {
                         let why =
                             "tap the field right before a text, unless the text is the first input";
                         return Err((i, Reason::Invalid(why.into())));
@@ -252,8 +358,11 @@ impl<C: Connect> Worker<C> {
                 };
             }
             if step.is_input() {
-                sent = true;
-                last_input = Some(step);
+                path.sent = true;
+                path.last = match step {
+                    Step::Tap { .. } | Step::TapRead { .. } => LastInput::Tap,
+                    _ => LastInput::Other,
+                };
             }
         }
         Ok(())
@@ -317,6 +426,7 @@ impl<C: Connect> Worker<C> {
             Step::Check(condition) => self.check_condition(condition),
             Step::Pause(time) => check_time(*time),
             Step::Capture => Ok(()),
+            Step::If { time, .. } => check_time(*time),
         }
     }
 
@@ -510,6 +620,45 @@ impl<C: Connect> Worker<C> {
                 report.front = Some(front);
                 Ok(report)
             }
+            Step::If { pick, time, .. } => {
+                let (holds, report) = self.look_for(&pick, time, run).await?;
+                run.holds = Some(holds);
+                Ok(report)
+            }
+        }
+    }
+
+    /// Whether `pick` finds something within `time`. An error when nobody can tell.
+    async fn look_for(
+        &mut self,
+        pick: &Picker,
+        time: Duration,
+        run: &Run,
+    ) -> Result<(bool, Report), Reason> {
+        let expect = run.expect()?;
+        let until = Instant::now() + time;
+        let latest = until.max(Instant::now() + self.limits.settle);
+        self.release().await;
+        if run.sent {
+            // The page from before says nothing about the next one.
+            self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        }
+        let mut report = Report::new(Outcome::NotSent, None);
+        report.checked = Some(Basis::Tree);
+        loop {
+            self.go_on()?;
+            let seen = self.is_there(pick, expect.clone()).await?;
+            let now = Instant::now();
+            match seen {
+                Seen::There(front) => {
+                    report.front = Some(front);
+                    return Ok((true, report));
+                }
+                Seen::Missing if now >= until => return Ok((false, report)),
+                Seen::Unclear(reason) if now >= latest => return Err(reason),
+                Seen::Missing | Seen::Unclear(_) => {}
+            }
+            self.rest(POLL).await?;
         }
     }
 
@@ -758,13 +907,14 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let missing = match condition {
                 Condition::Read(pick) => match self.is_there(pick, run.expect()?).await? {
-                    Ok(front) => {
+                    Seen::There(front) => {
                         let mut report = Report::new(Outcome::NotSent, None);
                         report.checked = Some(Basis::Tree);
                         report.front = Some(front);
                         return Ok(report);
                     }
-                    Err(missing) => missing,
+                    Seen::Missing => not_there(),
+                    Seen::Unclear(reason) => reason,
                 },
                 Condition::Front(wanted) => {
                     let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
@@ -820,12 +970,7 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Whether the screen has what `pick` looks for. The inner error may pass.
-    async fn is_there(
-        &mut self,
-        pick: &Picker,
-        expect: Expect,
-    ) -> Result<Result<Front, Reason>, Reason> {
+    async fn is_there(&mut self, pick: &Picker, expect: Expect) -> Result<Seen, Reason> {
         let how = Read {
             // Reading takes over the list.
             keep_out: self.keep_out.clone(),
@@ -836,20 +981,19 @@ impl<C: Connect> Worker<C> {
             Ok(shown) => shown,
             Err(Reason::Moved | Reason::ScreenMoved) => {
                 let why = "the screen changed while it was read";
-                return Ok(Err(Reason::NotPicked(why.into())));
+                return Ok(Seen::Unclear(Reason::NotPicked(why.into())));
             }
             Err(reason @ (Reason::Incomplete | Reason::CoveredBySystem)) => {
-                return Ok(Err(reason));
+                return Ok(Seen::Unclear(reason));
             }
             Err(reason) => return Err(reason),
         };
         // An error in the code of the caller only ends this batch.
         let found = catch_unwind(AssertUnwindSafe(|| pick.0(&shown.tree)));
-        let missing = || Reason::NotPicked("it is not on the screen".into());
         match found.unwrap_or(Err(Unpicked::Never)) {
-            Ok(_) => Ok(Ok(shown.front)),
-            Err(Unpicked::NotYet) => Ok(Err(missing())),
-            Err(Unpicked::Never) => Err(missing()),
+            Ok(_) => Ok(Seen::There(shown.front)),
+            Err(Unpicked::NotYet) => Ok(Seen::Missing),
+            Err(Unpicked::Never) => Err(not_there()),
         }
     }
 
@@ -962,6 +1106,10 @@ pub(super) fn goes_on(step: &Report) -> bool {
             .typed
             .as_ref()
             .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
+}
+
+fn not_there() -> Reason {
+    Reason::NotPicked("it is not on the screen".into())
 }
 
 fn is_point(step: &Step) -> bool {

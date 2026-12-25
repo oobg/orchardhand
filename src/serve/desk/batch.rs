@@ -55,6 +55,14 @@ pub enum Move {
     Pause(Duration),
     /// For the agent to look at afterwards.
     Picture,
+    /// The `then` steps after this are only for when something like this is on the screen,
+    /// and the `other` ones after those for when it is not.
+    If {
+        wanted: Named,
+        at_most: Duration,
+        then: usize,
+        other: usize,
+    },
 }
 
 impl std::fmt::Debug for Move {
@@ -74,6 +82,7 @@ impl std::fmt::Debug for Move {
             Self::WaitForNamed { at_most, .. } => write!(f, "WaitForNamed({at_most:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Picture => write!(f, "Picture"),
+            Self::If { then, other, .. } => write!(f, "If({then}, {other})"),
         }
     }
 }
@@ -82,7 +91,11 @@ impl Move {
     fn is_input(&self) -> bool {
         !matches!(
             self,
-            Self::WaitFor { .. } | Self::WaitForNamed { .. } | Self::Pause(_) | Self::Picture
+            Self::WaitFor { .. }
+                | Self::WaitForNamed { .. }
+                | Self::Pause(_)
+                | Self::Picture
+                | Self::If { .. }
         )
     }
 
@@ -108,8 +121,10 @@ impl Move {
 #[derive(Debug, PartialEq)]
 pub struct Batched {
     pub outcome: Outcome,
-    /// How many steps were done, from the first on.
+    /// How far it got, from the first step on.
     pub done: usize,
+    /// The steps among them that a condition left out, counted from 0.
+    pub left_out: Vec<usize>,
     pub of: usize,
     /// `None` when all of them were done.
     pub stopped: Option<Stopped>,
@@ -146,6 +161,7 @@ impl Batched {
         Self {
             outcome,
             done: 0,
+            left_out: Vec::new(),
             of,
             stopped: Some(Stopped {
                 step: 0,
@@ -161,19 +177,26 @@ impl Batched {
         }
     }
 
+    /// How many steps were really done.
+    pub fn acted(&self) -> usize {
+        self.done.saturating_sub(self.left_out.len())
+    }
+
     pub fn log(&self) -> String {
         match self.outcome {
             Outcome::NotSent => "not_sent".into(),
-            Outcome::Sent => format!("sent {} of {}", self.done, self.of),
-            Outcome::Unknown => format!("unknown after {} of {}", self.done, self.of),
+            Outcome::Sent => format!("sent {} of {}", self.acted(), self.of),
+            Outcome::Unknown => format!("unknown after {} of {}", self.acted(), self.of),
         }
     }
 }
 
-fn overall(steps: &[Move], done: usize, stopped: Option<&Stopped>) -> Outcome {
+fn overall(steps: &[Move], done: usize, left_out: &[usize], stopped: Option<&Stopped>) -> Outcome {
+    let mut done = steps.iter().take(done).enumerate();
+    let has_sent = done.any(|(i, step)| step.is_input() && !left_out.contains(&i));
     match stopped.map(|s| s.outcome) {
         Some(Outcome::Unknown) => Outcome::Unknown,
-        Some(Outcome::NotSent) if !steps.iter().take(done).any(Move::is_input) => Outcome::NotSent,
+        None | Some(Outcome::NotSent) if !has_sent => Outcome::NotSent,
         _ => Outcome::Sent,
     }
 }
@@ -182,6 +205,7 @@ fn overall(steps: &[Move], done: usize, stopped: Option<&Stopped>) -> Outcome {
 struct Counts {
     begun: usize,
     done: usize,
+    left_out: Vec<usize>,
     /// How the step ended that was not done.
     failed: Option<Outcome>,
 }
@@ -212,8 +236,9 @@ impl Progress {
             why: why.clone(),
         };
         Batched {
-            outcome: overall(steps, done, Some(&stopped)),
+            outcome: overall(steps, done, &counts.left_out, Some(&stopped)),
             done,
+            left_out: counts.left_out.clone(),
             stopped: Some(stopped),
             ..Batched::failed(steps.len(), false, why)
         }
@@ -245,6 +270,7 @@ impl Guard {
                 | Step::TapRead { .. }
                 | Step::Type { into: Some(_), .. }
                 | Step::Wait(Condition::Read(_), _)
+                | Step::If { .. }
         );
         if looks {
             self.access.permit(&self.caller, Need::Look)?;
@@ -274,8 +300,11 @@ impl Gate for Guard {
         let is_done = report.outcome != Outcome::Unknown
             && matches!(
                 report.reason,
-                None | Some(Reason::AppNotChecked | Reason::Restyled)
+                None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::LeftOut)
             );
+        if report.reason == Some(Reason::LeftOut) {
+            counts.left_out.push(step);
+        }
         if is_done {
             counts.done = counts.done.max(step + 1);
         } else {
@@ -309,6 +338,7 @@ impl Hands<'_> {
                 Move::TapNamed { .. }
                     | Move::Type { into: Some(_), .. }
                     | Move::WaitForNamed { .. }
+                    | Move::If { .. }
             )
         };
         // Whether there is such a name says what is on the screen.
@@ -321,8 +351,10 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
-        let looks =
-            |s: &Move| s.needs_look() || matches!(s, Move::Picture | Move::WaitForNamed { .. });
+        let looks = |s: &Move| {
+            let reads = matches!(s, Move::WaitForNamed { .. } | Move::If { .. });
+            s.needs_look() || reads || *s == Move::Picture
+        };
         // Only a tap or scroll checks that the right app is in front before anything
         // happens.
         let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));
@@ -431,7 +463,10 @@ impl Hands<'_> {
             outcome: s.report.outcome,
             more: s.more_sent,
             why: {
-                let is_wait = matches!(steps.get(s.step), Some(Move::WaitForNamed { .. }));
+                let is_wait = matches!(
+                    steps.get(s.step),
+                    Some(Move::WaitForNamed { .. } | Move::If { .. })
+                );
                 let mut why = match &s.report.reason {
                     None => "nobody could check this step".into(),
                     Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
@@ -453,9 +488,15 @@ impl Hands<'_> {
             },
         });
         let done = report.done.len();
+        let steps_done = report.done.iter().enumerate();
+        let left_out: Vec<_> = steps_done
+            .filter(|(_, step)| step.reason == Some(Reason::LeftOut))
+            .map(|(i, _)| i)
+            .collect();
         let mut batched = Batched {
-            outcome: overall(steps, done, stopped.as_ref()),
+            outcome: overall(steps, done, &left_out, stopped.as_ref()),
             done,
+            left_out,
             of: steps.len(),
             stopped,
             detail: run.held.get().then(|| HELD.to_owned()),
@@ -475,6 +516,8 @@ impl Hands<'_> {
             let named = report.done.iter().rev().find_map(|r| r.front.as_ref());
             self.leave_switcher(report.front.as_ref().or(named)).await;
         }
+        // Also when nothing had to be done.
+        let is_worth_a_look = batched.outcome != Outcome::NotSent || batched.stopped.is_none();
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
         for (i, step) in report.done.iter_mut().enumerate() {
             if steps.get(i) == Some(&Move::Picture)
@@ -490,7 +533,7 @@ impl Hands<'_> {
         if let Some(shot) = &shot {
             *self.latest = Some(shot.id);
         }
-        if show && may_look && !is_locking && batched.outcome != Outcome::NotSent {
+        if show && may_look && !is_locking && is_worth_a_look {
             let at = Instant::now();
             let view = match (shot, report.front.take()) {
                 // With a reading, the front could be from another moment.
@@ -516,7 +559,7 @@ impl Hands<'_> {
             Then::Choices(goal) => Some(goal.as_deref().unwrap_or_default()),
             Then::Picture | Then::Nothing => return Ok(batched),
         };
-        if may_look && !is_locking && batched.outcome != Outcome::NotSent {
+        if may_look && !is_locking && is_worth_a_look {
             match self.read_result(run, None, goal).await {
                 Ok((text, _)) => batched.text = Some(Box::new(text)),
                 Err(why) => {
@@ -550,6 +593,21 @@ impl Hands<'_> {
             Move::WaitForNamed { wanted, at_most } => {
                 let (pick, why) = elements::shown_for_batch(wanted.clone());
                 return Ok((Step::Wait(Condition::Read(pick), *at_most), Some(why)));
+            }
+            Move::If {
+                wanted,
+                at_most,
+                then,
+                other,
+            } => {
+                let (pick, why) = elements::shown_for_batch(wanted.clone());
+                let step = Step::If {
+                    pick,
+                    time: *at_most,
+                    then: *then,
+                    other: *other,
+                };
+                return Ok((step, Some(why)));
             }
             Move::Tap { at, press } => Step::Tap {
                 target: Target::Point(*at),

@@ -708,6 +708,128 @@ fn wait_step(name: &str, seconds: f64) -> Value {
     json!({ "action": "wait_for_name", "name": name, "seconds": seconds })
 }
 
+fn if_step(name: &str, then: Value, other: Value) -> Value {
+    json!({ "action": "if_name", "name": name, "then": then, "else": other })
+}
+
+#[tokio::test]
+async fn a_batch_does_only_the_steps_that_fit_the_screen() {
+    let row = |name| {
+        json!([
+            name_step("Secret plan"),
+            if_step(
+                name,
+                json!([name_step("Secret plan"), tap(0.1), tap(0.2)]),
+                json!([tap(0.8), tap(0.9)])
+            ),
+            tap(0.5),
+        ])
+    };
+    for (name, left_out, done, points) in [
+        ("Secret plan", json!([6, 7]), 6, vec!["0.1", "0.2", "0.5"]),
+        ("Not now", json!([3, 4, 5]), 5, vec!["0.8", "0.9", "0.5"]),
+    ] {
+        let server = start(keypad()).await;
+        let answer = server.batch(row(name)).await;
+        let report = &answer["structuredContent"];
+        assert_eq!(report["outcome"], "sent", "{answer}");
+        assert_eq!(
+            (&report["left_out"], &report["done"]),
+            (&left_out, &done.into())
+        );
+        let downs: Vec<_> = server.phone.actions();
+        let downs = downs.iter().filter_map(|a| a.strip_prefix("down "));
+        let at: Vec<_> = downs.filter_map(|at| at.strip_suffix(" 0.5")).collect();
+        assert!(at.ends_with(&points), "{at:?}");
+        assert_eq!(server.phone.actions().len(), 2 * (done as usize - 1));
+    }
+}
+
+#[tokio::test]
+async fn a_batch_that_had_nothing_to_do_says_so_and_shows_the_screen() {
+    let server = start(keypad()).await;
+    let steps = json!([if_step("Not now", json!([name_step("Not now")]), json!([]))]);
+    let answer = server.batch(steps).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "not_sent", "{answer}");
+    assert_eq!(
+        (&report["left_out"], &report["done"]),
+        (&json!([2]), &1.into())
+    );
+    assert_eq!((&report["stopped"], images(&answer)), (&Value::Null, 1));
+    assert_ne!(answer["isError"], true);
+    assert_eq!(server.phone.actions(), [""; 0]);
+    let next = json!({ "x": 0.5, "y": 0.5, "capture": report["capture"] });
+    assert_eq!(server.outcome("iphone_tap", next).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_condition_changes_no_rule_for_its_steps() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Delete".into());
+    phone.shows(tree);
+    let server = start(phone).await;
+    let home = || json!([act("home")]);
+    let types = json!([type_step("a")]);
+    for (steps, step, why) in [
+        // A name that may not be undone.
+        (
+            json!([if_step("Delete", json!([name_step("Delete")]), json!([]))]),
+            2,
+            "may not be undone",
+        ),
+        // Its tap may be left out, or the text.
+        (
+            json!([
+                name_step("Delete"),
+                if_step("Delete", types.clone(), json!([]))
+            ]),
+            3,
+            "right before a text",
+        ),
+        (
+            json!([
+                if_step("Delete", json!([name_step("7")]), json!([])),
+                type_step("a")
+            ]),
+            3,
+            "right before a text",
+        ),
+        (
+            json!([act("home"), if_step("Delete", json!([]), json!([]))]),
+            2,
+            "give steps",
+        ),
+        (
+            json!([
+                act("home"),
+                if_step("Delete", home(), json!([act("home"), { "action": "tap" }]))
+            ]),
+            5,
+            "a tap needs",
+        ),
+        // Nobody can tell on the Home Screen.
+        (
+            json!([act("home"), if_step("Delete", home(), home())]),
+            2,
+            "Home Screen",
+        ),
+    ] {
+        let answer = server.batch(steps).await;
+        let stopped = &answer["structuredContent"]["stopped"];
+        assert_eq!(stopped["step"], step, "{answer}");
+        let reason = stopped["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{reason}");
+    }
+    assert_eq!(server.phone.actions(), ["home"]);
+    let inner = if_step("Delete", home(), json!([]));
+    let nested = json!([if_step("Delete", json!([inner]), json!([]))]);
+    let batch = json!({ "steps": nested });
+    let answer = result(server.call("iphone_batch", batch)).await;
+    assert!(answer.to_string().contains("unknown variant"), "{answer}");
+}
+
 /// Does this a moment after the first input.
 async fn after_an_input(server: &Server, then: impl FnOnce(&Fake)) {
     while server.phone.actions().is_empty() {
@@ -930,6 +1052,7 @@ async fn a_name_in_a_batch_needs_the_permission_to_look() {
         json!([name_step("Nowhere")]),
         json!([into]),
         json!([act("home"), wait_step("Secret plan", 0.0)]),
+        json!([if_step("Secret plan", json!([act("home")]), json!([]))]),
     ] {
         let batch = json!({ "steps": steps, "capture": 1 });
         let call = server.call_as(Some(&tokens.access), "iphone_batch", batch);

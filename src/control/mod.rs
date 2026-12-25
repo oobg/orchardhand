@@ -574,6 +574,9 @@ pub enum Reason {
         "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
     )]
     NoEarlierApp,
+    /// For the steps of a [`Step::If`] that did not have to be done.
+    #[error("it was left out")]
+    LeftOut,
     #[error("the owner paused control")]
     Halted,
     #[error("ran out of time")]
@@ -1084,6 +1087,16 @@ pub enum Step {
     Pause(Duration),
     /// For the caller to look at later. It does not allow any further step.
     Capture,
+    /// Reads the screen like [`Condition::Read`]. When `pick` finds something within `time`,
+    /// the `then` steps right after this are done. When it surely finds nothing, the
+    /// `other` steps after those are. The rest of them is [`Reason::LeftOut`]. The batch
+    /// stops when nobody can tell. None of them can be another one of these.
+    If {
+        pick: Picker,
+        time: Duration,
+        then: usize,
+        other: usize,
+    },
 }
 
 impl Step {
@@ -1094,6 +1107,8 @@ impl Step {
             Self::Type { .. } | Self::Scroll { .. } => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
+            // Each of its steps is one of its own.
+            Self::If { .. } => false,
         }
     }
 }
@@ -1116,6 +1131,9 @@ impl fmt::Debug for Step {
             Self::Check(condition) => write!(f, "Check({condition:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Capture => write!(f, "Capture"),
+            Self::If {
+                time, then, other, ..
+            } => write!(f, "If({time:?}, {then}, {other})"),
         }
     }
 }

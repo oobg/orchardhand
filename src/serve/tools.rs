@@ -424,18 +424,97 @@ enum Step {
     Picture,
 }
 
+/// One step, or a condition with steps of its own.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+enum Line {
+    Step(Step),
+    If(If),
+}
+
+impl<'de> Deserialize<'de> for Line {
+    /// Unlike what serde makes of it, this says what is wrong with a step.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let step = serde_json::Value::deserialize(from)?;
+        let line = match step["action"] == "if_name" {
+            true => serde_json::from_value(step).map(Self::If),
+            false => serde_json::from_value(step).map(Self::Step),
+        };
+        line.map_err(serde::de::Error::custom)
+    }
+}
+
+/// Look whether something with this name is on the screen, and do the steps of `then` or
+/// those of `else`. The others are left out, which the answer says. It counts as one step,
+/// followed by those of `then` and then those of `else`.
+#[derive(Deserialize, JsonSchema)]
+struct If {
+    #[serde(rename = "action")]
+    #[allow(dead_code, reason = "only for the schema")]
+    action: IfName,
+    /// Exactly its name, like in iphone_read_screen.
+    #[serde(default)]
+    name: Option<String>,
+    /// Only something of this type. Without `name`, any search_field or text_field.
+    #[serde(default, rename = "type")]
+    kind: Option<ElementKind>,
+    /// How long it may take to come up, at most 10. Without it, only what is there now
+    /// counts.
+    #[serde(default)]
+    seconds: f64,
+    /// When it is there. Tap by name or by a point, but do not type without a tap here.
+    #[serde(default)]
+    then: Vec<Step>,
+    /// When it is not there.
+    #[serde(default, rename = "else")]
+    other: Vec<Step>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum IfName {
+    IfName,
+}
+
+impl Line {
+    /// In a row, as they are counted. An error has the number of its step from 0.
+    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+        let line = match self {
+            Self::Step(step) => {
+                moves.push(step.plan()?);
+                return Ok(());
+            }
+            Self::If(line) => line,
+        };
+        if line.then.is_empty() && line.other.is_empty() {
+            return Err("give steps in then or in else".into());
+        }
+        moves.push(Move::If {
+            wanted: Named::chosen(line.name, line.kind)?,
+            at_most: time(line.seconds)?,
+            then: line.then.len(),
+            other: line.other.len(),
+        });
+        for step in line.then.into_iter().chain(line.other) {
+            moves.push(step.plan()?);
+        }
+        Ok(())
+    }
+}
+
+fn time(seconds: f64) -> Result<Duration, &'static str> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|time| *time <= Duration::from_secs(10))
+        .ok_or("seconds must be between 0 and 10")
+}
+
 fn a_moment() -> f64 {
     5.0
 }
 
 impl Step {
     fn plan(self) -> Result<Move, String> {
-        let time = |seconds: f64| {
-            Duration::try_from_secs_f64(seconds)
-                .ok()
-                .filter(|time| *time <= Duration::from_secs(10))
-                .ok_or("seconds must be between 0 and 10")
-        };
         Ok(match self {
             Self::Tap {
                 x,
@@ -490,8 +569,8 @@ impl Step {
 
 #[derive(Deserialize, JsonSchema)]
 struct Batch {
-    /// Between 1 and 20, done in this order.
-    steps: Vec<Step>,
+    /// Between 1 and 20, done in this order. Those of an if_name count too.
+    steps: Vec<Line>,
     /// The number of your newest screenshot. Needed when a step taps, types or
     /// scrolls.
     #[serde(default)]
@@ -542,6 +621,9 @@ struct BatchReport {
     reason: Option<Reason>,
     /// How many steps were done.
     done: usize,
+    /// The steps that an if_name left out, counted from 1.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<usize>,
     /// The step that ended the batch early.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<StoppedStep>,
@@ -847,18 +929,19 @@ impl Tools {
         Parameters(batch): Parameters<Batch>,
     ) -> CallToolResult {
         let mut steps = Vec::new();
-        for (i, step) in batch.steps.into_iter().enumerate() {
-            match step.plan() {
-                Ok(step) => steps.push(self.named(step)),
-                Err(why) => {
-                    let mut failed = Batched::failed(0, false, why);
-                    if let Some(stopped) = &mut failed.stopped {
-                        stopped.step = i;
-                    }
-                    return batch_report(failed, Times::default());
+        for line in batch.steps {
+            if let Err(why) = line.plan(&mut steps) {
+                let mut failed = Batched::failed(0, false, why);
+                if let Some(stopped) = &mut failed.stopped {
+                    stopped.step = steps.len();
                 }
+                return batch_report(failed, Times::default());
             }
         }
+        let steps = steps
+            .into_iter()
+            .map(|step| self.named(step))
+            .collect::<Vec<_>>();
         let run = match batch.name {
             Some(name) => match self.start_run(&parts, name).await {
                 Ok(run) => Some(run),
@@ -1162,7 +1245,8 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
             control::Outcome::Unknown => BatchOutcome::Unknown,
         },
         reason: batch.taken_over.then_some(Reason::TakenOver),
-        done: batch.done,
+        done: batch.acted(),
+        left_out: batch.left_out.iter().map(|step| step + 1).collect(),
         stopped: batch.stopped.map(|stopped| StoppedStep {
             step: stopped.step + 1,
             outcome: stopped.outcome.into(),
