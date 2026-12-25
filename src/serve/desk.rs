@@ -2354,6 +2354,8 @@ fn explain(reason: &Reason) -> String {
         Reason::NoEarlierApp => NO_EARLIER_APP.into(),
         Reason::LookFirst => LOOK_FIRST.into(),
         Reason::Moved => MOVED.into(),
+        // What it is, but nothing of its text.
+        Reason::Overlapped(what) => format!("{OVERLAPPED}. It is a {what}"),
         Reason::Covered => OVERLAPPED.into(),
         Reason::OldMark => OLD_SCREEN.into(),
         reason => reason.to_string(),
