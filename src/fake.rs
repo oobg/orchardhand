@@ -241,7 +241,8 @@ impl Fake {
     fn moves(&self) {
         let (pace, screen) = {
             let state = self.state();
-            (state.pace, state.screen.clone())
+            let moves = state.trouble != Trouble::Frozen;
+            (state.pace.filter(|_| moves), state.screen.clone())
         };
         let Some(pace) = pace else { return };
         tokio::spawn(async move {
