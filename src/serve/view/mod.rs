@@ -49,7 +49,11 @@ use super::{
     only,
     state::{Store, hash, same, secret},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn,
+    cli::setup::words::Line,
+    phone::{Error, Result},
+};
 
 const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
@@ -454,7 +458,9 @@ fn done<T>(result: Result<T>) -> Response {
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
-            complain!("warning: the page could not change who has control: {e}");
+            warn(Line::ControlUnchanged, || {
+                complain!("warning: the page could not change who has control: {e}");
+            });
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

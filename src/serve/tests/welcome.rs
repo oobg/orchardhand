@@ -1,19 +1,25 @@
 //! The page on the iPhone that lets an agent in, and the terminal next to it.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use tokio::sync::{Mutex, mpsc};
 
 use super::*;
 use crate::{
-    cli::way::{Computer, Whose},
+    cli::{
+        setup::words::{Language, Line, Words as Said},
+        way::{Computer, Whose},
+    },
     notices::Kind as Notable,
     serve::{
         invite::note,
         login::{INVITATION, INVITED},
         shortcut::Door,
         state::{INVITATION_LIFE, Step, WELCOME_LIFE},
-        welcome::{Invite, Owner, ask, end_in_time, let_in_with},
+        welcome::{Invite, NotOpen, Owner, ask, end_in_time, let_in_with},
     },
 };
 
@@ -751,7 +757,11 @@ struct Someone<'a> {
     home: &'a Home,
     lines: Mutex<mpsc::UnboundedReceiver<&'static str>>,
     said: std::sync::Mutex<String>,
-    opens: std::result::Result<(), &'static str>,
+    lines_said: std::sync::Mutex<Vec<Line>>,
+    /// How opening the page ends, one after the other, and then it works.
+    opens: std::sync::Mutex<VecDeque<NotOpen>>,
+    /// The iPhone was told, but the page never says anything.
+    is_silent: bool,
     copied: std::sync::Mutex<Option<String>>,
     has_clipboard: bool,
 }
@@ -763,7 +773,9 @@ impl<'a> Someone<'a> {
             home,
             lines: Mutex::new(lines),
             said: Default::default(),
-            opens: Ok(()),
+            lines_said: Default::default(),
+            opens: Default::default(),
+            is_silent: false,
             copied: Default::default(),
             has_clipboard: true,
         };
@@ -774,43 +786,49 @@ impl<'a> Someone<'a> {
         self.said.lock().unwrap().clone()
     }
 
-    async fn hears(&self, words: &str) {
+    fn count(&self, line: Line) -> usize {
+        let said = self.lines_said.lock().unwrap();
+        said.iter().filter(|said| **said == line).count()
+    }
+
+    async fn hears(&self, line: Line) {
         let heard = async {
-            while !self.said().contains(words) {
+            while self.count(line) == 0 {
                 sleep(Duration::from_millis(10)).await;
             }
         };
         let heard = tokio::time::timeout(Duration::from_secs(15), heard).await;
-        assert!(heard.is_ok(), "no {words:?} in: {}", self.said());
+        assert!(heard.is_ok(), "no {line:?} in: {}", self.said());
     }
 
     /// The digits, as they are read aloud.
     fn code(&self) -> String {
         let said = self.said();
-        let (_, after) = said.split_once("enter the code ").unwrap();
-        after
-            .chars()
-            .take(11)
-            .filter(char::is_ascii_digit)
-            .collect()
+        let (_, after) = said.split_once("six digits there: ").unwrap();
+        let digits = after.chars().take(16);
+        digits.filter(char::is_ascii_digit).collect()
     }
 
     async fn is_invited(&self) -> Result<bool> {
         let invite = Invite {
             name: "Cloud".into(),
             rights: Rights::ALL,
-            qr: false,
         };
         let done = let_in_with(&self.home.server.store, invite, self).await;
         assert!(!self.home.is_taken(), "agents go on");
-        done
+        done.map(|invitation| invitation.is_some())
     }
 }
 
 impl Owner for Someone<'_> {
-    fn say(&self, line: &str) {
+    fn say(&self, words: &Said) {
+        self.lines_said.lock().unwrap().push(words.line);
+        self.show(&words.told_in(Language::English, "ohand"));
+    }
+
+    fn show(&self, text: &str) {
         let mut said = self.said.lock().unwrap();
-        said.push_str(line);
+        said.push_str(text);
         said.push('\n');
     }
 
@@ -818,13 +836,17 @@ impl Owner for Someone<'_> {
         self.lines.lock().await.recv().await.map(Into::into)
     }
 
-    async fn open(&self, url: &str) -> Result<()> {
+    async fn open(&self, url: &str) -> std::result::Result<(), NotOpen> {
         let key = url.strip_prefix(&format!("{}/#", self.home.page)).unwrap();
-        assert_ne!(key, self.code());
-        if self.opens.is_ok() {
+        assert!(key.len() > 6, "not the digits");
+        let fails = self.opens.lock().unwrap().pop_front();
+        if let Some(why) = fails {
+            return Err(why);
+        }
+        if !self.is_silent {
             assert_eq!(self.home.send("/step", key).await.0, 200);
         }
-        self.opens.map_err(|why| Error::Invalid(why.into()))
+        Ok(())
     }
 
     fn copy(&self, text: &str) -> bool {
@@ -833,28 +855,38 @@ impl Owner for Someone<'_> {
     }
 }
 
+/// With words alone: nothing to see, and only Return on the computer.
 #[tokio::test]
 async fn pressing_return_opens_the_page_and_the_rest_comes_by_itself() {
     let home = home().await;
     let (someone, types) = Someone::new(&home);
     let on_the_iphone = async {
-        someone.hears("Unlock the iPhone and press Return").await;
+        someone.hears(Line::OtherWays).await;
+        types.send("a").unwrap();
+        someone.hears(Line::PageDigits).await;
         types.send("").unwrap();
-        someone.hears("The page is open on the iPhone").await;
+        someone.hears(Line::IsOpen).await;
         let made = home.send("/invite", &someone.code()).await.1;
-        someone.hears("Paste the text to your agent").await;
+        someone.hears(Line::Invited).await;
         home.log_in(made["text"].as_str().unwrap()).await
     };
     let (done, login) = tokio::join!(someone.is_invited(), on_the_iphone);
     assert_eq!((done.unwrap(), login.0), (true, 200));
     let said = someone.said();
-    assert!(said.contains("Your agent is connected"), "{said}");
     assert!(
-        !said.contains("did not open") && !said.contains('█'),
+        said.contains("Your agent is connected. It runs on"),
         "{said}"
     );
-    let ways = ["press Return here", "Type c", "enter the code"].map(|way| said.find(way).unwrap());
-    assert!(ways.is_sorted(), "{said}");
+    assert!(!said.contains('█') && !said.contains("http"), "{said}");
+    assert_eq!(someone.count(Line::NotOpen), 0);
+    let first = &someone.lines_said.lock().unwrap()[..4];
+    let expected = [
+        Line::MayBoth,
+        Line::OthersWait,
+        Line::PressReturn,
+        Line::OtherWays,
+    ];
+    assert_eq!(first, expected);
 }
 
 #[tokio::test]
@@ -862,22 +894,27 @@ async fn the_text_can_be_copied_when_the_page_does_not_open() {
     let home = home().await;
     for has_clipboard in [true, false] {
         let (mut someone, types) = Someone::new(&home);
-        someone.opens = Err("the iPhone is locked. Unlock it first");
+        let why = NotOpen::Because("the iPhone does not answer".into());
+        someone.opens.lock().unwrap().push_back(why);
         someone.has_clipboard = has_clipboard;
         let owner = async {
-            someone.hears("press Return here").await;
             types.send("").unwrap();
-            someone.hears("did not open: the iPhone is locked").await;
-            types.send("c").unwrap();
+            someone.hears(Line::NotOpen).await;
+            assert!(someone.said().contains("The iPhone does not answer."));
+            assert!(someone.copied.lock().unwrap().is_none(), "nobody asked");
+            // Also when the keyboard is still on Korean.
+            types.send(if has_clipboard { "ㅊ" } else { "C " }).unwrap();
             someone
                 .hears(if has_clipboard {
-                    "Copied."
+                    Line::Copied
                 } else {
-                    "Give this text"
+                    Line::GiveText
                 })
                 .await;
             let text = someone.copied.lock().unwrap().clone().unwrap();
             assert_eq!(someone.said().contains(&text), !has_clipboard);
+            types.send("c").unwrap();
+            someone.hears(Line::OnlyOnce).await;
             home.log_in(&text).await
         };
         let (done, login) = tokio::join!(someone.is_invited(), owner);
@@ -886,55 +923,75 @@ async fn the_text_can_be_copied_when_the_page_does_not_open() {
 }
 
 #[tokio::test]
-async fn says_when_the_iphone_did_not_load_the_page() {
+async fn opens_by_itself_once_the_iphone_is_unlocked() {
     let home = home().await;
     let (someone, types) = Someone::new(&home);
-    // Told, but the page never says anything.
-    let silent = Silent(&someone);
-    let invite = Invite {
-        name: "Cloud".into(),
-        rights: Rights::ALL,
-        qr: true,
-    };
+    let locked = [NotOpen::Locked, NotOpen::Locked];
+    someone.opens.lock().unwrap().extend(locked);
     let owner = async {
-        someone.hears("press Return here").await;
-        assert!(someone.said().contains('█'), "the picture comes last");
         types.send("").unwrap();
-        someone
-            .hears("did not open: the iPhone did not load it")
-            .await;
+        someone.hears(Line::IsOpen).await;
+        assert_eq!(someone.count(Line::PageLocked), 1, "not again and again");
+        handover::give(&home.server.store).unwrap();
+    };
+    let (done, ()) = tokio::join!(someone.is_invited(), owner);
+    assert!(!done.unwrap());
+}
+
+#[tokio::test]
+async fn shows_only_what_was_asked_for() {
+    let home = home().await;
+    let (mut someone, types) = Someone::new(&home);
+    // Told, but the page never says anything.
+    someone.is_silent = true;
+    let owner = async {
+        someone.hears(Line::OtherWays).await;
+        assert!(!someone.said().contains("my-mac"));
+        types.send("a").unwrap();
+        someone.hears(Line::PageDigits).await;
+        assert!(someone.said().contains("open my-mac:"));
+        assert_eq!(home.send("/step", &someone.code()).await.0, 200);
+        types.send("s").unwrap();
+        someone.hears(Line::Spelled).await;
+        assert!(someone.said().contains("m, y, hyphen, m, a, c, colon, "));
+        types.send("q").unwrap();
+        someone.hears(Line::QrBelow).await;
+        types.send("x").unwrap();
+        while someone.count(Line::OtherWays) < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(someone.said().contains('█'));
         // Someone else ends it.
         handover::give(&home.server.store).unwrap();
     };
-    let done = tokio::join!(let_in_with(&home.server.store, invite, &silent), owner);
-    assert!(!done.0.unwrap());
-    assert!(someone.said().contains("nobody used it"));
+    let (done, ()) = tokio::join!(someone.is_invited(), owner);
+    assert!(!done.unwrap());
+    assert_eq!(someone.count(Line::NobodyCameIn), 1);
 }
 
-struct Silent<'a>(&'a Someone<'a>);
-
-impl Owner for Silent<'_> {
-    fn say(&self, line: &str) {
-        self.0.say(line);
-    }
-    async fn line(&self) -> Option<String> {
-        self.0.line().await
-    }
-    async fn open(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn copy(&self, text: &str) -> bool {
-        self.0.copy(text)
-    }
+#[tokio::test]
+async fn says_when_the_iphone_did_not_load_the_page() {
+    let home = home().await;
+    let (mut someone, types) = Someone::new(&home);
+    someone.is_silent = true;
+    let owner = async {
+        types.send("").unwrap();
+        someone.hears(Line::NotOpen).await;
+        assert!(someone.said().contains("The iPhone did not load it."));
+        handover::give(&home.server.store).unwrap();
+    };
+    let (done, ()) = tokio::join!(someone.is_invited(), owner);
+    assert!(!done.unwrap());
 }
 
 #[tokio::test]
 async fn the_terminal_says_why_it_is_over() {
     let mut home = home().await;
     {
-        let (someone, _types) = Someone::new(&home);
+        let (someone, types) = Someone::new(&home);
         let guesses = async {
-            someone.hears("press Return here").await;
+            types.send("a").unwrap();
+            someone.hears(Line::PageDigits).await;
             let wrong = if someone.code() == "123456" {
                 "654321"
             } else {
@@ -945,20 +1002,60 @@ async fn the_terminal_says_why_it_is_over() {
             }
         };
         assert!(!tokio::join!(someone.is_invited(), guesses).0.unwrap());
-        assert!(someone.said().contains("wrong code"), "{}", someone.said());
+        assert_eq!(someone.count(Line::GuessedOut), 1);
     }
     // The server ends meanwhile.
     let serving = home.serving.take();
     let (someone, _types) = Someone::new(&home);
     let ends = async {
-        someone.hears("press Return here").await;
+        someone.hears(Line::OtherWays).await;
         drop(serving);
     };
     assert!(!tokio::join!(someone.is_invited(), ends).0.unwrap());
-    let said = someone.said();
-    assert!(said.contains("`ohand serve` ended"), "{said}");
-    assert!(!said.contains("You still have control"), "{said}");
+    assert_eq!(someone.count(Line::ServerEnded), 1);
+    assert_eq!(someone.count(Line::YouHaveControl), 0);
     assert_eq!(home.step(), Step::Over);
+}
+
+/// The owner need not look at the iPhone to know who asks.
+#[tokio::test]
+async fn the_terminal_says_which_computer_asks() {
+    let home = home().await;
+    let (someone, types) = Someone::new(&home);
+    let on_the_iphone = async {
+        types.send("a").unwrap();
+        someone.hears(Line::PageDigits).await;
+        let code = someone.code();
+        home.send("/step", &code).await;
+        someone.hears(Line::IsOpen).await;
+        let (_, first) = home.asks().await;
+        someone.hears(Line::AsksWith).await;
+        let number = first["number"].as_str().unwrap();
+        let said = format!("Its number is {}, {}.", &number[..1], &number[1..]);
+        assert!(someone.said().contains("is called laptop."));
+        assert!(someone.said().contains(&said), "{}", someone.said());
+        types.send("").unwrap();
+        while someone.count(Line::Asks) < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        // Whoever asked went away, and asks again.
+        home.server.store.wait(121);
+        someone.hears(Line::AsksNoMore).await;
+        let (_, asked) = home.asks().await;
+        while someone.count(Line::Asks) < 3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let shown = home.send("/step", &code).await.1;
+        let id = &shown["asks"]["id"];
+        let waits = home.hears(asked["key"].as_str().unwrap());
+        let (text, _) = tokio::join!(waits, home.decides(&code, id, true));
+        someone.hears(Line::Allowed).await;
+        assert_eq!(home.log_in(&text.1).await.0, 200);
+    };
+    let (invited, ()) = tokio::join!(someone.is_invited(), on_the_iphone);
+    assert!(invited.unwrap());
+    assert_eq!(someone.count(Line::AsksNoMore), 1);
+    assert_eq!(someone.count(Line::Invited), 0);
 }
 
 /// As with Ctrl-C, while the agent from before did not stop yet.
@@ -982,12 +1079,13 @@ async fn says_when_it_is_not_known_whether_the_agent_stopped() {
 #[tokio::test]
 async fn stopping_the_command_ends_the_invitation() {
     let home = home().await;
-    let (someone, _types) = Someone::new(&home);
+    let (someone, types) = Someone::new(&home);
     let going = someone.is_invited();
     let text = tokio::select! {
         _ = going => panic!("it goes on"),
         text = async {
-            someone.hears("press Return here").await;
+            types.send("a").unwrap();
+            someone.hears(Line::PageDigits).await;
             let made = home.send("/invite", &someone.code()).await.1;
             made["text"].as_str().unwrap().to_owned()
         } => text,
