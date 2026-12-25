@@ -12,19 +12,21 @@ use std::{
 use tokio::time::sleep;
 
 use super::{
+    SWIPE_SECONDS,
     answer::{
         Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
         Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
-    names, picture,
+    links, names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
+    zones::Zone,
 };
 use crate::{
     check,
@@ -332,7 +334,14 @@ impl Session {
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Link { app, url, show } => {
+                if !is_bundle_id(app) {
+                    return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
+                }
+                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                self.open(app, Some(url.as_str()), *show, timer).await
+            }
             Request::Batch {
                 steps,
                 capture,
@@ -376,6 +385,15 @@ impl Session {
                 show,
             } => {
                 let wanted = Wanted::Spot(spot.clone());
+                self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
+            Request::TapInside {
+                wanted,
+                press,
+                wait,
+                show,
+            } => {
+                let wanted = wanted.clone();
                 self.tap_named(wanted, *press, *wait, *show, timer).await
             }
             Request::TapBeside {
@@ -749,6 +767,21 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let mut seen = self.last_picture(capture)?;
+        let inside;
+        let request = match request {
+            Request::Swipe {
+                path: Path::In { way, zones },
+                ..
+            } => {
+                inside = Request::Swipe {
+                    path: way_in(zones, *way, &seen.front)?,
+                    capture: None,
+                    show,
+                };
+                &inside
+            }
+            _ => request,
+        };
         match request {
             Request::Tap { x, y, press, .. } => {
                 point(*x, *y)?;
@@ -1067,12 +1100,12 @@ impl Session {
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
-        let screen = match &wanted {
+        let screen = match wanted.what() {
             Wanted::Named(named) => named.screen.clone(),
             Wanted::Spot(spot) if expect != Expect::App(spot.app.clone()) => {
                 return Err(Why::new(Code::WrongApp, OTHER_APP));
             }
-            Wanted::Spot(_) => None,
+            _ => None,
         };
         let tap = TapRead {
             how: Read {
@@ -1099,6 +1132,7 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
+        self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
@@ -1297,6 +1331,7 @@ impl Session {
                 Move::Tap { .. }
                     | Move::TapNamed { .. }
                     | Move::TapSpot { .. }
+                    | Move::TapInside { .. }
                     | Move::Swipe { .. }
                     | Move::Type { .. }
             )
@@ -1441,7 +1476,13 @@ impl Session {
         Ok(answer)
     }
 
-    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn open(
+        &mut self,
+        app: &str,
+        link: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let Located {
             bundle_id,
@@ -1450,8 +1491,9 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
-        let launch = Launch {
+        let mut launch = Launch {
             app: bundle_id,
+            link: link.map(Into::into),
             ..Launch::default()
         };
         let control = self.asking();
@@ -1469,6 +1511,8 @@ impl Session {
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                // It has the address already.
+                launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
@@ -1724,6 +1768,34 @@ fn name_of(front: &Front) -> Option<String> {
     }
 }
 
+/// Where to swipe in the zone of the app that is in front.
+fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
+    let here = zones
+        .iter()
+        .find(|zone| *front == Front::App(zone.app.clone()));
+    let here = here.ok_or_else(|| {
+        Why::new(
+            Code::WrongApp,
+            "the app in front has no zone with this name",
+        )
+    })?;
+    if here.area.is_off_limits {
+        return Err(Why::from(&Reason::OffLimits));
+    }
+    let (from, to) = here.area.swipe(way).ok_or_else(|| {
+        Why::new(
+            Code::Invalid,
+            "this zone is too small for a swipe that stays away from the edges of the screen",
+        )
+    })?;
+    Ok(Path::Points {
+        from,
+        to,
+        seconds: SWIPE_SECONDS,
+        hold: 0.0,
+    })
+}
+
 /// Whether nothing in it is at a point, and the text of the screen says whether the
 /// first step fits. Then nobody needs a picture.
 fn is_by_name(moves: &[Move]) -> bool {
@@ -1740,8 +1812,13 @@ fn is_by_name(moves: &[Move]) -> bool {
                 }
         )
     };
-    matches!(first, Some(Move::TapNamed { .. } | Move::TapSpot { .. }))
-        && !moves.iter().any(needs_picture)
+    let is_named = |step: &Move| {
+        matches!(
+            step,
+            Move::TapNamed { .. } | Move::TapSpot { .. } | Move::TapInside { .. }
+        )
+    };
+    first.is_some_and(is_named) && !moves.iter().any(needs_picture)
 }
 
 /// The second says why a tap by name chose nothing.
@@ -1751,6 +1828,7 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             let wanted = Wanted::Named(Named::only(name.clone(), *kind));
             return tap_of(wanted, *press);
         }
+        Move::TapInside { wanted, press } => return tap_of(wanted.clone(), *press),
         Move::TapSpot { spot, press } => return tap_of(Wanted::Spot(spot.clone()), *press),
         Move::Tap { x, y, press } => control::Step::Tap {
             target: Target::Point(point(*x, *y)?),
@@ -1804,6 +1882,10 @@ fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
             false
         }
         Move::TapSpot { spot, .. } => app.is_some_and(|app| *app != spot.app),
+        Move::TapInside { wanted, .. } => match wanted.what() {
+            Wanted::Spot(spot) => app.is_some_and(|app| *app != spot.app),
+            _ => false,
+        },
         _ => false,
     })
 }

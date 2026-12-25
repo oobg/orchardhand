@@ -512,6 +512,9 @@ lines! {
     ListRefused
         "A list of steps from an agent was refused, because it could not be saved. {detail}"
         "에이전트가 보낸 작업 목록을 저장하지 못해서 거절했습니다. 이유는 영어로 이렇습니다. {detail}";
+    DraftRefused
+        "A draft that an agent made could not be saved. {detail}"
+        "에이전트가 만든 초안을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
@@ -579,6 +582,9 @@ lines! {
         "연결을 끊은 에이전트는 {detail}개입니다.";
 
     // Accepting a draft with `ohand skill accept`.
+    DraftByAgent
+        "An agent made this draft from what it did, and chose its name. The agent calls itself {detail}."
+        "에이전트가 자기가 한 일로 이 초안을 만들고 이름도 붙였습니다. 에이전트가 밝힌 자기 이름은 {detail}입니다.";
     DraftOpens
         "This opens the app {detail}, and then does these steps."
         "{detail} 앱을 열고, 이어서 다음 단계를 합니다.";

@@ -307,6 +307,7 @@ if ($Check) { return }
 # version in place.
 $work = $null
 $new = $null
+$noted = $null
 try {
     $repo = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot }
     $isCheckout = $repo -and (Test-Path -LiteralPath "$repo\Cargo.toml") -and
@@ -335,18 +336,34 @@ try {
     if ($Autostart -and -not (Test-ServeLine $new)) {
         throw 'ohand serve does not accept these arguments.'
     }
-    Stop-Autostart
-    # A running program cannot be replaced, but it can be renamed.
-    if (Test-Path -LiteralPath $Bin) {
-        Remove-Old
-        # Such as "ohand update", which puts the version before it back.
-        if (Test-Path -LiteralPath $Old) { $Old = "$Bin.$([Guid]::NewGuid().ToString('N')).old" }
-        Move-Item -LiteralPath $Bin -Destination $Old
-    }
-    Move-Item -LiteralPath $new -Destination $Bin
-    $Installed = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $Bin).Hash }
+    # Without a record nothing could replace or remove it later. So that is written before,
+    # and when it cannot get its place, the old version comes back.
     New-Item -ItemType Directory -Force -Path $Programs | Out-Null
-    $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
+    $next = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $new).Hash }
+    $noted = "$Record.new"
+    $next | ConvertTo-Json | Set-Content -LiteralPath $noted -Encoding UTF8
+    Stop-Autostart
+    $isMoved = $false
+    try {
+        # A running program cannot be replaced, but it can be renamed.
+        if (Test-Path -LiteralPath $Bin) {
+            Remove-Old
+            # Such as "ohand update", which puts the version before it back.
+            if (Test-Path -LiteralPath $Old) { $Old = "$Bin.$([Guid]::NewGuid().ToString('N')).old" }
+            Move-Item -LiteralPath $Bin -Destination $Old
+            $isMoved = $true
+        }
+        Move-Item -LiteralPath $new -Destination $Bin
+        Move-Item -LiteralPath $noted -Destination $Record -Force
+    } catch {
+        $why = $_
+        # Only what this put there: before the old one was moved, that is still in its place.
+        if (($isMoved -or -not $replaced) -and (Test-Path -LiteralPath $Bin)) { Move-Item -LiteralPath $Bin -Destination $new }
+        if ($isMoved) { Move-Item -LiteralPath $Old -Destination $Bin }
+        if (Get-Autostart) { Start-ScheduledTask -TaskName $TaskName -TaskPath '\' }
+        throw "Nothing was installed: $why"
+    }
+    $Installed = $next
 } finally {
     # Windows can hold a program for a moment after it ended.
     for ($i = 0; $new -and $i -lt 50 -and (Test-Path -LiteralPath $new); $i++) {
@@ -354,6 +371,7 @@ try {
         Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
     }
     if ($work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    if ($noted) { Remove-Item -LiteralPath $noted -Force -ErrorAction SilentlyContinue }
 }
 if ($replaced) { Remove-Old }
 Write-Output "Installed $(& $Bin --version) as $Bin"

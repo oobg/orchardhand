@@ -4,12 +4,18 @@
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::{calls::Call, reason::Code};
+use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit},
+    elements::{
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
+    },
+    phone,
 };
+
+const ONLY_NAMED_INSIDE: &str =
+    "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -62,6 +68,13 @@ pub enum Request {
         wait: Wait,
         show: bool,
     },
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
     /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
     TapBeside {
         spot: Spot,
@@ -106,6 +119,12 @@ pub enum Request {
         app: String,
         show: bool,
     },
+    /// The same with a web address for the app, which has to be a bundle ID.
+    Link {
+        app: String,
+        url: String,
+        show: bool,
+    },
     Go {
         to: Go,
         show: bool,
@@ -136,6 +155,11 @@ pub enum Move {
     /// The same for a saved place.
     TapSpot {
         spot: Spot,
+        press: Press,
+    },
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
         press: Press,
     },
     Swipe {
@@ -187,6 +211,46 @@ impl Request {
     /// it, also after `ohand take`.
     pub fn only_locks(&self) -> bool {
         matches!(self, Self::Key { key: Key::Lock, .. })
+    }
+}
+
+impl Move {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press) = match self {
+            Self::TapNamed { name, kind, press } => (Wanted::Named(Named::only(name, kind)), press),
+            Self::TapSpot { spot, press } => (Wanted::Spot(spot), press),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        let wanted = Wanted::Inside(Box::new(wanted), zones);
+        Ok(Self::TapInside { wanted, press })
+    }
+}
+
+impl Request {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press, wait, show) = match self {
+            Self::TapNamed {
+                named,
+                press,
+                wait,
+                show,
+            } => (Wanted::Named(named), press, wait, show),
+            Self::TapSpot {
+                spot,
+                press,
+                wait,
+                show,
+            } => (Wanted::Spot(spot), press, wait, show),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        Ok(Self::TapInside {
+            wanted: Wanted::Inside(Box::new(wanted), zones),
+            press,
+            wait,
+            show,
+        })
     }
 }
 
@@ -248,11 +312,13 @@ pub enum Way {
     Down,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     /// About a third of the screen.
     Way(Way),
+    /// Inside of the zone of the app in front. These are all with the name that was given.
+    In { way: Way, zones: Vec<Zone> },
     /// Two points as fractions of the screen.
     Points {
         from: (f64, f64),
@@ -425,7 +491,8 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
-            Unclear::OtherApp => Code::WrongApp,
+            Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
+            Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())
@@ -540,6 +607,7 @@ impl From<&Reason> for Why {
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
+            Reason::OffLimits => Code::OffLimits,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
