@@ -140,7 +140,7 @@ pub(super) enum Focus {
 }
 
 /// What it holds is only to compare. It never leaves the control module.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
