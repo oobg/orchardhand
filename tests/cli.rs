@@ -943,7 +943,10 @@ async fn a_part_of_settings_is_only_that_part() {
     // Only the last sentence, with the number of the screen, is not read aloud.
     assert!(aloud.contains("Only the rows that ohand knows"), "{aloud}");
     let (rest, last) = summary.trim_end().rsplit_once('\n').unwrap();
-    assert_eq!(aloud, rest);
+    // The voice also hears where text of the app begins and ends.
+    let is_mark = |line: &&str| line.starts_with("App text, ") || line.starts_with("Text ends, ");
+    let without: Vec<_> = aloud.lines().filter(|line| !is_mark(line)).collect();
+    assert_eq!(without.join("\n"), rest);
     assert!(last.contains("The number of the screen is"), "{last}");
     let outline = read(Part::Outline).await.text.unwrap();
     assert!(outline.contains("the whole screen"), "{outline}");
@@ -2250,9 +2253,10 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
         text(&run(&["help", "alias", "add"]).stdout).trim(),
         text(&run(&["alias", "add", "--help"]).stdout).trim()
     );
-    let guide = run(&["help", "agent"]);
+    assert!(run(&["help", "agent"]).status.success());
+    let guide = run(&["help", "agent", "--all"]);
     assert!(guide.status.success());
-    // Whatever a command can answer is in the guide.
+    // Whatever a command can answer is in the whole guide.
     for code in orchardhand::cli::reason::Code::ALL {
         assert!(
             text(&guide.stdout).contains(&format!("\n{}\n", code.as_str())),
