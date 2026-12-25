@@ -378,6 +378,9 @@ lines! {
     HasAgent
         "An agent has been let in before. To let in another one, run `{ohand} invite`."
         "전에 초대한 에이전트가 있습니다. 다른 에이전트를 초대하려면 `{ohand} invite` 명령을 실행하세요.";
+    AdoptsAgents
+        "Agents were let in before, but ohand did not note for which iPhone. They will count for this one. If they are for another one, run `{ohand} disconnect --all`."
+        "전에 초대한 에이전트가 있는데, 어느 아이폰을 쓰게 했는지는 기록이 없습니다. 이제 이 아이폰을 쓸 수 있게 됩니다. 다른 아이폰을 쓰던 에이전트라면 `{ohand} disconnect --all` 명령을 실행하세요.";
     InviteAgain
         "For a new invitation, press Return."
         "새로 초대하려면 Return을 누르세요.";

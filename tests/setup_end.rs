@@ -25,6 +25,7 @@ struct Pretend {
     is_served: bool,
     has_agent: bool,
     is_elsewhere: bool,
+    adopts: bool,
     /// How letting an agent in ends, one after the other.
     let_in: RefCell<VecDeque<Result<Option<String>>>>,
     never_used: bool,
@@ -109,6 +110,10 @@ impl Home for Pretend {
 
     fn has_agent(&self) -> Result<bool> {
         Ok(self.has_agent)
+    }
+
+    fn adopts_agents(&self) -> Result<bool> {
+        Ok(self.adopts)
     }
 
     async fn serve(&self, end: impl Future<Output = ()>) -> Result<()> {
@@ -303,6 +308,28 @@ async fn an_agent_from_before_needs_no_invitation() {
         Line::StartsAtLogin,
     ];
     assert_eq!(home.said.take(), expected);
+}
+
+/// The server does it as soon as it starts, and only once.
+#[tokio::test(start_paused = true)]
+async fn says_before_the_server_starts_that_it_takes_agents_over() {
+    for (is_there, at_login, says) in [
+        (true, false, true),
+        (false, true, true),
+        // No server starts here.
+        (false, false, false),
+    ] {
+        let home = Pretend {
+            is_there,
+            adopts: true,
+            has_agent: true,
+            server_fails: true,
+            ..Pretend::default()
+        };
+        home.run(at_login).await;
+        let first = home.said.take()[0];
+        assert_eq!(first == Line::AdoptsAgents, says, "{is_there} {at_login}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

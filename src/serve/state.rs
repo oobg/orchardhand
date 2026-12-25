@@ -455,6 +455,11 @@ impl State {
         }
     }
 
+    /// Whether it is noted for which iPhone the connections are.
+    pub fn knows_its_iphone(&self) -> bool {
+        self.iphone.is_some()
+    }
+
     /// Whether the server that ran last was for this iPhone.
     pub fn is_for(&self, iphone: &str) -> bool {
         self.iphone.as_deref() == Some(iphone)
