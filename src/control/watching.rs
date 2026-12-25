@@ -24,8 +24,11 @@ pub struct VideoFrame {
     pub is_key: bool,
     pub data: Arc<[u8]>,
     /// The iPhone made it before this. How long before is not known: it is the time that
-    /// the fastest packet of the stream took. `None` when nobody can tell at all.
+    /// the fastest packet of the stream took. `None` when nobody can tell at all. It is
+    /// too early when the timestamps of the iPhone are off.
     pub made: Option<Instant>,
+    /// When the last of it came. It was made before, whatever the timestamps say.
+    pub came: Instant,
 }
 
 /// Where a connection puts the frames. It stays the same over all connections.

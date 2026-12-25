@@ -59,7 +59,7 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     check::{
-        Language, Report,
+        Format, Language, Report,
         compare::{self, Unlike},
     },
     elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
@@ -99,7 +99,8 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
-        /// Also save the report as JSON in a new file, for --compare. It has no names
+        /// Also save the report in a new file, without names. As JSON for --compare, or to pass
+        /// on as text (.txt), a table (.html) or a bug report (.md)
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
         /// Say what is new, still there or not found any more since this report
@@ -2272,7 +2273,12 @@ fn use_report(
                 "nothing was saved, because part of the screen did not arrive. Try again".into(),
             ));
         }
-        saved::write_new(file, text.as_bytes())
+        let format = Format::of(file.extension().and_then(|ending| ending.to_str()));
+        let content = match format {
+            Format::Json => text.to_owned(),
+            _ => now.file(format, Language::English),
+        };
+        saved::write_new(file, content.as_bytes())
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
     }
     Ok(match before {
