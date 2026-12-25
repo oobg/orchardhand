@@ -11,7 +11,7 @@
 | The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
 | `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
 | [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), that dropping a stream closes it in the background (its library `jktcp`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
-| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
+| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays. Its task does what it is told one after the other and writes the end of a service to the tunnel before its next answer (`handle.rs`, `adapter.rs`) |
 
 The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` ("hello") and `wifi` → `쟈랴` (no word) from the observations.
 

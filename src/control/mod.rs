@@ -11,6 +11,7 @@
 pub mod event;
 pub mod iphone;
 pub mod keys;
+mod pace;
 pub mod screen;
 pub mod tree;
 pub mod watching;
@@ -219,7 +220,12 @@ pub trait Device: Send + 'static {
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
-    /// The last call. Come back once nothing is left running on the phone.
+    /// End everything that the phone does for this connection, but keep the connection
+    /// itself, which may recover. Comes back soon, also when the phone is silent. A
+    /// device around another one has to pass this on.
+    fn clear(&mut self) -> impl Future<Output = ()> + Send;
+    /// The last call. Come back once nothing is left running on the phone and it was
+    /// told so.
     fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
@@ -352,7 +358,7 @@ pub struct Limits {
     pub ping: Duration,
     /// A connection can go quiet for a minute and recover, and on cellular a new
     /// one is refused. So only look for a new one after this long, and keep the
-    /// old one until the new one works.
+    /// old one until the new one works. Nothing runs in it meanwhile.
     pub quiet: Duration,
     /// Opening an app, listing apps, or getting ready for input.
     pub open: Duration,

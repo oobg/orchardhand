@@ -24,6 +24,7 @@ use super::{
     Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
+    pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
@@ -204,6 +205,11 @@ type Question = JoinHandle<Result<Front, Fault>>;
 /// On a phone it took less than a second.
 const LAST_LISTING: Duration = Duration::from_secs(2);
 
+/// How long to leave the phone alone after a list of apps that was cut off. It doubles
+/// up to the second. Until then a caller hears that there is no answer about apps.
+const APPS_AGAIN: Duration = Duration::from_secs(30);
+const APPS_AGAIN_MOST: Duration = Duration::from_secs(300);
+
 /// From there until the connection is closed.
 const HEARS_CANCEL: Duration = Duration::from_millis(100);
 
@@ -358,6 +364,8 @@ pub(super) struct Worker<C: Connect> {
     listing: Option<ListingApps>,
     /// See [`Control::are_apps_silent`].
     apps_silent: Arc<AtomicBool>,
+    /// When the apps may be asked for again.
+    apps_pace: Pace,
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
@@ -487,6 +495,7 @@ impl<C: Connect> Worker<C> {
             quiet_since: None,
             listing: None,
             apps_silent: Arc::default(),
+            apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
             readings: 0,
             captures: 0,
             shot: None,
@@ -696,7 +705,16 @@ impl<C: Connect> Worker<C> {
         if let Some(listing) = self.listing.take() {
             // The old connection has been silent for long or is gone. It is not read
             // from while there is another one.
-            listing.end(Duration::ZERO).await;
+            if listing.end(Duration::ZERO).await {
+                self.apps_pace.gave_up();
+            }
+        }
+        if let Some(device) = &mut self.device {
+            // Two connections must not both show the screen and listen, least of all on
+            // a phone that is slow.
+            (self.armed_at, self.guard) = (None, None);
+            let _ = timeout(self.limits.call, device.clear()).await;
+            self.unplugged();
         }
         let link = self.link.clone();
         let replacing = self.device.is_some();
@@ -3256,8 +3274,13 @@ impl<C: Connect> Worker<C> {
     async fn apps(&mut self) -> Result<Vec<App>, Reason> {
         let limit = self.limits.quiet;
         let is_over = |old: &mut ListingApps| old.task.is_finished() || old.began.elapsed() > limit;
-        if let Some(old) = self.listing.take_if(is_over) {
-            old.end(Duration::ZERO).await;
+        if let Some(old) = self.listing.take_if(is_over)
+            && old.end(Duration::ZERO).await
+        {
+            self.apps_pace.gave_up();
+        }
+        if self.device.is_some() && self.listing.is_none() && self.apps_pace.is_resting() {
+            return Err(self.without_answer(None).await);
         }
         let listing = match (&mut self.listing, &mut self.device) {
             (Some(running), Some(_)) => running,
@@ -3286,8 +3309,11 @@ impl<C: Connect> Worker<C> {
                 (&mut late.task).await
             }
         };
-        self.listing = None;
+        let took = self.listing.take().map(|listing| listing.began.elapsed());
         let apps = answer.unwrap_or(Err(Fault::Slow));
+        if let (Ok(_), Some(took)) = (&apps, took) {
+            self.apps_pace.answered(took);
+        }
         self.note(&apps);
         apps.map_err(Reason::Phone)
     }
@@ -3377,6 +3403,9 @@ impl<C: Connect> Worker<C> {
         let stuck = |old: &mut ListingApps| is_open && old.began.elapsed() > limit;
         if let Some(old) = self.listing.take_if(stuck) {
             old.end(Duration::ZERO).await;
+        }
+        if is_open {
+            self.apps_pace.answered(began.elapsed());
         }
         // A refusal means that nothing happened. Without an answer, it may have.
         if !matches!(launched, Err(Fault::Failed(_) | Fault::Unsupported)) {

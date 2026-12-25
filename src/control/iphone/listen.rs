@@ -67,6 +67,11 @@ pub trait Ask: Send + 'static {
     fn is_busy(&self) -> bool {
         false
     }
+    /// The phone took too long for the last lists, so it gets no question that no input
+    /// needs.
+    fn is_resting(&self) -> bool {
+        false
+    }
     /// The last list that somebody else got, and when it was asked for.
     fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
         None
@@ -116,13 +121,13 @@ impl Listener {
                 changes: 0,
                 id: 0,
             };
-            let ended = session.run(&mut stream, &mut inbox, &mut stopped).await;
+            let _ = session.run(&mut stream, &mut inbox, &mut stopped).await;
             let id = session.id;
             // From here on, nobody may take silence for no change.
             drop(session);
-            if ended.is_ok() {
-                let _ = timeout(END, switch_off(&mut stream, &mut inbox, id)).await;
-            }
+            // Also after a failure, or the phone would go on for nobody. A connection that
+            // is gone fails at once.
+            let _ = timeout(END, switch_off(&mut stream, &mut inbox, id)).await;
         });
         Self { heard, stop, task }
     }
@@ -153,9 +158,12 @@ impl Listener {
         }
     }
 
-    pub async fn stop(self) {
+    pub async fn stop(mut self) {
         let _ = self.stop.send(());
-        let _ = timeout(END * 2, self.task).await;
+        if timeout(END * 2, &mut self.task).await.is_err() {
+            self.task.abort();
+            let _ = self.task.await;
+        }
     }
 }
 
@@ -291,6 +299,10 @@ impl<A: Ask> Session<'_, A> {
                     compare_at = asked + again;
                     self.shown = Some(list);
                     self.tell();
+                } else if listing.is_none() && is_due && ask.is_resting() {
+                    // Without the list nobody knows if something was missed, so inputs have
+                    // to ask for themselves.
+                    return Err(io::ErrorKind::TimedOut.into());
                 } else if listing.is_none() && is_due && !ask.is_busy() {
                     changes_before = self.changes;
                     let list = timeout(LIST, ask.list());
@@ -498,6 +510,7 @@ mod tests {
         /// From somebody else.
         last_list: Option<(Instant, HashMap<i64, Shown>)>,
         is_busy: bool,
+        is_resting: bool,
     }
 
     #[derive(Clone)]
@@ -520,6 +533,10 @@ mod tests {
 
         fn is_busy(&self) -> bool {
             self.0.lock().unwrap().is_busy
+        }
+
+        fn is_resting(&self) -> bool {
+            self.0.lock().unwrap().is_resting
         }
 
         fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
@@ -826,7 +843,7 @@ mod tests {
         let turn = Arc::new(tokio::sync::Mutex::new(()));
         let (ours, theirs) = duplex(1 << 16);
         let (_orders, todo) = mpsc::unbounded_channel();
-        let (tx, _switched) = mpsc::unbounded_channel();
+        let (tx, mut switched) = mpsc::unbounded_channel();
         tokio::spawn(serve(theirs, todo, tx));
         let listener = Listener::start(async { Ok(ours) }, Silent(turn.clone()));
         sleep(BEAT * 2).await;
@@ -834,6 +851,26 @@ mod tests {
         assert!(timeout(LIST, turn.lock()).await.is_ok());
         // Whoever listened has to ask in another way from now on.
         assert!(listener.heard().is_none());
+        // The phone does not go on telling nobody.
+        assert_eq!(switched.recv().await, Some(true));
+        assert_eq!(switched.recv().await, Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn while_the_phone_rests_it_ends_instead_of_going_on_without_a_list() {
+        let mut s = setup().await;
+        sleep(AFTER_CHANGE + BEAT * 3).await;
+        let asked = || s.phone.0.lock().unwrap().lists_asked;
+        let before = asked();
+        s.phone.0.lock().unwrap().is_resting = true;
+        // The last list is still good for a while.
+        sleep(COMPARE - BEAT * 4).await;
+        assert_eq!(s.front(), app(NOTES));
+        sleep(BEAT * 6).await;
+        assert!(s.listener.heard().is_none());
+        assert_eq!(asked(), before);
+        assert_eq!(s.switched.recv().await, Some(true));
+        assert_eq!(s.switched.recv().await, Some(false));
     }
 
     #[tokio::test(start_paused = true)]

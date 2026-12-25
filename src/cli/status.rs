@@ -110,8 +110,13 @@ pub async fn look(native: Native) -> Result<Health, Error> {
     let power = iphone.ask_power();
     let asked = iphone.ask_front();
     let front = timeout(LOOK, asked).await.unwrap_or(Err(Fault::Slow));
-    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect)?;
-    Ok(Health::from(front, power).await)
+    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect);
+    let health = match front {
+        Ok(front) => Ok(Health::from(front, power).await),
+        Err(e) => Err(e),
+    };
+    iphone.finish().await;
+    health
 }
 
 impl Status {
