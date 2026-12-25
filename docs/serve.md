@@ -197,7 +197,7 @@ facts of `ohand status`, but never an address, a name of a device or an account.
 | `locked`, `battery`, `charging` | the battery is in percent |
 | `developer_mode`, `developer_image` | what every input needs |
 | `answered_ms_ago` | how long ago the iPhone last answered this server anything |
-| `stops` | what would stop a task: `unreachable`, `locked`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `stops` | what would stop a task: `unreachable`, `locked`, `ios_asks`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
 | `cause` | why it cannot be controlled, with one step for you in `next` |
 
 `low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
