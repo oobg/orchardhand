@@ -48,6 +48,9 @@ lines! {
     Hello
         "Let's connect your iPhone. You can stop at any time with Control-C."
         "아이폰을 연결하겠습니다. 언제든 Control-C로 멈출 수 있습니다.";
+    LooksForNew
+        "Once a day I ask GitHub whether there is a new version of ohand. To turn that off, run `{ohand} update off`."
+        "하루에 한 번 GitHub에 ohand의 새 버전이 있는지 물어봅니다. 끄려면 `{ohand} update off` 명령을 실행하세요.";
     Noticing
         "I will notice when that is done."
         "다 되면 제가 알아차립니다.";
