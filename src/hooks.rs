@@ -481,9 +481,7 @@ pub(crate) mod tests {
                     .args(&command[1..])
                     .spawn()
                     .unwrap();
-                while !fs::read(&file).is_ok_and(|ticks| !ticks.is_empty()) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_while!(sync: !fs::read(&file).is_ok_and(|ticks| !ticks.is_empty()));
             }
             "names" => {
                 let names: Vec<_> = env::vars_os()
