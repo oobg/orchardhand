@@ -173,6 +173,9 @@ codes! {
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
+    NoWordsKept "no_words_kept"
+        "--keep-words is only for an ordinary text or message field. This one is for a search or an address, where the same keys can take what is suggested, or ohand cannot tell what it is for. Nothing was typed."
+        "Type without --keep-words, look at a picture, and correct the words that changed.";
     NotFound "not_found"
         "Nothing on the screen has exactly this name, or not that many do."
         "See the names with `ohand screen`. It may also be further down: swipe, then try again.";
@@ -186,7 +189,7 @@ codes! {
         "It is turned off, or not on the screen."
         "See the screen with `ohand screen`. Something else may have to be done or filled in first.";
     OldScreen "old_screen"
-        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For a swipe, something was sent since."
+        "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For `ohand swipe` and `ohand type`, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."

@@ -2,7 +2,6 @@
 //! something will not work. The same facts as `ohand status`, but never a message as it
 //! came, because one can hold an address.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 use tokio::time::Duration;
 
@@ -18,7 +17,7 @@ use crate::cli::{
 const LOW: u8 = 20;
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Told<T> {
     Known(T),
@@ -32,7 +31,7 @@ impl<T> From<Option<T>> for Told<T> {
 }
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Health {
     pub connected: bool,
     /// How it is reached.
@@ -55,7 +54,7 @@ pub struct Health {
     pub cause: Option<Why>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Unreachable,
@@ -67,7 +66,7 @@ pub enum Stop {
     DeveloperImageMissing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Why {
     pub code: &'static str,
     pub message: String,
