@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::broadcast::{self, error::RecvError},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +57,10 @@ pub enum Kind {
     #[serde(rename = "control.lost")]
     #[value(name = "control.lost")]
     Lost,
+    /// The owner asked for something by voice, and it waits for an agent
+    #[serde(rename = "request.waiting")]
+    #[value(name = "request.waiting")]
+    Asked,
     /// An invitation was used. For hooks only
     #[serde(rename = "invitation.used")]
     #[value(name = "invitation.used")]
@@ -70,17 +74,18 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::AppChanged,
         Self::ScreenState,
         Self::Taken,
         Self::Returned,
         Self::Lost,
+        Self::Asked,
         Self::Invited,
         Self::Reused,
     ];
     /// What `ohand` finds out by itself.
-    const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned];
+    const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned, Self::Asked];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -89,6 +94,7 @@ impl Kind {
             Self::Taken => "control.taken",
             Self::Returned => "control.returned",
             Self::Lost => "control.lost",
+            Self::Asked => "request.waiting",
             Self::Invited => "invitation.used",
             Self::Reused => "invitation.reused",
         }
@@ -98,7 +104,12 @@ impl Kind {
     pub fn is_about_the_screen(self) -> bool {
         match self {
             Self::AppChanged | Self::ScreenState => true,
-            Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
+            Self::Taken
+            | Self::Returned
+            | Self::Lost
+            | Self::Asked
+            | Self::Invited
+            | Self::Reused => false,
         }
     }
 
@@ -192,6 +203,7 @@ impl From<Waited> for Told {
 }
 
 const NOT_YET: &str = "ohand cannot notice this yet";
+const NO_SERVER: &str = "only agents and hooks of `ohand serve` are told about this";
 const FOR_HOOKS: &str = "only hooks are told about this";
 const MISSED: &str = "some events were missed";
 /// The owner can also take control twice, without returning it in between.
@@ -206,6 +218,8 @@ pub struct Feed {
     rules: Rules,
     known: &'static [Kind],
     last: Arc<Mutex<u64>>,
+    /// Until when a request of the owner waits. `None` where nobody can know.
+    requests: Arc<Mutex<Option<Option<Instant>>>>,
     out: broadcast::Sender<Notice>,
     stop: CancellationToken,
 }
@@ -217,6 +231,7 @@ impl Feed {
             rules: Rules::in_folder(dir.to_owned()),
             known: Kind::KNOWN,
             last: Arc::default(),
+            requests: Arc::default(),
             out: broadcast::Sender::new(KEPT),
             stop,
         }
@@ -238,6 +253,17 @@ impl Feed {
     #[cfg(test)]
     pub fn listeners(&self) -> usize {
         self.out.receiver_count()
+    }
+
+    /// Until when a request waits for an agent. After the first call, this can tell.
+    pub(crate) fn requests_until(&self, until: Option<Instant>) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        *requests = Some(until);
+    }
+
+    fn has_request(&self) -> Option<bool> {
+        let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.map(|until| until.is_some_and(|until| until > Instant::now()))
     }
 
     /// Never waits for a listener.
@@ -298,6 +324,10 @@ impl Feed {
         let awaited = match kind {
             Kind::Taken => true,
             Kind::Returned => false,
+            Kind::Asked => {
+                let waits = self.has_request().ok_or(Waited::Unknown(NO_SERVER))?;
+                return Ok(Some((waits, 0)));
+            }
             Kind::AppChanged | Kind::ScreenState | Kind::Lost | Kind::Invited | Kind::Reused => {
                 return Ok(None);
             }

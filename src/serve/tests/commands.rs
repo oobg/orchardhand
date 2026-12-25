@@ -72,7 +72,14 @@ async fn both_limited(
     let address = address(&dir);
     let home = Some((dir.clone(), address.clone()));
     let desk = Desk::open(move || used, access, limits, home).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk.clone()).await;
+    let server = start_at(
+        phone,
+        tailnet::allow,
+        store,
+        desk.clone(),
+        Some(address.clone()),
+    )
+    .await;
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
@@ -613,7 +620,7 @@ impl Both {
     }
 }
 
-fn with_a_person() -> Fake {
+pub(super) fn with_a_person() -> Fake {
     let phone = Fake::default();
     let mut tree = keypad_tree();
     tree.elements[2].name = Some("Mina Park".into());

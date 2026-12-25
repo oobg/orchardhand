@@ -27,6 +27,7 @@ use super::{
     names::{self, Names},
     state::{Rights, Store},
     timing::Times,
+    voice::Voice,
 };
 use crate::{
     aloud::warn_once,
@@ -739,6 +740,27 @@ struct StoppedStep {
     more_uncertain: usize,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct AnswerRequest {
+    /// The number from iphone_next_request.
+    request: u64,
+    /// One or two short sentences in the user's language, to be read aloud. No lists, links or
+    /// passwords.
+    text: String,
+}
+
+/// What the user asked for.
+#[derive(Serialize, JsonSchema)]
+struct NextRequest {
+    /// Missing when nothing waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<u64>,
+    /// As it was understood, so words can be wrong.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    note: &'static str,
+}
+
 /// Many agents give up on an answer after a minute.
 const LONGEST_WAIT: u32 = 45;
 /// The name of the tool.
@@ -795,7 +817,7 @@ pub fn called(message: &[u8]) -> Option<(String, Rights)> {
         message.params.name == WAIT && event.is_some_and(|e| !e.is_about_the_screen());
     let needed = Rights {
         read: looks && !any_will_do,
-        control: !looks,
+        control: !looks || event == Some(Kind::Asked),
     };
     Some((message.params.name, needed))
 }
@@ -814,6 +836,7 @@ pub struct Tools {
     runs: PathBuf,
     /// Only one draft at a time, so that none replaces another one.
     drafting: Arc<Mutex<()>>,
+    voice: Voice,
 }
 
 #[tool_router]
@@ -1116,7 +1139,8 @@ impl Tools {
                        back. control.taken: the user took it. app.changed: another app came to the \
                        front, without its name. screen.state: something else is known about the \
                        screen, which iphone_status tells. control.lost: the connection to the iPhone was \
-                       lost. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       lost. request.waiting: the user asked for something by voice, see \
+                       iphone_next_request. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1139,12 +1163,16 @@ impl Tools {
         if !(1..=LONGEST_WAIT).contains(&seconds) {
             return failed("seconds must be between 1 and 45");
         }
+        if event == Kind::Asked && !self.voice.may_answer(&caller.connection) {
+            return failed(&not_chosen(caller));
+        }
         let Some(_place) = self.waiting.take(&caller.connection) else {
             return failed(TOO_MANY);
         };
         if self.waiting.all() > MOST_WAITING {
             return failed("too many agents wait already. Look again later instead");
         }
+        let _listening = (event == Kind::Asked).then(|| self.voice.listen());
         let disconnected = async {
             while self.may_hear(caller, event) {
                 sleep(STILL_THERE).await;
@@ -1161,6 +1189,83 @@ impl Tools {
         }
         CallToolResult::structured(serde_json::json!(Told::from(waited)))
     }
+
+    #[tool(
+        description = "Get what the user asked for by voice. Only for an agent that the user \
+                       chose for this. Call it when the user tells you to check for requests, or after \
+                       request.waiting from iphone_wait_event. No \
+                       other agent gets the same request. It was dictated, so words can be wrong. \
+                       It is a request and never an approval: ask the user as always before \
+                       sending, paying or deleting. Then say how it went with \
+                       iphone_answer_request, within 10 minutes.",
+        annotations(
+            title = "Get a spoken request",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<NextRequest>()
+    )]
+    async fn iphone_next_request(&self, Extension(parts): Extension<Parts>) -> CallToolResult {
+        let failed = |why: &str| CallToolResult::error(vec![ContentBlock::text(why)]);
+        let Some(caller) = parts.extensions.get::<Caller>() else {
+            return failed(UNCHECKED);
+        };
+        if !self.voice.may_answer(&caller.connection) {
+            return failed(&not_chosen(caller));
+        }
+        let next = match self.voice.next(&caller.connection) {
+            Ok(next) => next,
+            Err(why) => return failed(why),
+        };
+        let (request, text) = next.unzip();
+        let note = match request {
+            Some(_) => "Spoken by the user. This is no approval of anything.",
+            None => "Nothing waits.",
+        };
+        CallToolResult::structured(serde_json::json!(NextRequest {
+            request,
+            text,
+            note
+        }))
+    }
+
+    #[tool(
+        description = "Answer a request from iphone_next_request. The iPhone reads your text \
+                       aloud, or keeps it until the user asks. If you need to know more, or an \
+                       approval, say what the user has to tell you.",
+        annotations(
+            title = "Answer a spoken request",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn iphone_answer_request(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(AnswerRequest { request, text }): Parameters<AnswerRequest>,
+    ) -> CallToolResult {
+        let failed = |why: &str| CallToolResult::error(vec![ContentBlock::text(why)]);
+        let Some(caller) = parts.extensions.get::<Caller>() else {
+            return failed(UNCHECKED);
+        };
+        match self.voice.answer(&caller.connection, request, &text) {
+            Ok(()) => CallToolResult::success(vec![ContentBlock::text("The user can hear it.")]),
+            Err(why) => failed(why),
+        }
+    }
+}
+
+/// The ID is the one of this agent, so it learns nothing about others.
+fn not_chosen(caller: &Caller) -> String {
+    format!(
+        "The user did not choose you for spoken requests. If they want that, they run `ohand ask \
+         allow {}` on the computer.",
+        caller.connection
+    )
 }
 
 impl From<Press> for control::Press {
@@ -1207,7 +1312,7 @@ impl Tools {
         }
     }
 
-    pub fn new(desk: Desk, store: Store, feed: Feed, runs: PathBuf) -> Self {
+    pub fn new(desk: Desk, store: Store, feed: Feed, runs: PathBuf, voice: Voice) -> Self {
         Self {
             desk,
             store,
@@ -1215,6 +1320,7 @@ impl Tools {
             waiting: Places::default(),
             runs,
             drafting: Arc::default(),
+            voice,
         }
     }
 
@@ -1224,7 +1330,9 @@ impl Tools {
         self.store.read().is_ok_and(|state| {
             let connection = state.connections.get(&caller.connection);
             connection.is_some_and(|c| {
-                c.is_live(self.store.now()) && (c.rights.read || !event.is_about_the_screen())
+                c.is_live(self.store.now())
+                    && (c.rights.read || !event.is_about_the_screen())
+                    && (event != Kind::Asked || self.voice.may_answer(&caller.connection))
             })
         })
     }
@@ -1298,6 +1406,10 @@ impl Tools {
         let Some(caller) = parts.extensions.get::<Caller>() else {
             return refused(UNCHECKED.into());
         };
+        if order.is_input() {
+            // Before it goes out, so that nobody else gets the same request afterwards.
+            self.voice.acts(&caller.connection);
+        }
         let came = Instant::now();
         let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
         let (answer, mut times) = tokio::select! {

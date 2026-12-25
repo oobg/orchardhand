@@ -177,6 +177,24 @@ impl Then {
 }
 
 impl Order {
+    /// Whether it may change something on the iPhone.
+    pub(super) fn is_input(&self) -> bool {
+        match self {
+            Self::Status
+            | Self::Screenshot
+            | Self::Read { .. }
+            | Self::Choices { .. }
+            | Self::Draft => false,
+            Self::Tap { .. }
+            | Self::TapNamed { .. }
+            | Self::Pick { .. }
+            | Self::Scroll { .. }
+            | Self::Open { .. }
+            | Self::Type { .. }
+            | Self::Batch { .. } => true,
+        }
+    }
+
     /// What can be refused before it waits for its turn.
     fn check_size(&self) -> Result<(), String> {
         match (self, self.then()) {

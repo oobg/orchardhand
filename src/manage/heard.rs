@@ -67,6 +67,61 @@ pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
     }
 }
 
+/// The address has the key in it. Without `is_copied` it was just printed.
+pub fn asking(is_copied: bool, language: Language) -> &'static str {
+    match (language, is_copied) {
+        (English, true) => {
+            "The address is on the clipboard. Paste it into the action Get Contents of URL. Do not \
+             share it or the shortcut, because the key is in it. Any address from before no \
+             longer works."
+        }
+        (English, false) => {
+            "Paste this address into the action Get Contents of URL. It is shown once. Do not \
+             share it or the shortcut, because the key is in it. Any address from before no \
+             longer works."
+        }
+        (Korean, true) => {
+            "주소를 클립보드에 복사했습니다. 단축어의 URL 콘텐츠 가져오기 동작에 붙여 넣으세요. \
+             주소에 키가 들어 있으니 주소와 단축어를 다른 사람과 공유하지 마세요. 전에 만든 \
+             주소는 이제 쓸 수 없습니다."
+        }
+        (Korean, false) => {
+            "이 주소를 단축어의 URL 콘텐츠 가져오기 동작에 붙여 넣으세요. 주소는 지금 한 번만 \
+             나옵니다. 주소에 키가 들어 있으니 주소와 단축어를 다른 사람과 공유하지 마세요. 전에 \
+             만든 주소는 이제 쓸 수 없습니다."
+        }
+    }
+}
+
+pub fn asking_off(had_key: bool, language: Language) -> &'static str {
+    match (language, had_key) {
+        (English, true) => "The shortcut can no longer ask for anything.",
+        (English, false) => "There was no key.",
+        (Korean, true) => "이제 단축어로 부탁할 수 없습니다.",
+        (Korean, false) => "지울 키가 없습니다.",
+    }
+}
+
+pub fn asking_allowed(name: &str, language: Language) -> String {
+    match language {
+        English => format!(
+            "\"{name}\" gets what you ask for by voice, and so does the service behind it. Tell it \
+             to wait for request.waiting."
+        ),
+        Korean => format!(
+            "이제 말로 한 부탁을 \"{name}\" 에이전트와 그 서비스가 받습니다. 에이전트에게 \
+             request.waiting 이벤트를 기다리라고 하세요."
+        ),
+    }
+}
+
+pub fn asking_denied(language: Language) -> &'static str {
+    match language {
+        English => "This agent gets no more spoken requests.",
+        Korean => "이제 이 에이전트는 말로 한 부탁을 받지 않습니다.",
+    }
+}
+
 pub fn view(language: Language) -> &'static str {
     match language {
         English => {
@@ -191,6 +246,12 @@ mod tests {
                 shortcut(Err(&stopped), l),
                 shortcut_off(true, l).into(),
                 shortcut_off(false, l).into(),
+                asking(true, l).into(),
+                asking(false, l).into(),
+                asking_off(true, l).into(),
+                asking_off(false, l).into(),
+                asking_allowed("Helper", l),
+                asking_denied(l).into(),
                 view(l).into(),
                 view_closed(true, l).into(),
                 view_closed(false, l).into(),
@@ -218,6 +279,7 @@ mod tests {
             "[\"say\"]",
             "control.taken",
             "control.lost",
+            "request.waiting",
         ];
         for (english, korean) in all(English).iter().zip(all(Korean)) {
             for part in same {

@@ -14,6 +14,7 @@ There are three ways to hear what happens, besides the Rust module:
 | --- | --- | --- |
 | `control.taken` | The owner took control | Yes |
 | `control.returned` | The owner gave control back | Yes |
+| `request.waiting` | You [asked for something by voice](../guides/ask-by-voice.md), and it waits for an agent. Only for hooks and for agents that you chose, not for `ohand wait` | Yes |
 | `invitation.used` | An agent logged in with an [invitation](../access.md#invite-an-agent). Only for hooks | Yes |
 | `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |

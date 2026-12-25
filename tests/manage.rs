@@ -245,6 +245,24 @@ fn a_shortcut_needs_the_shortcuts_app_to_be_protected() {
     );
 }
 
+#[test]
+fn asking_by_voice_needs_the_shortcuts_app_to_be_protected_and_a_server() {
+    let owner = Owner::new();
+    let (ok, text) = owner.run("ask on");
+    assert!(
+        !ok && text.contains("protected add com.apple.shortcuts"),
+        "{text}"
+    );
+    owner.ok("protected add com.apple.shortcuts");
+    let (ok, text) = owner.run("ask on");
+    assert!(!ok && text.contains("not running"), "{text}");
+    assert!(owner.ok("ask off").contains("no key"));
+    for command in ["ask allow nobody", "ask deny nobody"] {
+        assert!(!owner.run(command).0, "{command}");
+    }
+    owner.ok("protected remove com.apple.shortcuts");
+}
+
 fn device() -> IpAddr {
     IpAddr::from([100, 64, 0, 2])
 }

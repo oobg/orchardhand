@@ -25,7 +25,7 @@ use orchardhand::{
         invite::{self, Trust},
         journal, shortcut,
         state::{Asking, Connection, Rights, SETTINGS, Store, is_bundle_id},
-        view, welcome,
+        view, voice, welcome,
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -92,6 +92,9 @@ pub enum Manage {
         /// Whether it may
         setting: Setting,
     },
+    /// Ask from the iPhone by voice, with a shortcut
+    #[command(subcommand)]
+    Ask(Ask),
     /// Show the iPhone in a browser on this computer, with a button to take
     /// control. Prints an address that works once
     View {
@@ -123,6 +126,29 @@ pub enum Only {
 pub enum Setting {
     On,
     Off,
+}
+
+#[derive(Subcommand)]
+pub enum Ask {
+    /// Print the address for the shortcut. It has a new key in it, and any address from
+    /// before no longer works
+    On {
+        /// Put the address on the clipboard instead of showing it
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Remove the key, so that the shortcut no longer works
+    Off,
+    /// Let this agent get what you ask for, when no preset has that name
+    Allow {
+        /// Its ID in `ohand connections`
+        id: String,
+    },
+    /// Take that back
+    Deny {
+        /// Its ID in `ohand connections`
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -221,6 +247,7 @@ pub async fn run(command: Manage) -> Result<()> {
             let all: Vec<_> = all.chain(elsewhere.map(|c| (c, true))).collect();
             let from: Vec<_> = all.iter().filter_map(|((_, c), _)| c.device).collect();
             let mut from = way::devices(&from).await.into_iter();
+            let asked = voice::allowed(&store);
             for ((id, connection), is_elsewhere) in &all {
                 let device = connection.device.and_then(|_| from.next());
                 if std::io::stdout().is_terminal() {
@@ -231,16 +258,27 @@ pub async fn run(command: Manage) -> Result<()> {
                         is_elsewhere: *is_elsewhere,
                         age: Duration::from_secs(now.saturating_sub(connection.created)),
                     };
+                    let is_asked = asked.contains(id);
                     terminal.say(&Words::of(Line::OneAgent, |language| {
-                        about.told_in(language)
+                        let hears = match (is_asked, language) {
+                            (false, _) => "",
+                            (true, Language::English) => " It gets what you ask for by voice.",
+                            (true, Language::Korean) => " 말로 한 부탁을 받습니다.",
+                        };
+                        format!("{}{hears}", about.told_in(language))
                     }));
                     continue;
                 }
                 let from = device.map_or(String::new(), |device| format!("  from {device}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
+                let hears = if asked.contains(id) {
+                    "  asked by voice"
+                } else {
+                    ""
+                };
                 let of = if *is_elsewhere { "  other iPhone" } else { "" };
                 println!(
-                    "{id}  {}  {}  since {}{from}{invited}{of}",
+                    "{id}  {}  {}  since {}{from}{invited}{hears}{of}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
@@ -289,6 +327,7 @@ pub async fn run(command: Manage) -> Result<()> {
                 println!("{}", heard::shortcut_off(false, language()));
             }
         }
+        Manage::Ask(command) => ask(&store, command)?,
         Manage::View { close: true } => {
             let had_server = view::close(&store)?;
             println!("{}", heard::view_closed(had_server, language()));
@@ -535,18 +574,67 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
-                if bundle_id.eq_ignore_ascii_case(shortcut::APP) && shortcut::is_on(store) {
-                    return Err(Error::Invalid(
-                        "agents could change the shortcut that takes control. Turn it off first: \
-                         ohand shortcut off"
-                            .into(),
-                    ));
+                if bundle_id.eq_ignore_ascii_case(shortcut::APP) {
+                    let on = [
+                        (shortcut::is_on(store), "takes control", "shortcut"),
+                        (voice::is_on(store), "asks by voice", "ask"),
+                    ];
+                    if let Some((_, does, command)) = on.iter().find(|(is_on, ..)| *is_on) {
+                        return Err(Error::Invalid(format!(
+                            "agents could change the shortcut that {does}. Turn it off first: \
+                             ohand {command} off"
+                        )));
+                    }
                 }
                 Ok(s.unprotect(&bundle_id))
             })??;
             if !removed {
                 return Err(Error::Invalid("this app is not protected".into()));
             }
+        }
+    }
+    Ok(())
+}
+
+fn ask(store: &Store, command: Ask) -> Result<()> {
+    match command {
+        Ask::On { copy } => {
+            // Without an address there is nothing to put the key in.
+            if store.read()?.is_protected(shortcut::APP) {
+                let serving = invite::look(store).map_err(|why| Error::Invalid(why.into()))?;
+                let take = serving.shortcut.map_err(|why| {
+                    Error::Invalid(format!("the iPhone cannot reach the server now: {why}"))
+                })?;
+                let address = voice::address(&take, &voice::turn_on(store)?);
+                handover::owner_did(store, "ask", "on");
+                let is_copied = copy && welcome::copy(&address);
+                if !is_copied {
+                    println!("{address}");
+                }
+                eprintln!("{}", heard::asking(is_copied, language()));
+            } else {
+                // Says what to do first.
+                voice::turn_on(store)?;
+            }
+        }
+        Ask::Off => {
+            let had_key = voice::turn_off(store)?;
+            if had_key {
+                handover::owner_did(store, "ask", "off");
+            }
+            println!("{}", heard::asking_off(had_key, language()));
+        }
+        Ask::Allow { id } => {
+            let name = voice::allow(store, &id)?;
+            handover::owner_did(store, "ask", "allow");
+            println!("{}", heard::asking_allowed(&name, language()));
+        }
+        Ask::Deny { id } => {
+            if !voice::deny(store, &id)? {
+                return Err(Error::Invalid("this agent gets no spoken requests".into()));
+            }
+            handover::owner_did(store, "ask", "deny");
+            println!("{}", heard::asking_denied(language()));
         }
     }
     Ok(())

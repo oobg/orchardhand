@@ -26,6 +26,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
    iPhone](access.md#from-the-iphone), and protect apps
 9. [MCP server and install scripts](serve.md)
 10. [Use a cloud agent](guides/cloud-agent.md) with its own Linux computer, and how it works fast
+11. [Ask by voice](guides/ask-by-voice.md) with a shortcut on the iPhone, also [in Korean](guides/ask-by-voice.ko.md)
 
 ## Reference
 

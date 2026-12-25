@@ -122,6 +122,8 @@ ohand disconnect <ID>                # or --all, which also ends logins that are
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default
+ohand ask on --copy                  # ask from the iPhone by voice; off by default
+ohand ask allow <ID>                 # let this agent get such requests, or deny
 ohand view                           # watch the iPhone in a browser, see below
 ohand view --close                   # close every open page
 ohand protected list
@@ -205,6 +207,16 @@ key, or `ohand shortcut off`. With the key, someone in your tailnet can stop you
 counted as `wrong_key`.
 
 While there is a key, the Shortcuts app stays protected.
+
+### Ask by voice
+
+Another shortcut can [send what you say](guides/ask-by-voice.md), with a key of its own. That key can also take control when
+you say "stop". It cannot return control, approve anything or read the screen. Only your
+iPhone gets an answer there, so a copied key is of no use on another device. If you no longer want it, or someone else uses
+the iPhone, run `ohand ask off`.
+
+The Shortcuts app stays protected while there is a key. In `ohand activity`, `voice` stands for these requests, without
+what was said.
 
 ## Watch in a browser
 

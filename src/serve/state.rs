@@ -1382,8 +1382,8 @@ impl Store {
         let lock = store.lock_within(true, longest)?;
         if !store.file().exists() {
             let mut state = State::default();
-            // The owner deleted the state, but the shortcut still works.
-            if store.dir.join(shortcut::FILE).exists() {
+            // The owner deleted the state, but the shortcuts still work.
+            if shortcut::needs_protection(&store.dir) {
                 state.protected.insert(shortcut::APP.into());
             }
             store.write(&state)?;

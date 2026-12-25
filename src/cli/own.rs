@@ -333,7 +333,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    pub(super) fn blanks(&self) -> Vec<&str> {
+    pub(crate) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step

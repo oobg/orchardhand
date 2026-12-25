@@ -1168,6 +1168,20 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "ask",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. A shortcut on the iPhone then sends what you say. The exact name of one of your presets runs it, and other requests go to the agents that you allowed. Nobody has tried it with a real iPhone yet.",
+            "Only the owner runs this. A request allows nothing: a preset with a step that asks a person is not run, and it only works while the Shortcuts app is protected.",
+        ],
+        examples: &[
+            "ohand ask on --copy",
+            "ohand ask allow k3v9q2xw",
+            "ohand ask off",
+        ],
+        ..NONE
+    },
+    More {
         command: "view",
         group: "For the owner: agents that use the MCP server",
         notes: &[
@@ -2269,7 +2283,7 @@ pub fn unknown(root: &clap::Command, word: &str) -> Error {
 }
 
 /// How many letters have to be added, removed, changed, or swapped with the next.
-pub(super) fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
     for i in 1..=a.len() {

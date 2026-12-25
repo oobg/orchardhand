@@ -22,6 +22,7 @@ use super::{
     *,
 };
 use crate::{
+    cli::saved::Address,
     control::{
         Direction, Front, Outcome, Press,
         keys::Layout,
@@ -38,6 +39,7 @@ mod gates;
 pub(crate) mod invite;
 mod speed;
 mod times;
+mod voice;
 mod welcome;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -62,6 +64,7 @@ struct Server {
     phone: Fake,
     store: Store,
     feed: Feed,
+    voice: Voice,
     /// A connection with all permissions.
     id: String,
     tokens: Tokens,
@@ -76,7 +79,7 @@ async fn start(phone: Fake) -> Server {
 async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let store = temporary();
     let desk = desk_for(&phone, store.clone());
-    start_at(phone, allow, store, desk).await
+    start_at(phone, allow, store, desk, None).await
 }
 
 async fn start_at(
@@ -84,6 +87,7 @@ async fn start_at(
     allow: fn(IpAddr, IpAddr) -> bool,
     store: Store,
     desk: Desk,
+    address_of: Option<Address>,
 ) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -92,7 +96,9 @@ async fn start_at(
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
-    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
+    let voice = Voice::new(store.clone(), address_of, feed.clone(), stop.clone());
+    let (runs, asked) = (store.dir().into(), voice.clone());
+    let app = app(sites, desk, store.clone(), feed.clone(), runs, asked);
     let listener = TailnetOnly {
         listener,
         allow,
@@ -105,6 +111,7 @@ async fn start_at(
         phone,
         store,
         feed,
+        voice,
         id,
         tokens,
         stop,
@@ -236,11 +243,13 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 13] = [
+    "iphone_answer_request",
     "iphone_batch",
     "iphone_draft_skill",
     "iphone_enter_text",
     "iphone_names",
+    "iphone_next_request",
     "iphone_open_app",
     "iphone_read_screen",
     "iphone_screenshot",
@@ -478,7 +487,7 @@ async fn says_that_only_apps_get_no_answer() {
     };
     let from = phone.clone();
     let desk = Desk::open(move || from.clone(), Arc::new(store.clone()), limits, None).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let server = start_at(phone, tailnet::allow, store, desk, None).await;
     let capture = server.look().await;
     let open = json!({ "app": "com.example.other", "capture": capture });
     let opened = result(server.call("iphone_open_app", open)).await;
@@ -3545,7 +3554,8 @@ async fn serves_https_with_a_certificate() {
         only: None,
     };
     let feed = Feed::new(store.dir(), stop.clone());
-    let app = app(sites, desk, store.clone(), feed, store.dir().into());
+    let voice = Voice::new(store.clone(), None, feed.clone(), stop.clone());
+    let app = app(sites, desk, store.clone(), feed, store.dir().into(), voice);
     let done = tokio::spawn(connections::serve(
         listener,
         Some(config),

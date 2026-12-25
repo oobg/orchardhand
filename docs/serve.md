@@ -45,7 +45,7 @@ listens on `127.0.0.1`, and has no tools for agents.
 3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
    This stops malicious web pages.
 4. **Login and permission.** See [Login and access control](access.md). `/take` accepts only the key of the shortcut, and
-   that key works nowhere else.
+   that key works nowhere else. `/ask` has [its own key](access.md#ask-by-voice), and only the iPhone reaches it.
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
 that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
@@ -78,6 +78,7 @@ not supported.
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_next_request`, `iphone_answer_request` | get what the user [asked for by voice](guides/ask-by-voice.md#for-agents), and answer. Only for agents that the user chose with `ohand ask allow` |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,

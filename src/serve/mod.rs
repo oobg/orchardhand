@@ -33,6 +33,7 @@ mod timing;
 mod tls;
 mod tools;
 pub mod view;
+pub mod voice;
 pub mod welcome;
 
 use std::{
@@ -67,6 +68,7 @@ use self::{
     state::{Rights, Store},
     tailnet::TailnetOnly,
     tools::Tools,
+    voice::Voice,
 };
 use crate::{
     aloud::{warn, warn_once},
@@ -176,7 +178,7 @@ pub async fn run_until<C: Connect>(
     // This computer stands for a pretend iPhone.
     let device = options.commands.as_ref().map_or(ip, |iphone| iphone.host);
     let names = way::own_names().await;
-    let door = shortcut::Door::open(address, device, &names).await;
+    let mut door = shortcut::Door::open(address, device, &names).await;
     let store = options.store;
     let _serving = handover::serve(&store)?;
     // At once, so that nobody is invited to the address of the last server.
@@ -217,6 +219,15 @@ pub async fn run_until<C: Connect>(
     )
     .map_err(|e| failed("cannot start the iPhone thread", e))?;
     let desk = &gate.desk;
+    let voice = Voice::new(
+        store.clone(),
+        options.commands.clone(),
+        gate.feed.clone(),
+        stop.clone(),
+    );
+    if let Ok(door) = &mut door {
+        door.voice = Some(voice.clone());
+    }
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
@@ -229,8 +240,12 @@ pub async fn run_until<C: Connect>(
         "To let an agent in, run `ohand invite` in another terminal. An agent that has the \
          address and shows a number instead: run `ohand approve <number>`."
     );
+    if voice::is_on(&store) && shortcut.is_ok() {
+        say!("The shortcut on the iPhone that asks by voice can reach the server.");
+    }
     match &shortcut {
-        _ if !shortcut::is_on(&store) => {}
+        _ if !shortcut::needs_protection(store.dir()) => {}
+        Ok(_) if !shortcut::is_on(&store) => {}
         Ok(address) => say!("The shortcut on the iPhone uses {address}"),
         Err(why) => warn(Words::because(Line::ShortcutClosed, why), || {
             complain!("warning: {}", shortcut::closed(why));
@@ -272,7 +287,14 @@ pub async fn run_until<C: Connect>(
         }
     }
     let (feed, runs) = (gate.feed.clone(), gate.runs.clone());
-    let app = app(sites, desk.clone(), store.clone(), feed, runs);
+    let app = app(
+        sites,
+        desk.clone(),
+        store.clone(),
+        feed,
+        runs,
+        voice.clone(),
+    );
     let owner = async {
         let door = async {
             if let Ok(door) = door {
@@ -280,7 +302,7 @@ pub async fn run_until<C: Connect>(
             }
         };
         let ending = stop.run_until_cancelled(welcome::end_in_time(&store));
-        tokio::join!(door, ending)
+        tokio::join!(door, ending, voice.tend())
     };
     let server = connections::serve(listener, tls, app, stop.clone());
     let mut server = std::pin::pin!(async { tokio::join!(server, owner) });
@@ -365,7 +387,14 @@ fn sites(address: SocketAddr, names: &[String], trust: Trust) -> Result<Vec<Site
         .collect())
 }
 
-fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) -> Router {
+fn app(
+    sites: Vec<Site>,
+    desk: Desk,
+    store: Store,
+    feed: Feed,
+    runs: PathBuf,
+    voice: Voice,
+) -> Router {
     let origins: Vec<String> = sites.iter().map(|site| site.0.clone()).collect();
     let hosts = origins
         .iter()
@@ -378,7 +407,7 @@ fn app(sites: Vec<Site>, desk: Desk, store: Store, feed: Feed, runs: PathBuf) ->
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.clone())
         .enforce_origin_validation();
-    let tools = Tools::new(desk, store.clone(), feed.clone(), runs);
+    let tools = Tools::new(desk, store.clone(), feed.clone(), runs, voice);
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::new(NeverSessionManager::default()),

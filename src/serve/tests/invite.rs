@@ -456,7 +456,9 @@ async fn start_own() -> Server {
     let desk = desk_for(&phone, store.clone());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
-    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
+    let voice = Voice::new(store.clone(), None, feed.clone(), stop.clone());
+    let (runs, asked) = (store.dir().into(), voice.clone());
+    let app = app(sites, desk, store.clone(), feed.clone(), runs, asked);
     let allow = tailnet::allow;
     let listener = TailnetOnly {
         listener,
@@ -470,6 +472,7 @@ async fn start_own() -> Server {
         phone,
         store,
         feed,
+        voice,
         id,
         tokens,
         stop,
