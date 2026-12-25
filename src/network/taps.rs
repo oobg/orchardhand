@@ -106,11 +106,11 @@ impl Tap {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::network::{Counts, Ended, FORMAT, Tab, VERSION};
 
-    fn report(times: &[u64]) -> Report {
+    pub fn report(times: &[u64]) -> Report {
         let requests = times.iter().zip(1..).map(|(at, number)| Request {
             at_ms: Some(*at),
             cause_ms: Some(*at),
@@ -127,6 +127,7 @@ mod tests {
                 taken: false,
             },
             seconds: 20.0,
+            started: None,
             ended: Ended::TimeOver,
             heard: true,
             requests: requests.collect(),

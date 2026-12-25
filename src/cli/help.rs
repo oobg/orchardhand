@@ -343,6 +343,43 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "net save",
+        notes: &[
+            "Saves the last recording without cookies, values, the title of the page and unknown parts of paths. Only you can read the file, and it stays until you delete it.",
+            "Names of fields can still be private, so read the file before you pass it on.",
+        ],
+        examples: &[
+            "ohand net save bug.html",
+            "ohand net save bug.har",
+            "ohand net save before.json",
+        ],
+        ..NONE
+    },
+    More {
+        command: "net compare",
+        fields: &[
+            "format",
+            "version",
+            "new",
+            "missing",
+            "other_result",
+            "slower",
+            "other_count",
+            "same",
+            "notes",
+            "error",
+            "next",
+        ],
+        notes: &[
+            "Compares requests by method and address, without the query. Slower means at least 200 milliseconds and half as long again.",
+        ],
+        examples: &[
+            "ohand net compare before.json",
+            "ohand net compare before.json after.json --json",
+        ],
+        ..NONE
+    },
+    More {
         command: "tap",
         group: "Touch and type",
         picture: true,

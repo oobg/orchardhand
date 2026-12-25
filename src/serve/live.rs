@@ -224,9 +224,11 @@ impl Live {
     /// A new input. `None` for a request that only looks.
     pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
         let event = match order {
-            Order::Status | Order::Screenshot | Order::Read { .. } | Order::Choices { .. } => {
-                return None;
-            }
+            Order::Status
+            | Order::Screenshot
+            | Order::Read { .. }
+            | Order::Choices { .. }
+            | Order::Draft => return None,
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
                     x: at.x(),
@@ -312,7 +314,7 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(..) | Answer::View(_) | Answer::Text(_) => return,
+            Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => return,
         };
         let is_cut = match answer {
             Answer::Batch(batch) => batch.stopped.is_some(),
