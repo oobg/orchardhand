@@ -1555,6 +1555,8 @@ async fn after_an_unknown_tap_by_name_the_screen_has_to_be_read_first() {
         let again = ask(&mut session, named("Save", None, None)).await;
         assert_refused(&again, "look_first");
     }
+    let run = ask(&mut session, batch(vec![name_step("Save", None)])).await;
+    assert_refused(&run, "look_first");
     assert_eq!(phone.taps(), 0);
     ask(&mut session, READ).await;
     let answer = ask(&mut session, named("Save", None, None)).await;
