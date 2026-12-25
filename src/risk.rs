@@ -893,7 +893,7 @@ fn has_price(text: &str) -> bool {
 
 /// Pictures and signs do not count, because they are on many screens. The name of a button
 /// has to be readable as a whole, see [`is_foreign`].
-fn has_foreign_letters(text: &str) -> bool {
+pub(crate) fn has_foreign_letters(text: &str) -> bool {
     text.nfkc().any(|c| {
         // These are letters in a box, such as those of flags.
         let is_picture = ('\u{1f100}'..='\u{1f1ff}').contains(&c);

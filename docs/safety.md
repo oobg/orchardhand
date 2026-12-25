@@ -52,7 +52,8 @@ and no approval step. The MCP server has both.
 **Something of a protected app can still show, and a tap can reach one:**
 
 - Its notifications show over other apps.
-- `ohand` does not notice when you open the app switcher on the iPhone yourself.
+- When you open the app switcher on the iPhone yourself, `ohand` only notices it when it reads the screen as text. That
+  text is not given out while apps are protected.
 - A video of it that plays in a small window over another app probably shows in pictures. This was not tried on a real
   iPhone yet.
 - An app that shows only for a moment while the screen is read as text can be missed. Its text can be in the answer then.

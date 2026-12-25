@@ -15,7 +15,7 @@ use super::{choices, written};
 use crate::{
     control::{
         Picker, Unpicked,
-        tree::{self, Element, Tree},
+        tree::{self, Element, Tree, ValueStatus},
     },
     risk,
 };
@@ -299,6 +299,8 @@ pub enum Unclear {
     NotTappable,
     /// Only in a batch, where nobody looks before it.
     Risky,
+    /// The same for a key with one digit, except in Calculator.
+    OfACode,
     /// Only for a [`Spot`]: this is another app.
     OtherApp,
     /// Only for [`Wanted::Inside`]: this app has no such part, or it is not in there.
@@ -346,6 +348,7 @@ impl fmt::Display for Unclear {
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
             ),
+            Self::OfACode => f.write_str(choices::OF_A_CODE),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
                 for choice in choices.iter().take(MOST_CHOICES) {
@@ -420,6 +423,10 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
             Wanted::Inside(..) => unreachable!("what() goes through these"),
         };
         let found = found.and_then(|element| {
+            let app = tree.app.bundle_id.as_deref();
+            if choices::may_be_of_a_code(app, choices::name_of(element)) {
+                return Err(Unclear::OfACode);
+            }
             // It can be written in another way on the screen.
             let mut names = std::iter::once(&**name).chain(choices::labels_of(element));
             // A field that was chosen by its type may have a name that is not told.
@@ -432,7 +439,11 @@ pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
         found.map_err(|unclear| {
             let is_final = matches!(
                 unclear,
-                Unclear::Risky | Unclear::NoName | Unclear::OtherApp | Unclear::NoZone
+                Unclear::Risky
+                    | Unclear::OfACode
+                    | Unclear::NoName
+                    | Unclear::OtherApp
+                    | Unclear::NoZone
             );
             *kept.lock() = Some(unclear);
             match is_final {
@@ -489,6 +500,20 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     submits
         || risk::asks_on(name, &texts, &plain)
         || risk::ends_what_is_asked(name, &texts, &plain).is_some()
+}
+
+/// Whether this has to be read again right before the tap, even when the picture stayed
+/// still. A small change, such as another number, does not always show there.
+pub(crate) fn is_read_twice(tree: &Tree, element: &Element) -> bool {
+    let has_number = |text: &str| text.contains(char::is_numeric);
+    let (plain, dangerous) = choices::dangers(tree);
+    let around = [&plain[..], &dangerous].concat();
+    element.withheld.contains(&"name")
+        || element.value_status == ValueStatus::Withheld && !element.kind.is_field()
+        || choices::texts_of(element).any(has_number)
+        || !dangerous.is_empty() && !risk::only_leaves(choices::name_of(element), &around)
+        || choices::labels_of(element)
+            .any(|label| risk::is_vague(label) || is_risky(tree, element, label))
 }
 
 /// The field that a text of a batch is for.

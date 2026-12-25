@@ -48,7 +48,11 @@ impl Room {
     /// Whether one more for this app fits.
     pub fn check(&self, dir: &Path, app: &str, others: Vec<Listed>) -> Result<()> {
         let what = self.what;
-        let is_same = |other: &&Listed| other.app.as_deref() == Some(app);
+        // What an agent proposes has the app in small letters.
+        let is_same = |other: &&Listed| {
+            let other = other.app.as_deref();
+            other.is_some_and(|other| other.eq_ignore_ascii_case(app))
+        };
         let for_app = others.iter().filter(is_same).count();
         let (count, full): (_, Vec<_>) = if for_app >= self.most_for_app {
             let full = others.iter().filter(is_same).collect();

@@ -55,7 +55,7 @@ pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
 /// Why the shortcut has no address yet.
 pub enum Why {
     Closed(String),
-    NoServer(&'static str),
+    NoServer(String),
 }
 
 pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
@@ -64,6 +64,14 @@ pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
         (English, false) => "There was no key.",
         (Korean, true) => "이제 단축어로 제어권을 가져올 수 없습니다.",
         (Korean, false) => "지울 키가 없습니다.",
+    }
+}
+
+/// After a protected app in the list.
+pub fn may_open(language: Language) -> &'static str {
+    match language {
+        English => "(agents may open it)",
+        Korean => "에이전트가 열 수 있습니다.",
     }
 }
 
@@ -183,7 +191,7 @@ mod tests {
     fn the_korean_says_the_same_in_whole_sentences() {
         let address = "https://computer.example.ts.net:7717/take";
         let closed = Why::Closed("the reason".into());
-        let stopped = Why::NoServer("another reason");
+        let stopped = Why::NoServer("another reason".into());
         let all = |l: Language| {
             vec![
                 shortcut(Ok(address), l),

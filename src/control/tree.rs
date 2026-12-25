@@ -159,7 +159,7 @@ impl PasswordField {
 }
 
 /// What it holds is only to compare. It never leaves the control module.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
@@ -315,6 +315,59 @@ impl FocusedField {
                 .and_then(names_a_secret),
         }
     }
+}
+
+impl FocusedField {
+    /// With the identifier of a later reading of the same field.
+    pub(super) fn identified_by(self, later: Self) -> Self {
+        Self {
+            identifier: later.identifier,
+            ..self
+        }
+    }
+
+    /// Whether it may suggest how a text goes on, as for a search, an address or somebody to
+    /// write to. `None` when nobody here can tell.
+    pub(super) fn may_suggest(&self) -> Option<bool> {
+        if self.kind == Kind::SearchField {
+            return Some(true);
+        }
+        let name = self.name.as_deref().filter(|name| says_a_purpose(name))?;
+        let mut says = [Some(name), self.identifier.as_deref()]
+            .into_iter()
+            .flatten();
+        if says.any(names_suggestions) {
+            return Some(true);
+        }
+        let is_plain = self.kind == Kind::TextField && !self.is_odd;
+        (is_plain && !crate::risk::has_foreign_letters(name)).then_some(false)
+    }
+}
+
+/// Going by its name or identifier, in English and Korean.
+fn names_suggestions(text: &str) -> bool {
+    const PARTS: [&str; 15] = [
+        "address",
+        "search",
+        "website",
+        "webpage",
+        "email",
+        "recipient",
+        "location",
+        "주소",
+        "검색",
+        "웹사이트",
+        "링크",
+        "이메일",
+        "받는사람",
+        "받는이",
+        "수신",
+    ];
+    const WORDS: [&str; 7] = ["url", "uri", "web", "link", "to", "cc", "bcc"];
+    let letters = without_signs(&text.to_lowercase());
+    // `Add to note` is no field for a name.
+    let is_whole = |word: &str| WORDS.contains(&word) && (word.len() > 2 || letters == word);
+    PARTS.iter().any(|part| letters.contains(part)) || words(text).any(|word| is_whole(&word))
 }
 
 impl From<RawElement> for FocusedField {
@@ -825,6 +878,8 @@ impl std::fmt::Display for Overlap {
 
 /// A field is under a button only if it is this many times as large.
 const LARGER: f64 = 2.0;
+/// A field for a few lines is at most this high. A question of an app does not fit into it.
+const LOW: f64 = 120.0;
 /// So many keys make a keyboard.
 const KEYBOARD: usize = 10;
 /// The most points above the first row of keys.
@@ -901,6 +956,20 @@ impl fmt::Debug for RawTree {
 }
 
 impl Element {
+    /// Whether this is only a text, and all of it lies in this low field. An app can write
+    /// there what the field is for, and such a text takes no taps.
+    fn is_hint_in(&self, field: &Self) -> bool {
+        let is_open = matches!(field.kind, Kind::TextField | Kind::SearchField);
+        let (Some(text), Some(around)) = (self.frame, field.frame) else {
+            return false;
+        };
+        self.kind == Kind::Text
+            && is_open
+            && self.is_web() == field.is_web()
+            && around.height <= LOW
+            && around.holds(text)
+    }
+
     /// Whether it is a part of a web page.
     fn is_web(&self) -> bool {
         self.raw.bits.iter().any(|bit| 1 << bit == WEB)
@@ -1079,6 +1148,13 @@ impl Tree {
         names_an_app(self.app.name.as_deref())
     }
 
+    /// Whether this shows the list of open apps. On a phone, everything on it had this
+    /// trait, also in a quick reading. An app, the Home Screen and Control Center did not.
+    pub(super) fn is_app_list(&self) -> bool {
+        let is_card = |e: &Element| e.raw.bits.iter().any(|bit| 1 << bit == CARD);
+        !self.is_of_an_app() && self.elements.iter().any(is_card)
+    }
+
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
     /// screen, wherever its elements are.
     pub fn says_the_same(&self, other: &Self) -> bool {
@@ -1117,7 +1193,7 @@ impl Tree {
 
     /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
     /// list does not say what is on top, so nothing else may be at that point, but for what is
-    /// [`Self::is_under`] it. No other point is tried instead.
+    /// [`Self::is_under`] it and for its [`hint`](Element::is_hint_in). No other point is tried instead.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
@@ -1133,7 +1209,7 @@ impl Tree {
         }
         let over = self.elements.iter().find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
-            is_there && !self.is_under(e, element)
+            is_there && !self.is_under(e, element) && !e.is_hint_in(element)
         });
         if let Some(over) = over {
             return Err(Reason::Overlapped(Overlap {
@@ -1443,6 +1519,7 @@ const DISABLED: u64 = 1 << 8;
 const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
+const CARD: u64 = 1 << 62;
 
 /// As in the JSON.
 impl std::fmt::Display for Kind {
@@ -1702,8 +1779,12 @@ fn says_a_purpose(name: &str) -> bool {
     };
     let mut rest = without_signs(&same).replace(char::is_numeric, "");
     // `Enter text here` is made of nothing else.
-    while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
-        rest.drain(..word.len());
+    let longest = |rest: &str| {
+        let begins = NO_PURPOSE.iter().filter(|word| rest.starts_with(**word));
+        begins.map(|word| word.len()).max()
+    };
+    while let Some(length) = longest(&rest) {
+        rest.drain(..length);
     }
     let mut rest = rest.chars();
     match (rest.next(), rest.next()) {
@@ -1713,7 +1794,7 @@ fn says_a_purpose(name: &str) -> bool {
     }
 }
 
-/// Longer ones before those that they begin with.
+/// The longest one that fits counts, so their order does not matter.
 const NO_PURPOSE: [&str; 52] = [
     "uitextfield",
     "uitextview",
@@ -2252,6 +2333,41 @@ mod tests {
         assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
     }
 
+    #[test]
+    fn a_field_can_be_tapped_under_a_text_that_lies_in_it() {
+        const TEXT: u32 = 6;
+        const WEB: u32 = 17;
+        let around = [60.0, 860.0, 300.0, 40.0];
+        let taps = |over: RawElement, field: RawElement| taps_last(vec![over, field]);
+        let field = || placed(&[FIELD], None, around);
+        let text = |frame| placed(&[TEXT], Some("Message"), frame);
+        let inside = [72.0, 868.0, 230.0, 24.0];
+        assert_eq!(taps(text(inside), field()), Ok(()));
+        assert_eq!(taps(text(around), field()), Ok(()));
+        // Not a text that goes on outside of the field.
+        for frame in [[72.0, 868.0, 340.0, 24.0], [72.0, 800.0, 230.0, 92.0]] {
+            assert!(taps(text(frame), field()).is_err(), "{frame:?}");
+        }
+        // Not what can take the tap, or what nobody knows, or a page over the app.
+        for bits in [
+            &[BUTTON][..],
+            &[BUTTON, TEXT],
+            &[1],
+            &[FIELD],
+            &[],
+            &[TEXT, WEB],
+        ] {
+            let over = placed(bits, Some("Message"), inside);
+            assert!(taps(over, field()).is_err(), "{bits:?}");
+        }
+        // A question of an app fits into a high field, and its text says nothing about what
+        // else is there.
+        let high = placed(&[FIELD], None, [0.0, 100.0, 428.0, 700.0]);
+        assert!(taps(text([100.0, 430.0, 228.0, 40.0]), high).is_err());
+        // Only for a field.
+        assert!(taps(text(inside), placed(&[BUTTON], None, around)).is_err());
+    }
+
     /// As measured in the list of tabs in Safari.
     #[test]
     fn a_button_of_a_bar_can_be_tapped_over_a_list_that_goes_on_off_the_screen() {
@@ -2644,6 +2760,7 @@ mod tests {
             "Field 2",
             "Type something",
             "Tap to edit",
+            "Edit box",
             "Write here",
             "Add text",
             "UITextField",

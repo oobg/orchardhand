@@ -36,7 +36,10 @@ impl<C: Connect> Worker<C> {
             seen: None,
             text: typed.text,
             field: Field::Focused,
-            method: Method::Keys,
+            method: match typed.keep_words {
+                true => Method::KeepWords,
+                false => Method::Keys,
+            },
             clear: false,
             submit: false,
         };

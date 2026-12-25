@@ -1,19 +1,19 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
-    control::{self, Front, Outcome, Reason, tree::Unread},
+    control::{self, Asks, Front, Outcome, Reason, tree::Unread},
     elements::{
         self, Bounds, Choice, Kind, List, Named, NoPick, Part, Row, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
 
+const ON_THE_IPHONE: &str = "Answer it on the iPhone. Until then nothing can be shown or pressed";
 const ONLY_NAMED_INSIDE: &str =
     "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
@@ -114,6 +114,7 @@ pub enum Request {
     TypeRead {
         text: String,
         screen: String,
+        keep_words: bool,
         show: bool,
     },
     Swipe {
@@ -129,6 +130,7 @@ pub enum Request {
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        keep_words: bool,
         capture: Option<String>,
         show: bool,
     },
@@ -462,7 +464,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -537,6 +539,7 @@ impl From<&Unclear> for Why {
             Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
             Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
+            Unclear::OfACode => Code::DigitKey,
         };
         Self::new(code, unclear.to_string())
     }
@@ -573,6 +576,12 @@ impl From<&Reason> for Why {
                     "the last picture is too old or was already used",
                 );
             }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
+            }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
@@ -589,6 +598,7 @@ impl From<&Reason> for Why {
             Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::NoWordsKept { .. } => Code::NoWordsKept,
             Reason::PasswordField(_) => Code::NoPasswordField,
             Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
@@ -613,6 +623,8 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::TextAdded => Code::TextAdded,
+            Reason::ChangedSince => Code::ChangedSince,
             Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,

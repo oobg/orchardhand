@@ -8,13 +8,13 @@ use crate::{check::is_hidden, control::tree::Tree};
 mod choices;
 mod find;
 
-pub(crate) use choices::may_be_of_a_code;
 pub use choices::{Item, List, Lists, NoPick, check_goal, choices};
-pub(crate) use find::named;
+pub(crate) use choices::{OF_A_CODE, may_be_of_a_code};
 pub use find::{
     Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,
     picker, picker_for_batch, says, shown_for_batch, spot,
 };
+pub(crate) use find::{is_read_twice, named};
 
 mod outline;
 mod row;
