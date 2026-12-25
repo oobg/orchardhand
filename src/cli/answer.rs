@@ -98,6 +98,12 @@ pub enum Request {
         /// In percent.
         to: u8,
     },
+    /// Without a picture, on the screen that was read under this number.
+    SwipeRead {
+        way: Way,
+        screen: String,
+        show: bool,
+    },
     Swipe {
         path: Path,
         capture: Option<String>,
@@ -632,7 +638,7 @@ impl From<&Reason> for Why {
             Reason::BottomEdge => Code::BottomEdge,
             Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
-            Reason::OldMark => Code::OldScreen,
+            Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
             Reason::Phone(_) => Code::Iphone,
