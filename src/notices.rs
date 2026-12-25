@@ -40,6 +40,8 @@ pub enum Kind {
     /// Another app came to the front
     #[serde(rename = "app.changed")]
     #[value(name = "app.changed")]
+    // Agents are told of it once it is in `KNOWN`.
+    #[schemars(skip)]
     AppChanged,
     /// Something else is known about the screen. `ohand state` says what
     #[serde(rename = "screen.state")]
@@ -56,6 +58,7 @@ pub enum Kind {
     /// The connection to the iPhone was lost
     #[serde(rename = "control.lost")]
     #[value(name = "control.lost")]
+    #[schemars(skip)]
     Lost,
     /// An invitation was used. For hooks only
     #[serde(rename = "invitation.used")]
@@ -113,7 +116,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Notice {
     /// Changes when a field changes its meaning.
     pub v: u32,
@@ -151,7 +154,7 @@ pub enum Waited {
     Unknown(&'static str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// It happened while you waited.
@@ -165,7 +168,7 @@ pub enum Outcome {
 }
 
 /// The same for programs and agents.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 pub struct Told {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]

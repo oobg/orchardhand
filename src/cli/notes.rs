@@ -186,19 +186,17 @@ impl Note {
 
     /// Everything in it can be seen.
     fn shown(&self) -> String {
-        let damaged = match self.is_sound() {
-            true => "",
-            false => "  ! agents do not get it, because it is damaged",
-        };
-        let by = match self.by_agent {
-            true => "  proposed by an agent",
-            false => "",
-        };
-        format!(
-            "{}  \"{}\"{by}{damaged}",
-            written(&self.app),
-            written(&self.text)
-        )
+        let gap = crate::plain::gap();
+        let mut line = format!("{}{gap}\"{}\"", written(&self.app), written(&self.text));
+        if self.by_agent {
+            line += gap;
+            line += "proposed by an agent";
+        }
+        if !self.is_sound() {
+            line += gap;
+            line += "! agents do not get it, because it is damaged";
+        }
+        line
     }
 }
 

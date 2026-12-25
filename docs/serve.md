@@ -203,30 +203,18 @@ facts of `ohand status`, but never an address, a name of a device or an account.
 `low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
 `stops` is no promise.
 
-### Where the time goes
+### How long it took
 
-Every answer says how long it took, in milliseconds. Actions have it in `time`, the others in a line of text. It never
-says what was tapped, typed or shown.
-
-| Part | What it is |
-| --- | --- |
-| `total` | from the arrival of the request until the answer was ready. What the agent measures beyond that is the network |
-| `queue` | waiting for other requests |
-| `front` | asking the iPhone which app is in front |
-| `ready` | getting the iPhone ready for touches or keys, and letting go of the keyboard |
-| `input` | touches, keys and opening an app |
-| `wait` | pauses, for example between two taps or until the screen is still |
-| `picture`, `shrink` | taking a picture, and making it smaller |
-| `other` | mostly reading the screen, also to see where text goes. The list of apps counts here too |
-
-Opening an app also gets the iPhone ready for what comes next, at the same time. So it can take part in `ready`, and the
-sign that the screen is shared appears on the iPhone when an app opens.
+Every answer says how long it took, in milliseconds, from the arrival of the request until the answer was ready. Actions
+have it in `time.total`, the others in a line of text. What the agent measures beyond that is the network.
 
 For `iphone_batch`, `step_ms` also has the time of each step in order. The rounds of a step that was repeated count together,
 and quick taps overlap. `null` is a step that did not begin, or whose end is not known.
 
-A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
-goes into `front`: on a slow connection the iPhone needs a second for each answer.
+To see where the time goes, use the same command with `--timing` in a terminal, such as `ohand tap --name OK --timing`.
+Most of it usually goes into asking which app is in front: on a slow connection the iPhone needs a second for each answer.
+Opening an app also gets the iPhone ready for what comes next, at the same time. So the sign that the screen is shared
+appears on the iPhone when an app opens.
 
 ## Short names and presets
 
@@ -329,7 +317,8 @@ A batch that is refused, for example because you have control, does not use up i
 The answer has a picture of the end, or what `answer` says. Only that picture counts as a look for the next input at a point.
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
-  finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
+  finished steps, and `stopped` names the next one with its outcome and the reason. `more_uncertain` there says how many
+  quick taps right after it may have reached the iPhone too. Nothing is repeated or taken back.
 - `outcome` can also be `partly_sent`: the first steps were done, or only a part of a text. Nothing after the step in
   `stopped` reached the iPhone.
 - `type` waits until the field that was tapped has the cursor and the keyboard is on the screen, and stops when they do not

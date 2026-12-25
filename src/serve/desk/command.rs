@@ -68,8 +68,9 @@ pub(super) struct Ask {
 fn name(request: &Request) -> String {
     let kind = match request {
         // Not the text only to learn that it is one.
-        Request::Type { .. } => return "type".into(),
+        Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        Request::Keys { .. } => return "keys".into(),
         Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };

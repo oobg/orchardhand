@@ -139,6 +139,7 @@ fn long_text() -> Request {
     Request::Type {
         text: "a".repeat(900),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     }
@@ -1421,6 +1422,7 @@ async fn commands_have_four_places_and_leave_the_others_to_agents() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1621,6 +1623,7 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let typed = Request::Type {
         text: "hunter2 \u{1f351}".into(),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1717,6 +1720,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1873,6 +1877,7 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
     let text = Request::Type {
         text: "a".repeat(60),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };

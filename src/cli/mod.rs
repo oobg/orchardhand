@@ -74,6 +74,7 @@ use crate::{
     elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
+    plain,
     serve::{handover, state::Store},
     vault::OnePassword,
 };
@@ -308,6 +309,13 @@ pub enum Command {
         /// The keyboard that is on the screen now
         #[arg(long)]
         keyboard: Option<Keyboard>,
+        /// Without a picture: the number after "screen" in what `ohand screen` printed. Types
+        /// only if the screen still says the same, and only into the field that is focused there
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["keyboard", "capture"])]
+        screen: Option<String>,
+        /// Keep auto-correction away from the words, with two more keys for each. Not for a search or an address
+        #[arg(long)]
+        keep_words: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -1769,7 +1777,7 @@ async fn use_points(
         }
         PointAction::List => {
             for (place, spot) in Points::load(dir)?.list(&address) {
-                println!("@{place}  {}", spot.app);
+                println!("@{place}{}{}", plain::gap(), spot.app);
             }
         }
         PointAction::Remove { place } => {
@@ -1824,8 +1832,9 @@ async fn use_zones(
         ZoneAction::List => {
             for (app, name, area) in Zones::load(dir)?.list(&address) {
                 let percent = |part: f64| (part * 100.0).round();
+                let gap = plain::gap();
                 println!(
-                    "{name}  {app}  {}-{}% across, {}-{}% down{}",
+                    "{name}{gap}{app}{gap}{}-{}% across, {}-{}% down{}",
                     percent(area.left),
                     percent(area.right),
                     percent(area.top),
@@ -1880,12 +1889,17 @@ fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
         }
         AliasAction::List => {
             for (name, alias, built_in) in Aliases::load(dir)?.list() {
+                let gap = plain::gap();
                 let what = match alias {
-                    Alias::App(app) => format!("app  {app}"),
-                    Alias::Command(line) => format!("command  {line}"),
+                    Alias::App(app) => format!("app{gap}{app}"),
+                    Alias::Command(line) => format!("command{gap}{line}"),
                 };
-                let note = if built_in { "  (built in)" } else { "" };
-                println!("{name}  {what}{note}");
+                let note = if built_in {
+                    format!("{gap}(built in)")
+                } else {
+                    String::new()
+                };
+                println!("{name}{gap}{what}{note}");
             }
         }
         AliasAction::Remove { name } => {
@@ -1984,7 +1998,7 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
         }
         SkillAction::List => {
             for (name, about) in skill::list(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             if let Some(hint) = own::hint(dir) {
                 println!("{hint}");
@@ -2046,7 +2060,7 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
             let notes = notes::list(dir, away);
             // One damaged file does not hide the other.
             for (name, about) in drafts.iter().chain(&notes).flatten() {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             if !away && let Ok(Some(hint)) = notes::hint(dir) {
                 println!("{hint}");
@@ -2083,7 +2097,7 @@ async fn use_preset(
     match action {
         PresetAction::List { away: true } => {
             for (name, about) in own::list_away(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
         }
         PresetAction::Restore { name } => match own::restore(dir, &name)? {
@@ -2092,13 +2106,13 @@ async fn use_preset(
         },
         PresetAction::List { away: false } => {
             for (name, about) in preset::list()? {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             for link in &links::ALL {
-                println!("{}  {}", link.name, link.about);
+                println!("{}{}{}", link.name, plain::gap(), link.about);
             }
             for (name, about) in own::list_with_uses(dir) {
-                println!("{name}  {about}");
+                println!("{name}{}{about}", plain::gap());
             }
             if let Some(hint) = own::hint(dir) {
                 println!("{hint}");
@@ -2332,7 +2346,7 @@ async fn wait(
         (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
         // Nobody saw when.
         (notices::Outcome::Came, None) => (name.to_owned(), 0),
-        (notices::Outcome::Already, _) => (format!("{name}  (already)"), 0),
+        (notices::Outcome::Already, _) => (format!("{name}{}(already)", plain::gap()), 0),
         (notices::Outcome::TimedOut, _) => (
             format!("timed_out: no {name} was noticed in {seconds} s"),
             6,
@@ -2469,6 +2483,7 @@ pub async fn run_on(mut phone: impl Phone, command: Command) -> Result<()> {
         } => phone.tap(Point::new(x, y)?).await,
         Request::Type {
             text,
+            keep_words: false,
             capture: None,
             ..
         } => phone.type_text(&text).await,
@@ -2691,14 +2706,27 @@ fn request(command: Command) -> Result<Asked> {
         Command::Type {
             text,
             keyboard,
+            screen,
+            keep_words,
             look,
             out,
         } => {
-            let request = Request::Type {
-                text: if text == "-" { read_text()? } else { text },
-                keyboard,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let text = if text == "-" { read_text()? } else { text };
+            let show = look.image.is_some();
+            let request = match screen {
+                Some(screen) => Request::TypeRead {
+                    text,
+                    screen,
+                    keep_words,
+                    show,
+                },
+                None => Request::Type {
+                    text,
+                    keyboard,
+                    keep_words,
+                    capture: look.capture,
+                    show,
+                },
             };
             (request, look.image, out)
         }
@@ -3001,9 +3029,12 @@ fn forget_picture(file: &Path) -> bool {
 
 pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(apps) = &answer.apps {
-        let lines = apps.iter().map(|a| format!("{}  {}", a.bundle_id, a.name));
+        let lines = apps
+            .iter()
+            .map(|a| format!("{}{}{}", a.bundle_id, plain::gap(), a.name));
         return lines.collect::<Vec<_>>().join("\n");
     }
+    let gap = plain::gap();
     let mut text = match answer.outcome {
         Ending::Ok => "ok",
         Ending::Failed => "failed",
@@ -3014,30 +3045,30 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     .to_owned();
     if let Some(done) = answer.done {
-        text += &format!("  steps done: {done}");
+        text += &format!("{gap}steps done: {done}");
     }
     match answer.state {
-        Some(Noticed::Seen) => text += "  the screen changed",
-        Some(Noticed::NoChange) => text += "  no change was noticed",
+        Some(Noticed::Seen) => text += &format!("{gap}the screen changed"),
+        Some(Noticed::NoChange) => text += &format!("{gap}no change was noticed"),
         None => {}
     }
     if let Some(value) = answer.value {
-        text += &format!("  value: {value}%");
+        text += &format!("{gap}value: {value}%");
     }
     if let Some(app) = &answer.app {
-        text += &format!("  app: {app}");
+        text += &format!("{gap}app: {app}");
     }
     if let Some(capture) = &answer.capture {
-        text += &format!("  capture: {capture}");
+        text += &format!("{gap}capture: {capture}");
     }
     if let Some(answer::Size { columns, rows }) = answer.grid {
-        text += &format!("  grid: {columns} x {rows}");
+        text += &format!("{gap}grid: {columns} x {rows}");
     }
     if let Some(why) = &answer.reason {
-        text += &format!("  {}: {}", why.code, why.message);
+        text += &format!("{gap}{}: {}", why.code, why.message);
     }
     if let Some(name) = &answer.found_by_sound {
-        text += &format!("  found by sound: {name}");
+        text += &format!("{gap}found by sound: {name}");
     }
     if let Some(next) = next_of(answer) {
         text += &format!("\nNext: {}", cause::by_line(&next));
@@ -3059,18 +3090,21 @@ pub(crate) fn describe(answer: &Answer) -> String {
 }
 
 fn show_timing(answer: &Answer, began: Instant) {
+    let gap = plain::gap();
     for step in &answer.timing {
-        eprintln!("{:>8} ms  {}", step.ms, step.step);
+        eprintln!("{} ms{gap}{}", plain::right(step.ms, 8), step.step);
     }
     show_total(began);
     if !answer.calls.is_empty() {
         eprintln!("Calls to the iPhone, which can overlap:");
     }
     for call in &answer.calls {
-        eprintln!("{:>8} ms  {}, from {} ms", call.ms, call.call, call.at_ms);
+        let ms = plain::right(call.ms, 8);
+        eprintln!("{ms} ms{gap}{}, from {} ms", call.call, call.at_ms);
     }
 }
 
 fn show_total(began: Instant) {
-    eprintln!("{:>8} ms  total", began.elapsed().as_millis());
+    let ms = plain::right(began.elapsed().as_millis(), 8);
+    eprintln!("{ms} ms{}total", plain::gap());
 }

@@ -268,6 +268,60 @@ fn names(list: &Value) -> Vec<&str> {
     names
 }
 
+/// Every agent reads all of this before it does anything, in each new chat.
+#[tokio::test]
+async fn an_agent_does_not_have_to_read_much_before_it_begins() {
+    /// In characters. There is a little room for one or two more tools.
+    const TOOLS_AT_MOST: usize = 22_500;
+    const INSTRUCTIONS_AT_MOST: usize = 2_200;
+    let server = start(Fake::default()).await;
+    let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
+    let found = ask("server/discover").await;
+    let instructions = found["instructions"].as_str().unwrap().chars().count();
+    let list = ask("tools/list").await;
+    let tools = list["tools"].as_array().unwrap();
+    let size = |tool: &Value| tool.to_string().chars().count();
+    let all: usize = tools.iter().map(size).sum();
+    let mut sizes: Vec<_> = tools
+        .iter()
+        .map(|t| (size(t), t["name"].as_str().unwrap()))
+        .collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    assert!(
+        all <= TOOLS_AT_MOST && instructions <= INSTRUCTIONS_AT_MOST,
+        "Agents have to read {all} characters of tools (at most {TOOLS_AT_MOST}) and {instructions} \
+         of instructions (at most {INSTRUCTIONS_AT_MOST}). Say it shorter: leave out what the \
+         answer says anyway, say what several tools have in common once in INSTRUCTIONS, and \
+         move what is only for people to docs/serve.md. Never shorten a safety rule. If a new tool \
+         needs the room, raise the number here and say so in the PR. The largest: {:?}",
+        &sizes[..5]
+    );
+    for tool in tools {
+        assert!(tool["outputSchema"].is_null(), "{tool}");
+        let input = tool["inputSchema"].to_string();
+        let is_there = |what: &str| input.contains(what);
+        assert!(
+            !is_there("$schema") && !is_there("\"format\":\""),
+            "{input}"
+        );
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+
+    // Only what ohand notices. Another one still gets an answer that says why.
+    let is_waiting = |tool: &&Value| tool["name"] == "iphone_wait_event";
+    let wait = tools.iter().find(is_waiting).unwrap();
+    let kinds = wait["inputSchema"]["$defs"]["Kind"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let kinds: Vec<_> = kinds
+        .iter()
+        .map(|kind| kind["const"].as_str().unwrap())
+        .collect();
+    let known = crate::notices::Kind::ALL.into_iter();
+    let known = known.filter(|kind| kind.is_known() && !kind.is_for_hooks());
+    assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn works_with_the_current_protocol() {
     let server = start(Fake::default()).await;
@@ -1060,6 +1114,7 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
         Order::Type {
             text: "long text ".repeat(20),
             keyboard: Layout::English,
+            keep_words: false,
             capture,
             then: crate::serve::desk::Then::Picture,
         }
@@ -3436,6 +3491,42 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     assert!(!detail.contains("the same as when"), "{typed}");
 }
 
+#[tokio::test]
+async fn an_agent_can_keep_words_but_not_in_a_field_that_suggests() {
+    for (name, is_sent) in [("Message", true), ("Address", false)] {
+        let server = start(Fake::default()).await;
+        let element = |name: &str, traits| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, 100.0, 300.0, 40.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        let mut elements = vec![element(name, 1 << 18 | 1 << 21)];
+        elements.extend(["a", "s", "d"].map(|key| element(key, 1 << 5)));
+        server.phone.shows(RawTree {
+            app_name: Some("Orchard".into()),
+            elements,
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let text = json!({
+            "text": "hi you",
+            "keyboard": "english",
+            "capture": server.look().await,
+            "keep_words": true,
+        });
+        let before = server.phone.actions().len();
+        let typed = result(server.call("iphone_enter_text", text)).await;
+        assert_eq!(server.phone.actions().len() > before, is_sent, "{typed}");
+        let is_refused = typed["structuredContent"]["outcome"] == "not_sent";
+        assert_eq!(is_refused, !is_sent, "{typed}");
+        let detail = typed["structuredContent"]["detail"].as_str();
+        let says_why = detail.is_some_and(|said| said.contains("a search or an address"));
+        assert_eq!(says_why, !is_sent, "{typed}");
+    }
+}
+
 /// What an action says besides its outcome.
 fn detail(answer: &Value) -> &str {
     let report = &answer["structuredContent"];
@@ -4102,6 +4193,7 @@ async fn the_page_takes_control_and_returns_it() {
     let text = Order::Type {
         text: "geheim ".repeat(30),
         keyboard: Layout::English,
+        keep_words: false,
         capture: seen.capture,
         then: crate::serve::desk::Then::Picture,
     };
@@ -4179,6 +4271,7 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
     let text = Order::Type {
         text: "a".into(),
         keyboard: Layout::English,
+        keep_words: false,
         capture: 99,
         then: crate::serve::desk::Then::Picture,
     };

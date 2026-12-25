@@ -191,7 +191,7 @@ impl<C: Connect> Worker<C> {
         known: Option<Instant>,
     ) -> Result<(), Reason> {
         // Return or a shortcut can do more harm than a letter.
-        let is_text = strokes.iter().all(|s| s.is_text());
+        let is_text = keys::is_text(strokes);
         let fresh = if is_text {
             self.limits.fresh
         } else {
@@ -294,7 +294,10 @@ impl<C: Connect> Worker<C> {
             self.input_at = None;
             self.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
                 || *frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
+            // An arrow key on its own is what the caller wants.
+            self.cursor_left |= is_text && *frame.down == [Stroke::LEFT.key];
             self.set_keys(&frame.down, down).await?;
+            self.cursor_left &= *frame.down != [Stroke::RIGHT.key];
             if was_caps && since.elapsed() > SHORT_PRESS {
                 return Err(Reason::CapsHeld);
             }

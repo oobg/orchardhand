@@ -57,7 +57,7 @@ impl<C: Connect> Worker<C> {
                 run.sent = true;
             }
             step += 1;
-            if result.is_err() || self.careful {
+            if result.is_err() || self.careful && run.ground.is_none() {
                 break;
             }
         }
@@ -111,6 +111,8 @@ impl<C: Connect> Worker<C> {
                     let alone = watch.open.pop_back().map(|(step, _)| step);
                     watch.known = asked;
                     self.settle_open(batch, &mut watch, report);
+                    let is_same = run.ground.is_some() && seen.front_changed == Some(false);
+                    self.just_seen = seen.front.clone().filter(|_| is_same).map(|f| (f, asked));
                     last = alone.map(|step| (step, seen));
                 }
                 Ok(seen) => {
@@ -185,9 +187,9 @@ impl<C: Connect> Worker<C> {
         else {
             return Err(Reason::Invalid("not a tap on a point".into()));
         };
-        let watch = match watch {
-            Some(watch) => {
-                self.uncovered(before.as_ref())?;
+        let watch = match (watch, run.ground) {
+            (Some(watch), _) => {
+                self.nothing_on_top(run, before.as_ref()).await?;
                 self.keep_watch(batch, watch, end - i, report).await?;
                 let certain_from = self.last_up.map(|up| up + APP_KNOWN);
                 if certain_from.is_some_and(|from| watch.known < from) {
@@ -198,7 +200,18 @@ impl<C: Connect> Worker<C> {
                 }
                 watch
             }
-            None => {
+            (watch, Some(ground)) => {
+                // Everything was made ready with the reading.
+                self.nothing_on_top(run, None).await?;
+                watch.insert(Watch {
+                    expect: run.expect()?,
+                    question: None,
+                    known: ground.known,
+                    open: VecDeque::new(),
+                    cut: None,
+                })
+            }
+            (watch, None) => {
                 self.start_input();
                 let expect = self.expected(Some(run.expect()?))?;
                 *before = self.read_screen().await.ok();
@@ -246,6 +259,23 @@ impl<C: Connect> Worker<C> {
             watch.question = Some((Instant::now(), self.question()?));
         }
         self.hold(self.limits.tap_gap).await
+    }
+
+    /// Nothing covers the app, as far as the phone can tell.
+    async fn nothing_on_top(&mut self, run: &Run, before: Option<&Screen>) -> Result<(), Reason> {
+        let Some(ground) = run.ground else {
+            return self.uncovered(before);
+        };
+        if ground.read.elapsed() > self.limits.seen {
+            return Err(Reason::TooSlow);
+        }
+        // Most phones do not support this, and then it takes no time.
+        let screen = self.read_screen().await;
+        if screen.is_ok_and(|screen| screen.covered == Some(true)) {
+            return Err(Reason::CoveredBySystem);
+        }
+        self.basis = Some(Basis::Tree);
+        Ok(())
     }
 
     /// The check after the last tap covers as many as may be open. An answer that
