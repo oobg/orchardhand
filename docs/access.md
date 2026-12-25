@@ -225,8 +225,10 @@ control back. This was not tried with a real screen reader yet.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
-  app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md). `ohand` looks at the
-  app in front before and after each picture, so the picture is a little late and waits while an input runs.
+  app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
+- **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
+  another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
+  After another app came to the front, its picture starts about 3 seconds later than that.
 - `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 ## Protected apps

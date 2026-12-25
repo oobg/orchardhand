@@ -490,7 +490,7 @@ impl Inner {
             is_on
                 && *since <= at
                 && scene.is_still
-                && is_before(scene.changed)
+                && is_before(scene.last_moved())
                 && is_before(self.flickered)
         })
     }
@@ -711,6 +711,7 @@ mod tests {
         let still = Scene {
             is_still: true,
             changed: None,
+            ..Scene::default()
         };
         let shown = Owned::new(&[]);
         let (screen, changes) = watch::channel(still);
@@ -730,6 +731,7 @@ mod tests {
         screen.send_replace(Scene {
             is_still: true,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
         assert!(!now(&shown).sure);
         sleep(Duration::from_millis(1)).await;
