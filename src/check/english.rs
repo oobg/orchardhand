@@ -63,6 +63,8 @@ fn limits(open: &[NotJudged], not_checked: &[Unchecked], screen: Option<Size>) -
             Unchecked::UnmarkedPictures => "pictures that the iPhone does not mark as pictures",
             Unchecked::MeaningOfNames => "whether names that look fine make sense",
             Unchecked::ElementsMissingFromTree => "elements that a screen reader does not get",
+            Unchecked::StatesOnlyShown => "states that are only shown, such as selected or wrong",
+            Unchecked::FocusOfPopups => "where a screen reader goes when something opens",
         })
         .collect();
     lines.push(format!("Not checked: {}.", unchecked.join(", ")));
@@ -159,6 +161,8 @@ pub(super) fn comparison(it: &Comparison) -> String {
         Rule::ReadingOrder => "the reading order",
         Rule::UnclearName => "names that say nothing",
         Rule::PictureWithoutName => "pictures without a name",
+        Rule::TextNotInName => "names without the text that is shown",
+        Rule::StateNotTold => "switches and sliders that do not say how they are set",
     });
     let rules: Vec<_> = rules.collect();
     if !rules.is_empty() {
@@ -258,8 +262,10 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
             let size = size.map(|(kind, size)| (kind, size.filter(|_| is_about_size)));
             (f.level, f.rule, size)
         };
-        let is_alone =
-            matches!(finding.rule, Rule::SameName | Rule::ReadingOrder) || !names_left_out;
+        let is_alone = matches!(
+            finding.rule,
+            Rule::SameName | Rule::ReadingOrder | Rule::TextNotInName
+        ) || !names_left_out;
         let same = groups
             .iter_mut()
             .find(|group| !is_alone && sounds(group[0]) == sounds(finding));
@@ -343,6 +349,21 @@ fn finding(group: &[&Finding], screen: Option<Size>) -> String {
             "{what} without a name. Hide those that are only for looks from screen readers. \
              Give the others a name that says what they show. WCAG 1.1.1."
         ),
+        Rule::StateNotTold => format!(
+            "{what} {} not say how {} set. Can it be heard? WCAG 4.1.2.",
+            if is_one { "does" } else { "do" },
+            if is_one { "it is" } else { "they are" },
+        ),
+        Rule::TextNotInName => {
+            let text = elements.get(1).and_then(|text| text.name.as_deref());
+            let text = text.map_or("a text".into(), |text| format!("the text {}", quoted(text)));
+            let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
+            return format!(
+                "{level}. {what} has {text} on it that is not in its name. Somebody who says to \
+                 the iPhone what they see may not reach it. WCAG 2.5.3. Where: {}.",
+                place.join(". The text is ")
+            );
+        }
         Rule::ReadingOrder => {
             let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
             return format!(

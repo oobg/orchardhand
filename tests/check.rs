@@ -73,7 +73,9 @@ fn says_the_result_first_and_the_most_serious_first() {
          3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
          4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
          Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
-         whether names that look fine make sense, elements that a screen reader does not get.\n"
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n"
     );
 }
 
@@ -88,7 +90,8 @@ fn json_has_the_same_findings_without_sentences() {
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
             "complete": true, "elements": 1, "controls": 1, "pictures": 0, "placed": 1,
-            "rules": ["no_name", "small_target", "same_name", "reading_order", "unclear_name", "picture_without_name"],
+            "rules": ["no_name", "small_target", "same_name", "reading_order", "unclear_name", "picture_without_name",
+                "text_not_in_name", "state_not_told"],
             "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
@@ -97,7 +100,7 @@ fn json_has_the_same_findings_without_sentences() {
             "not_judged": [],
             "not_checked": [
                 "contrast", "cut_off_text", "unmarked_pictures",
-                "meaning_of_names", "elements_missing_from_tree",
+                "meaning_of_names", "elements_missing_from_tree", "states_only_shown", "focus_of_popups",
             ],
             "names_left_out": false, "warnings": []
         })
@@ -304,7 +307,9 @@ fn without_names_it_says_where_things_are() {
          4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
          Where: e1 at the top, 195 across and 0 down.\n\
          Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
-         whether names that look fine make sense, elements that a screen reader does not get.\n\
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n\
          Names are left out, because they can be private.\n"
     );
     let json: Value = serde_json::from_str(&report.json()).unwrap();
@@ -368,7 +373,12 @@ fn it_is_short_enough_to_listen_to() {
 /// An app that announces none of its buttons looks like this.
 #[test]
 fn nothing_found_does_not_sound_as_if_all_is_well() {
-    let text = |id| element(id, "text", json!("Hello"), 10.0, 10.0);
+    let text = |id| {
+        let mut text = element(id, "text", json!("Hello"), 10.0, 10.0);
+        // Not on the button.
+        text["frame"]["x"] = json!(100);
+        text
+    };
     let button = |id| element(id, "button", json!(id), 44.0, 44.0);
     let unknown = |id| element(id, "unknown", json!("x"), 44.0, 44.0);
     let key = |id| element(id, "key", json!(id), 30.0, 40.0);
@@ -592,11 +602,16 @@ fn new_rules_are_not_compared_with_an_older_report() {
     let it = compare::compare(old, run(&screen)).unwrap();
     assert_eq!(
         it.rules_not_compared,
-        [Rule::UnclearName, Rule::PictureWithoutName]
+        [
+            Rule::UnclearName,
+            Rule::PictureWithoutName,
+            Rule::TextNotInName,
+            Rule::StateNotTold,
+        ]
     );
     assert!(it.new.is_empty());
     let said = it.plain(Language::English);
-    let line = "Not compared, because only one report has them: names that say nothing, pictures without a name.\n";
+    let line = "Not compared, because only one report has them: names that say nothing, pictures without a name, names without the text that is shown, switches and sliders that do not say how they are set.\n";
     assert!(said.contains(line), "{said}");
 }
 
@@ -1146,7 +1161,9 @@ fn says_what_is_new_still_there_and_not_found() {
          Not found any more can mean fixed, outside the screen, or not judged this time.\n\
          Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
          Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
-         whether names that look fine make sense, elements that a screen reader does not get.\n"
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n"
     );
     let json: Value = serde_json::from_str(&it.json()).unwrap();
     assert_eq!(json["format"], "ohand.check_comparison");
@@ -1334,4 +1351,76 @@ fn a_saved_report_says_the_same() {
     let report = run(&tree(vec![text, other])).without_names();
     let saved = compare::read(&report.json()).unwrap();
     assert_eq!(saved, report);
+}
+
+#[test]
+fn asks_about_a_text_that_is_not_in_the_name() {
+    let at = |id: &str, kind: &str, name: &str, frame: [i32; 4]| {
+        let mut element = element(id, kind, json!(name), 0.0, 0.0);
+        let [x, y, width, height] = frame;
+        element["frame"] = json!({"x": x, "y": y, "width": width, "height": height});
+        element
+    };
+    let button = |name| at("e1", "button", name, [0, 100, 300, 60]);
+    let text = |id: &str, name, x| at(id, "text", name, [x, 110, 40, 20]);
+    let asks = |elements: Vec<Value>| {
+        let report = run(&tree(elements));
+        let found = found(&report).into_iter();
+        let found = found.filter(|(_, rule, _)| *rule == Rule::TextNotInName);
+        found.map(|(_, _, ids)| ids.join(" ")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        asks(vec![button("Go"), text("e2", "Checkout", 10)]),
+        ["e1 e2"]
+    );
+    // Upper case, spaces and more words are fine.
+    assert!(asks(vec![button("CHECK OUT now"), text("e2", "Checkout", 10)]).is_empty());
+    // A badge, a price, and what lies beside it.
+    for (shown, x) in [("3", 10), ("$5", 10), ("Checkout", 290)] {
+        assert!(
+            asks(vec![button("Go"), text("e2", shown, x)]).is_empty(),
+            "{shown}"
+        );
+    }
+    // A whole page, and a row with a button of its own.
+    let page = ["One", "Two", "Three", "Four"];
+    let ids = ["e2", "e3", "e4", "e5"];
+    let page = page.iter().zip(ids).map(|(name, id)| text(id, name, 10));
+    assert!(asks([button("Close")].into_iter().chain(page).collect()).is_empty());
+    let inner = at("e3", "button", "Buy", [200, 100, 60, 60]);
+    assert!(asks(vec![button("Go"), text("e2", "Checkout", 10), inner]).is_empty());
+    // What nobody knows is no finding.
+    let mut nameless = button("");
+    nameless["name"] = Value::Null;
+    assert!(asks(vec![nameless, text("e2", "Checkout", 10)]).is_empty());
+
+    let screen = tree(vec![button("Go"), text("e2", "Checkout", 10)]);
+    let line = "To confirm. Button \"Go\" has the text \"Checkout\" on it that is not in its name. \
+        Somebody who says to the iPhone what they see may not reach it. WCAG 2.5.3. \
+        Where: e1, without a place. The text is e2, without a place.";
+    assert!(plain(&screen).contains(line), "{}", plain(&screen));
+    let private = run(&screen).without_names().plain(Language::English);
+    assert!(
+        !private.contains("Checkout") && !private.contains("Go\""),
+        "{private}"
+    );
+}
+
+#[test]
+fn asks_about_a_switch_that_does_not_say_how_it_is_set() {
+    let with = |kind: &str, status: &str, bits: Value| {
+        let mut element = element("e1", kind, json!("Sound"), 60.0, 60.0);
+        element["value_status"] = json!(status);
+        element["raw"] = json!({ "bits": bits });
+        let report = run(&tree(vec![element]));
+        found(&report)
+            .iter()
+            .any(|(level, rule, _)| *rule == Rule::StateNotTold && *level == Level::Confirm)
+    };
+    assert!(with("switch", "absent", json!([0, 53])));
+    assert!(with("unknown", "absent", json!([12])));
+    assert!(!with("switch", "read", json!([0, 53])));
+    assert!(!with("unknown", "withheld", json!([12])));
+    // Nobody expects one of a button.
+    assert!(!with("button", "absent", json!([0])));
 }

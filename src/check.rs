@@ -32,6 +32,11 @@ const JUMP: f64 = 44.0;
 /// The trait of a picture. The tree gives it the type `unknown`, because this was only
 /// reported and not yet seen on a real iPhone.
 const PICTURE: u32 = 2;
+/// The trait of what a person can turn up and down, such as a slider.
+const ADJUSTABLE: u32 = 12;
+/// More texts than this on a control are not its label, as on a page that can be tapped
+/// anywhere.
+const MOST_TEXTS: usize = 3;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
@@ -187,7 +192,8 @@ pub struct Finding {
     pub level: Level,
     pub rule: Rule,
     /// One, or all with the same name. For [`Rule::ReadingOrder`] the element and
-    /// then the one that comes just before it.
+    /// then the one that comes just before it. For [`Rule::TextNotInName`] the control
+    /// and then the text on it.
     pub elements: Vec<Found>,
 }
 
@@ -212,6 +218,11 @@ pub enum Rule {
     UnclearName,
     /// It may be there only for looks, which nobody but a person can tell.
     PictureWithoutName,
+    /// The text on a control is not in its name, so somebody who says what they see to
+    /// the iPhone does not reach it.
+    TextNotInName,
+    /// A switch or slider sent no value, so a screen reader cannot say how it is set.
+    StateNotTold,
 }
 
 /// An element of the report. Its value is left out on purpose.
@@ -280,6 +291,10 @@ pub enum Unchecked {
     /// one that looks fine is not.
     MeaningOfNames,
     ElementsMissingFromTree,
+    /// Such as a selected tab or a field with a mistake in it.
+    StatesOnlyShown,
+    /// When something opens over the screen.
+    FocusOfPopups,
 }
 
 /// The types of the tree. One that is not known here counts as unknown.
@@ -347,6 +362,8 @@ impl Report {
                 Rule::ReadingOrder,
                 Rule::UnclearName,
                 Rule::PictureWithoutName,
+                Rule::TextNotInName,
+                Rule::StateNotTold,
             ],
             elements: tree.elements.len(),
             screen,
@@ -365,6 +382,8 @@ impl Report {
                 Unchecked::UnmarkedPictures,
                 Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
+                Unchecked::StatesOnlyShown,
+                Unchecked::FocusOfPopups,
             ],
             names_left_out: false,
             warnings: tree.warnings,
@@ -512,6 +531,16 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
         findings.push(Finding::one(Level::Confirm, rule, picture));
     }
 
+    findings.extend(texts_not_in_names(elements).map(|(control, text)| Finding {
+        level: Level::Confirm,
+        rule: Rule::TextNotInName,
+        elements: vec![control.found(), text.found()],
+    }));
+    let silent = elements.iter().filter(|e| {
+        let is_adjustable = e.kind == Kind::Slider || e.raw.bits.contains(&ADJUSTABLE);
+        (e.kind == Kind::Switch || is_adjustable) && e.value_status.as_deref() == Some("absent")
+    });
+    findings.extend(silent.map(|e| Finding::one(Level::Confirm, Rule::StateNotTold, e)));
     findings.extend(jumps(elements, screen).map(|(element, before)| Finding {
         level: Level::Confirm,
         rule: Rule::ReadingOrder,
@@ -561,6 +590,53 @@ fn pictures(elements: &[Element]) -> impl Iterator<Item = &Element> {
         let frame = picture.frame.as_ref();
         !frame.is_some_and(|frame| controls.iter().any(|control| frame.is_within(control)))
     })
+}
+
+/// Every control with a text on it that its name does not have. An app often sends no such
+/// text, and then nothing is known.
+fn texts_not_in_names(elements: &[Element]) -> impl Iterator<Item = (&Element, &Element)> {
+    let is_control = |e: &&Element| {
+        e.kind.takes_taps()
+            && !e.kind.is_field()
+            && !matches!(e.kind, Kind::Key | Kind::Slider)
+            && e.size().is_some()
+    };
+    let lies_on = |e: &Element, control: &Element| match (&e.frame, &control.frame) {
+        (Some(frame), Some(on)) => e.size().is_some() && frame.is_within(on),
+        _ => false,
+    };
+    let controls: Vec<_> = elements.iter().filter(is_control).collect();
+    let texts: Vec<_> = elements.iter().filter(|e| e.kind == Kind::Text).collect();
+    let mut found = Vec::new();
+    for &control in &controls {
+        let Some(name) = control.name().filter(|name| !is_blank(name)) else {
+            continue;
+        };
+        let mut others = controls
+            .iter()
+            .filter(|other| !std::ptr::eq(**other, control));
+        if control.may_be_password() || others.any(|other| lies_on(other, control)) {
+            continue;
+        }
+        let on_it: Vec<_> = texts.iter().filter(|text| lies_on(text, control)).collect();
+        if on_it.len() > MOST_TEXTS {
+            continue;
+        }
+        let name = comparable(name);
+        let is_missing = |text: &&&&Element| {
+            let shown = text.name().filter(|_| !text.may_be_password());
+            // A number on a badge or a sign is no label.
+            let shown = shown.filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() > 1);
+            match (&name, shown.and_then(comparable)) {
+                (Some(name), Some(shown)) => !name.contains(&shown),
+                _ => false,
+            }
+        };
+        if let Some(text) = on_it.iter().find(is_missing) {
+            found.push((control, **text));
+        }
+    }
+    found.into_iter()
 }
 
 /// The elements that have a place in the reading order. A list goes on above and below
