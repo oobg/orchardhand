@@ -2561,6 +2561,7 @@ impl<C: Connect> Worker<C> {
         } else {
             if request.method == Method::Paste {
                 self.check_front(&expect).await?;
+                self.permitted()?;
                 // The clipboard belongs to the owner, so changing it counts.
                 self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))

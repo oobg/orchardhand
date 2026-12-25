@@ -199,6 +199,7 @@ impl<C: Connect> Worker<C> {
                 asked
             }
         };
+        self.permitted()?;
         let plan = Schedule::of(strokes, &self.limits);
         let mut down = Vec::new();
         let mut behind = Duration::ZERO;
