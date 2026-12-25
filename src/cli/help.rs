@@ -413,6 +413,20 @@ pub const MORE: &[More] = &[
         ],
     },
     More {
+        command: "slide",
+        group: "Touch and type",
+        time: "about as long as two taps with --name, and longer when it has to be corrected",
+        fields: &["outcome", "reason", "value", "app"],
+        notes: &[
+            "Only for a slider that lies flat and says its value in percent. `ohand` reads the screen first, moves the slider, reads its value again and corrects it at most twice.",
+            "It only counts as done when the slider says the value. Otherwise the answer has the value that it says, or that it is not known, and the exit code is not 0.",
+            "Refused in the Settings app, under something like Control Center, for a slider that may do something that cannot be undone, while the screen asks about something like that, and beside a text that says what sliding does.",
+            "Only tried with a pretend iPhone.",
+        ],
+        examples: &["ohand slide --name Size --to 40"],
+        ..NONE
+    },
+    More {
         command: "grid",
         group: "Touch and type",
         notes: &[
@@ -1094,6 +1108,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "found_by_sound",
         "string",
         "The name of the app that `open` chose by its sound. If it is not the one you meant, use its bundle ID",
+    ),
+    (
+        "value",
+        "number",
+        "For `slide`: what the slider says now, in percent. Missing when it is not known",
     ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
