@@ -426,7 +426,8 @@ pub enum Unchanged {
 /// picture in it.
 #[derive(Debug, Default, Clone, Copy)]
 struct Look {
-    picture: Option<u64>,
+    /// Only one with the same longest side can be compared.
+    picture: Option<(Option<usize>, u64)>,
     text: Option<u64>,
 }
 
@@ -1405,15 +1406,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         // Only now, because two pictures of the same screen need not be the same file.
         if let Some(view) = answer.view() {
-            let look = Some(KEY.hash_one((job.longest, &view.png)));
-            let before = before.get().picture;
-            if let Answer::Acted(acted) = &mut answer
-                && before.is_some()
-            {
+            let look = (job.longest, KEY.hash_one(&view.png));
+            let before = before.get().picture.filter(|(size, _)| *size == look.0);
+            if let (Answer::Acted(acted), Some(before)) = (&mut answer, before) {
                 acted.compare(before == look, Unchanged::SamePicture);
             }
             let known = self.looks.entry(caller.connection.clone()).or_default();
-            known.picture = look;
+            known.picture = Some(look);
         }
         // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()

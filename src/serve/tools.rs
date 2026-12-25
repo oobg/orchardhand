@@ -1070,7 +1070,9 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         (Some(detail), Some(found)) => Some(format!("{detail}: {found}")),
         (detail, found) => detail.or(found),
     };
-    let detail = match (detail, acted.unchanged.map(tell)) {
+    // Of a text that came out different, more is known already.
+    let unchanged = acted.unchanged.filter(|_| !acted.is_partial);
+    let detail = match (detail, unchanged.map(tell)) {
         (Some(detail), Some(same)) => Some(format!("{detail}. {same}")),
         (detail, same) => detail.or(same.map(Into::into)),
     };
