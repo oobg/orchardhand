@@ -508,11 +508,11 @@ impl<C: Connect> Worker<C> {
             } => check_scroll(until.as_ref(), *max_steps),
             Step::Swipe(swipe) => {
                 path_of(swipe)?;
-                self.not_from_the_top(swipe.begins_at_the_top())
+                self.not_from_an_edge(swipe.begins_at_an_edge())
             }
             Step::Gesture(gesture) => {
                 paths_of(gesture, TALL)?;
-                self.not_from_the_top(gesture.begins_at_the_top())
+                self.not_from_an_edge(gesture.begins_at_an_edge())
             }
             Step::Open(app) => self.allowed(&Front::App(app.app.clone())),
             Step::Go(_) => Ok(()),
@@ -650,7 +650,7 @@ impl<C: Connect> Worker<C> {
                     ),
                     _ => None,
                 };
-                let result = self.type_text(request, After::Settled, found).await;
+                let result = self.type_text(request, run.after(), found).await;
                 let result = self.explain(result).await;
                 self.release().await;
                 result
@@ -907,8 +907,8 @@ impl<C: Connect> Worker<C> {
         (press, wait): (Press, Wait),
         run: &mut Run,
     ) -> Result<Report, Reason> {
-        // The keyboard on the screen comes back only then, and moves everything.
-        self.release().await;
+        // The keyboard on the screen moves everything when it comes back.
+        self.show_keyboard().await;
         if run.sent {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
