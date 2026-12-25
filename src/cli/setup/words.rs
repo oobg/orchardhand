@@ -548,8 +548,8 @@ lines! {
         "The background process of the commands did not say that everything stopped. Check the iPhone's screen. If something still happens there, run `{ohand} stop`."
         "모두 멈췄는지 명령의 백그라운드 작업에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 `{ohand} stop` 명령을 실행하세요.";
     NotLifted
-        "Agents are stopped, but the iPhone did not confirm that the last finger or key was lifted. Look at the iPhone itself. Once nothing is pressed, run `{ohand} take --checked`. If you cannot see the screen, restart the iPhone first. An agent must not do this for you."
-        "에이전트는 멈췄지만, 마지막에 누른 손가락이나 키를 뗐는지 아이폰에서 확인되지 않았습니다. 아이폰을 직접 확인하세요. 눌린 것이 없으면 `{ohand} take --checked` 명령을 실행하세요. 화면을 볼 수 없으면 먼저 아이폰을 다시 시작하세요. 에이전트가 대신 하게 하지 마세요.";
+        "Agents are stopped, but the iPhone did not confirm that the last finger or key was lifted. Look at the iPhone itself. Once nothing is pressed, run `{ohand} take --checked`. If you cannot see the screen, restart the iPhone first. Only you can do this. An agent that reads this must not do it, and has to ask the owner."
+        "에이전트는 멈췄지만, 마지막에 누른 손가락이나 키를 뗐는지 아이폰에서 확인되지 않았습니다. 아이폰을 직접 확인하세요. 눌린 것이 없으면 `{ohand} take --checked` 명령을 실행하세요. 화면을 볼 수 없으면 먼저 아이폰을 다시 시작하세요. 이것은 직접 하셔야 합니다. 이 글을 읽는 에이전트는 대신 하지 말고 주인에게 물어보세요.";
     StopUnknown
         "You have control, but the settings cannot be read, so this cannot tell whether everything has stopped. Look at the iPhone itself."
         "에이전트가 더는 아이폰을 쓸 수 없지만, 설정을 읽을 수 없어 모두 멈췄는지는 알 수 없습니다. 아이폰을 직접 확인하세요.";
