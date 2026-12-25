@@ -192,7 +192,9 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
-            Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
+            Request::Swipe { .. } | Request::SwipeRead { .. } | Request::Slide { .. } => {
+                event("input.swipe")
+            }
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
             Request::Open { .. } | Request::Link { .. } => event("input.open"),
@@ -200,6 +202,8 @@ impl Live {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
+            // Not even how long it is.
+            Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
                 ..event("input.batch")
@@ -209,6 +213,7 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         let is_command = true;

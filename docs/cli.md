@@ -18,8 +18,9 @@
 | `adb shell` | `ohand shell`, for the commands here only |
 | `adb kill-server` | `ohand stop` |
 
-`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`, which holds
-everything on one page, or with `ohand help --json`. After a refusal, the line `Next:`, or `next` in JSON, says what to do.
+`ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`.
+`ohand help agent --all` holds everything on one page, and `ohand help --json` the same for programs. After a refusal, the
+line `Next:`, or `next` in JSON, says what to do.
 
 > **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
 > `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
@@ -61,6 +62,17 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
+**Without a picture:** `ohand swipe up --screen 7f3a9c21-12` takes the number after "screen" in what `ohand screen`
+printed, also with `--summary`.
+
+- Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and
+  its texts and buttons are the same as before. Whether they moved is not compared. If something is different, you get the new screen with its number.
+- A number is good for one swipe, and only until something else is sent. Then read the screen again.
+- It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+
+This was only tried with a pretend iPhone.
+
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
 nothing is sent, and the reason is `top_edge` or `bottom_edge`. The lowest part of a tab bar and of the row of apps at the
@@ -99,7 +111,7 @@ used.
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
-then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
@@ -154,7 +166,7 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
-- It is no picture, so a swipe or a tap at a point still needs one from `--image`. [A tap by name](#tap-by-name) does
+- It is no picture, so a tap at a point still needs one from `--image`. So does a swipe, unless you give it the number with `--screen`. [A tap by name](#tap-by-name) does
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
@@ -194,6 +206,8 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
   not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- Read aloud, each group of text from the app begins with "App text" and ends with "Text ends", both with the same
+  number. The number is a new one for each reading. The printed text stays the same.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
   does not notice that. Other languages are not looked after.
@@ -359,6 +373,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
   `--watch` goes on and prints what changes.
 - `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
+- `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
@@ -408,7 +423,7 @@ ohand zone remove feed
 - The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
-- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- It needs a picture from just before, and does not take `--screen`. Everything that refuses a swipe refuses this one too.
 - A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
   tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
   type. A point such as `0.5 0.3` cannot have a zone.
@@ -430,6 +445,64 @@ ohand zone remove feed
   that were off limits before and are not there. If it is the same iPhone, set them again.
 - While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
 - It does not count with `--runner` or `--fake`.
+
+## Passwords
+
+`ohand login` types a password from 1Password into the app in front. It was only tried with a stand-in for `op` and a
+pretend iPhone.
+
+1. You allow one entry for one app, in a terminal. This asks a question, and an agent must not do it:
+
+   ```sh
+   ohand vault allow Shop --app com.example.shop
+   ```
+
+2. You or an agent open the app, tap its password field, and run:
+
+   ```sh
+   ohand login Shop            # add --return to send it
+   ```
+
+`ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
+
+In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+reasons for a failure are in English.
+
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
+is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says how long it is.
+
+- **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
+  Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
+  yet.
+- **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
+  60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
+  since the last reading can still land in another field. An app that leaves the page by itself after the
+  last character ends as `unknown` too. Each reading takes the iPhone one to two seconds.
+- **One try.** `ohand` never repeats it. The same item works again after 10 minutes, and after a try that was cut off or
+  ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
+- **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
+  item for 10 minutes, unless you allow the entry again.
+- **Allowing an entry again** also ends the wait for the other names of the same item. The question names them.
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banks, payments, money transfer,
+  exchanges, wallets, passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+  names, so it can miss one.
+- A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
+  the app below it.
+- Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
+  `ohand` compares the places of its letters. It cannot tell a keyboard that has the same letters and other signs, such as
+  English (UK), so use English (US).
+- `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
+  whole path are left out. If `op` moves, allow the entry again.
+- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
+- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
+  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
+  after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
+  means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
+- **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
+  the list, or ask `op` itself.
 
 ## Several steps
 
@@ -461,6 +534,9 @@ swipe up
   or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
   undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
   keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
+- **Outside of Calculator, a run does not tap a key with one digit** (`digit_key`), because it may belong to a passcode or a
+  payment. Ask the person who has the iPhone to tap it. Only a name that is just the digit counts:
+  a longer one, such as `3 items` or `2 ABC`, is tapped as usual.
 - **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
   picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
@@ -608,6 +684,8 @@ ohand do family "I am on my way"
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
 - A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- **Outside of Calculator, a preset or a draft cannot tap a key with one digit**, because it may belong to a passcode or a
+  payment. One that was saved with such a key does nothing and says `digit_key`. A person has to tap it on the iPhone.
 - Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
   that it has to ask, it stops there, and the steps before are done.
 - Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
@@ -702,27 +780,71 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 **Only tried with a pretend iPhone.**
 
-### The calculator
+### Notes about an app
 
-`calc` is built in and presses places instead:
+A note is one short fact about one app. An agent gets it when it uses the app, so that it does not have to find that out again:
 
 ```sh
-ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
-ohand preset measure calc --accept 4821        # after you saw every cross on its button; it prints the number
-ohand do calc "12+3" --image result.png
+ohand note add com.example.chat "Search is behind the icon at the top right"   # shows it and asks you
+ohand note list
+ohand note remove n3f9a
 ```
 
-- `do` opens the app, takes a picture and compares every key with how it looked when it was measured. If one differs,
-  nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
-- Another iPhone has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
-- `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
-  old number is refused.
-- **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
+- **Only you write, accept, bring back and remove notes.** Nothing is noted by itself. Agents can propose one, and cannot change
+  any. Like for presets, this is a rule and no lock.
+- **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
+  service behind the agent. See [what agents get](serve.md#notes-about-an-app).
+- A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
+- You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
+- A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
+  what was put away, and `ohand note restore NAME` brings one back.
+
+#### Notes of an agent
+
+An agent that uses `ohand serve` can propose a note with `iphone_propose_note`. It is a draft, and no agent gets it before you accept it:
+
+```sh
+ohand note list            # drafts come first
+ohand note accept n3f9a    # shows the whole text and asks you
+ohand note remove n3f9a    # a draft goes at once
+```
+
+- **Read the text before you accept it.** The agent wrote it, and may have copied it from a page. Other agents will read it, so do
+  not accept a note that tells somebody to do something. `ohand` refuses `@`, web addresses, a dot inside a word such as in
+  `example.com`, and numbers with 4 digits or more. It does not notice every address: one of only numbers, or one with a Chinese
+  or Japanese full stop as the dot, can get through. It also cannot tell whether a note is true, or has the name of a person,
+  a message or something that was typed. You see that, and characters that nobody can see are written out.
+- An accepted note stays marked as proposed by an agent, in `ohand note list` and for the agents that get it. They do not hear
+  which agent it was. To make it your own, remove it and add it in your words.
+- An agent can only propose a note about an app that was in front in one of its answers since the server started. It needs both
+  permissions, to see and to control. For an app that you protect, it hears the same as for one that it never used.
+- At most 8 notes of an agent wait for you, counted for each connection. It hears of no other drafts.
+
+**Only tried with a pretend iPhone.**
+
+### The calculator
+
+`calc` is built in and finds its keys by their names too:
+
+```sh
+ohand do calc "12+3" --image result.png
+ohand preset check calc   # with the Calculator open: which button each key is. It presses nothing
+```
+
+- Before the first press, Calculator has to be in front and **every key has to be there exactly once**. The screen is read
+  again before each press. If it says something else by then, all keys are looked for again.
+- Every key is a tap by name of its own, so a sum takes a few seconds for each key.
+- **Without the names, nothing is pressed.** The reason is `screen_differs`, and the answer lists the names that are
+  there. There is no way back to places on the screen.
+- It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+**Tried on one real iPhone in Korean:** all 18 keys were found, and two sums were pressed in 41 and 52 seconds. In
+English it was only tried with a pretend iPhone, and those names come from the Calculator of macOS.
 
 ### Pages, maps and weather
 
-These are built in too. They open an app and press nothing, so there is nothing to measure:
+These are built in too. They open an app and press nothing, so there are no keys to find:
 
 ```sh
 ohand do web example.com --image page.png

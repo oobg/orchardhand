@@ -11,6 +11,7 @@ use std::{
     io::{Seek, SeekFrom, Write},
     path::Path,
     sync::{MutexGuard, PoisonError},
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -135,7 +136,7 @@ impl Waiting {
 }
 
 /// Whoever did it waits for this, also the owner who turns off the screen.
-const LOCK: std::time::Duration = std::time::Duration::from_secs(1);
+const LOCK: Duration = Duration::from_secs(1);
 
 pub fn write(store: &Store, kind: Kind, connection: &str, app: &str, action: &str, result: &str) {
     let entry = Entry {
@@ -319,6 +320,121 @@ pub fn read(store: &Store, limit: usize) -> io::Result<Vec<Entry>> {
     Ok(entries.split_off(entries.len().saturating_sub(limit)))
 }
 
+/// How much of the end of a file is looked at for new entries.
+const END: u64 = 64 * 1024;
+/// How much later an entry can be written than one that happened after it.
+const LATE: u64 = 5 * 1_000_000;
+
+/// Finds what is new in the log, for somebody who listens. Without connections and settings.
+pub struct Recent {
+    /// The ends of the files, and how the files were then.
+    ends: [(Vec<Entry>, Option<Stamp>); 2],
+    /// The time of the latest entry.
+    latest: u64,
+}
+
+/// How long and how old a file was when it was read.
+#[derive(Clone, Copy)]
+struct Stamp {
+    length: u64,
+    changed: SystemTime,
+    /// The clock of a file goes in steps, and an entry that is counted again keeps the length.
+    /// So a file that was just changed can change once more and look the same.
+    is_sure: bool,
+}
+
+/// No file has a clock with longer steps.
+const STEP: Duration = Duration::from_secs(2);
+
+impl Stamp {
+    fn is_still(self, now: Option<Self>) -> bool {
+        let is_same = |now: Self| (now.length, now.changed) == (self.length, self.changed);
+        self.is_sure && now.is_some_and(is_same)
+    }
+}
+
+impl Recent {
+    const KINDS: [Kind; 2] = [Kind::Action, Kind::Other];
+
+    pub fn from_now(store: &Store) -> io::Result<Self> {
+        let mut recent = Self {
+            ends: Default::default(),
+            latest: 0,
+        };
+        recent.new_entries(store)?;
+        Ok(recent)
+    }
+
+    /// Those since the last time, oldest first.
+    pub fn new_entries(&mut self, store: &Store) -> io::Result<Vec<Entry>> {
+        self.new_entries_at(store, SystemTime::now())
+    }
+
+    fn new_entries_at(&mut self, store: &Store, now: SystemTime) -> io::Result<Vec<Entry>> {
+        let mut new = Vec::new();
+        for (kind, (known, stamp)) in Self::KINDS.into_iter().zip(&mut self.ends) {
+            let file = store.dir().join(kind.file());
+            let found = stamp_of(&file, now)?;
+            let is_still = match *stamp {
+                Some(stamp) => stamp.is_still(found),
+                None => found.is_none(),
+            };
+            if is_still {
+                continue;
+            }
+            let _lock = lock_to_read(store)?;
+            // Before reading, so that what comes later is another stamp.
+            *stamp = stamp_of(&file, now)?;
+            let end = read_end(&file)?;
+            let is_new = |e: &&Entry| e.time + LATE > self.latest && !known.contains(e);
+            new.extend(end.iter().filter(is_new).cloned());
+            *known = end;
+        }
+        new.sort_by_key(|e| e.time);
+        self.latest = new.last().map_or(self.latest, |e| self.latest.max(e.time));
+        Ok(new)
+    }
+}
+
+fn lock_to_read(store: &Store) -> io::Result<fs::File> {
+    store.lock_within(false, LOCK).map_err(io::Error::other)
+}
+
+fn stamp_of(file: &Path, now: SystemTime) -> io::Result<Option<Stamp>> {
+    match fs::metadata(file) {
+        Ok(about) => {
+            let changed = about.modified()?;
+            // One from a later time was written before the clock was set back.
+            let age = now
+                .duration_since(changed)
+                .unwrap_or_else(|later| later.duration());
+            Ok(Some(Stamp {
+                length: about.len(),
+                changed,
+                is_sure: age >= STEP,
+            }))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_end(file: &Path) -> io::Result<Vec<Entry>> {
+    let mut file = match fs::File::open(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file?,
+    };
+    let start = file.metadata()?.len().saturating_sub(END);
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    io::Read::read_to_end(&mut file, &mut data)?;
+    // The first line can be cut off, and is no entry then.
+    let lines = data.split(|b| *b == b'\n');
+    Ok(lines
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect())
+}
+
 fn read_file(file: &Path) -> io::Result<Vec<Entry>> {
     let data = match fs::read(file) {
         Ok(data) => data,
@@ -375,6 +491,66 @@ mod tests {
         let first = 1000 - (entries.len() as u64 - 1);
         let times: Vec<_> = entries[1..].iter().map(|e| e.0).collect();
         assert_eq!(times, (first..1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_what_is_new_is_found_and_only_once() {
+        let store = temporary();
+        let write = |kind, time, action: &str| {
+            add(&store, kind, entry(time, "a", action), MAX_SIZE).unwrap();
+        };
+        write(Kind::Action, 1, "before");
+        let mut recent = Recent::from_now(&store).unwrap();
+        let mut found = || {
+            let new = recent.new_entries(&store).unwrap();
+            new.into_iter().map(|e| e.action).collect::<Vec<_>>()
+        };
+        assert!(found().is_empty());
+        write(Kind::Login, 2, "login");
+        assert!(found().is_empty());
+        write(Kind::Action, 4, "tap");
+        write(Kind::Other, 3, "refused");
+        assert_eq!(found(), ["refused", "tap"]);
+        // Counted with the one before, and written a little late.
+        write(Kind::Other, 5, "refused");
+        write(Kind::Action, 2, "late");
+        assert_eq!(found(), ["late", "refused"]);
+        assert!(found().is_empty());
+        // More than is looked at.
+        for n in 0..2000 {
+            write(Kind::Action, 10 + n, "tap");
+        }
+        assert!(found().len() > 100);
+        assert!(found().is_empty());
+    }
+
+    /// With the same length and time as before, as after two writes in one step of the clock.
+    #[test]
+    fn an_entry_is_found_when_its_file_looks_the_same() {
+        let store = temporary();
+        let changed = SystemTime::now();
+        let file = store.dir().join(Kind::Other.file());
+        let write = |time| {
+            add(&store, Kind::Other, entry(time, "a", "refused"), MAX_SIZE).unwrap();
+            let open = fs::File::options().write(true).open(&file).unwrap();
+            open.set_modified(changed).unwrap();
+            fs::metadata(&file).unwrap().len()
+        };
+        let mut recent = Recent::from_now(&store).unwrap();
+        let mut found = |after| {
+            let now = changed + Duration::from_secs(after);
+            let new = recent.new_entries_at(&store, now).unwrap();
+            new.into_iter().map(|e| e.time).collect::<Vec<_>>()
+        };
+        let length = write(1);
+        assert_eq!(found(0), [1]);
+        assert_eq!(write(2), length);
+        assert_eq!(found(1), [2]);
+        assert!(found(1).is_empty());
+        // Once it is old enough, it is read one last time.
+        assert!(found(3).is_empty());
+        assert_eq!(write(3), length);
+        assert!(found(10).is_empty(), "it was read again for nothing");
     }
 
     #[test]

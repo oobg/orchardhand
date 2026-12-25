@@ -66,7 +66,14 @@ impl Entry {
                 .map(|known| known.as_str())
                 .find(|known| Some(*known) == code)
                 .map(String::from),
-            ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            ms: match command {
+                // The exact time would say how many keys there were.
+                LOGIN => took
+                    .as_secs()
+                    .div_ceil(ROUGHLY)
+                    .saturating_mul(ROUGHLY * 1000),
+                _ => u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            },
         }
     }
 
@@ -85,6 +92,10 @@ impl Entry {
     }
 }
 
+const LOGIN: &str = "login";
+/// Seconds.
+const ROUGHLY: u64 = 10;
+
 /// The kind of a command, without anything that it was given.
 pub fn kind(request: &Request) -> &'static str {
     match request {
@@ -93,16 +104,18 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Choices { .. } => "choices",
         Request::Pick { .. } => "pick",
         Request::Spot { .. } => "point",
+        Request::Glance { .. } => "wait",
         Request::Tap { .. }
         | Request::TapNamed { .. }
         | Request::TapSpot { .. }
         | Request::TapInside { .. }
         | Request::TapBeside { .. } => "tap",
         Request::Check { .. } => "check",
-        Request::Swipe { .. } => "swipe",
+        Request::Swipe { .. } | Request::SwipeRead { .. } => "swipe",
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } => "type",
+        Request::Login { .. } => LOGIN,
         Request::Open { .. } | Request::Link { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",

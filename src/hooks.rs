@@ -33,6 +33,7 @@ use crate::{
         saved,
         setup::words::{Line, Words},
         switcher::Memory,
+        why,
     },
     notices::{Feed, Kind, Notice},
     phone::{Error, Result},
@@ -84,12 +85,8 @@ fn load(dir: &Path) -> Result<Hooks> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Hooks::default()),
         Err(e) => return Err(Error::Invalid(format!("cannot read {FILE}: {e}"))),
     };
-    serde_json::from_slice(&data).map_err(|_| {
-        Error::Invalid(format!(
-            "{} is damaged, so no hook runs. Correct or delete it",
-            file.display()
-        ))
-    })
+    serde_json::from_slice(&data)
+        .map_err(|_| why::HOOKS_DAMAGED.error(&[&file.display().to_string()]))
 }
 
 fn change<T>(dir: &Path, change: impl FnOnce(&mut Hooks) -> Result<T>) -> Result<T> {
@@ -110,17 +107,14 @@ pub fn add(dir: &Path, on: Kind, mut command: Vec<String>) -> Result<Hook> {
         .first_mut()
         .ok_or_else(|| Error::Invalid("give a command".into()))?;
     // Whoever runs it later may have another folder and another PATH.
-    let found =
-        find(program).ok_or_else(|| Error::Invalid(format!("there is no program {program:?}")))?;
+    let found = find(program).ok_or_else(|| why::NO_PROGRAM.error(&[&format!("{program:?}")]))?;
     *program = found
         .into_os_string()
         .into_string()
         .map_err(|_| Error::Invalid("the path of the program is not Unicode".into()))?;
     change(dir, |hooks| {
         if hooks.hooks.len() >= MOST {
-            return Err(Error::Invalid(format!(
-                "there are {MOST} hooks already. Remove one first"
-            )));
+            return Err(why::MANY_HOOKS.error(&[&MOST.to_string()]));
         }
         hooks.last += 1;
         let hook = Hook {
@@ -305,7 +299,7 @@ const PASSED: &[&str] = &[
     "TMP",
 ];
 
-fn is_passed(name: &OsStr) -> bool {
+pub(crate) fn is_passed(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };

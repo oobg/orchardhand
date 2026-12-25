@@ -6,17 +6,20 @@ use std::path::Path;
 
 use super::{Own, Person, about_with_uses, by_owner, invalid, list, saved_at};
 use crate::{
-    cli::{history, revealed, uses},
+    cli::{
+        revealed,
+        room::{self, Listed, Room},
+        uses,
+    },
     phone::Result,
 };
 
-const DAY: u64 = 24 * 60 * 60;
-const AWAY: u64 = 90 * DAY;
 /// Without the ones that were put away.
-const MOST_FOR_APP: usize = 10;
-const MOST: usize = 40;
-/// How many of the least used ones a message names.
-const MOST_NAMED: usize = 3;
+const ROOM: Room = Room {
+    what: "preset",
+    most_for_app: 10,
+    most: 40,
+};
 
 /// For how many seconds nobody used or changed it. `None` if nobody knows.
 fn unused(dir: &Path, name: &str, own: &Own) -> Option<u64> {
@@ -24,7 +27,7 @@ fn unused(dir: &Path, name: &str, own: &Own) -> Option<u64> {
 }
 
 pub fn is_away(dir: &Path, name: &str, own: &Own) -> bool {
-    unused(dir, name, own).is_some_and(|unused| unused >= AWAY)
+    room::is_away(unused(dir, name, own))
 }
 
 /// The list without what was put away, or only that. A damaged one stays in the list.
@@ -54,15 +57,7 @@ pub fn list_away(dir: &Path) -> Vec<(String, String)> {
 
 /// Says that there is more than the list shows.
 pub fn hint(dir: &Path) -> Option<String> {
-    let count = split(dir, true).len();
-    let what = match count {
-        0 => return None,
-        1 => "1 preset was".to_owned(),
-        count => format!("{count} presets were"),
-    };
-    Some(format!(
-        "{what} not used for 90 days and put away. `ohand preset list --away` shows them."
-    ))
+    room::hint("preset", split(dir, true).len())
 }
 
 /// Puts it back into the list. `true` if agents see it again too.
@@ -85,47 +80,15 @@ pub(in crate::cli) fn check_room(dir: &Path, name: &str, new: &Own) -> Result<()
         return Ok(());
     }
     let others = in_use(dir).into_iter().map(|(name, _)| name);
-    let others: Vec<_> = others.filter(|other| other != name).collect();
-    let of_app = |other: &&String| Own::load(dir, other).is_ok_and(|own| own.app == new.app);
-    let for_app: Vec<_> = others.iter().filter(of_app).collect();
-    if for_app.len() >= MOST_FOR_APP {
-        return full(
-            dir,
-            &format!("{} presets for {}", for_app.len(), new.app),
-            for_app,
-        );
-    }
-    if others.len() >= MOST {
-        let count = format!("{} presets", others.len());
-        return full(dir, &count, others.iter().collect());
-    }
-    Ok(())
-}
-
-fn full(dir: &Path, count: &str, names: Vec<&String>) -> Result<()> {
-    let with_time = |name: &String| {
-        let own = Own::load(dir, name).ok()?;
-        Some((unused(dir, name, &own)?, name.clone()))
-    };
-    let mut known: Vec<_> = names.into_iter().filter_map(with_time).collect();
-    known.sort_by(|a, b| b.cmp(a));
-    let named = known.iter().take(MOST_NAMED).map(|(unused, name)| {
-        let days = unused / DAY;
-        format!("{name} ({days} {})", if days == 1 { "day" } else { "days" })
-    });
-    let named: Vec<_> = named.collect();
-    let longest = match named.is_empty() {
-        false => format!("Not used for the longest time: {}", named.join(", ")),
-        true if !history::is_on(dir) => {
-            "The history is off, so nobody knows which ones are not used".into()
+    let others = others.filter(|other| other != name).map(|name| {
+        let own = Own::load(dir, &name).ok();
+        Listed {
+            unused: own.as_ref().and_then(|own| unused(dir, &name, own)),
+            app: own.map(|own| own.app),
+            name,
         }
-        true => "`ohand preset list` shows them".into(),
-    };
-    invalid(format!(
-        "you have {count} already, and more would be hard to keep apart. Nothing was saved or \
-         removed. {longest}. Remove one that you do not need with `ohand preset remove NAME`, and \
-         then try again"
-    ))
+    });
+    ROOM.check(dir, &new.app, others.collect())
 }
 
 /// For the owner, before the first question of a new preset.
@@ -149,10 +112,14 @@ mod tests {
 
     use super::*;
     use crate::{
-        cli::own::{exists, file, show},
+        cli::{
+            history,
+            own::{exists, file, show},
+        },
         serve::state::temporary,
     };
 
+    const DAY: u64 = 24 * 60 * 60;
     const APP: &str = "com.example.notes";
 
     fn made(app: &str) -> Own {
@@ -218,7 +185,7 @@ mod tests {
     fn a_full_list_names_the_least_used_and_removes_nothing() {
         let store = temporary();
         let dir = store.dir();
-        for i in 0..MOST_FOR_APP as u64 {
+        for i in 0..ROOM.most_for_app as u64 {
             saved(dir, &format!("p{i}"), APP, 10 + i);
         }
         saved(dir, "gone", APP, 200);
@@ -242,12 +209,12 @@ mod tests {
         saved(dir, "x", "com.example.other", 0);
         assert!(why("x", APP).is_some());
 
-        for i in in_use(dir).len()..MOST {
+        for i in in_use(dir).len()..ROOM.most {
             saved(dir, &format!("q{i}"), &format!("com.example.app{i}"), 1);
         }
         let full = why("one-more", "com.example.last").unwrap();
         assert!(full.contains("40 presets already"), "{full}");
-        assert_eq!(in_use(dir).len(), MOST);
+        assert_eq!(in_use(dir).len(), ROOM.most);
         assert!(exists(dir, "gone"));
         history::switch(dir, false).unwrap();
         // With the history off, nothing is put away either.

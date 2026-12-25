@@ -13,9 +13,16 @@ use std::{
 };
 
 use common::{BANK, Fake, Folder, keep, ohand, run, text};
-use orchardhand::control::{
-    Front,
-    tree::{RawElement, RawTree},
+use orchardhand::{
+    control::{
+        Front,
+        tree::{RawElement, RawTree},
+    },
+    serve::{
+        handover,
+        journal::{self, Kind},
+        state::Store,
+    },
 };
 
 const LONG: Duration = Duration::from_secs(600);
@@ -105,6 +112,49 @@ async fn says_the_end_of_commands_refusals_and_control() {
     let said = said(&folder);
     for secret in [BANK, "com.", "100."] {
         assert!(!said.contains(secret), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_what_agents_do_through_the_server() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let _listener = listen(&folder, "");
+    let until = Instant::now() + Duration::from_secs(20);
+    // The first ones can come before it listens.
+    while !said(&folder).contains("tapped") {
+        assert!(Instant::now() < until, "{}", said(&folder));
+        journal::write(
+            &store,
+            Kind::Action,
+            "CONNECTION",
+            "NAME",
+            "iphone_tap",
+            "sent",
+        );
+        journal::write(
+            &store,
+            Kind::Other,
+            "id",
+            "NAME",
+            "iphone_read_screen",
+            "ok",
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    journal::write(
+        &store,
+        Kind::Other,
+        "CONNECTION",
+        "NAME",
+        "iphone_tap",
+        "not_sent",
+    );
+    until_heard(&folder, "was not sent.", &["--version"]).await;
+    let said = said(&folder);
+    for hidden in ["NAME", "iphone", "CONNECTION"] {
+        assert!(!said.contains(hidden), "{said}");
     }
 }
 
@@ -219,6 +269,11 @@ async fn a_summary_is_read_aloud() {
     assert!(said.contains("button \"Save\""), "{said}");
     assert!(!said.contains("Its number is"), "{said}");
     assert!(!said.contains("ko") && !said.contains("Yuna"), "{said}");
+    // Only for the ear.
+    assert!(said.contains("Text ends, "), "{said}");
+    let begins = said.matches("App text, ").count();
+    assert_eq!(said.matches("Text ends, ").count(), begins, "{said}");
+    assert!(!printed.contains("pp text, "), "{printed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -228,6 +283,7 @@ async fn a_korean_summary_gets_a_korean_voice() {
     let (out, said) = reads_aloud(&folder, "--summary=ko", "").await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(said.contains("앱은 \"Notes\"입니다."), "{said}");
+    assert!(said.contains("글 끝, "), "{said}");
     assert!(said.contains("<Yuna>") || said.contains("<ko>"), "{said}");
 }
 
