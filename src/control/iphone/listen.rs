@@ -213,6 +213,7 @@ impl<A: Ask> Session<'_, A> {
         let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
         let mut changes_before = 0;
         let mut compare_at = Instant::now();
+        let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
             let silent_at = beat.as_ref().map_or(beat_at, |b| b.asked) + SILENT;
@@ -263,12 +264,16 @@ impl<A: Ask> Session<'_, A> {
                 // The phone has switched the notifications on by now, so nothing
                 // is missed between the list and the first of them.
                 let now = Instant::now();
-                let is_calm = self.shown.is_none() || self.last_change + AFTER_CHANGE <= now;
-                let is_due = compare_at <= now && is_calm;
+                let on_since = *on_since.get_or_insert(now);
+                // The list may be behind after a change.
+                let calm_from = match self.changes {
+                    0 => on_since,
+                    _ => self.last_change + AFTER_CHANGE,
+                };
+                let is_first = self.shown.is_none();
+                let is_due = is_first || (compare_at <= now && calm_from <= now);
                 // A list from an input is as good, and saves the next input a wait.
-                let calm_from = self.last_change + AFTER_CHANGE;
-                if self.shown.is_some()
-                    && listing.is_none()
+                if listing.is_none()
                     && is_due
                     && let Some((asked, list)) = ask.last_list()
                     && asked >= calm_from
@@ -277,9 +282,7 @@ impl<A: Ask> Session<'_, A> {
                     self.shown = Some(list);
                     self.tell();
                     compare_at = asked + COMPARE;
-                }
-                let is_due = compare_at <= now && is_calm && !ask.is_busy();
-                if listing.is_none() && (self.shown.is_none() || is_due) {
+                } else if listing.is_none() && is_due && !ask.is_busy() {
                     changes_before = self.changes;
                     listing = Some(Box::pin(ask.list()));
                 }
@@ -600,18 +603,23 @@ mod tests {
             (2, shown("InputUI", "com.apple.InputUI")),
             (3, shown("Notes", NOTES)),
         ]);
-        let phone = Phone(Arc::new(Mutex::new(Answers {
+        let s = start(Answers {
             list,
             ..Answers::default()
-        })));
+        });
+        assert_eq!(s.listener.front().await, None, "nothing is known yet");
+        let mut heard = s.listener.heard().unwrap();
+        heard.wait_for(Option::is_some).await.unwrap();
+        s
+    }
+
+    fn start(answers: Answers) -> Setup {
+        let phone = Phone(Arc::new(Mutex::new(answers)));
         let (ours, theirs) = duplex(1 << 16);
         let (orders, todo) = mpsc::unbounded_channel();
         let (tx, switched) = mpsc::unbounded_channel();
         tokio::spawn(serve(theirs, todo, tx));
         let listener = Listener::start(async { Ok(ours) }, phone.clone());
-        assert_eq!(listener.front().await, None, "nothing is known yet");
-        let mut heard = listener.heard().unwrap();
-        heard.wait_for(Option::is_some).await.unwrap();
         Setup {
             phone,
             listener,
@@ -748,6 +756,25 @@ mod tests {
         sleep(COMPARE).await;
         assert_eq!(s.front(), app(NOTES), "the phone's list, asked again");
         assert_eq!(asked(), before + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_list_may_come_from_an_input_too() {
+        let list = HashMap::from([(3, shown("Notes", NOTES))]);
+        // An app that came before the notifications were on may be missing.
+        let early = Some((Instant::now(), HashMap::new()));
+        let s = start(Answers {
+            list: list.clone(),
+            last_list: early,
+            is_busy: true,
+            ..Answers::default()
+        });
+        sleep(BEAT * 4).await;
+        assert!(s.listener.heard().unwrap().borrow().is_none());
+        s.phone.0.lock().unwrap().last_list = Some((Instant::now(), list));
+        sleep(BEAT * 2).await;
+        assert_eq!(s.front(), app(NOTES));
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 0);
     }
 
     #[tokio::test(start_paused = true)]
