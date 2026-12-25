@@ -515,7 +515,11 @@ impl<W: World> Flow<'_, W> {
         if self.is_paired_one_away.replace(false) {
             self.world.say(&Line::InTailscale.into());
         }
-        choose(dir, &address).await?;
+        let chosen = choose(dir, &address).await?;
+        if !chosen.left_behind.is_empty() {
+            let names = chosen.left_behind.join(", ") + ".";
+            self.world.say(&Words::with(Line::ZonesLeftBehind, names));
+        }
         self.look(&address).await
     }
 

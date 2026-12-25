@@ -245,6 +245,21 @@ impl Zones {
     }
 }
 
+/// What is off limits on the iPhone at `before` and not at `now`, by name and app. It may be
+/// the same iPhone with a new address, and zones stay with the address.
+pub fn left_behind(dir: &Path, before: &Address, now: &Address) -> Vec<String> {
+    // While they cannot be read, nothing is touched anyway.
+    let Ok(zones) = Zones::load(dir) else {
+        return Vec::new();
+    };
+    let of = |address| zones.list(address).filter(|(.., area)| area.is_off_limits);
+    let is_there = |app: &str, name: &str| of(now).any(|(a, n, _)| (a, n) == (app, name));
+    of(before)
+        .filter(|(app, name, _)| !is_there(app, name))
+        .map(|(app, name, _)| format!("{name} in {app}"))
+        .collect()
+}
+
 /// For [`crate::control::Control::avoiding`]. Reads the zones again every time, so that a new
 /// one counts at once. Nothing is touched while they cannot be read.
 pub fn off_limits(
