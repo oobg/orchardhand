@@ -147,6 +147,43 @@ pub(super) fn tap(number: usize, own: &Own, texts: &[String], language: Language
         }
 }
 
+/// Whether a step gets the name that the app uses now. `saved` and `now` are its lines.
+pub(super) fn change(
+    name: &str,
+    number: usize,
+    saved: &str,
+    now: &str,
+    language: Language,
+) -> String {
+    match language {
+        Language::English => format!(
+            "Step {number} of {name} is not on the screen, but one thing with a similar name \
+             is.\n  saved: {saved}\n  now:   {now}\nThe new name is from the app, so it can say \
+             anything. Look at the iPhone.\nChange the preset {name} to this? Nothing is tapped \
+             now. [y/N] "
+        ),
+        Language::Korean => format!(
+            "프리셋 {name}, {number}단계의 항목이 화면에 없습니다. 이름이 비슷한 항목은 하나 \
+             있습니다.\n저장된 단계는 이렇습니다.\n  {saved}\n바꾸면 이렇게 됩니다.\n  {now}\n새 \
+             이름은 앱이 정한 것이라 어떤 말이든 들어 있을 수 있습니다. 아이폰 화면을 \
+             확인하세요.\n프리셋 {name}, 이렇게 바꿀까요? 지금은 아무것도 누르지 않습니다. {}",
+            yes("바꾸려면")
+        ),
+    }
+}
+
+/// What came of that question.
+pub(super) fn changed(name: &str, yes: bool, language: Language) -> String {
+    match (language, yes) {
+        (Language::English, true) => format!("{name} was changed. Nothing more was done."),
+        (Language::English, false) => format!("{name} stays as it was."),
+        (Language::Korean, true) => {
+            format!("프리셋 {name}, 바꿨습니다. 그 밖에는 아무것도 하지 않았습니다.")
+        }
+        (Language::Korean, false) => format!("프리셋 {name}, 그대로 두었습니다."),
+    }
+}
+
 /// Whether a part of the screen stops being off limits.
 pub(in crate::cli) fn touch_again(name: &str, language: Language) -> String {
     match language {

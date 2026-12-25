@@ -701,11 +701,15 @@ async fn knows_by_itself_whether_an_iphone_got_an_answer() {
     let answer = json!({"message": {"plain": {"_0": {
         "response": {"_1": {"handshake": {"_0": {}}}}}}}});
     let answer = json!({"Said": {"phone": 1, "message": answer.to_string()}});
-    let many = vec![json!({"Event": "Came"}); 201];
+    let many = |event: &str| vec![json!({ "Event": event }); 201];
+    let nobody = json!({"Failed": "Nobody"});
+    // Other devices may come and go as often as they like.
+    let visits = ["Came", "NotStarted", "Ended"].map(many).concat();
     let cases = [
         (vec![json!({"Failed": "Nobody"})], Why::Nobody, false),
         (vec![answer, json!({"Failed": "Nobody"})], Why::Nobody, true),
-        (many, Why::Other, false),
+        (many("WrongCode"), Why::Other, false),
+        ([visits, vec![nobody]].concat(), Why::Nobody, false),
     ];
     for (says, why, is_answered) in cases {
         let (near, invitation, mut port, _) = near(|_| true).await;
@@ -728,13 +732,13 @@ async fn knows_by_itself_whether_an_iphone_got_an_answer() {
             while hear(&mut agent).await != Value::Null {}
         };
         let answers = || answered.set(true);
-        let came = std::cell::Cell::new(0);
-        let tell = |event| came.set(came.get() + usize::from(event == Event::Came));
+        let wrong = std::cell::Cell::new(0);
+        let tell = |event| wrong.set(wrong.get() + usize::from(event == Event::WrongCode));
         let near = near.run(IPHONE, async |_| true, &STAY, &tell, &answers);
         let (ended, ()) = tokio::join!(near, agent);
         assert_eq!(ended.err(), Some(why));
         assert_eq!(answered.get(), is_answered);
-        assert_eq!(came.get(), if why == Why::Other { 200 } else { 0 });
+        assert_eq!(wrong.get(), if why == Why::Other { 200 } else { 0 });
     }
 }
 

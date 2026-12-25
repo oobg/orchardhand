@@ -34,6 +34,7 @@ use crate::{
 
 mod batch;
 mod commands;
+mod gates;
 pub(crate) mod invite;
 mod speed;
 mod times;
@@ -1890,6 +1891,21 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert!(section.contains("Pick"), "{section}");
     let none = read(json!({ "section": "Other" })).await;
     assert_eq!(none["isError"], true);
+    let summary = read(json!({ "summary": "ko" })).await.to_string();
+    assert!(
+        summary.contains("입니다") && summary.contains("Pick"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        "{summary}"
+    );
+    for mixed in [
+        json!({ "summary": "en", "outline": true }),
+        json!({ "summary": "en", "choices": "" }),
+    ] {
+        assert_eq!(read(mixed).await["isError"], true);
+    }
     let partly = start(Fake::default()).await;
     partly.phone.shows(RawTree {
         elements: vec![RawElement::default()],
@@ -2990,9 +3006,21 @@ async fn logged_actions(store: &Store, action: &str, result: &str) -> String {
 /// Its agent hangs up while it runs.
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();
-    let connection = server.send(&server.raw(tool, arguments)).await;
+    // The iPhone does not answer until the server has noticed.
+    let (noticed, holding) = std::sync::mpsc::channel::<()>();
+    server.phone.during_input(move || {
+        let _ = holding.recv();
+    });
+    let mut connection = server.send(&server.raw(tool, arguments)).await;
     wait_while!(server.phone.actions().len() == before);
-    drop(connection);
+    connection.shutdown().await.unwrap();
+    // The server closes its side when it gives the request up.
+    let mut answer = Vec::new();
+    let _ = connection.read_to_end(&mut answer).await;
+    assert!(answer.is_empty(), "it was answered");
+    // The request runs in a task of its own, which was told already.
+    tokio::task::yield_now().await;
+    drop(noticed);
     let done = || {
         let entries = journal::read(&server.store, 1).unwrap();
         entries.last().is_some_and(|e| e.action == tool)
