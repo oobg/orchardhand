@@ -60,7 +60,7 @@ fn limits(open: &[NotJudged], not_checked: &[Unchecked], screen: Option<Size>) -
             Unchecked::Contrast => "contrast",
             Unchecked::CutOffText => "cut-off text",
             Unchecked::PicturesWithoutDescription => "pictures without a description",
-            Unchecked::MeaningOfNames => "whether the names make sense",
+            Unchecked::MeaningOfNames => "whether names that look fine make sense",
             Unchecked::ElementsMissingFromTree => "elements that a screen reader does not get",
         })
         .collect();
@@ -156,6 +156,7 @@ pub(super) fn comparison(it: &Comparison) -> String {
         Rule::SmallTarget => "small touch areas",
         Rule::SameName => "names that are used twice",
         Rule::ReadingOrder => "the reading order",
+        Rule::UnclearName => "names that say nothing",
     });
     let rules: Vec<_> = rules.collect();
     if !rules.is_empty() {
@@ -246,7 +247,12 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
     for finding in findings {
         let sounds = |f: &Finding| {
             let size = f.elements.first().map(|e| (e.kind, e.size));
-            let size = size.map(|(kind, size)| (kind, size.filter(|_| f.rule != Rule::NoName)));
+            let size = size.map(|(kind, size)| {
+                (
+                    kind,
+                    size.filter(|_| !matches!(f.rule, Rule::NoName | Rule::UnclearName)),
+                )
+            });
             (f.level, f.rule, size)
         };
         let is_alone =
@@ -315,6 +321,12 @@ fn finding(group: &[&Finding], screen: Option<Size>) -> String {
             });
             format!("{n} elements {same}. Can they be told apart by ear?")
         }
+        Rule::UnclearName => format!(
+            "{what} {} a name that seems to say nothing, like the name of a file or only \
+             \"button\". Is it clear by ear what {}? WCAG 2.4.6.",
+            if is_one { "has" } else { "have" },
+            if is_one { "it does" } else { "they do" },
+        ),
         Rule::ReadingOrder => {
             let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
             return format!(
