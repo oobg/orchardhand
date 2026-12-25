@@ -4014,16 +4014,11 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         show: false,
     };
     for order in [open("com.example.next"), batch] {
-        phone.trouble(Trouble::Slow);
-        let sent = phone.actions().len();
-        let meanwhile = async {
-            while phone.actions().len() == sent {
-                sleep(Duration::from_millis(5)).await;
-            }
-            after_a_kill(&store)
-        };
-        let (answer, meanwhile) = tokio::join!(desk.submit(me(), order), meanwhile);
-        assert_eq!(meanwhile, LetGo::NotConfirmed);
+        let (left, meanwhile) = std::sync::mpsc::channel();
+        let watched = store.clone();
+        phone.during_input(move || left.send(after_a_kill(&watched)).unwrap());
+        let answer = desk.submit(me(), order).await;
+        assert_eq!(meanwhile.try_recv(), Ok(LetGo::NotConfirmed));
         let sent = match &answer {
             Answer::Acted(acted) => acted.outcome,
             Answer::Batch(batch) => batch.outcome,
@@ -4031,7 +4026,6 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         };
         assert_eq!(sent, Outcome::Sent, "{answer:?}");
         assert_eq!(after_a_kill(&store), LetGo::NoServer);
-        phone.trouble(Trouble::None);
     }
 
     // A lift that was never confirmed. What comes after it says nothing about it.
