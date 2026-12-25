@@ -146,6 +146,8 @@ pub const MORE: &[More] = &[
             "reason",
             "next",
             "last_failure",
+            "shortcut",
+            "new_version",
         ],
         examples: &["ohand status", "ohand status --json"],
         ..NONE
@@ -827,6 +829,28 @@ pub const MORE: &[More] = &[
     More {
         command: "labs off",
         examples: &["ohand labs off NAME"],
+        ..NONE
+    },
+    More {
+        command: "update",
+        group: "Help",
+        notes: &[
+            "Asks GitHub for the newest release and installs nothing. While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
+            "The request does not say your version, and nothing about you, this computer or the iPhone. GitHub sees your address, as with every download.",
+            "`ohand update off` ends the daily question, and `ohand update on` begins it again.",
+            "Agents: only tell the owner that there is a new version. Whether to install it is up to the owner.",
+        ],
+        examples: &["ohand update"],
+        ..NONE
+    },
+    More {
+        command: "update off",
+        examples: &["ohand update off"],
+        ..NONE
+    },
+    More {
+        command: "update on",
+        examples: &["ohand update on"],
         ..NONE
     },
     More {
