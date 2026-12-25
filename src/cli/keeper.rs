@@ -43,6 +43,7 @@ use super::{
     times, versions,
     way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
+    zones,
 };
 use crate::{
     control::{Connect, Control, Limits, Link, Services, event::Kind as Told, iphone::Tailscale},
@@ -177,6 +178,8 @@ pub async fn keep_claimed<C: Connect>(
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
     let session = Session::start(connect, Limits::default(), rules.clone());
+    let off_limits = zones::off_limits(dir.to_owned(), &address);
+    session.control().avoiding(off_limits);
     let learning = times::follow(
         dir.to_owned(),
         address.clone(),
@@ -564,7 +567,15 @@ impl Keeper {
             let _ = wire::receive::<ToKeeper>(&mut from).await;
         };
         let services = self.services.as_ref();
-        let work = net::answer(ask, &self.rules, &self.control, services, tell, left);
+        let work = net::answer(
+            ask,
+            &self.rules,
+            &self.control,
+            services,
+            &self.steps,
+            tell,
+            left,
+        );
         let mut work = std::pin::pin!(work);
         let done = loop {
             tokio::select! {
