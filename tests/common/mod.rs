@@ -538,7 +538,18 @@ impl Folder {
             state.take();
         }
         state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
-        let text = serde_json::to_vec(&state).unwrap();
+        self.write(&state);
+    }
+
+    /// Agents may open this one, but neither see nor use it.
+    pub fn guide(&self, app: &str) {
+        let mut state = orchardhand::serve::state::State::default();
+        state.guide(app);
+        self.write(&state);
+    }
+
+    fn write(&self, state: &orchardhand::serve::state::State) {
+        let text = serde_json::to_vec(state).unwrap();
         // Renamed into place, as `ohand` does it.
         let new = self.0.join("state.new");
         std::fs::write(&new, text).unwrap();

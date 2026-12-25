@@ -127,6 +127,7 @@ ohand view --close                   # close every open page
 ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
+ohand protected guide com.apple.Preferences  # agents may open Settings, see below
 ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did, and commands while the server runs
 ```
@@ -237,6 +238,10 @@ and add your own.
 
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
+
+**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it and leave it again.
+They can neither see nor use it, so you change the setting yourself. `ohand protected add com.apple.Preferences` closes it
+again. An older version of `ohand` on the same computer then refuses everything until you do that.
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
   agents cannot control the iPhone then.

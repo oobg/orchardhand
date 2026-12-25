@@ -193,6 +193,33 @@ fn changes_the_protected_apps() {
 }
 
 #[test]
+fn only_settings_can_be_protected_and_still_be_opened() {
+    let owner = Owner::new();
+    let line = |list: &str| {
+        let line = list
+            .lines()
+            .find(|l| l.starts_with("com.apple.Preferences"));
+        line.map(str::to_owned)
+    };
+    // Nobody can open it until the owner says so.
+    let closed = Some("com.apple.Preferences".to_owned());
+    assert_eq!(line(&owner.ok("protected list")), closed);
+    owner.refused("protected guide com.apple.Passwords");
+    owner.refused("protected guide com.example.bank");
+    owner.ok("protected guide com.apple.preferences");
+    let list = owner.ok("protected list");
+    assert!(line(&list).unwrap().contains("may open"), "{list}");
+    owner.ok("protected add com.apple.Preferences");
+    assert_eq!(line(&owner.ok("protected list")), closed);
+    owner.ok("protected guide com.apple.Preferences");
+    owner.ok("protected remove com.apple.Preferences");
+    assert_eq!(line(&owner.ok("protected list")), None);
+    // Nothing is left of it.
+    owner.ok("protected add com.apple.Preferences");
+    assert_eq!(line(&owner.ok("protected list")), closed);
+}
+
+#[test]
 fn a_shortcut_needs_the_shortcuts_app_to_be_protected() {
     let owner = Owner::new();
     let (ok, text) = owner.run("shortcut on");

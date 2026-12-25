@@ -302,7 +302,11 @@ impl Hands<'_> {
         // Only a tap or scroll checks that the right app is in front before anything
         // happens.
         let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));
-        let front = self.front_for(run, named).await?;
+        let leaves = matches!(steps, [Move::Home | Move::Back]);
+        let front = match leaves {
+            true => self.front_to_leave(run).await?,
+            false => self.front_for(run, named).await?,
+        };
         // The control module does not know that it may be open, and its cards stay on
         // the screen for a moment after an app was opened.
         let in_switcher = self.may_be_in_switcher();
@@ -342,7 +346,7 @@ impl Hands<'_> {
         check_allowed(&**self.access, run.caller, Need::Act, run.takes)?;
         let halt = self.halting.begin(self.locks);
         let batch = Batch {
-            expect: Some(expect),
+            expect: (!leaves).then_some(expect),
             seen,
             keep_out,
             halt: halt.clone(),
@@ -519,13 +523,13 @@ impl Hands<'_> {
                 submit: false,
             },
             Move::Open(app) => Step::Open(Launch {
-                app: self.app_to_open(run, app).await?,
+                app: self.app_to_use(run, app).await?,
                 ..Launch::default()
             }),
             Move::Home => Step::Go(Go::Home),
             Move::Back => Step::Go(Go::Back),
             Move::WaitFor { app, at_most } => {
-                let app = self.app_to_open(run, app).await?;
+                let app = self.app_to_use(run, app).await?;
                 Step::Wait(Condition::Front(Expect::App(app)), *at_most)
             }
             Move::Pause(time) => Step::Pause(*time),

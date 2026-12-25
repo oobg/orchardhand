@@ -41,6 +41,12 @@ pub trait Access: Send + Sync + 'static {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
+    /// Whether agents may open it. For a protected app that is all they may do.
+    fn may_open(&self, bundle_id: &str) -> Result<bool, String> {
+        self.is_protected(bundle_id)
+            .map(|is_protected| !is_protected)
+    }
+
     /// The bundle IDs of all protected apps.
     fn protected(&self) -> Result<Vec<String>, String>;
 
@@ -95,6 +101,11 @@ impl Access for Store {
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
         let state = self.read().map_err(|_| REFUSED)?;
         Ok(state.is_protected(bundle_id))
+    }
+
+    fn may_open(&self, bundle_id: &str) -> Result<bool, String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok(state.may_open(bundle_id))
     }
 
     fn protected(&self) -> Result<Vec<String>, String> {

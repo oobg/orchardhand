@@ -14,7 +14,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{answer::Why, reason::Code};
-use crate::serve::state::{Marks, State};
+use crate::serve::state::{Marks, State, has};
 
 const VERSION: u32 = 1;
 
@@ -28,6 +28,9 @@ pub struct Policy {
     #[serde(default)]
     counted: BTreeSet<String>,
     protected: BTreeSet<String>,
+    /// Those of them that may be opened.
+    #[serde(default)]
+    guided: BTreeSet<String>,
 }
 
 impl Default for Policy {
@@ -38,6 +41,7 @@ impl Default for Policy {
             pauses: 0,
             counted: BTreeSet::new(),
             protected: State::default().protected,
+            guided: BTreeSet::new(),
         }
     }
 }
@@ -51,19 +55,23 @@ impl Policy {
     /// owner has control. Only to compare within one process.
     pub fn stamp(&self) -> Option<u64> {
         let mut hasher = DefaultHasher::new();
-        (self.pauses, &self.protected).hash(&mut hasher);
+        (self.pauses, &self.protected, &self.guided).hash(&mut hasher);
         (!self.paused).then(|| hasher.finish())
     }
 
-    /// Whether apps are protected that were not `before`.
+    /// Whether apps are protected that were not `before`, or can no longer be opened.
     pub fn protects_more_than(&self, before: &Self) -> bool {
-        !self.protected.is_subset(&before.protected)
+        let is_closed = |id: &String| before.may_open(id) && !self.may_open(id);
+        !self.protected.is_subset(&before.protected) || self.protected.iter().any(is_closed)
     }
 
     pub fn protects(&self, bundle_id: &str) -> bool {
-        self.protected
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+        has(&self.protected, bundle_id)
+    }
+
+    /// For a protected app that is all that is allowed.
+    pub fn may_open(&self, bundle_id: &str) -> bool {
+        !self.protects(bundle_id) || has(&self.guided, bundle_id)
     }
 }
 
@@ -182,6 +190,14 @@ mod tests {
         write(&good);
         let policy = rules.permit().unwrap();
         assert!(policy.protects("com.example.bank") && !policy.protects("com.apple.Passbook"));
+        let mut guided = state.clone();
+        guided.guide("com.example.bank");
+        write(&serde_json::to_string(&guided).unwrap());
+        let open = rules.permit().unwrap();
+        assert!(open.protects("com.example.bank") && open.may_open("com.example.BANK"));
+        // Whoever began while it could be opened has to stop.
+        assert!(policy.protects_more_than(&open) && !open.protects_more_than(&policy));
+        assert_ne!(policy.stamp(), open.stamp());
         state.take();
         write(&serde_json::to_string(&state).unwrap());
         assert_eq!(rules.permit().unwrap_err().code, "taken_over");
