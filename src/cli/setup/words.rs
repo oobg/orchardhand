@@ -114,10 +114,10 @@ lines! {
         "아이폰에 이 숫자 여섯 개를 넣으세요. {detail}.";
     DigitsAgain
         "The digits are {detail}."
-        "숫자는 {detail}.";
+        "숫자는 {detail}입니다.";
     DigitsChanged
         "The digits from before no longer work. The new ones are {detail}."
-        "앞의 숫자는 이제 쓸 수 없습니다. 새 숫자는 {detail}.";
+        "앞의 숫자는 이제 쓸 수 없습니다. 새 숫자는 {detail}입니다.";
     WrongDigits
         "Those digits did not match. Choose \"Pair with orchardhand\" on the iPhone again. New digits appear here."
         "숫자가 맞지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요. 여기에 새 숫자가 나옵니다.";
@@ -198,7 +198,7 @@ lines! {
         "고를 수 있는 아이폰이 한 대 남았습니다. 페어링한 것이 맞으면 번호를 넣고 Return을 누르세요.";
     OneIphone
         "Number {detail}."
-        "번호 {detail}.";
+        "{detail}입니다.";
     NotThatOne
         "That is not the iPhone that you paired."
         "페어링한 아이폰이 아닙니다.";
@@ -236,7 +236,7 @@ lines! {
         "아이폰이 준비하고 있습니다. 다시 시작한 뒤에는 늘 이렇습니다. 잠기지 않게 두세요.";
     ThroughRelay
         "The way to your iPhone goes through a Tailscale relay, so this can be slow. It may be faster with the iPhone on the same Wi-Fi as this computer."
-        "아이폰과 이 컴퓨터가 테일스케일의 중계 서버를 거쳐 이어져 있어서 느릴 수 있습니다. 둘을 같은 와이파이에 두면 빨라질 수 있습니다.";
+        "아이폰과 이 컴퓨터가 Tailscale의 중계 서버를 거쳐 이어져 있어서 느릴 수 있습니다. 둘을 같은 와이파이에 두면 빨라질 수 있습니다.";
     Connected
         "Connected to your iPhone."
         "아이폰에 연결했습니다.";
@@ -281,7 +281,7 @@ lines! {
         "더 이어 갈 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
     Taken
         "You have control of the iPhone. To go on, run `{ohand} give` in another window."
-        "지금 아이폰의 제어권은 사용자에게 있습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
+        "지금은 에이전트가 아이폰을 쓰지 못하게 해 두셨습니다. 이어 가려면 다른 창에서 `{ohand} give` 명령을 실행하세요.";
     Served
         "A server of ohand is running and uses the iPhone. Stop it first. Nothing was changed."
         "ohand 서버가 실행 중이고 아이폰을 쓰고 있습니다. 먼저 그 서버를 멈추세요. 바뀐 것은 없습니다.";
@@ -360,7 +360,7 @@ lines! {
         "그다음 거기에 이 숫자 여섯 개를 넣으세요. {detail}. 주소를 한 글자씩 들으려면 s를 넣고 Return을 누르세요.";
     Spelled
         "Letter by letter, the address is {detail}."
-        "주소를 한 글자씩 말하면 {detail}.";
+        "주소를 한 글자씩 말하면 {detail}입니다.";
     QrBelow
         "Point the camera of the iPhone at the QR code below."
         "아이폰의 카메라로 아래 QR 코드를 비추세요.";
@@ -369,7 +369,7 @@ lines! {
         "에이전트가 연결됐습니다.";
     AgentConnectedFrom
         "Your agent is connected. It runs on {detail}."
-        "에이전트가 연결됐습니다. 에이전트가 있는 곳은 {detail}.";
+        "에이전트가 {detail}에서 연결했습니다.";
     TriesIt
         "Now it opens the Calculator and presses 7. If nothing happens, ask it to do that."
         "이제 에이전트가 계산기를 열고 7을 누릅니다. 아무 일도 없으면 그렇게 해 달라고 하세요.";
@@ -378,7 +378,7 @@ lines! {
         "계산기를 열고 7을 눌러 달라고 해 보세요.";
     YouHaveControl
         "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
-        "아이폰의 제어권은 아직 사용자에게 있습니다. 에이전트가 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+        "아직 에이전트가 아이폰을 쓰지 못하게 해 두셨습니다. 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
     HearsNoMore
         "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
         "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
@@ -487,7 +487,7 @@ lines! {
         "지금 활동 기록을 쓸 수 없습니다. 에이전트가 한 일이 기록에 빠질 수 있습니다.";
     ControlUnchanged
         "The page in the browser could not change who has control. Run `{ohand} take` to take the iPhone back."
-        "브라우저 페이지에서 제어권을 바꾸지 못했습니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+        "에이전트가 아이폰을 써도 되는지를 브라우저 페이지에서 바꾸지 못했습니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     NoneCanConnect
         "No agent can connect now. {detail}"
         "지금은 에이전트가 연결할 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
@@ -495,8 +495,8 @@ lines! {
         "A file from Apple that the iPhone needs could not be kept on this computer. It will be downloaded again next time."
         "아이폰에 필요한 Apple 파일을 이 컴퓨터에 저장하지 못했습니다. 다음에 다시 내려받습니다.";
     HookFailed
-        "A hook did not work. {detail}"
-        "이벤트에 맞춰 실행하는 훅이 작동하지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
+        "Something happened, and the program that you set for it with ohand hook did not work. {detail}"
+        "무슨 일이 생기면 실행하도록 ohand hook 명령으로 정해 둔 프로그램이 작동하지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
     KeyboardLate
         "The iPhone may not show its own keyboard for a moment."
         "아이폰 키보드가 잠시 나오지 않을 수 있습니다.";
@@ -513,8 +513,8 @@ lines! {
         "A list of steps from an agent was refused, because it could not be saved. {detail}"
         "에이전트가 보낸 작업 목록을 저장하지 못해서 거절했습니다. 이유는 영어로 이렇습니다. {detail}";
     ShortcutClosed
-        "The shortcut on the iPhone cannot take control now. Do not count on it, even if it says something else. {detail}"
-        "지금은 아이폰의 단축어로 제어권을 되찾을 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
+        "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
+        "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
     NoView
         "The page that shows the iPhone in a browser does not work now. {detail}"
         "아이폰을 브라우저에서 보는 페이지가 지금 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";
@@ -570,7 +570,14 @@ lines! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
     pub line: Line,
-    detail: Option<String>,
+    detail: Option<Detail>,
+}
+
+/// The same in each language, unless it is made of words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Detail {
+    english: String,
+    korean: String,
 }
 
 impl From<Line> for Words {
@@ -582,7 +589,16 @@ impl From<Line> for Words {
 impl Words {
     /// For what is only known as an English text, or for digits.
     pub fn with(line: Line, detail: impl Into<String>) -> Self {
-        let detail = Some(detail.into());
+        let detail = detail.into();
+        Self::of(line, |_| detail.clone())
+    }
+
+    /// For what is said differently in each language.
+    pub fn of(line: Line, detail: impl Fn(Language) -> String) -> Self {
+        let detail = Some(Detail {
+            english: detail(Language::English),
+            korean: detail(Language::Korean),
+        });
         Self { line, detail }
     }
 
@@ -604,7 +620,11 @@ impl Words {
         }
         // Last, so that nothing in them is taken for a place.
         let text = text.replace("{ohand}", ohand);
-        text.replace("{detail}", self.detail.as_deref().unwrap_or_default())
+        let detail = self.detail.as_ref().map(|detail| match language {
+            Language::English => &*detail.english,
+            Language::Korean => &*detail.korean,
+        });
+        text.replace("{detail}", detail.unwrap_or_default())
     }
 }
 
@@ -746,6 +766,26 @@ mod tests {
                     assert!(is_menu || !said.contains(odd), "{said}");
                 }
             }
+        }
+    }
+
+    /// A part of a sentence sounds as if something is missing.
+    #[test]
+    fn korean_lines_are_whole_sentences() {
+        for line in Line::ALL {
+            let said = Words::with(*line, "1, 2").told_in(Language::Korean, "ohand");
+            let is_whole = said
+                .trim_end_matches("1, 2")
+                .trim_end()
+                .split(['.', '?'])
+                .filter(|part| part.contains(is_korean))
+                .all(|part| {
+                    let ends = ["다", "요", "까", "세요", "습니다", "나요"];
+                    let part = part.trim();
+                    // The dots of names and addresses are no ends.
+                    ends.iter().any(|end| part.ends_with(end)) || part.ends_with("tailscale")
+                });
+            assert!(is_whole, "{line:?}: {said}");
         }
     }
 

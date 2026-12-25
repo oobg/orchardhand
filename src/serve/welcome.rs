@@ -43,7 +43,7 @@ use crate::{
         saved::Address,
         setup::{
             sentence,
-            words::{Line, Words as Said},
+            words::{Language, Line, Words as Said},
         },
         terminal::{Terminal, letter},
         way::{self, Device},
@@ -721,8 +721,8 @@ impl<O: Owner> Talk<'_, O> {
                 }
                 ("a", Some(_)) => self.say_address(),
                 ("s", Some(_)) => {
-                    let spelled = spell(self.shortest());
-                    self.owner.say(&Said::with(Line::Spelled, spelled));
+                    let spelled = |language| spell(self.shortest(), language);
+                    self.owner.say(&Said::of(Line::Spelled, spelled));
                 }
                 ("q", Some(url)) => match qr::lines(url) {
                     Some(lines) => {
@@ -800,14 +800,20 @@ impl<O: Owner> Talk<'_, O> {
 }
 
 /// For whoever writes an address down by ear.
-fn spell(address: &str) -> String {
+fn spell(address: &str, language: Language) -> String {
     let address = address.trim_start_matches("http://");
-    let letters = address.chars().map(|c| match c {
-        '-' => "hyphen".to_owned(),
-        '.' => "dot".to_owned(),
-        ':' => "colon".to_owned(),
-        '/' => "slash".to_owned(),
-        c => c.to_string(),
+    let letters = address.chars().map(|c| {
+        let (english, korean) = match c {
+            '-' => ("hyphen", "하이픈"),
+            '.' => ("dot", "점"),
+            ':' => ("colon", "콜론"),
+            '/' => ("slash", "빗금"),
+            c => return c.to_string(),
+        };
+        match language {
+            Language::English => english.to_owned(),
+            Language::Korean => korean.to_owned(),
+        }
     });
     letters.collect::<Vec<_>>().join(", ")
 }
@@ -822,12 +828,15 @@ async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
         return Line::AgentConnected.into();
     };
     let device = way::devices(&[ip]).await.into_iter().next();
-    let device = match device.unwrap_or(Device::Unknown(ip)) {
-        // The owner has just given it the text, and a proxy would only confuse.
-        Device::This => "this computer".into(),
-        device => device.to_string(),
-    };
-    Said::with(Line::AgentConnectedFrom, device)
+    let device = device.unwrap_or(Device::Unknown(ip));
+    Said::of(Line::AgentConnectedFrom, |language| {
+        match (&device, language) {
+            // The owner has just given it the text, and a proxy would only confuse.
+            (Device::This, Language::English) => "this computer".into(),
+            (Device::This, Language::Korean) => "이 컴퓨터".into(),
+            (device, language) => device.told_in(language),
+        }
+    })
 }
 
 struct Real<'a> {
@@ -941,8 +950,12 @@ mod tests {
     #[test]
     fn an_address_can_be_written_down_by_ear() {
         assert_eq!(
-            spell("http://my-mac.x:77"),
+            spell("http://my-mac.x:77", Language::English),
             "m, y, hyphen, m, a, c, dot, x, colon, 7, 7"
+        );
+        assert_eq!(
+            spell("my-mac.x", Language::Korean),
+            "m, y, 하이픈, m, a, c, 점, x"
         );
     }
 }
