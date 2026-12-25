@@ -817,6 +817,12 @@ impl Picker {
     }
 }
 
+impl fmt::Debug for Picker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Picker")
+    }
+}
+
 /// Why a [`Picker`] chose nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unpicked {
@@ -1022,6 +1028,9 @@ pub enum Condition {
     Shown(Selector),
     /// No longer on screen. Stops the batch when the screen cannot be read.
     Gone(Selector),
+    /// The screen that [`Step::TapRead`] reads has what this looks for. Only the app that
+    /// the batch expects counts.
+    Read(Picker),
     /// In front. From then on the batch expects this app.
     Front(Expect),
 }

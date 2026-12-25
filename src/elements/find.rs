@@ -380,6 +380,38 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
     (pick, why)
 }
 
+/// Only looks whether something like this is on the screen. There may be several, and it
+/// need not be something to tap.
+pub fn shown_for_batch(wanted: Named) -> (Picker, WhyNot) {
+    let why = WhyNot::default();
+    let kept = why.clone();
+    let pick = Picker::new(move |tree| {
+        shown(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+            let is_final = why == Unclear::NoName;
+            *kept.lock() = Some(why);
+            match is_final {
+                true => Unpicked::Never,
+                false => Unpicked::NotYet,
+            }
+        })
+    });
+    (pick, why)
+}
+
+fn shown<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    let by_type = wanted.is_by_type();
+    if wanted.name.trim().is_empty() && !by_type {
+        return Err(Unclear::NoName);
+    }
+    check(tree)?;
+    let is_shown = |e: &&Element| e.tap.is_some() && wanted.fits(e);
+    let found = tree.elements.iter().find(is_shown);
+    found.ok_or(match by_type {
+        true => Unclear::NoField,
+        false => Unclear::NotFound,
+    })
+}
+
 /// Whether a batch leaves this to a request of its own.
 fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     let is_key = |e: &Element| e.kind == tree::Kind::Key;
@@ -552,6 +584,14 @@ mod tests {
             assert_eq!(id(&named(name)), Err(Unclear::NotTappable), "{name}");
         }
         assert_eq!(id(&named(" ")), Err(Unclear::NoName));
+        // Waiting only asks whether it is there.
+        let shown = |name: &str| shown(&screen, &named(name)).map(|e| e.id.clone());
+        assert_eq!(shown("Save").unwrap(), "e3");
+        assert_eq!(shown("Send").unwrap(), "e6");
+        for name in ["Below", "save"] {
+            assert_eq!(shown(name), Err(Unclear::NotFound), "{name}");
+        }
+        assert_eq!(shown(" "), Err(Unclear::NoName));
 
         let several = id(&named("Save")).unwrap_err();
         assert!(

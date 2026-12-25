@@ -402,6 +402,19 @@ enum Step {
         #[serde(default = "a_moment")]
         seconds: f64,
     },
+    /// Go on as soon as something with this name is on the screen. The next step can tap
+    /// it, or something else that comes with it.
+    WaitForName {
+        /// Exactly its name, like in iphone_read_screen.
+        #[serde(default)]
+        name: Option<String>,
+        /// Only something of this type. Without `name`, any search_field or text_field.
+        #[serde(default, rename = "type")]
+        kind: Option<ElementKind>,
+        /// Stop the batch after this long, at most 10. 0 only checks.
+        #[serde(default = "a_moment")]
+        seconds: f64,
+    },
     /// Wait, for example until an app has drawn itself.
     Pause {
         /// At most 10.
@@ -461,6 +474,14 @@ impl Step {
                 app,
                 at_most: time(seconds)?,
             },
+            Self::WaitForName {
+                name,
+                kind,
+                seconds,
+            } => Move::WaitForNamed {
+                wanted: Named::chosen(name, kind)?,
+                at_most: time(seconds)?,
+            },
             Self::Pause { seconds } => Move::Pause(time(seconds)?),
             Self::Picture => Move::Picture,
         })
@@ -479,8 +500,19 @@ struct Batch {
     /// Nothing is sent while another batch of yours with the same name waits or runs.
     #[serde(default)]
     name: Option<String>,
-    /// Answer with a picture of the screen at the end.
+    /// How to show the screen at the end. "picture" is the default, "nothing" the fastest.
+    /// "text" is as from iphone_read_screen. "choices" is a short list for `pick` in
+    /// iphone_tap.
+    #[serde(default)]
+    #[schemars(with = "Shows")]
+    answer: Option<Shows>,
+    /// For "choices": what you want to do next, in a few words.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    goal: Option<String>,
+    /// The earlier way to say "nothing".
     #[serde(default = "yes")]
+    #[schemars(skip)]
     show: bool,
     /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
     /// small text may be hard to read.
@@ -840,7 +872,7 @@ impl Tools {
         let order = Order::Batch {
             steps,
             capture: batch.capture,
-            show: batch.show,
+            then: then(batch.answer, batch.goal, batch.show),
         };
         self.submit_run(&parts, left, order, batch.small, run).await
     }
@@ -1151,6 +1183,8 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
     let pictures = batch.pictures.iter().map(|(_, png)| png);
     let pictures = pictures.chain(batch.view.as_ref().map(|v| &v.png));
     result.content.extend(pictures.map(|png| image(png)));
+    let text = batch.text.map(|text| ContentBlock::text(text.text));
+    result.content.extend(text);
     result
 }
 

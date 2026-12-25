@@ -47,6 +47,11 @@ pub enum Move {
         app: String,
         at_most: Duration,
     },
+    /// Until something like this is on the screen.
+    WaitForNamed {
+        wanted: Named,
+        at_most: Duration,
+    },
     Pause(Duration),
     /// For the agent to look at afterwards.
     Picture,
@@ -65,6 +70,8 @@ impl std::fmt::Debug for Move {
             Self::Home => write!(f, "Home"),
             Self::Back => write!(f, "Back"),
             Self::WaitFor { app, at_most } => write!(f, "WaitFor({app:?}, {at_most:?})"),
+            // The name comes from the screen.
+            Self::WaitForNamed { at_most, .. } => write!(f, "WaitForNamed({at_most:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Picture => write!(f, "Picture"),
         }
@@ -73,7 +80,10 @@ impl std::fmt::Debug for Move {
 
 impl Move {
     fn is_input(&self) -> bool {
-        !matches!(self, Self::WaitFor { .. } | Self::Pause(_) | Self::Picture)
+        !matches!(
+            self,
+            Self::WaitFor { .. } | Self::WaitForNamed { .. } | Self::Pause(_) | Self::Picture
+        )
     }
 
     /// Whether it surely leaves the app switcher when it is done. iOS confirms that
@@ -108,6 +118,8 @@ pub struct Batched {
     pub pictures: Vec<(usize, Vec<u8>)>,
     /// The screen at the end.
     pub view: Option<View>,
+    /// Instead of the picture.
+    pub text: Option<Box<Text>>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
 }
@@ -144,6 +156,7 @@ impl Batched {
             detail: None,
             pictures: Vec::new(),
             view: None,
+            text: None,
             taken_over: false,
         }
     }
@@ -228,7 +241,10 @@ impl Guard {
         check_allowed(&*self.access, &self.caller, Need::Act, self.takes)?;
         let looks = matches!(
             next.action,
-            Step::Capture | Step::TapRead { .. } | Step::Type { into: Some(_), .. }
+            Step::Capture
+                | Step::TapRead { .. }
+                | Step::Type { into: Some(_), .. }
+                | Step::Wait(Condition::Read(_), _)
         );
         if looks {
             self.access.permit(&self.caller, Need::Look)?;
@@ -274,8 +290,9 @@ impl Hands<'_> {
         &mut self,
         run: &Run<'_>,
         reply: &Reply,
-        (steps, capture, show): (&[Move], Option<u64>, bool),
+        (steps, capture, then): (&[Move], Option<u64>, &Then),
     ) -> Result<Batched, String> {
+        let show = *then == Then::Picture;
         if self.must_look.contains(&run.caller.connection) {
             return Err(LEFT.into());
         }
@@ -286,8 +303,14 @@ impl Hands<'_> {
         if pictures > PICTURES {
             return Err(format!("a batch can take at most {PICTURES} pictures"));
         }
-        let is_named =
-            |s: &Move| matches!(s, Move::TapNamed { .. } | Move::Type { into: Some(_), .. });
+        let is_named = |s: &Move| {
+            matches!(
+                s,
+                Move::TapNamed { .. }
+                    | Move::Type { into: Some(_), .. }
+                    | Move::WaitForNamed { .. }
+            )
+        };
         // Whether there is such a name says what is on the screen.
         if pictures > 0 || steps.iter().any(is_named) {
             self.access.permit(run.caller, Need::Look)?;
@@ -298,7 +321,8 @@ impl Hands<'_> {
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
-        let looks = |s: &Move| s.needs_look() || *s == Move::Picture;
+        let looks =
+            |s: &Move| s.needs_look() || matches!(s, Move::Picture | Move::WaitForNamed { .. });
         // Only a tap or scroll checks that the right app is in front before anything
         // happens.
         let named = capture.filter(|_| steps.first().is_some_and(Move::needs_look));
@@ -322,7 +346,7 @@ impl Hands<'_> {
         for (i, step) in steps.iter().enumerate() {
             let (mut step, why) = self.plan(run, step).await?;
             if let Step::Open(app) = &mut step {
-                app.ready = show || i + 1 < steps.len();
+                app.ready = *then != Then::Nothing || i + 1 < steps.len();
             }
             plan.push(step);
             whys.push(why);
@@ -407,10 +431,13 @@ impl Hands<'_> {
             outcome: s.report.outcome,
             more: s.more_sent,
             why: {
+                let is_wait = matches!(steps.get(s.step), Some(Move::WaitForNamed { .. }));
                 let mut why = match &s.report.reason {
                     None => "nobody could check this step".into(),
                     Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
                     Some(reason) => match &unclear {
+                        Some(Ok(why)) if is_wait => format!("it did not come up in time: {why}"),
+                        Some(Err(why)) if is_wait => why.clone(),
                         None => self.explain(reason),
                         Some(Ok(why)) => format!("{NOT_ONE}: {why}"),
                         Some(Err(why)) => format!("nothing was tapped: {why}"),
@@ -434,6 +461,7 @@ impl Hands<'_> {
             detail: run.held.get().then(|| HELD.to_owned()),
             pictures: Vec::new(),
             view: None,
+            text: None,
             taken_over: false,
         };
         if batched.outcome != Outcome::NotSent {
@@ -483,6 +511,22 @@ impl Hands<'_> {
                 }
             }
         }
+        let goal = match then {
+            Then::Text => None,
+            Then::Choices(goal) => Some(goal.as_deref().unwrap_or_default()),
+            Then::Picture | Then::Nothing => return Ok(batched),
+        };
+        if may_look && !is_locking && batched.outcome != Outcome::NotSent {
+            match self.read_result(run, None, goal).await {
+                Ok((text, _)) => batched.text = Some(Box::new(text)),
+                Err(why) => {
+                    let before = batched.detail.take();
+                    let before = before.map_or(String::new(), |d| format!("{d}. "));
+                    let what = if goal.is_some() { "list" } else { "text" };
+                    batched.detail = Some(format!("{before}No {what}: {why}"));
+                }
+            }
+        }
         Ok(batched)
     }
 
@@ -495,13 +539,17 @@ impl Hands<'_> {
         })
     }
 
-    /// The second says why a tap by name chose nothing.
+    /// The second says why a step with a name found nothing.
     async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<(Step, Option<WhyNot>), String> {
         let step = match step {
             Move::TapNamed { name, kind, press } => {
                 let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
                 let press = *press;
                 return Ok((Step::TapRead { pick, press }, Some(why)));
+            }
+            Move::WaitForNamed { wanted, at_most } => {
+                let (pick, why) = elements::shown_for_batch(wanted.clone());
+                return Ok((Step::Wait(Condition::Read(pick), *at_most), Some(why)));
             }
             Move::Tap { at, press } => Step::Tap {
                 target: Target::Point(*at),

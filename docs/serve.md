@@ -82,9 +82,9 @@ not supported.
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_batch` with `"show": false` skips it, which is faster when the agent does not need to look.
+capture. `"answer": "nothing"` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"`,
+`iphone_open_app`, `iphone_tap`, `iphone_enter_text` and `iphone_batch` answer with what `answer` says: `"picture"` (the default), `"text"`,
 `"choices"` (a [short list](#short-lists)) or `"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
 [tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
 When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
@@ -235,13 +235,14 @@ This was only tried with a pretend iPhone.
 | `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
+| `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
 
 A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
 name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
 
-The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
+The answer has a picture of the end, or what `answer` says. Only that picture counts as a look for the next input at a point.
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
   finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
@@ -266,6 +267,9 @@ The answer has a picture of the end, unless `show` is false. Only that one count
   at `No` beside a question about keeping or saving something, and at keys that send a text, such as `return`. `Search` is allowed.
   No list knows every name, and a button can have only the name of a picture, such as `arrow.up`. Those are tapped. For a button that opens a field, give `type` the `name` of that field.
   This was only tried with a pretend iPhone.
+- `wait_for_name` reads the screen again and again, by the rules of a tap by name: the same permissions, only in the app
+  that is expected, and never in a protected one. It also counts a button that is turned off, and does not mind if several have the name. This was only tried
+  with a pretend iPhone.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install

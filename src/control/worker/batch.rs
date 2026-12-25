@@ -323,7 +323,7 @@ impl<C: Connect> Worker<C> {
     fn check_condition(&self, condition: &Condition) -> Result<(), Reason> {
         match condition {
             Condition::Front(Expect::App(app)) => self.allowed(&Front::App(app.clone())),
-            Condition::Front(Expect::Home) => Ok(()),
+            Condition::Front(Expect::Home) | Condition::Read(_) => Ok(()),
             Condition::Shown(selector) | Condition::Gone(selector) => {
                 if selector.is_blank() {
                     Err(Reason::BlankSelector)
@@ -746,9 +746,26 @@ impl<C: Connect> Worker<C> {
         run: &mut Run,
     ) -> Result<Report, Reason> {
         let until = Instant::now() + time;
+        if matches!(condition, Condition::Read(_)) {
+            // The page from before may have it too.
+            self.release().await;
+            if run.sent {
+                self.until_drawn(until.min(Instant::now() + BEFORE_CAPTURE))
+                    .await?;
+            }
+        }
         loop {
             self.go_on()?;
             let missing = match condition {
+                Condition::Read(pick) => match self.is_there(pick, run.expect()?).await? {
+                    Ok(front) => {
+                        let mut report = Report::new(Outcome::NotSent, None);
+                        report.checked = Some(Basis::Tree);
+                        report.front = Some(front);
+                        return Ok(report);
+                    }
+                    Err(missing) => missing,
+                },
                 Condition::Front(wanted) => {
                     let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
                     self.allowed(&front)?;
@@ -800,6 +817,39 @@ impl<C: Connect> Worker<C> {
                 return Err(missing);
             }
             self.rest(left.min(POLL)).await?;
+        }
+    }
+
+    /// Whether the screen has what `pick` looks for. The inner error may pass.
+    async fn is_there(
+        &mut self,
+        pick: &Picker,
+        expect: Expect,
+    ) -> Result<Result<Front, Reason>, Reason> {
+        let how = Read {
+            // Reading takes over the list.
+            keep_out: self.keep_out.clone(),
+            quick: true,
+            ..Read::default()
+        };
+        let shown = match self.read_to_tap(&how, &mut Some(expect)).await {
+            Ok(shown) => shown,
+            Err(Reason::Moved | Reason::ScreenMoved) => {
+                let why = "the screen changed while it was read";
+                return Ok(Err(Reason::NotPicked(why.into())));
+            }
+            Err(reason @ (Reason::Incomplete | Reason::CoveredBySystem)) => {
+                return Ok(Err(reason));
+            }
+            Err(reason) => return Err(reason),
+        };
+        // An error in the code of the caller only ends this batch.
+        let found = catch_unwind(AssertUnwindSafe(|| pick.0(&shown.tree)));
+        let missing = || Reason::NotPicked("it is not on the screen".into());
+        match found.unwrap_or(Err(Unpicked::Never)) {
+            Ok(_) => Ok(Ok(shown.front)),
+            Err(Unpicked::NotYet) => Ok(Err(missing())),
+            Err(Unpicked::Never) => Err(missing()),
         }
     }
 
