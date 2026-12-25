@@ -1949,6 +1949,37 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     assert_eq!(now["reason"]["code"], "taken_over");
 }
 
+/// Like it is without the server.
+#[tokio::test]
+async fn a_command_can_wait_for_an_element_while_the_server_runs() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let glance = |name: &str| Request::Glance {
+        named: Named::only(name.into(), None),
+    };
+    let seen = both.ask(glance("Pick")).await;
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert_eq!(
+        seen.glance.unwrap().app.as_deref(),
+        Some("com.example.orchard")
+    );
+    assert_eq!(code(&both.ask(glance("Nothing")).await), "not_found");
+    let (tell, mut news) = tokio::sync::watch::channel(());
+    both.ask(home()).await;
+    let hearing = async {
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            phone.stops_moving();
+        }
+    };
+    tokio::select! {
+        heard = timeout(Duration::from_secs(10), hearing) => heard.expect("it hears nothing"),
+        () = keeper::follow_moves(&both.dir, &both.address, tell) => unreachable!(),
+    }
+}
+
 /// Agents get the same, by the same rules.
 #[tokio::test]
 async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {

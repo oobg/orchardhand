@@ -14,8 +14,8 @@ use tokio::time::sleep;
 use super::{
     SWIPE_SECONDS,
     answer::{
-        Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
-        Wait, Way, Why,
+        Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request,
+        Step, Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
@@ -393,6 +393,10 @@ impl Session {
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
+            Request::Glance { named } => match self.glance(named, timer).await {
+                Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
+                glance => glance,
+            },
             Request::TapSpot {
                 spot,
                 press,
@@ -672,13 +676,9 @@ impl Session {
             && matches!(self.control.front().await, Ok(front) if is_guided(&policy, &front))
     }
 
-    /// Reads a protected app that agents may open, and tells only what [`guide`] knows.
-    async fn read_guided(
-        &mut self,
-        json: bool,
-        part: &Part,
-        timer: &mut Timer,
-    ) -> Result<Answer, Why> {
+    /// Reads a protected app that agents may open. Comes back with only what [`guide`]
+    /// knows of it, and what marks the reading as told.
+    async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         self.allowed(&Front::Home)?;
         let how = Read {
@@ -699,18 +699,33 @@ impl Session {
             unread => Why::from(unread),
         })?;
         let policy = self.still_permitted()?;
-        let front = tree.front.as_ref();
-        if !front.is_some_and(|front| is_guided(&policy, front)) {
-            return Err(changed());
-        }
-        let view = guide::told(&tree);
+        let front = tree.front.clone();
+        let front = front.filter(|front| is_guided(&policy, front));
+        Ok((front.ok_or_else(changed)?, guide::told(&tree)))
+    }
+
+    async fn read_guided(
+        &mut self,
+        json: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let (_, view) = self.guided_tree(timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.text = Some(match json {
             true => elements::json(&view),
             false => text_of(&view, part)?,
         });
-        tree.told.set();
+        view.told.set();
         Ok(answer)
+    }
+
+    /// Only the known rows that are on or off. For everything else the answer is the same
+    /// as when nothing has this name, whether it is there or not.
+    async fn glance_guided(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, mut view) = self.guided_tree(timer).await?;
+        view.elements.retain(|element| element.on.is_some());
+        glance_at(&front, &view, named)
     }
 
     /// Taps only what leads to another screen of the app, see [`guide`].
@@ -1152,6 +1167,11 @@ impl Session {
                 None => Err(Why::new(Code::ValueUnknown, "the slider was not moved")),
             },
         }
+    }
+
+    async fn glance(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        glance_at(&front, &tree, named)
     }
 
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
@@ -2178,6 +2198,21 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
 }
 
 /// A protected app that agents may open.
+fn glance_at(front: &Front, tree: &Tree, named: &Named) -> Result<Answer, Why> {
+    let says = elements::says(tree, named).map_err(|why| Why::from(&why))?;
+    let says = says.ok_or_else(|| Why::new(Code::Withheld, "its value is not shown"))?;
+    let mut answer = Answer::new(Ending::Ok, None);
+    answer.app = name_of(front);
+    answer.glance = Some(Glance {
+        app: answer.app.clone(),
+        kind: says.kind,
+        value: says.value,
+        on: says.on,
+        enabled: says.enabled,
+    });
+    Ok(answer)
+}
+
 fn is_guided(policy: &Policy, front: &Front) -> bool {
     matches!(front, Front::App(id) if policy.protects(id) && policy.may_open(id))
 }
