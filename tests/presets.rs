@@ -2,13 +2,25 @@
 
 mod common;
 
-use std::time::Duration;
-
-use common::{BANK, Fake, Folder, keep, run, text};
-use orchardhand::control::{
-    Front, Touch,
-    tree::{Orientation, RawElement, RawTree},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
+
+use common::{BANK, Fake, Folder, keep, run, save, text};
+use orchardhand::{
+    cli::wire,
+    control::{
+        Front, Touch,
+        tree::{Orientation, RawElement, RawTree},
+    },
+    serve::state::State,
+};
+use serde_json::{Value, json};
 
 const LONG: Duration = Duration::from_secs(600);
 const CALC: &str = "com.apple.calculator";
@@ -463,4 +475,138 @@ async fn aliases_stand_for_apps_and_commands() {
     assert!(run(&folder, &add).await.status.success());
     let out = run(&folder, &["open", "b"]).await;
     assert!(text(&out.stdout).contains("protected"));
+}
+
+/// Stands between the command and the process that has the iPhone. Right after so many
+/// requests were answered, and before the command hears the answer, the owner takes control
+/// and returns it. Gives how many requests came.
+async fn owner_steps_in_after(
+    requests: usize,
+    (folder, own): (PathBuf, PathBuf),
+    address: Value,
+    came: Arc<AtomicUsize>,
+) {
+    let mut listener = wire::Listener::open(&folder).unwrap();
+    loop {
+        let mut client = listener.accept().await.unwrap();
+        // The first one only looked whether anybody listens.
+        let Ok((mut asked, _)) = wire::receive::<Value>(&mut client).await else {
+            continue;
+        };
+        let is_work = asked.get("work").is_some();
+        if is_work {
+            asked["work"]["address"] = address.clone();
+        }
+        let mut keeper = wire::connect(&own).await.unwrap();
+        wire::send(&mut keeper, &asked, &[]).await.unwrap();
+        while let Ok((said, attachment)) = wire::receive::<Value>(&mut keeper).await {
+            if is_work
+                && said.get("done").is_some()
+                && came.fetch_add(1, Ordering::SeqCst) + 1 == requests
+            {
+                let mut state = State::default();
+                state.take();
+                state.give();
+                // First where the command looks.
+                common::write_state(&folder, &state);
+                common::write_state(&own, &state);
+            }
+            if wire::send(&mut client, &said, &attachment).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// The page, the command, and after how many requests the owner had control. Gives the
+/// answer, how many requests came, and the taps.
+async fn with_the_owner(page: RawTree, command: &[&str], requests: usize) -> (Value, usize, usize) {
+    let (phone, folder, own) = (Fake::new(), Folder::new(), Folder::new());
+    let _keeping = keep(&own, &phone, LONG).await;
+    save(&folder);
+    phone.at().tree = Some(page);
+    let steps = ["7", "8"].map(|key| format!("tap --type key --name {key}"));
+    std::fs::create_dir(folder.0.join("presets")).unwrap();
+    std::fs::write(
+        folder.0.join("presets/two.json"),
+        json!({ "version": 1, "app": CALC, "steps": steps }).to_string(),
+    )
+    .unwrap();
+    let came = Arc::new(AtomicUsize::new(0));
+    let between = tokio::spawn(owner_steps_in_after(
+        requests,
+        (folder.0.clone(), own.0.clone()),
+        json!(save(&own)),
+        came.clone(),
+    ));
+    // Not before it listens, or the command starts a process of its own.
+    while wire::connect(&folder.0).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let out = run(&folder, &[command, &["--json"]].concat()).await;
+    between.abort();
+    let answer = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    (answer, came.load(Ordering::SeqCst), phone.taps())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
+    let mut full = ENGLISH;
+    full[0][1] = "Clear";
+    let calc = &["do", "calc", "12"][..];
+    let two = &["do", "two"][..];
+    for (page, command, requests, taps) in [
+        // After it was opened.
+        (keypad(ENGLISH), calc, 1, 0),
+        // After looking for the keys, and after a press of the key that clears.
+        (keypad(full), calc, 3, 0),
+        (keypad(full), calc, 4, 1),
+        // Opened, read and tapped.
+        (keypad(ENGLISH), two, 1, 0),
+        (keypad(ENGLISH), two, 2, 0),
+        (keypad(ENGLISH), two, 3, 1),
+    ] {
+        let what = format!("{command:?} after {requests}");
+        let (answer, came, tapped) = with_the_owner(page, command, requests).await;
+        assert_eq!(answer["reason"]["code"], "taken_over", "{what}: {answer}");
+        let why = answer["reason"]["message"].as_str().unwrap();
+        assert!(why.contains("after this was asked for"), "{what}: {why}");
+        let outcome = if taps > 0 { "partial" } else { "not_sent" };
+        assert_eq!(answer["outcome"], outcome, "{what}: {answer}");
+        // The one that was refused is the last one.
+        assert_eq!((came, tapped), (requests + 1, taps), "{what}");
+    }
+    // The owner does not step in, so all of this works through the one in between.
+    for (command, taps) in [(calc, 4), (two, 2)] {
+        let (answer, _, tapped) = with_the_owner(keypad(ENGLISH), command, 0).await;
+        assert_eq!(
+            (&answer["outcome"], tapped),
+            (&"sent".into(), taps),
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_that_an_app_was_protected_also_after_the_last_key() {
+    for (taps, outcome) in [(2, "partial"), (4, "unknown")] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        let dir = folder.0.clone();
+        after(&phone, taps, move |phone| {
+            // The look after the last key takes until long after the rules are seen.
+            phone.at().tree_time = Duration::from_secs(2);
+            let mut state = State::default();
+            state.protected = [BANK, "com.example.more"].map(String::from).into();
+            common::write_state(&dir, &state);
+        });
+        let (answer, _) = calc(&folder, &["12"]).await;
+        assert_eq!(answer["outcome"], outcome, "{answer}");
+        assert_eq!(answer["reason"]["code"], "protected", "{answer}");
+        let why = answer["reason"]["message"].as_str().unwrap();
+        assert!(why.contains("protected another app meanwhile"), "{why}");
+        assert!(phone.taps() < 4 || taps == 4);
+        assert!(!phone.is_held());
+    }
 }

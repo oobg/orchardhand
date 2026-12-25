@@ -915,20 +915,23 @@ pub async fn ask(
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    ask_until(&CancellationToken::new(), dir, address, request, say, began).await
+    let stop = CancellationToken::new();
+    ask_until(&stop, dir, address, request, None, say, began).await
 }
 
 /// The same, until the person stops it with `stop`. Then the answer says that nothing was
-/// sent only if the background process says that the request had not begun.
+/// sent only if the background process says that the request had not begun. `since`: what
+/// [`Rules::arrive`] said when the command began that this request belongs to.
 pub async fn ask_until(
     stop: &CancellationToken,
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    let asked = ask_and_wait(stop, dir, address, request, say, began);
+    let asked = ask_and_wait(stop, dir, address, request, since, say, began);
     let given_up = async {
         stop.cancelled().await;
         sleep(STOPPED).await;
@@ -953,6 +956,7 @@ async fn ask_and_wait(
     dir: &Path,
     address: &Address,
     request: &Request,
+    asked: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -988,7 +992,7 @@ async fn ask_and_wait(
     };
     tokio::select! {
         biased;
-        answer = pass(stop, dir, address, request, &hears, &begins) => answer,
+        answer = pass(stop, dir, address, request, asked, &hears, &begins) => answer,
         () = slow => unreachable!("never ends"),
     }
 }
@@ -998,6 +1002,7 @@ async fn pass(
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -1009,7 +1014,7 @@ async fn pass(
     };
     // Whoever answers may only be there after the owner took control and returned it.
     let mut asked = match Rules::in_folder(dir.to_owned()).arrive() {
-        Ok(asked) => Some(asked),
+        Ok(asked) => since.or(Some(asked)),
         Err(_) if request.only_locks() => None,
         Err(why) => return Ok(Answer::refused(request, why)),
     };
