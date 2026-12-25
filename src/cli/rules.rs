@@ -178,6 +178,7 @@ fn broken(why: &str) -> Why {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::state::SETTINGS;
 
     #[test]
     fn only_a_missing_file_means_the_defaults() {
