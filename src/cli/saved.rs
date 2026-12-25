@@ -204,7 +204,7 @@ pub fn left_switcher(dir: &Path) {
 }
 
 /// The pairing file is like a password.
-fn check_private(file: &Path) -> Result<()> {
+pub fn check_private(file: &Path) -> Result<()> {
     let about = fs::metadata(file)
         .map_err(|e| Error::Invalid(format!("cannot open the pairing file: {e}")))?;
     if !about.is_file() {
