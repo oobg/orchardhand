@@ -559,6 +559,21 @@ ohand do calc "12+3" --image result.png
 - `status`, `events`, `wait`, `net` and commands with `--runner` are not in it, nor is what agents do through `ohand serve`. For that, see
   [`ohand activity`](access.md#commands). Agents have no tool to read the history.
 
+## New versions
+
+`ohand` asks GitHub at most once a day what the newest release is. When there is a newer one, it says so once at the end
+of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed.
+
+- `ohand update` asks right now. It says what is new and how to install it.
+- `ohand update off` ends the daily question, and `ohand update on` begins it again. `ohand setup` mentions this the first time.
+- **The request does not contain your version, or anything about you, the computer or the iPhone.** GitHub sees the
+  address it comes from, as with any download.
+- It is asked by the background process of the commands and by `ohand serve`, and no command waits for it. Without an
+  answer nothing is printed, and the next question is a day later.
+- An `ohand` made without `--release` never asks by itself.
+
+**How it was tested:** with a pretend release server. There is no release yet, so a real one was never found.
+
 ## The connection
 
 The first command starts a background process that keeps one connection open, because a new one takes time and iOS

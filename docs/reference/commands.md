@@ -29,6 +29,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | [`skill draft\|list\|show\|accept\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
+| [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version. It installs nothing | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
 | `net tabs`, `net listen <TAB>`, `net show [REQUEST]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |

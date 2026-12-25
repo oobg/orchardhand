@@ -34,6 +34,7 @@ pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
+pub mod versions;
 pub mod way;
 pub mod wire;
 
@@ -69,6 +70,7 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
+use versions::Version;
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -356,6 +358,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<LabsAction>,
     },
+    /// Say whether there is a new version of ohand
+    Update {
+        #[command(subcommand)]
+        action: Option<UpdateAction>,
+    },
     /// Show which commands ran, how they ended and how long they took
     History {
         #[command(subcommand)]
@@ -458,6 +465,14 @@ pub enum StatsAction {
     /// Delete the times and measure nothing any more
     Off,
     /// Measure again
+    On,
+}
+
+#[derive(Subcommand)]
+pub enum UpdateAction {
+    /// Do not look for new versions any more, unless you run ohand update
+    Off,
+    /// Look for a new version once a day again
     On,
 }
 
@@ -653,6 +668,7 @@ impl Command {
                 | Self::Shell
                 | Self::Labs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
@@ -676,6 +692,7 @@ impl Command {
                 | Self::Labs { .. }
                 | Self::Runs { .. }
                 | Self::History { .. }
+                | Self::Update { .. }
         )
     }
 
@@ -821,6 +838,22 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             limit,
             json,
         } => return show_history(&dir, action, limit, json),
+        Command::Update { action } => {
+            let said = match action {
+                Some(UpdateAction::Off) => {
+                    versions::switch(&dir, false)?;
+                    "ohand does not look for new versions any more. `ohand update` still does."
+                        .into()
+                }
+                Some(UpdateAction::On) => {
+                    versions::switch(&dir, true)?;
+                    "ohand looks for a new version once a day.".into()
+                }
+                None => versions::answer(versions::ask(&dir).await?, Version::of_this()),
+            };
+            println!("{said}");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Keep => {
             keeper::run().await?;
             return Ok(ExitCode::SUCCESS);
@@ -1868,6 +1901,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Net { .. }
         | Command::Labs { .. }
         | Command::History { .. }
+        | Command::Update { .. }
         | Command::Alias { .. }
         | Command::Point { .. }
         | Command::Stats { .. }
