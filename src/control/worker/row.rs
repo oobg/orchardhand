@@ -101,10 +101,6 @@ impl<C: Connect> Worker<C> {
             self.arm_touch(expect).await?;
             times.push(("get ready", began.elapsed()));
             began = Instant::now();
-            // The stream has only just begun.
-            self.wait_until_still().await?;
-            times.push(("wait until still", began.elapsed()));
-            began = Instant::now();
         }
         let mut shown = self.read_to_tap(&row.how, &mut expect).await?;
         times.push(("read keys", began.elapsed()));
