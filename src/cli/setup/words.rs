@@ -640,6 +640,18 @@ lines! {
     ServerSilent
         "The server did not say that everything stopped. Check the iPhone's screen. If something still happens there, stop the server."
         "모두 멈췄는지 서버에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 서버를 멈추세요.";
+    ProtectedNow
+        "{detail} is protected now. Agents cannot open, see or use it with ohand."
+        "{detail} 앱을 이제 보호합니다. 에이전트가 ohand로 이 앱을 열거나 보거나 조작할 수 없습니다.";
+    NotProtectedNow
+        "{detail} is not protected any more. Agents can open, see and use it with ohand."
+        "{detail} 앱을 이제 보호하지 않습니다. 에이전트가 ohand로 이 앱을 열고, 보고, 조작할 수 있습니다.";
+    NothingProtected
+        "No app is protected."
+        "보호하는 앱이 없습니다.";
+    SettingsGuided
+        "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
+        "이제 에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 바꿀 수는 없습니다.";
     GaveIt
         "Agents have control. They have to look at the screen again first. An agent that may not see the screen can open apps right away."
         "이제 에이전트가 아이폰을 쓸 수 있습니다. 에이전트는 먼저 화면을 다시 봐야 합니다. 화면을 볼 수 없는 에이전트는 바로 앱을 열 수 있습니다.";
