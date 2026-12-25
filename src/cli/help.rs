@@ -470,7 +470,7 @@ pub const MORE: &[More] = &[
         time: "like `ohand swipe`",
         fields: INPUT,
         notes: &[
-            "For a map, a photo or a page: 2 makes it about twice as large, 0.5 about half. How far it goes is up to the app.",
+            "For a map, a photo or a page: 2 opens the fingers to twice as far apart. How much larger that makes it is up to the app: a page in Safari got 1.7 times as large, and 3 times with 5.",
             "The fingers are up to 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
         ],
         examples: &[
