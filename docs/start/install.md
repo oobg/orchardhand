@@ -70,7 +70,8 @@ The files are not signed by Apple or Microsoft. The commands above are not affec
 - **macOS** says that it cannot check the program. Allow it in System Settings > Privacy & Security > Open Anyway.
 - **Windows** says that it protected your PC. Choose More info > Run anyway. Smart App Control can block it completely.
 
-`ohand` [says when there is a new version](../cli.md#new-versions). To install it, run the same command again.
+`ohand` [says when there is a new version](../cli.md#new-versions). To install it, answer `ohand update` in a
+terminal, or run the same command again.
 
 To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 

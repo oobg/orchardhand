@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     alias::{check_name, plain},
     answer::{Move, Press},
+    links,
     picture::{self, Look},
     saved::{self, Address},
 };
@@ -200,18 +201,18 @@ pub fn load(name: &str) -> Result<Preset> {
     let (_, text) = BUILT_IN
         .iter()
         .find(|(known, _)| *known == name)
-        .ok_or_else(|| {
-            Error::Invalid("only built-in presets have places to measure, and this is none".into())
-        })?;
+        .ok_or_else(|| Error::Invalid("this preset has no places to measure".into()))?;
     Preset::read(text)
 }
 
 pub fn is_built_in(name: &str) -> bool {
-    let name = plain(name);
-    BUILT_IN.iter().any(|(known, _)| *known == name)
+    links::find(name).is_some() || {
+        let name = plain(name);
+        BUILT_IN.iter().any(|(known, _)| *known == name)
+    }
 }
 
-/// Name and what it is for.
+/// Name and what it is for, of those that press places.
 pub fn list() -> Result<Vec<(&'static str, String)>> {
     let each = BUILT_IN.iter();
     each.map(|(name, text)| Ok((*name, Preset::read(text)?.about)))

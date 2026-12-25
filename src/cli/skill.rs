@@ -7,19 +7,22 @@ use std::path::{Path, PathBuf};
 
 use super::{
     alias::check_name,
-    own::{self, Own, Person, Step},
+    own::{self, By, Own, Person, Step},
     preset,
     setup::words::{Language, Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
 };
 use crate::{
+    check::is_hidden,
     elements::{Kind, written},
     phone::{Error, Result},
 };
 
 /// The drafts are saved like presets, in a folder of their own.
 const FOLDER: &str = "drafts";
+/// Of each agent, until the owner accepts or removes them.
+const MOST_OF_AGENT: usize = 8;
 
 fn folder(dir: &Path) -> PathBuf {
     dir.join(FOLDER)
@@ -45,10 +48,57 @@ pub fn save(dir: &Path, name: &str, draft: &Draft) -> Result<()> {
     Own::read(&draft.app, &draft.lines.join("\n"))?.save(&folder(dir), name)
 }
 
+/// The same for what an agent did. Returns what it may see of it.
+pub fn save_by(dir: &Path, name: &str, draft: &Draft, by: By) -> Result<String> {
+    check_new_by(dir, name, &by.connection)?;
+    let own = Own::read(&draft.app, &draft.lines.join("\n"))?;
+    let text = described(&own);
+    own.made_by(Some(by)).save(&folder(dir), name)?;
+    Ok(text)
+}
+
+/// Whether this agent may make one more draft.
+pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
+    check_new(dir, name)?;
+    let drafts = folder(dir);
+    let is_from_it = |(name, _): &(String, String)| {
+        let own = Own::load(&drafts, name).ok();
+        own.is_some_and(|own| own.by().is_some_and(|by| by.connection == connection))
+    };
+    if own::list(&drafts).iter().filter(|d| is_from_it(d)).count() >= MOST_OF_AGENT {
+        return invalid(format!(
+            "{MOST_OF_AGENT} of your drafts wait for the user already. Ask them to accept or remove \
+             some with `ohand skill` on their computer"
+        ));
+    }
+    Ok(())
+}
+
+/// Never without a word on who says so, and nothing in it can change a terminal.
+fn maker(by: &By) -> String {
+    const MOST: usize = 60;
+    let seen = by.agent.chars().filter(|c| !is_hidden(*c));
+    let name: String = seen.take(MOST).collect();
+    format!("\"{}\"", written(&name))
+}
+
 /// The drafts, and then the presets that the owner accepted or made.
 pub fn list(dir: &Path) -> Vec<(String, String)> {
-    let drafts = own::list(&folder(dir)).into_iter();
-    let drafts = drafts.map(|(name, about)| (name, format!("draft, not accepted: {about}")));
+    let folder = folder(dir);
+    let drafts = own::list(&folder).into_iter();
+    let drafts = drafts.map(|(name, about)| {
+        let own = Own::load(&folder, &name).ok();
+        let by_agent = own.as_ref().and_then(|own| Some((own, own.by()?)));
+        let about = match by_agent {
+            Some((own, by)) => format!(
+                "made and named by an agent that calls itself {}, {}",
+                maker(by),
+                own.steps_in_app()
+            ),
+            None => about,
+        };
+        (name, format!("draft, not accepted: {about}"))
+    });
     drafts.chain(own::list(dir)).collect()
 }
 
@@ -58,12 +108,20 @@ pub fn show(dir: &Path, name: &str) -> Result<String> {
         return Ok(Own::load(dir, name)?.describe());
     }
     let draft = Own::load(&folder(dir), name)?;
-    let mut text = format!("draft, not accepted\n{}", draft.describe());
+    let by = draft.by().map_or(String::new(), |by| {
+        let maker = maker(by);
+        format!("made by an agent that calls itself {maker} and chose the name of the draft\n")
+    });
+    Ok(format!("draft, not accepted\n{by}{}", described(&draft)))
+}
+
+fn described(draft: &Own) -> String {
+    let mut text = draft.describe();
     if (0..MOST).any(|at| has(draft.lines(), at)) {
         text += "\nNames in {} were left out, because they may be private. The owner sees or \
                  writes them when accepting the draft.";
     }
-    Ok(text)
+    text
 }
 
 fn has(lines: &[String], at: usize) -> bool {
@@ -126,6 +184,9 @@ pub async fn accept(
     let mut own = Own::load(&folder(dir), name)?;
     let names = kept.filter(|kept| kept.draft.app == own.app() && kept.draft.lines == own.lines());
     let names = names.map(|kept| kept.names).unwrap_or_default();
+    if let Some(by) = own.by() {
+        asking.say(Line::DraftByAgent, &maker(by));
+    }
     asking.say(Line::DraftOpens, own.app());
     for at in 0..own.steps().len() {
         let blank = (0..MOST).find(|blank| has(&own.lines()[at..=at], *blank));
@@ -176,7 +237,7 @@ pub async fn accept(
     if asking.agrees(Line::DraftSave, name).await != Some(true) {
         return Ok(false);
     }
-    own.save(dir, name)?;
+    own.made_by(None).save(dir, name)?;
     own::delete(&folder(dir), name)?;
     Ok(true)
 }

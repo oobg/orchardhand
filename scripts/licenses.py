@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 IS_LICENSE = re.compile(r"(?i)^((un)?licen[sc]e|copying|notice|copyright)(?!.*\.(pm|rs)$)")
 # They come without the text. Same author and license as idevice.
 LIKE_IDEVICE = {"idevice", "ns-keyed-archive", "plist-macro"}
+# They come without the text, and choose or offer the Apache License.
+APACHE = re.compile(r"cms|sigstore-(bundle|crypto|merkle|rekor|trust-root|tsa|types|verify)")
 # They have the text only in the comment at the top of their code.
 IN_CODE = {"qrcodegen"}
 # Only used while OpenSSL is built, or not at all.
@@ -66,6 +68,8 @@ def texts(package):
         found += [Path(folder, name) for name in sorted(files) if IS_LICENSE.match(name)]
     if not found and package["name"] in LIKE_IDEVICE and package["license"].startswith("MIT"):
         found = [ROOT / "LICENSES" / "idevice.txt"]
+    if not found and APACHE.fullmatch(package["name"]) and "Apache-2.0" in package["license"].split(" OR "):
+        found = [ROOT / "LICENSES" / "Apache-2.0.txt"]
     if not found and package["name"] in IN_CODE:
         code = (top / "src" / "lib.rs").read_text("utf-8")
         comment = re.match(r"/\*(.*?)\*/", code, re.S)
