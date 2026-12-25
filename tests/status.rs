@@ -477,3 +477,69 @@ async fn saves_an_iphone_by_its_name_only_when_it_is_the_only_one() {
     assert!(!done && said.contains("does not answer"), "{said}");
     assert_eq!(saved(), before);
 }
+
+/// Some terminals erase only one byte of a Korean letter. What is left is no text.
+#[cfg(unix)]
+#[test]
+fn hears_the_owner_after_a_letter_that_was_half_erased() {
+    use std::{
+        fs::File,
+        io::{Read as _, Write as _},
+        os::fd::FromRawFd,
+        ptr::null_mut,
+        sync::mpsc,
+    };
+    let folder = Folder::new();
+    let phone = json!({"OS": "iOS", "UserID": 1, "Online": false, "TailscaleIPs": ["100.64.0.2"]});
+    let all = json!({"BackendState": "Running", "Self": {"UserID": 1}, "Peer": {"a": phone}});
+    tailscale(&folder, &format!("echo '{all}'"));
+
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both are filled in, and nothing else owns them.
+    let (mut owner, terminal) = unsafe {
+        assert_eq!(
+            libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut()),
+            0
+        );
+        let mut mode = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(theirs, &mut mode), 0);
+        mode.c_iflag &= !libc::IUTF8;
+        assert_eq!(libc::tcsetattr(theirs, libc::TCSANOW, &mode), 0);
+        (File::from_raw_fd(ours), File::from_raw_fd(theirs))
+    };
+    let mut setup = for_tailscale(&folder, &["setup"])
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal)
+        .spawn()
+        .unwrap();
+    let mut reader = owner.try_clone().unwrap();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut part = [0; 4096];
+        while let Ok(n @ 1..) = reader.read(&mut part) {
+            let _ = said.send(String::from_utf8_lossy(&part[..n]).into_owned());
+        }
+    });
+    let mut all = String::new();
+    let mut waits_for = |what: &str, times: usize| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while all.matches(what).count() < times {
+            let left = until.saturating_duration_since(Instant::now());
+            all += &heard.recv_timeout(left).unwrap_or_else(|_| panic!("{all}"));
+        }
+    };
+    // What to do is said again after every Return.
+    let again = "turn it on";
+    waits_for(again, 1);
+    owner.write_all("ㅊ\x7fc\r".as_bytes()).unwrap();
+    waits_for(again, 2);
+    owner.write_all(b"\r").unwrap();
+    waits_for(again, 3);
+    // The end of the input is not kept from the owner.
+    owner.write_all(b"\x04").unwrap();
+    waits_for("cannot hear", 1);
+    let _ = setup.kill();
+    setup.wait().unwrap();
+}
