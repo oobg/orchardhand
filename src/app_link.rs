@@ -11,7 +11,9 @@ use std::{collections::BTreeSet, fmt};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::serve::state::is_bundle_id;
+use crate::{network::hide::decoded, serve::state::is_bundle_id, vault::is_browser};
+
+pub mod saved;
 
 const LONGEST: usize = 2000;
 const LONGEST_SCHEME: usize = 40;
@@ -33,9 +35,32 @@ const NEVER: &[&str] = &[
     "messages",
     "mailto",
     "message",
+    "callto",
+    "sip",
+    "sips",
+    "skype",
     // Money and passes
     "wallet",
     "shoebox",
+    "alipay",
+    "alipays",
+    "bitcoin",
+    "bitcoincash",
+    "cashapp",
+    "ethereum",
+    "gpay",
+    "kakaopay",
+    "lightning",
+    "litecoin",
+    "monero",
+    "paypal",
+    "phonepe",
+    "supertoss",
+    "upi",
+    "venmo",
+    // Subscribing to a calendar
+    "webcal",
+    "webcals",
     // Shortcuts
     "shortcuts",
     "shortcuts-production",
@@ -60,9 +85,10 @@ const NEVER: &[&str] = &[
     "otpauth-migration",
     "apple-otpauth",
     "fido",
-    // What a page or a file could do is not decided by its scheme
-    "http",
-    "https",
+    "fbauth",
+    "fbauth2",
+    "kakaokompassauth",
+    // What a file or a script could do is not decided by its scheme
     "ws",
     "wss",
     "file",
@@ -70,6 +96,32 @@ const NEVER: &[&str] = &[
     "blob",
     "about",
     "javascript",
+];
+
+/// Every scheme that begins like this. They call, install or run a shortcut.
+const NEVER_STARTS: &[&str] = &["facetime", "itms", "macappstore", "shortcuts"];
+
+/// Web addresses, and what has a browser open one.
+const WEB: &[&str] = &[
+    "http",
+    "https",
+    "brave",
+    "ddgquicklink",
+    "firefox",
+    "firefox-focus",
+    "googlechrome",
+    "googlechromes",
+    "googlechrome-x-callback",
+    "microsoft-edge",
+    "microsoft-edge-http",
+    "microsoft-edge-https",
+    "opera-http",
+    "opera-https",
+    "touch-http",
+    "touch-https",
+    "x-safari-http",
+    "x-safari-https",
+    "x-web-search",
 ];
 
 /// Whatever the scheme is, links do not go to these apps.
@@ -86,21 +138,33 @@ const NEVER_TO: &[&str] = &[
     "com.apple.TestFlight",
 ];
 
-/// What an answer to a sign-in carries.
+/// What an answer to a sign-in carries, without `-` and `_`. No list has them all.
 const SIGN_IN: &[&str] = &[
     "code",
-    "token",
-    "access_token",
-    "refresh_token",
-    "id_token",
-    "oauth_token",
-    "oauth_verifier",
+    "authcode",
+    "authorizationcode",
+    "logincode",
+    "verificationcode",
+    "jwt",
+    "assertion",
+    "otp",
+    "password",
+    "passwd",
+    "secret",
+    "clientsecret",
+    "sessionid",
     "samlresponse",
     "ticket",
+    "oauthverifier",
+    // These name another link, which the app opens when it is done.
+    "xsuccess",
+    "xerror",
+    "xcancel",
 ];
 
 /// An app and a scheme that the owner allows for it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Allowed {
     pub app: String,
     pub scheme: String,
@@ -122,13 +186,16 @@ impl Allowed {
         if !is_scheme {
             return Err(Refused::Scheme);
         }
-        if is_never(app, &scheme) {
-            return Err(Refused::Never(scheme));
-        }
+        refuse_always(app, &scheme)?;
         Ok(Self {
             app: app.into(),
             scheme,
         })
+    }
+
+    /// Whether both allow the same. Capital letters make no other app.
+    fn is(&self, other: &Self) -> bool {
+        other.covers(&self.app, &self.scheme)
     }
 
     fn covers(&self, app: &str, scheme: &str) -> bool {
@@ -149,6 +216,10 @@ pub enum Refused {
     SignIn,
     /// It may start something by itself.
     Never(String),
+    /// It is a web address, or for a browser.
+    Web,
+    /// The list of the owner cannot be read.
+    Damaged,
     /// The owner has not allowed it for this app.
     NotAllowed { app: String, scheme: String },
 }
@@ -162,13 +233,23 @@ impl fmt::Display for Refused {
                 "this is not a whole link, or it is longer than {LONGEST} bytes. Spaces have \
                  to be written as %20"
             ),
-            Self::Scheme => f.write_str("give the scheme, which is what is before the colon"),
+            Self::Scheme => write!(
+                f,
+                "a scheme is what is before the colon. It has at most {LONGEST_SCHEME} characters: \
+                 letters, digits, and + - ."
+            ),
             Self::SignIn => {
                 f.write_str("a link that signs in, or has a user name or password, is never opened")
             }
-            Self::Never(scheme) if matches!(scheme.as_str(), "http" | "https") => f.write_str(
-                "addresses of web pages are never opened this way, except a search in Maps: \
-                 https://maps.apple.com/?q=coffee",
+            Self::Web => f.write_str(
+                "addresses of web pages are never opened this way, and browsers get no link. \
+                 Only a search in Maps works: https://maps.apple.com/?q=coffee",
+            ),
+            Self::Damaged => write!(
+                f,
+                "the list of allowed links is damaged or from another version, so no link is \
+                 opened. The owner has to repair or delete {}",
+                saved::FILE
             ),
             Self::Never(scheme) => write!(
                 f,
@@ -177,8 +258,8 @@ impl fmt::Display for Refused {
             ),
             Self::NotAllowed { app, scheme } => write!(
                 f,
-                "{scheme} links are not allowed for {app}. Only the owner allows them, in the \
-                 terminal: ohand links allow {app} {scheme}"
+                "{scheme} links are not allowed for {app}. Only the owner allows them, and answers \
+                 a question at a terminal: ohand links allow {app} {scheme}"
             ),
         }
     }
@@ -234,14 +315,19 @@ pub fn check(app: &str, link: &str, allowed: &BTreeSet<Allowed>) -> Result<Check
         return Err(Refused::Link);
     }
     let url = Url::parse(link).map_err(|_| Refused::Link)?;
+    // What goes out can be longer than what came.
+    if url.as_str().len() > LONGEST {
+        return Err(Refused::Link);
+    }
     let scheme = url.scheme().to_owned();
+    if scheme.len() > LONGEST_SCHEME {
+        return Err(Refused::Scheme);
+    }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Refused::SignIn);
     }
     if !is_maps_search(app, &url) {
-        if is_never(app, &scheme) {
-            return Err(Refused::Never(scheme));
-        }
+        refuse_always(app, &scheme)?;
         if signs_in(&url) {
             return Err(Refused::SignIn);
         }
@@ -262,8 +348,19 @@ fn has(list: &[&str], text: &str) -> bool {
     list.iter().any(|one| one.eq_ignore_ascii_case(text))
 }
 
-fn is_never(app: &str, scheme: &str) -> bool {
-    has(NEVER, scheme) || has(NEVER_TO, app)
+/// What not even the owner can allow.
+fn refuse_always(app: &str, scheme: &str) -> Result<(), Refused> {
+    let starts = |start: &&str| {
+        let begins = scheme.get(..start.len());
+        begins.is_some_and(|begins| begins.eq_ignore_ascii_case(start))
+    };
+    if has(NEVER, scheme) || has(NEVER_TO, app) || NEVER_STARTS.iter().any(starts) {
+        return Err(Refused::Never(scheme.into()));
+    }
+    if has(WEB, scheme) || is_browser(app) {
+        return Err(Refused::Web);
+    }
+    Ok(())
 }
 
 /// The one kind that is allowed from the start. A route would be `daddr`, so only `q` is.
@@ -280,21 +377,38 @@ fn is_maps_search(app: &str, url: &Url) -> bool {
         )
 }
 
+/// Whether it looks like the answer to a sign-in. Everything after the scheme counts, also
+/// where a link does not usually have names, and also when it is written with `%`.
 fn signs_in(url: &Url) -> bool {
-    let fragment = url.fragment().unwrap_or_default();
-    let fragment = fragment.rsplit('?').next().unwrap_or_default();
-    let mut names = url
-        .query_pairs()
-        .chain(url::form_urlencoded::parse(fragment.as_bytes()))
-        .map(|(name, _)| name);
-    let where_to = format!("{}{}", url.host_str().unwrap_or_default(), url.path());
-    let mut parts = where_to.split('/');
-    names.any(|name| has(SIGN_IN, &name))
-        || parts.any(|part| {
-            let part = part.to_ascii_lowercase();
-            // The second one tells an app to open another link when it is done.
-            part.contains("oauth") || matches!(part.as_str(), "x-callback-url" | "sso" | "saml")
+    let link = url.as_str();
+    let mut text = link[url.scheme().len() + 1..].to_ascii_lowercase();
+    // Something decoded can be encoded once more, as a link inside a link is.
+    for _ in 0..3 {
+        if has_sign_in(&text) {
+            return true;
+        }
+        let next = decoded(&text).to_ascii_lowercase();
+        if next == text {
+            return false;
+        }
+        text = next;
+    }
+    true
+}
+
+fn has_sign_in(text: &str) -> bool {
+    let names_one = |part: &str| {
+        let name = part.split(['=', '[']).next().unwrap_or_default();
+        let name = name.trim().replace(['-', '_', '+'], "");
+        part.contains('=') && (has(SIGN_IN, &name) || name.contains("token"))
+    };
+    let where_to = text.split(['?', '#']).next().unwrap_or_default();
+    where_to.contains("oauth")
+        || where_to.split(['/', '\\', ':']).any(|part| {
+            // The first one tells an app to open another link when it is done.
+            matches!(part, "x-callback-url" | "sso" | "saml" | "saml2")
         })
+        || text.split(['?', '#', '&', ';', '/']).any(names_one)
 }
 
 #[cfg(test)]
@@ -326,12 +440,12 @@ mod tests {
             "https://maps.apple.com.example.com/?q=coffee",
             "http://maps.apple.com/?q=coffee",
         ] {
-            assert!(matches!(maps(other), Err(Refused::Never(_))), "{other}");
+            assert_eq!(maps(other), Err(Refused::Web), "{other}");
         }
-        assert!(matches!(
+        assert_eq!(
             check("com.apple.mobilesafari", link, &none),
-            Err(Refused::Never(_))
-        ));
+            Err(Refused::Web)
+        );
         assert!(matches!(
             check(NOTES, "notes-example://new", &none),
             Err(Refused::NotAllowed { .. })
@@ -351,11 +465,13 @@ mod tests {
 
     #[test]
     fn what_starts_something_cannot_even_be_allowed() {
-        for scheme in NEVER {
+        let more = ["facetime-prompt", "itms-watch", "itms-books"];
+        for scheme in NEVER.iter().chain(NEVER_STARTS).chain(WEB).chain(&more) {
             assert!(Allowed::new(NOTES, scheme).is_err(), "{scheme}");
             assert!(Allowed::new(NOTES, &scheme.to_uppercase()).is_err());
         }
-        for app in NEVER_TO {
+        let browsers = ["com.apple.mobilesafari", "com.google.Chrome.ios"];
+        for app in NEVER_TO.iter().chain(&browsers) {
             assert!(Allowed::new(app, "notes-example").is_err(), "{app}");
         }
         for wrong in ["", ":", "a b", "1a", "a/b", "한글", &"a".repeat(41)] {
@@ -381,9 +497,60 @@ mod tests {
             "notes-example:/oauth/back",
             "notes-example://x-callback-url/new",
             "notes-example://me:secret@open",
+            "notes-example://back#access_token=1&x=?",
+            "notes-example://back#x=?&access_token=1",
+            "notes-example://back?a=1;code=2",
+            "notes-example://back?auth_code=1",
+            "notes-example://back?authCode=1",
+            "notes-example://back?jwt=1",
+            "notes-example://back/code=1",
+            "notes-example:back?code=1",
+            "notes-example://back?acc%65ss_token=1",
+            "notes-example://back?next=x%3Fcode%3D1",
+            "notes-example://back?next=x%253Fcode%253D1",
+            "notes-example://back?next=x%252525253Fcode%252525253D1",
+            "notes-example://o%61uth/back",
+            "notes-example://x-callback%2Durl/new",
+            "notes-example://open?x-success=other-example:1",
         ] {
             assert_eq!(check(NOTES, link, &allowed), Err(Refused::SignIn), "{link}");
         }
+        for link in [
+            "notes-example://open?name=code",
+            "notes-example://open?text=100%25",
+            "notes-example://open/barcode?zip-code=1#top",
+        ] {
+            assert!(check(NOTES, link, &allowed).is_ok(), "{link}");
+        }
+    }
+
+    #[test]
+    fn what_goes_out_is_what_was_checked() {
+        let none = BTreeSet::new();
+        let clean = "https://maps.apple.com/?q=coffee";
+        for link in [
+            "https://maps.apple.com/place/..?q=coffee",
+            "https://maps.apple.com:443/?q=coffee",
+            "https://@maps.apple.com/?q=coffee",
+            "https:maps.apple.com?q=coffee",
+            "HTTPS:\\\\MAPS.apple.com\\?q=coffee",
+        ] {
+            let checked = check(MAPS, link, &none).unwrap().into_link();
+            assert_eq!(checked, clean, "{link}");
+            // It is checked again right before it goes out.
+            assert_eq!(check(MAPS, &checked, &none).unwrap().into_link(), clean);
+        }
+        // It would be longer than a link may be.
+        let long = format!("{clean}{}", "가".repeat(LONGEST / 6));
+        assert_eq!(check(MAPS, &long, &none), Err(Refused::Link));
+    }
+
+    #[test]
+    fn a_refusal_repeats_no_long_scheme() {
+        let link = format!("{}://open", "a".repeat(41));
+        let refused = check(NOTES, &link, &BTreeSet::new()).unwrap_err();
+        assert_eq!(refused, Refused::Scheme);
+        assert!(!refused.to_string().contains("aaa"));
     }
 
     #[test]

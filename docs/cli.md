@@ -110,7 +110,7 @@ used.
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
-then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
+then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
@@ -205,6 +205,8 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
   not be read, and leaves out the number of the screen. Control-C stops it. With `spd-say`, the sentence is finished first.
+- Read aloud, each group of text from the app begins with "App text" and ends with "Text ends", both with the same
+  number. The number is a new one for each reading. The printed text stays the same.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
   does not notice that. Other languages are not looked after.
@@ -370,6 +372,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
   `--watch` goes on and prints what changes.
 - `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
+- `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
   With `--json` they are in `calls`. They hold no app names, no text and no positions.
@@ -441,6 +444,64 @@ ohand zone remove feed
   that were off limits before and are not there. If it is the same iPhone, set them again.
 - While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
 - It does not count with `--runner` or `--fake`.
+
+## Passwords
+
+`ohand login` types a password from 1Password into the app in front. It was only tried with a stand-in for `op` and a
+pretend iPhone.
+
+1. You allow one entry for one app, in a terminal. This asks a question, and an agent must not do it:
+
+   ```sh
+   ohand vault allow Shop --app com.example.shop
+   ```
+
+2. You or an agent open the app, tap its password field, and run:
+
+   ```sh
+   ohand login Shop            # add --return to send it
+   ```
+
+`ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
+
+In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+reasons for a failure are in English.
+
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
+is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says how long it is.
+
+- **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
+  Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
+  yet.
+- **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
+  60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
+  since the last reading can still land in another field. An app that leaves the page by itself after the
+  last character ends as `unknown` too. Each reading takes the iPhone one to two seconds.
+- **One try.** `ohand` never repeats it. The same item works again after 10 minutes, and after a try that was cut off or
+  ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
+- **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
+  item for 10 minutes, unless you allow the entry again.
+- **Allowing an entry again** also ends the wait for the other names of the same item. The question names them.
+- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banks, payments, money transfer,
+  exchanges, wallets, passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
+  names, so it can miss one.
+- A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
+  the app below it.
+- Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
+  `ohand` compares the places of its letters. It cannot tell a keyboard that has the same letters and other signs, such as
+  English (UK), so use English (US).
+- `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
+  whole path are left out. If `op` moves, allow the entry again.
+- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
+- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
+  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
+  after use. It cannot overwrite those in the buffers of the connection to the iPhone.
+- Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
+  means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
+- **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
+  the list, or ask `op` itself.
 
 ## Several steps
 
@@ -791,7 +852,7 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
 
 - It needs the bundle ID or an alias, not the app's name. In `ohand run` it is the same: `open com.apple.Maps --link ...`
 - **From the start only a search in Maps is allowed**, with nothing in the link but `q`. The owner allows other links, one
-  kind in one app at a time: `ohand links allow com.example.notes notes-example`. See [Links](access.md#links).
+  kind in one app at a time, at a terminal: `ohand links allow com.example.notes notes-example`. See [Links](access.md#links).
 - Without that the reason is `link_not_allowed`. Protected apps get no link at all.
 - **`sent` means that the app got the link and is in front, not that the link worked.** The iPhone reports no error for a
   link that the app does not know, so look at the screen.

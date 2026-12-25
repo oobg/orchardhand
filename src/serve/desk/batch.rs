@@ -330,6 +330,15 @@ impl Guard {
         if let Some(Expect::App(app)) = next.app {
             check_protected(&*self.access, std::slice::from_ref(app))?;
         }
+        // The user may have taken it back since the batch began.
+        if let Step::Open(Launch {
+            app,
+            link: Some(link),
+            ..
+        }) = next.action
+        {
+            check_link(&*self.access, app, link)?;
+        }
         Ok(())
     }
 }
@@ -519,6 +528,10 @@ impl Hands<'_> {
         run.ended.set(Some(last));
         if last == Outcome::NotSent {
             self.guiding.go_on(grants);
+        }
+        let instead = stopped.and_then(|s| s.report.reason.as_ref()?.front());
+        if let Some(front) = instead {
+            self.guiding.saw(front);
         }
         task.note(|trail| learn::batch_ended(trail, steps, &report, last));
         if run.stopping.get() {

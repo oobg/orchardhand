@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use super::{answer::Why, reason::Code};
 use crate::{
-    app_link::{self, Allowed, Checked, Refused},
+    app_link::{self, Checked, Refused},
     serve::state::{Marks, State, has, is_guided},
 };
 
@@ -35,9 +35,6 @@ pub struct Policy {
     /// Those of them that may be opened.
     #[serde(default)]
     guided: BTreeSet<String>,
-    /// The links that the owner allows, each for one app.
-    #[serde(default)]
-    links: BTreeSet<Allowed>,
 }
 
 impl Default for Policy {
@@ -49,7 +46,6 @@ impl Default for Policy {
             counted: BTreeSet::new(),
             protected: State::default().protected,
             guided: BTreeSet::new(),
-            links: BTreeSet::new(),
         }
     }
 }
@@ -69,7 +65,7 @@ impl Policy {
     /// owner has control. Only to compare within one process.
     pub fn stamp(&self) -> Option<u64> {
         let mut hasher = DefaultHasher::new();
-        (self.pauses, &self.protected, &self.guided, &self.links).hash(&mut hasher);
+        (self.pauses, &self.protected, &self.guided).hash(&mut hasher);
         (!self.paused).then(|| hasher.finish())
     }
 
@@ -91,22 +87,6 @@ impl Policy {
     /// What a link does in an app is more than opening it.
     pub fn may_follow_links(&self, bundle_id: &str) -> bool {
         !self.protects(bundle_id)
-    }
-
-    /// Checks a link from an agent. `app` has to be the bundle ID.
-    pub fn check_link(&self, app: &str, link: &str) -> Result<Checked, Why> {
-        if !self.may_follow_links(app) {
-            return Err(Why::new(Code::Protected, NO_LINK));
-        }
-        app_link::check(app, link, &self.links).map_err(|refused| {
-            let code = match refused {
-                Refused::App | Refused::Link | Refused::Scheme => Code::Invalid,
-                Refused::SignIn | Refused::Never(_) | Refused::NotAllowed { .. } => {
-                    Code::LinkNotAllowed
-                }
-            };
-            Why::new(code, refused.to_string())
-        })
     }
 }
 
@@ -145,6 +125,23 @@ impl Rules {
     /// on again.
     pub fn asked_at(&mut self, pauses: u64) {
         self.asked = Some(pauses);
+    }
+
+    /// Checks a link from an agent. `app` has to be the bundle ID.
+    pub fn check_link(&self, app: &str, link: &str) -> Result<Checked, Why> {
+        if !self.permit()?.may_follow_links(app) {
+            return Err(Why::new(Code::Protected, NO_LINK));
+        }
+        let allowed = app_link::saved::read(self.folder());
+        allowed
+            .and_then(|allowed| app_link::check(app, link, &allowed))
+            .map_err(|refused| {
+                let code = match refused {
+                    Refused::App | Refused::Link | Refused::Scheme => Code::Invalid,
+                    _ => Code::LinkNotAllowed,
+                };
+                Why::new(code, refused.to_string())
+            })
     }
 
     /// The folder that the rules are in.

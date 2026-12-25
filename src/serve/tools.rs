@@ -563,6 +563,11 @@ impl Repeat {
             if matches!(step, Move::Tap { .. } | Move::Picture) {
                 return Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into());
             }
+            if matches!(step, Move::Follow(..)) {
+                return Err(
+                    "open no link in steps that are repeated. A link is sent only once".into(),
+                );
+            }
             moves.push(step);
         }
         Ok(())

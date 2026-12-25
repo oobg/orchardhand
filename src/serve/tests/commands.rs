@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    app_link::Allowed,
+    app_link::{self, Allowed},
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
@@ -937,6 +937,13 @@ async fn every_way(both: &Both, app: &str, link: &str) -> Vec<(bool, String)> {
     all
 }
 
+async fn allow_links(dir: &Path, app: &str) {
+    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("yes".into()) }));
+    let one = Allowed::new(app, "notes-example").unwrap();
+    let done = app_link::saved::allow(dir, one, Some(&person), Language::English);
+    done.await.unwrap();
+}
+
 #[tokio::test]
 async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
     const NOTES: &str = "com.example.notes";
@@ -957,6 +964,12 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
     let ways = every_way(&both, "com.apple.Maps", maps).await;
     assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
     assert_eq!(both.server.phone.actions(), opened("com.apple.Maps", maps));
+    // Whatever came, what was checked is what goes out.
+    let odd = "https://maps.apple.com:443/place/..?q=private-word";
+    let ways = every_way(&both, "com.apple.Maps", odd).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    let sent = both.server.phone.actions().split_off(4);
+    assert_eq!(sent, opened("com.apple.Maps", maps));
 
     refused(
         NOTES,
@@ -964,13 +977,10 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
         "ohand links allow com.example.notes notes-example",
     )
     .await;
-    let allow = |app: &str| Allowed::new(app, "notes-example").unwrap();
-    store
-        .update(|state| state.links.insert(allow(NOTES)))
-        .unwrap();
+    allow_links(store.dir(), NOTES).await;
     let ways = every_way(&both, NOTES, link).await;
     assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
-    let sent = both.server.phone.actions().split_off(4);
+    let sent = both.server.phone.actions().split_off(8);
     assert_eq!(sent, opened(NOTES, link));
 
     // What else is allowed is not told.
@@ -997,6 +1007,77 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
         let has = String::from_utf8_lossy(&data).contains("private-word");
         assert!(!has, "{:?}", file.path());
     }
+}
+
+#[tokio::test]
+async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
+    const NOTES: &str = "com.example.notes";
+    let link = "notes-example://open?name=private-word";
+    for over_mcp in [false, true] {
+        let both = both(Fake::default()).await;
+        let dir = both.server.store.dir().to_owned();
+        allow_links(&dir, NOTES).await;
+        let folder = dir.clone();
+        both.server.phone.during_input(move || {
+            let one = Allowed::new(NOTES, "notes-example").unwrap();
+            assert!(app_link::saved::remove(&folder, &one).unwrap());
+        });
+        let said = if over_mcp {
+            let first = json!({ "action": "open_app", "app": APP });
+            let second = json!({ "action": "open_app", "app": NOTES, "link": link });
+            let steps = json!({ "steps": [first, second], "show": false });
+            let told = result(both.server.call("iphone_batch", steps)).await;
+            assert_eq!(
+                told["structuredContent"]["outcome"], "partly_sent",
+                "{told}"
+            );
+            told.to_string()
+        } else {
+            let open = |app: &str, link: Option<&str>| Step::Open {
+                app: app.into(),
+                link: link.map(str::to_owned),
+            };
+            let steps = Request::Batch {
+                steps: vec![open(APP, None), open(NOTES, Some(link))],
+                capture: None,
+                show: false,
+            };
+            let told = both.ask(steps).await;
+            assert_ne!(told.outcome, Ending::Sent, "{told:?}");
+            format!("{told:?}")
+        };
+        assert!(said.contains("Only the owner"), "{said}");
+        assert!(!said.contains("private-word"), "{said}");
+        assert_eq!(both.server.phone.actions(), [format!("open {APP}")]);
+    }
+}
+
+#[tokio::test]
+async fn without_a_readable_list_no_link_is_opened_and_the_rest_goes_on() {
+    let both = both(Fake::default()).await;
+    let file = both.server.store.dir().join(app_link::saved::FILE);
+    std::fs::write(file, "{").unwrap();
+    let maps = "https://maps.apple.com/?q=private-word";
+    for (is_sent, said) in every_way(&both, "com.apple.Maps", maps).await {
+        assert!(!is_sent && said.contains("damaged"), "{said}");
+    }
+    assert!(both.server.phone.actions().is_empty());
+    let open = json!({ "app": APP });
+    assert_eq!(both.server.outcome("iphone_open_app", open).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_repeat_sends_no_link() {
+    let server = start(Fake::default()).await;
+    let step = json!({
+        "action": "open_app",
+        "app": "com.apple.Maps",
+        "link": "https://maps.apple.com/?q=private-word"
+    });
+    let steps = json!([{ "action": "repeat_until_name", "name": "Nowhere", "steps": [step] }]);
+    let told = result(server.call("iphone_batch", json!({ "steps": steps }))).await;
+    assert!(told.to_string().contains("only once"), "{told}");
+    assert!(server.phone.actions().is_empty());
 }
 
 #[tokio::test]
@@ -1586,6 +1667,20 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     assert!(!shown(&far).contains("there is no iPhone"));
 }
 
+/// Its page shows the screen all the time.
+#[tokio::test]
+async fn no_password_is_typed_while_the_server_runs() {
+    let both = both(Fake::default()).await;
+    let login = Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    };
+    let answer = both.ask(login).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(code(&answer), "never_here");
+    assert!(both.server.phone.actions().is_empty());
+}
+
 fn has_locked(both: &Both) -> bool {
     both.server.phone.actions().iter().any(|a| a == "lock")
 }
@@ -2044,6 +2139,37 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     let now = serde_json::to_value(state().await).unwrap();
     assert_eq!(now["app"], "unknown");
     assert_eq!(now["reason"]["code"], "taken_over");
+}
+
+/// Like it is without the server.
+#[tokio::test]
+async fn a_command_can_wait_for_an_element_while_the_server_runs() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let glance = |name: &str| Request::Glance {
+        named: Named::only(name.into(), None),
+    };
+    let seen = both.ask(glance("Pick")).await;
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert_eq!(
+        seen.glance.unwrap().app.as_deref(),
+        Some("com.example.orchard")
+    );
+    assert_eq!(code(&both.ask(glance("Nothing")).await), "not_found");
+    let (tell, mut news) = tokio::sync::watch::channel(());
+    both.ask(home()).await;
+    let hearing = async {
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            phone.stops_moving();
+        }
+    };
+    tokio::select! {
+        heard = timeout(Duration::from_secs(10), hearing) => heard.expect("it hears nothing"),
+        () = keeper::follow_moves(&both.dir, &both.address, tell) => unreachable!(),
+    }
 }
 
 /// Agents get the same, by the same rules.

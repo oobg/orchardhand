@@ -175,6 +175,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 // After the macros, because they are used there too.
 mod batch;
 mod checking;
+mod password;
 mod quick;
 mod slide;
 mod swipe;
@@ -1012,6 +1013,16 @@ impl<C: Connect> Worker<C> {
                     // next would see everything in another place.
                     self.release().await;
                 }
+                self.finish(result, tx).await;
+            }
+            Ask::PasswordField(expect, tx) => {
+                let found = self.find_password_field(&expect).await;
+                let _ = tx.send(found.map(drop).map_err(|e| self.why(e)));
+            }
+            Ask::Password(expect, secret, submit, tx) => {
+                let result = Box::pin(self.type_password(&expect, secret, submit)).await;
+                let result = self.explain(result).await;
+                self.release().await;
                 self.finish(result, tx).await;
             }
             Ask::Batch(batch, tracks, tx) => {

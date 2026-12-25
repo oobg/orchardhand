@@ -7,7 +7,7 @@ use super::{
     journal::{self, Kind},
     state::{State, Store},
 };
-use crate::app_link::Allowed;
+use crate::app_link::{self, Allowed, Refused};
 
 /// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,7 +52,7 @@ pub trait Access: Send + Sync + 'static {
     fn protected(&self) -> Result<Vec<String>, String>;
 
     /// The links that the owner allows, each for one app.
-    fn links(&self) -> Result<BTreeSet<Allowed>, String> {
+    fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
         Ok(BTreeSet::new())
     }
 
@@ -119,8 +119,8 @@ impl Access for Store {
         Ok(state.protected.into_iter().collect())
     }
 
-    fn links(&self) -> Result<BTreeSet<Allowed>, String> {
-        Ok(self.read().map_err(|_| REFUSED)?.links)
+    fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
+        app_link::saved::read(self.dir())
     }
 
     fn ended(&self, connections: &HashSet<String>) -> Vec<String> {

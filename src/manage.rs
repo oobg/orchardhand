@@ -12,7 +12,7 @@ use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     app_link::{self, Allowed},
     cli::{
-        saved,
+        own, saved,
         setup::words::{Language, Line, Words},
         terminal::Terminal,
         way::{self, Device},
@@ -323,7 +323,7 @@ pub async fn run(command: Manage) -> Result<()> {
             eprintln!("{}", heard::view(language()));
         }
         Manage::Protected(command) => protected(&store, command)?,
-        Manage::Links(command) => links(&store, command)?,
+        Manage::Links(command) => links(store.dir(), command).await?,
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
@@ -570,28 +570,29 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
     Ok(())
 }
 
-fn links(store: &Store, command: Links) -> Result<()> {
+async fn links(dir: &std::path::Path, command: Links) -> Result<()> {
     let named = |app: &str, scheme: &str| {
         Allowed::new(app, scheme).map_err(|refused| match refused {
             app_link::Refused::App => why::NEEDS_BUNDLE_ID.error(&[]),
             app_link::Refused::Never(scheme) => why::LINK_NEVER.error(&[&scheme]),
+            app_link::Refused::Web => why::LINK_WEB.error(&[]),
             _ => why::LINK_SCHEME.error(&[]),
         })
     };
     match command {
         Links::List => {
-            for one in &store.read()?.links {
+            for one in &app_link::saved::list(dir)? {
                 println!("{}  {}", one.app, one.scheme);
             }
         }
         Links::Allow { bundle_id, scheme } => {
             let one = named(&bundle_id, &scheme)?;
-            store.update(|s| s.links.insert(one))?;
+            app_link::saved::allow(dir, one, own::person().as_deref(), language()).await?;
             println!("{}", heard::link_allowed(language()));
         }
         Links::Remove { bundle_id, scheme } => {
             let one = named(&bundle_id, &scheme)?;
-            if !store.update(|s| s.links.remove(&one))? {
+            if !app_link::saved::remove(dir, &one)? {
                 return Err(why::LINK_NOT_ALLOWED.error(&[]));
             }
         }

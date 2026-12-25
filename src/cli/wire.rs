@@ -54,6 +54,11 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// Asks to hear whenever something on the screen moved. Nothing is asked of the iPhone.
+    Moves {
+        version: String,
+        address: Address,
+    },
     /// Reads what a Safari tab sends and receives.
     Net {
         version: String,
@@ -115,6 +120,8 @@ pub enum FromKeeper {
     Refused(String),
     Described(Found),
     State(Box<ScreenState>),
+    /// Something on the screen moved. Not what.
+    Moved,
     Drafted(Draft),
     LeftOut(Option<Kept>),
     Stopping,

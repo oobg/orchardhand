@@ -244,22 +244,23 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it
-with the commands. You change the setting yourself. No other protected app can be opened like this.
+**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it.
+You change the setting yourself. No other protected app can be opened like this.
 
 - **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
   `ohand give`.
-- With the commands, agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
+- Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
-  and the way back.
+  and the way back. The commands can also [wait until you turn on](reference/events.md#one-element) one of these switches.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap nothing, not even the way back.
 - `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
   can land on that one. `ohand take` prevents that.
-- Over MCP agents can neither see nor use it yet. They can leave Settings only within 30 seconds after they opened it, or
-  within 5 minutes after you ran `ohand give` while Settings was in front. As soon as `ohand` sees another app in front,
-  that ends. Otherwise you leave Settings yourself.
+- An agent over MCP can leave Settings only within 30 seconds after it opened it. When it reads the screen in that time and
+  nobody types there, the 30 seconds begin again, for at most 5 minutes after it opened Settings. When `ohand` sees
+  that somebody types there, this ends at once. After you ran `ohand give` while Settings was in front, agents can leave it
+  for 5 minutes. All of this ends as soon as `ohand` sees another app in front. Otherwise you leave Settings yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
   read the rules while this is on, and refuses everything.
@@ -271,11 +272,15 @@ An agent can have an app open a link, such as `notes-example://open`. This is th
 - From the start only a search in Maps is allowed. For everything else you allow one kind of link in one app:
   `ohand links allow com.example.notes notes-example`. The kind is what is before the colon.
 - **That allows every link of this kind in this app.** Some do something at once, and the iPhone does not ask first.
-- Links that call, write, pay, install, sign in, run a shortcut or change a setting cannot be allowed. Web addresses cannot
-  either.
+- `allow` asks you a question at a terminal, and only a typed `yes` counts. It counts for all connected agents, and for the
+  commands here. Taking it back needs no question, and stops a batch that has begun before its link goes out.
+- Links that call, write, pay, install, run a shortcut or change a setting cannot be allowed, as far as `ohand` knows them.
+  Web addresses cannot either, and browsers get no link.
+- Known links that sign in are refused. `ohand` cannot know all of them, so think of what the app does with its links.
 - A protected app gets no link, also not Settings after `ohand protected guide`.
 - When a link is refused, the agent hears that you can allow it and with which command. It does not hear what else you allow.
-- An older version of `ohand` cannot read the rules while the list has something in it, and refuses everything.
+- The list is in a file of its own, `app-links.json`. If it is damaged, no link is opened, `ohand links list` says so, and
+  everything else goes on. An older version of `ohand` does not know the file and opens no links.
 
 ### When the app in front is not known
 

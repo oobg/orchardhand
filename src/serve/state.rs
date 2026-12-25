@@ -26,7 +26,6 @@ use subtle::ConstantTimeEq;
 
 use super::{invite, journal, private, shortcut};
 use crate::{
-    app_link::Allowed,
     cli::{way::Computer, why},
     phone::{Error, Result},
 };
@@ -77,7 +76,7 @@ pub(crate) fn is_guided(guided: &BTreeSet<String>, bundle_id: &str) -> bool {
 }
 
 /// Apps that are protected until the owner removes them.
-const RECOMMENDED: &[&str] = &[
+pub(crate) const RECOMMENDED: &[&str] = &[
     // Passwords and settings
     "com.apple.Passwords",
     SETTINGS,
@@ -464,14 +463,10 @@ pub struct State {
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
-    /// Protected apps that agents may still open for the owner. They can neither see nor
-    /// use them. Older versions do not know it, so it is only there when needed.
+    /// Protected apps that agents may still open for the owner. They only get what
+    /// [`crate::guide`] tells. Older versions do not know it, so it is only there when needed.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     guided: BTreeSet<String>,
-    /// The links that agents may give to an app, see [`crate::app_link`]. Older versions
-    /// do not know it, so it is only there when needed.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub links: BTreeSet<Allowed>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
     generation: u64,
@@ -503,7 +498,6 @@ impl Default for State {
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             guided: BTreeSet::new(),
-            links: BTreeSet::new(),
             generation: 0,
             asking: BTreeMap::new(),
             invitations: BTreeMap::new(),
