@@ -30,6 +30,8 @@ struct Pretend {
     adopts: bool,
     /// How letting an agent in ends, one after the other.
     let_in: RefCell<VecDeque<Result<Option<String>>>>,
+    /// Whether each invitation let its agent start at once.
+    starts: RefCell<Vec<bool>>,
     never_used: bool,
     answers: RefCell<VecDeque<&'static str>>,
     /// When Ctrl-C comes.
@@ -151,7 +153,8 @@ impl Home for Pretend {
         Ok(())
     }
 
-    async fn let_in(&self) -> Result<Option<String>> {
+    async fn let_in(&self, starts: bool) -> Result<Option<String>> {
+        self.starts.borrow_mut().push(starts);
         sleep(Duration::from_secs(1)).await;
         let next = self.let_in.borrow_mut().pop_front();
         if self.comes {
@@ -192,7 +195,7 @@ impl Home for Pretend {
     }
 }
 
-const MET: [Line; 4] = [Line::AskIt, Line::WhileOpen, Line::AllSet, Line::AtLogin];
+const MET: [Line; 4] = [Line::TriesIt, Line::WhileOpen, Line::AllSet, Line::AtLogin];
 
 #[tokio::test(start_paused = true)]
 async fn asks_about_the_login_only_after_the_agent_used_the_iphone() {
@@ -226,7 +229,7 @@ async fn only_a_yes_starts_it_at_login() {
     let home = Pretend::there();
     assert_eq!(home.run(true).await, Some(true));
     let expected = [
-        Line::AskIt,
+        Line::TriesIt,
         Line::WhileOpen,
         Line::AllSet,
         Line::StartsAtLogin,
@@ -287,7 +290,7 @@ async fn a_running_server_is_used_and_left_alone() {
     };
     let home = served(Pretend::there());
     assert_eq!(home.run(false).await, Some(true));
-    assert_eq!(home.said.take(), [Line::AskIt, Line::AllSet]);
+    assert_eq!(home.said.take(), [Line::TriesIt, Line::AllSet]);
     let home = served(Pretend {
         has_agent: Cell::new(true),
         ..Pretend::there()
@@ -315,7 +318,7 @@ async fn a_running_server_is_used_and_left_alone() {
         ..Pretend::there().ending_after(60)
     });
     assert_eq!(home.run(false).await, Some(true));
-    assert_eq!(home.said.take(), [Line::AskIt, Line::AgentStays]);
+    assert_eq!(home.said.take(), [Line::TriesIt, Line::AgentStays]);
 
     let home = Pretend {
         is_elsewhere: true,
@@ -423,11 +426,14 @@ async fn invites_again_when_the_agent_was_disconnected() {
         home.is_cut.set(Some(cut));
         home.let_in.borrow_mut().push_back(Ok(Some("one".into())));
         assert_eq!(home.run(false).await, None);
-        let mut expected = vec![Line::AskIt, Line::WhileOpen];
+        let mut expected = vec![Line::TriesIt, Line::WhileOpen];
         expected.extend(why);
         expected.push(Line::InviteAgain);
-        expected.extend(MET);
+        // The first one may have done it already.
+        expected.push(Line::AskIt);
+        expected.extend(&MET[1..]);
         assert_eq!(home.said.take(), expected);
+        assert_eq!(home.starts.take(), [true, false]);
     }
 }
 
