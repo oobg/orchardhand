@@ -165,7 +165,7 @@ impl fmt::Display for Unclear {
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
             Self::Risky => write!(
                 f,
-                "it may send something or not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
+                "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
             ),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
@@ -265,7 +265,7 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     let plain: Vec<_> = plain.flat_map(choices::texts_of).collect();
     submits
         || risk::asks_on(name, texts.iter().copied())
-        || risk::ends_what_is_asked(name, &texts, &plain)
+        || risk::ends_what_is_asked(name, &texts, &plain).is_some()
 }
 
 /// The field that a text of a batch is for.

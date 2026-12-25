@@ -747,18 +747,19 @@ pub fn asks_on<'a>(name: &str, screen: impl IntoIterator<Item = &'a str>) -> boo
     }
 }
 
-/// Whether a button ends something, such as "Cancel", and one of the dangerous questions
-/// on the screen may be about just that. See [`dangerous_texts`] for the texts.
-pub fn ends_what_is_asked(name: &str, texts: &[&str], plain: &[&str]) -> bool {
+/// The dangerous question on the screen when a button ends something, such as "Cancel",
+/// and the question may be about just that. See [`dangerous_texts`] for the texts.
+pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
     let words = Words::of(name);
     let ends = LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
         || words.begin(&STOPS)
         || words.contain(&STOPS_KOREAN);
     if !ends {
-        return false;
+        return None;
     }
     let dangerous = dangerous_texts(texts, plain);
-    !dangerous.is_empty() && !only_leaves(name, &[plain, &dangerous].concat())
+    let only_leaves = only_leaves(name, &[plain, &dangerous].concat());
+    dangerous.first().copied().filter(|_| !only_leaves)
 }
 
 /// Whether a key of the keyboard may send the text or the form. One that is not known
@@ -846,7 +847,7 @@ mod tests {
             ("Family", "Cancel your subscription?", false),
         ] {
             let found = ends_what_is_asked(name, &[name, text], &[text]);
-            assert_eq!(found, is_asked, "{name}: {text}");
+            assert_eq!(found, is_asked.then_some(text), "{name}: {text}");
         }
     }
 

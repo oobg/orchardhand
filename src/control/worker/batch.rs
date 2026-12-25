@@ -28,9 +28,6 @@ pub(super) struct Run {
     /// The next input is a text for the field that this step is on. Not when the text
     /// names its field, because then this may also be a button that opens it.
     pub before_text: bool,
-    /// Whether a keyboard was up when the caller looked, when a later tap leads to a text.
-    /// After another app was opened, before the first input there.
-    pub had_keys: Option<bool>,
     /// The field that such a tap was on.
     pub tapped: Option<Tapped>,
 }
@@ -65,7 +62,6 @@ impl<C: Connect> Worker<C> {
             show: batch.show,
             sent: false,
             before_text: false,
-            had_keys: None,
             tapped: None,
         };
         let mut report = BatchReport {
@@ -89,13 +85,7 @@ impl<C: Connect> Worker<C> {
         let count = batch.steps.len();
         let mut i = 0;
         while i < count && report.stopped.is_none() {
-            // Right after an app was opened, its keyboard may still be on the way.
-            let may_look = run.had_keys.is_none() && (i == 0 || batch.steps[i].is_input());
-            let looks_first = may_look && taps_a_field_later(&batch.steps[i..]);
-            let quick = match looks_first {
-                true => 0,
-                false => self.quick_steps(&batch.steps[i..]),
-            };
+            let quick = self.quick_steps(&batch.steps[i..]);
             if quick > 1 {
                 run.last = i + quick == count;
                 // Boxed, because the futures of all steps together are large.
@@ -111,9 +101,6 @@ impl<C: Connect> Worker<C> {
             let result = Box::pin(async {
                 if let Some(gate) = &batch.gate {
                     self.pass(gate.as_ref(), i, &mut step, &run).await?;
-                }
-                if looks_first {
-                    run.had_keys = Some(self.sees_keys().await?);
                 }
                 self.step(step, &mut run).await
             })
@@ -217,7 +204,7 @@ impl<C: Connect> Worker<C> {
         let mut in_switcher = false;
         let mut last_input: Option<&Step> = None;
         let mut has_moved = false;
-        let mut has_scrolled = false;
+        let mut is_new_page = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -236,19 +223,19 @@ impl<C: Connect> Worker<C> {
             self.check_step(step, sent, most_time)
                 .map_err(|reason| (i, reason))?;
             if leaves {
-                (has_moved, has_scrolled) = (false, false);
+                (has_moved, is_new_page) = (false, true);
+            }
+            // Any other step may have moved the fields, also when the keyboard stays the same.
+            let is_known = i == 0 || is_new_page;
+            if !is_known && is_point(step) && needs_field(&steps[i + 1..]) {
+                let why = "a step before this tap may have moved the field that the text is for; tap it by its name, or end the batch before this tap, look at the screen, and send the rest then";
+                return Err((i, Reason::Invalid(why.into())));
             }
             let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
             if has_moved && is_blind {
                 let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
                 return Err((i, Reason::Invalid(why.into())));
             }
-            // The keyboard may be the same after a swipe that moved the fields.
-            if has_scrolled && is_point(step) && needs_field(&steps[i + 1..]) {
-                let why = "a swipe moves the fields, so a point may be on another one after it; tap the field by its name, or send the steps up to the swipe, look again, and then send the tap and the text";
-                return Err((i, Reason::Invalid(why.into())));
-            }
-            has_scrolled |= matches!(step, Step::Scroll { .. });
             if is_for_focused(step) {
                 has_moved = match last_input {
                     None => false,
@@ -262,6 +249,7 @@ impl<C: Connect> Worker<C> {
             }
             if step.is_input() {
                 sent = true;
+                is_new_page = leaves;
                 last_input = Some(step);
             }
         }
@@ -411,9 +399,7 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    // An element was just looked for, so it is where it is now.
-                    let had_keys = run.had_keys.filter(|_| found.is_none());
-                    let field = self.field_to_tap(point, run.sent, had_keys).await?;
+                    let field = self.field_to_tap(point, run.sent).await?;
                     run.tapped = Some(Tapped {
                         field,
                         by_name: false,
@@ -480,7 +466,6 @@ impl<C: Connect> Worker<C> {
                 self.scroll(scroll, after).await
             }
             Step::Open(app) => {
-                run.had_keys = None;
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
                 let report = self.open(app).await?;
@@ -491,7 +476,6 @@ impl<C: Connect> Worker<C> {
                 Ok(report)
             }
             Step::Go(go) => {
-                run.had_keys = None;
                 if go == Go::Recents {
                     // Nobody has looked at what it shows.
                     self.named = None;
@@ -926,14 +910,6 @@ fn is_point(step: &Step) -> bool {
         return false;
     };
     matches!(target, Target::Point(_))
-}
-
-/// Whether a tap at a point leads to a text, after the first of these. Not across apps,
-/// because nobody has seen those points together.
-fn taps_a_field_later(steps: &[Step]) -> bool {
-    let leaves = |step: &Step| matches!(step, Step::Open(_) | Step::Go(_));
-    let end = steps.iter().position(leaves).unwrap_or(steps.len());
-    (1..end).any(|i| is_point(&steps[i]) && needs_field(&steps[i + 1..]))
 }
 
 /// Whether the next input is a text that does not say which field it is for.

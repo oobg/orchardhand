@@ -77,6 +77,11 @@ the same name and left edge, nothing is tapped. If the app moves the cursor to s
 `into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
 batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
 
+A tap at a point can lead to a text only as the first step, or after `Open` or `Go` with nothing but waiting between
+them. After any other step the batch is refused, so look for the field by its name, or end the batch there, look at the
+screen and send the rest.
+Where an app opens with its keyboard already up, look at a picture first.
+
 ## When it stops
 
 The first failed step ends the batch, and so does another app, the lock screen or an unknown result. Nothing is repeated.

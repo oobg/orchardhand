@@ -328,10 +328,10 @@ swipe up
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
   picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
-- When the keyboard came up or closed since the start of the run, a `tap` at a point before a `type` is refused too
-  (`field_unclear`), because the keyboard moves the screen. Tap by name instead.
-- After a `swipe`, a `tap` at a point before a `type` is refused before the first step goes out. Tap by name instead. Or
-  send the steps up to the `swipe`, look at a new picture, and then send the `tap` and the `type`.
+- A `tap` at a point before a `type` has to be the first step, or come after `open`, `home` or `back` with only `wait`
+  between them. After any other step the field may be in another place, so such a run is refused before the first step
+  goes out. Tap by name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
+- Look at a picture first where an app opens with its keyboard already up.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`).
 - After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, for the same reason. A `tap` by

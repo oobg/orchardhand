@@ -151,50 +151,22 @@ impl<C: Connect> Worker<C> {
         tree.ok_or(Reason::KeyboardUnknown)
     }
 
-    /// Whether a keyboard is on the screen before the first tap of a batch.
-    pub(super) async fn sees_keys(&mut self) -> Result<bool, Reason> {
-        self.may_show()?;
-        self.release().await;
-        let reading = self.start_reading()?;
-        match self.wait_for_filled(reading).await? {
-            Some(tree) if !tree.elements.is_empty() => Ok(tree.has_keys()),
-            _ => Err(Reason::KeyboardUnknown),
-        }
-    }
-
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
-    /// its page may still be on the way. A keyboard that came or went since the caller looked
-    /// (`had_keys` says whether there was one) has moved the fields.
+    /// its page may still be on the way.
     pub(super) async fn field_to_tap(
         &mut self,
         point: Point,
         is_later: bool,
-        had_keys: Option<bool>,
     ) -> Result<FocusedField, Reason> {
         self.may_show()?;
         self.release().await;
         if is_later {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
-        let until = Instant::now() + self.limits.settle;
-        loop {
-            self.go_on()?;
-            let reading = self.start_reading()?;
-            let missing = match self.wait_for_filled(reading).await? {
-                Some(tree) if had_keys.is_some_and(|had| had != tree.has_keys()) => {
-                    // The one on the screen comes back a moment after our keys.
-                    Reason::FieldUnclear
-                }
-                Some(tree) if !tree.elements.is_empty() => match tree.field_at(point) {
-                    Ok(field) => return Ok(field),
-                    Err(missing) => missing,
-                },
-                _ => Reason::KeyboardUnknown,
-            };
-            if !is_later || Instant::now() >= until {
-                return Err(missing);
-            }
-            self.hold(NOTICE).await?;
+        let reading = self.start_reading()?;
+        match self.wait_for_filled(reading).await? {
+            Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
+            _ => Err(Reason::KeyboardUnknown),
         }
     }
 
