@@ -560,6 +560,8 @@ struct Now {
     has_picture: bool,
     /// Also for a browser that cannot play the video.
     has_stills: bool,
+    /// The picture waits for news of another app.
+    is_late: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
     /// Names of the apps in the events, by bundle ID.
@@ -604,6 +606,7 @@ impl Page {
         let live = self.desk.live();
         live.want_names();
         let events = live.events();
+        let seen = *self.curtain.seen.borrow();
         // Read once, so that the two below never contradict each other.
         let released = state
             .as_ref()
@@ -621,6 +624,8 @@ impl Page {
             has_picture: self.screen.is_some(),
             has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
             hidden: self.curtain.seen.borrow().hidden,
+            is_late: matches!(seen.fine, Fine::Between(..)),
+            hidden: seen.hidden,
             names: live.names(&events),
             events,
         }
