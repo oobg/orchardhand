@@ -207,7 +207,7 @@ pub async fn keep_claimed<C: Connect>(
     hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
     hooks.spawn(feed.follow());
     hooks.spawn(learning);
-    let mut follow_owner = std::pin::pin!(keeper.follow_owner());
+    let mut follow_owner = Box::pin(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
     let mut clients = JoinSet::new();
     let mut last_used = Instant::now();
@@ -250,6 +250,9 @@ pub async fn keep_claimed<C: Connect>(
             () = &mut follow_link => {}
         }
     }
+    // Nobody runs it any more. If it was just letting go for the owner, it would keep its
+    // place at the locks that everything below needs.
+    drop(follow_owner);
     // Without a connection it ends as soon as the last command has left.
     keeper.note_failure();
     // Dropping a request stops its input and lets go of what is held down.

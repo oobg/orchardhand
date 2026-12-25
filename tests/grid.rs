@@ -136,6 +136,7 @@ async fn a_cell_counts_only_in_the_last_picture_with_a_grid() {
         .await;
     on.refuses("grid tap Q1", "invalid").await;
     on.refuses("grid swipe A1 A36", "invalid").await;
+    on.refuses("grid swipe H28 H8 --hold 99", "invalid").await;
     on.refuses("grid tap H12 --hold 99", "invalid").await;
 
     // A picture without a grid came after it.

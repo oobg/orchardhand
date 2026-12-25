@@ -74,13 +74,22 @@ def texts(package):
     return [file.read_text("utf-8", "replace").strip() for file in found]
 
 
+def source(package):
+    """The MPL asks to say where the source code is."""
+    if "MPL" not in package["license"]:
+        return ""
+    if not package["source"].startswith("registry+https://github.com/rust-lang/crates.io-index"):
+        sys.exit(f"say where the source code of {package['name']} is")
+    return f", source code: https://crates.io/crates/{package['name']}/{package['version']}"
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     users, missing = {}, []
     for package in linked(sys.argv[1]):
-        name = f"{package['name']} {package['version']} ({package['license']})"
+        name = f"{package['name']} {package['version']} ({package['license']}){source(package)}"
         found = texts(package)
         if not found:
             missing.append(name)

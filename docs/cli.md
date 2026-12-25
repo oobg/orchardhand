@@ -53,7 +53,9 @@ sent and the reason is `screen_changed`. To tap several times quickly, use `run`
 someone else may have taken a picture in between.
 
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
-half a second, or in `--time SECONDS`.
+half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at the first point before it moves, which is
+how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
+options. Holding first was only tried with a pretend iPhone.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
 switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
@@ -325,8 +327,8 @@ swipe up
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
   and one like `Next` while such a word is on the screen. What a button shows as its value counts like its name. `Cancel`
   or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
-  undone. So does `No` or `Don't Keep` beside a question about keeping something. Of the keyboard, `return`, `Go` and
-  others that send a text stop it too, but not `Search`. Press them after the run.
+  undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
+  keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
 - **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
   picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5

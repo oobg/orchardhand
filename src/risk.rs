@@ -300,10 +300,16 @@ const FOREVER_KOREAN: [&str; 5] = ["되돌릴수", "복구할수없", "사라집
 const REFUSES: [&str; 6] = ["don", "dont", "never", "no", "nope", "not"];
 const REFUSES_KOREAN: [&str; 5] = ["아뇨", "아니", "안하", "안함", "않"];
 /// Who refuses this ends it.
-const KEEPS: [&str; 2] = ["keep", "유지"];
+const KEEPS: [&str; 9] = [
+    "continu", "keep", "renew", "save", "stay", "갱신", "계속", "유지", "저장",
+];
+/// With one of [`KEEPS`] in the same name, no question is needed: "Don't Save". Unlike
+/// "No, keep it".
+const NOT: [&str; 4] = ["don", "dont", "never", "not"];
+const NOT_AFTER_KOREAN: [&str; 3] = ["안하", "안함", "않"];
 
 /// Keys that send no text and no form, besides those for one character.
-const KEYS: [&str; 6] = ["123", "abc", "search", "shift", "space", "검색"];
+const KEYS: [&str; 7] = ["123", "abc", "search", "shift", "space", "검색", "숫자"];
 /// Some iPhones may give these keys as buttons.
 const SUBMITS: [&str; 15] = [
     "enter",
@@ -666,6 +672,10 @@ impl Words {
         self.have(&REFUSES) || self.contain(&REFUSES_KOREAN)
     }
 
+    fn give_up(&self) -> bool {
+        (self.have(&NOT) || self.contain(&NOT_AFTER_KOREAN)) && self.speak_of(&KEEPS)
+    }
+
     fn depend(&self) -> bool {
         self.begin(&GOES_ON)
             || self.contain(&GOES_ON_KOREAN)
@@ -797,6 +807,7 @@ pub fn first_risky<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<&'a s
 /// with these texts. See [`dangerous_texts`].
 pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
     match asks(name) {
+        _ if Words::of(name).give_up() => true,
         Asks::Always => true,
         Asks::NearRisk => {
             first_risky(texts.iter().copied()).is_some()
@@ -946,7 +957,39 @@ mod tests {
 
     #[test]
     fn a_name_counts_the_same_in_both_languages_next_to_the_same_texts() {
-        let pages: [(&[&str], &[&str], bool); 24] = [
+        let pages: [(&[&str], &[&str], bool); 34] = [
+            (&["Save changes?"], &["No", "Don't Save"], true),
+            (
+                &["변경 사항을 저장할까요?"],
+                &["아니요", "저장 안 함"],
+                true,
+            ),
+            (&["Stay signed in?"], &["No", "Not Now"], true),
+            (
+                &["로그인 상태를 유지할까요?"],
+                &["아니요", "나중에 안 함"],
+                true,
+            ),
+            (&["Renew your plan?", "Continue?"], &["No"], true),
+            (&["이용권을 갱신할까요?"], &["아니요"], true),
+            // These say it themselves.
+            (
+                &["Notes"],
+                &["Don't Save", "Do not keep", "저장 안 함", "저장하지 않기"],
+                true,
+            ),
+            (
+                &["Notes"],
+                &["No", "Not Now", "Save", "아니요", "저장"],
+                false,
+            ),
+            // This keeps it.
+            (
+                &["Cancel your plan?"],
+                &["No, keep it", "아니요, 유지할게요"],
+                false,
+            ),
+            (&["Leave without saving?"], &["No"], false),
             // The warning says what cancelling does.
             (&["취소하면 되돌릴 수 없습니다."], &["취소", "Cancel"], true),
             (&["Cancelling cannot be undone."], &["Cancel", "취소"], true),
@@ -1032,14 +1075,19 @@ mod tests {
     #[test]
     fn only_keys_that_send_nothing_are_known_as_such() {
         for name in [
-            "a", "ㅁ", "7", ".", "space", "shift", "123", "Search", "검색",
+            "a", "ㅁ", "7", ".", "space", "shift", "123", "숫자", "Search", "검색",
         ] {
             assert!(!key_submits(name), "{name}");
         }
-        for name in SUBMITS
-            .into_iter()
-            .chain(["Next", "Done", "Emergency", "완료"])
-        {
+        let others = [
+            "Next",
+            "Done",
+            "Emergency",
+            "완료",
+            "Return 키",
+            "다음 키보드",
+        ];
+        for name in SUBMITS.into_iter().chain(others) {
             assert!(key_submits(name), "{name}");
         }
         assert!(is_like_submit("Go") && is_like_submit("보내기"));
