@@ -10,7 +10,7 @@ use std::{
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::{desk::Desk, state::Store};
+use super::{broken, desk::Desk, state::Store};
 use crate::{
     cli::saved::Address,
     control::{Connect, Limits},
@@ -42,7 +42,11 @@ impl Gate {
         let runs = runs(store.dir(), iphone.is_some());
         let home = iphone.map(|address| (store.dir().to_owned(), address));
         let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)?;
-        let (feed, telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop);
+        let (feed, mut telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop);
+        let feed = feed.that_notices_a_loss();
+        let control = desk.clone();
+        let link = move || control.control().map(|control| control.link());
+        telling.spawn(broken::follow(link, feed.clone()));
         Ok(Self {
             desk,
             feed,

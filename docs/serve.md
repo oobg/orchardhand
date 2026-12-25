@@ -17,7 +17,8 @@ ohand invite                                     # in another terminal: a text f
 
 [`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
 
-The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
+The server says what you can do next, and last its address, such as `https://100.64.0.1:7717/mcp`. In a terminal it speaks
+English or Korean, like the computer. [`ohand certificate`](access.md#https) shows the fingerprint of the certificate. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
@@ -30,6 +31,8 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- When the iPhone cannot be reached for 10 seconds, it says so once, and once when the iPhone is back. A shorter break is not
+  worth a word. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
 ## Who can connect

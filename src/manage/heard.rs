@@ -237,7 +237,7 @@ mod tests {
                 certificate_replaced(3, l),
                 certificate_saved("/tmp/ca.pem", l),
                 hook_added(7, "[\"say\"]", "control.taken", l),
-                hook_unknown("control.lost", l),
+                hook_unknown("app.changed", l),
                 no_hook(l).into(),
             ]
         };
@@ -255,7 +255,7 @@ mod tests {
             "/tmp/ca.pem",
             "[\"say\"]",
             "control.taken",
-            "control.lost",
+            "app.changed",
         ];
         for (english, korean) in all(English).iter().zip(all(Korean)) {
             for part in same {

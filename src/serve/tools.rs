@@ -1185,8 +1185,9 @@ impl Tools {
         description = "Wait until something happens, instead of asking again and again. It also \
                        works while the user has control. control.returned: the user gave control \
                        back. control.taken: the user took it. screen.state: something else is \
-                       known about the screen, which iphone_status tells. ohand cannot notice \
-                       app.changed and control.lost yet, so they end at once with \"unknown\". The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       known about the screen, which iphone_status tells. control.lost: the \
+                       iPhone could not be reached for 10 seconds. ohand cannot notice \
+                       app.changed yet, so it ends at once with \"unknown\". The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(

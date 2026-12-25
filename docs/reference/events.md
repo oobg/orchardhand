@@ -19,7 +19,7 @@ There are four ways to hear what happens, besides the Rust module:
 | `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
-| `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `control.lost` | The iPhone could not be reached for 10 seconds. A shorter break is no event | Only by `ohand serve`, for its agents and for hooks. `ohand wait` [not yet](https://github.com/oobg/orchardhand/issues/75) |
 
 ```sh
 ohand wait control.returned --timeout 300

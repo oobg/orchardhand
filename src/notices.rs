@@ -2,8 +2,8 @@
 //!
 //! A notice holds no typed text and names no app, because it leaves the control of
 //! whoever makes it. That is why these are not the events of the control module.
-//! The control module does not tell about other apps and lost connections at any
-//! time yet. Once it does, it is passed on with [`Feed::tell`].
+//! The control module does not tell about other apps at any time yet. Once it does, it is
+//! passed on with [`Feed::tell`]. Only `ohand serve` tells about lost connections.
 
 use std::{
     path::Path,
@@ -81,6 +81,9 @@ impl Kind {
     ];
     /// What `ohand` finds out by itself.
     const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned];
+    /// The same while `ohand serve` runs, which keeps its connection open.
+    const KNOWN_TO_THE_SERVER: &[Self] =
+        &[Self::ScreenState, Self::Taken, Self::Returned, Self::Lost];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -109,7 +112,7 @@ impl Kind {
 
     /// Whether a hook for it can run.
     pub fn is_known(self) -> bool {
-        Self::KNOWN.contains(&self) || self.is_for_hooks()
+        Self::KNOWN_TO_THE_SERVER.contains(&self) || self.is_for_hooks()
     }
 }
 
@@ -219,6 +222,14 @@ impl Feed {
             last: Arc::default(),
             out: broadcast::Sender::new(KEPT),
             stop,
+        }
+    }
+
+    /// For whoever tells about lost connections with [`Feed::tell`].
+    pub fn that_notices_a_loss(self) -> Self {
+        Self {
+            known: Kind::KNOWN_TO_THE_SERVER,
+            ..self
         }
     }
 
@@ -563,6 +574,10 @@ mod tests {
         for kind in [Kind::AppChanged, Kind::Lost] {
             assert_eq!(feed.wait(kind, LONG).await, Waited::Unknown(NOT_YET));
         }
+        let server = feed.clone().that_notices_a_loss();
+        assert_eq!(server.wait(Kind::Lost, SHORT).await, Waited::TimedOut);
+        let app = server.wait(Kind::AppChanged, LONG).await;
+        assert_eq!(app, Waited::Unknown(NOT_YET));
         let all = feed.clone().that_knows_all();
         assert_eq!(all.wait(Kind::Lost, SHORT).await, Waited::TimedOut);
         // Too many at once for whoever waits.

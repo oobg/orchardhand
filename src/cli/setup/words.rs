@@ -614,6 +614,12 @@ lines! {
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
+    ConnectionLost
+        "The connection to the iPhone was lost. I keep trying. Check that the iPhone is on, and that Wi-Fi and Tailscale are on there."
+        "아이폰과 연결이 끊겼습니다. 계속 다시 연결하고 있습니다. 아이폰이 켜져 있는지, 아이폰의 와이파이와 Tailscale이 켜져 있는지 확인하세요.";
+    ConnectionBack
+        "The iPhone is connected again."
+        "아이폰이 다시 연결됐습니다.";
     NoView
         "The page that shows the iPhone in a browser does not work now. {detail}"
         "아이폰을 브라우저에서 보는 페이지가 지금 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";
