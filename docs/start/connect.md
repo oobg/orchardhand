@@ -1,9 +1,7 @@
-# Connect an iPhone
+# Connect an iPhone by hand
 
-Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
-
-[`ohand setup`](../reference/setup.md) goes through these steps with you, except the cable, and then helps you invite your
-agent. It was tested only with a pretend iPhone so far. This page is the way by hand.
+`ohand setup` does this for you, as [First start](first-start.md) says. This page is for when it gets stuck, or when you
+want a cable or a proxy. Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
 
 ## 1. Turn on Developer Mode
 
