@@ -1,7 +1,7 @@
 //! Checks made-up screens. No text here comes from a real app.
 
 use orchardhand::check::{
-    Language, Level, Refusal, Report, Rule, Why, check,
+    Format, Language, Level, Refusal, Report, Rule, Why, check,
     compare::{self, Comparison, Unlike},
 };
 use serde_json::{Value, json};
@@ -1423,4 +1423,113 @@ fn asks_about_a_switch_that_does_not_say_how_it_is_set() {
     assert!(!with("unknown", "withheld", json!([12])));
     // Nobody expects one of a button.
     assert!(!with("button", "absent", json!([0])));
+}
+
+/// One of each kind of thing that can be found.
+fn everything() -> Value {
+    let mut app = tree(vec![
+        element("e1", "button", json!("Secret plan"), 20.0, 60.0),
+        element("e2", "button", json!(""), 60.0, 60.0),
+        element("e3", "button", json!("Same"), 60.0, 60.0),
+        element("e4", "button", json!("Same"), 60.0, 60.0),
+        element("e5", "button", json!("ic_close"), 60.0, 60.0),
+        element("e6", "image", json!(""), 60.0, 60.0),
+        element("e7", "switch", json!("Wi-Fi"), 60.0, 60.0),
+    ]);
+    // One on a button would be read with it.
+    app["elements"][5]["frame"]["x"] = json!(100);
+    app["app"]["name"] = json!("<b>`Shop`</b> & more");
+    app
+}
+
+#[test]
+fn a_file_for_people_says_what_happens_and_how_to_fix_it() {
+    let report = run(&everything());
+    let rules: Vec<_> = found(&report).iter().map(|(_, rule, _)| *rule).collect();
+    for rule in [
+        Rule::NoName,
+        Rule::SmallTarget,
+        Rule::SameName,
+        Rule::UnclearName,
+        Rule::PictureWithoutName,
+        Rule::StateNotTold,
+    ] {
+        assert!(rules.contains(&rule), "{rule:?} in {rules:?}");
+    }
+    let file = |format| report.file(format, Language::English);
+    let entries = {
+        let text = file(Format::Text);
+        let starts = |line: &&str| line.starts_with(|c: char| c.is_ascii_digit());
+        text.lines().filter(starts).count()
+    };
+    assert!(entries >= 6, "{entries}");
+    for format in [Format::Text, Format::Html, Format::Bug] {
+        let text = file(format);
+        for part in [
+            "Where",
+            "What happens to a person",
+            "How to fix it",
+            "Does a person have to judge it",
+            "Yes. A program cannot tell whether this is a problem.",
+            "https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html",
+            "Not checked: contrast",
+            "Automatic checks find only a part of the problems.",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        let judged = text.matches("What happens to a person").count();
+        let expected = if format == Format::Html { 1 } else { entries };
+        assert_eq!(judged, expected, "{text}");
+        let problem = text.find("Possible problem").unwrap();
+        assert!(problem < text.find("To confirm").unwrap(), "{text}");
+        // Not even when the report itself still has them.
+        for name in ["Secret plan", "Same", "ic_close", "Wi-Fi"] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+    }
+    let html = file(Format::Html);
+    assert!(
+        html.contains("&lt;b&gt;") && !html.contains("<b>"),
+        "{html}"
+    );
+    assert_eq!(html.matches("<th scope=\"row\">").count(), entries);
+    assert_eq!(html.matches("<th scope=\"col\">").count(), 7);
+    let cells = html.matches("<td>").count();
+    assert_eq!(cells, entries * 6, "{html}");
+    let bug = file(Format::Bug);
+    assert!(bug.contains("- App: `\"<b>'Shop'</b> & more\"`\n"), "{bug}");
+    assert!(bug.contains("1. Open the app"), "{bug}");
+    assert!(compare::read(&file(Format::Json)).is_ok());
+}
+
+#[test]
+fn a_file_for_people_lists_every_place_and_does_not_sound_as_if_all_is_well() {
+    let ids = ["e1", "e2", "e3", "e4", "e5"];
+    let many = ids.map(|id| element(id, "button", json!(""), 60.0, 60.0));
+    let text = run(&tree(many.to_vec())).file(Format::Text, Language::English);
+    assert!(
+        ids.iter().all(|id| text.contains(&format!("{id}, "))),
+        "{text}"
+    );
+    assert!(!text.contains("more."), "{text}");
+
+    let fine = element("e1", "button", json!("Buy"), 60.0, 60.0);
+    let fine = run(&tree(vec![fine]));
+    let html = fine.file(Format::Html, Language::English);
+    assert!(!html.contains("<table>"), "{html}");
+    assert!(html.contains("can still be hard to use"), "{html}");
+}
+
+#[test]
+fn the_name_of_a_file_says_what_goes_into_it() {
+    for (ending, format) in [
+        (Some("txt"), Format::Text),
+        (Some("HTML"), Format::Html),
+        (Some("md"), Format::Bug),
+        (Some("json"), Format::Json),
+        (Some("report"), Format::Json),
+        (None, Format::Json),
+    ] {
+        assert_eq!(Format::of(ending), format, "{ending:?}");
+    }
 }

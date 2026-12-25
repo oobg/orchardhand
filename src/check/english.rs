@@ -5,6 +5,7 @@ use super::{
     Unchecked, Why,
     compare::{Comparison, Unlike},
     is_blank, quoted,
+    share::{Entry, Headings, Page},
 };
 
 /// Of the elements in one line. More are hard to follow by ear.
@@ -87,7 +88,7 @@ fn warnings(warnings: &[String]) -> Vec<String> {
 pub(super) fn unlike(why: Unlike) -> &'static str {
     match why {
         Unlike::NotAReport => {
-            "the file is not a report of this version of ohand. Make one with `ohand check --save FILE`"
+            "the file is not a report of this version of ohand. Make one with `ohand check --save before.json`"
         }
         Unlike::Incomplete => {
             "part of the screen did not arrive, now or before, so nothing was compared"
@@ -154,16 +155,7 @@ pub(super) fn comparison(it: &Comparison) -> String {
                 .into(),
         );
     }
-    let rules = it.rules_not_compared.iter().map(|rule| match rule {
-        Rule::NoName => "missing names",
-        Rule::SmallTarget => "small touch areas",
-        Rule::SameName => "names that are used twice",
-        Rule::ReadingOrder => "the reading order",
-        Rule::UnclearName => "names that say nothing",
-        Rule::PictureWithoutName => "pictures without a name",
-        Rule::TextNotInName => "names without the text that is shown",
-        Rule::StateNotTold => "switches and sliders that do not say how they are set",
-    });
+    let rules = it.rules_not_compared.iter().map(|rule| about(*rule));
     let rules: Vec<_> = rules.collect();
     if !rules.is_empty() {
         lines.push(format!(
@@ -178,6 +170,20 @@ pub(super) fn comparison(it: &Comparison) -> String {
     lines.extend(limits(&it.not_judged, &it.not_checked, it.screen));
     lines.extend(warnings(&it.warnings));
     lines.join("\n") + "\n"
+}
+
+/// What a rule is about.
+fn about(rule: Rule) -> &'static str {
+    match rule {
+        Rule::NoName => "missing names",
+        Rule::SmallTarget => "small touch areas",
+        Rule::SameName => "names that are used twice",
+        Rule::ReadingOrder => "the reading order",
+        Rule::UnclearName => "names that say nothing",
+        Rule::PictureWithoutName => "pictures without a name",
+        Rule::TextNotInName => "names without the text that is shown",
+        Rule::StateNotTold => "switches and sliders that do not say how they are set",
+    }
 }
 
 /// Someone who only hears this line has to know what was not judged too.
@@ -279,16 +285,26 @@ fn groups(findings: &[Finding], names_left_out: bool) -> Vec<Vec<&Finding>> {
 
 /// What is wrong comes first and where it is last, for people who listen.
 fn finding(group: &[&Finding], screen: Option<Size>) -> String {
-    let finding = group[0];
-    let level = match finding.level {
+    let level = level(group[0].level);
+    match said(group, screen, MOST_LISTED) {
+        Some((text, places)) => format!("{level}. {text} Where: {places}."),
+        None => level.into(),
+    }
+}
+
+fn level(level: Level) -> &'static str {
+    match level {
         Level::Problem => "Possible problem",
         Level::Confirm => "To confirm",
         Level::Advice => "Recommendation",
-    };
+    }
+}
+
+/// What is wrong, and where for so many of the elements.
+fn said(group: &[&Finding], screen: Option<Size>, most: usize) -> Option<(String, String)> {
+    let finding = group[0];
     let elements: Vec<_> = group.iter().flat_map(|f| &f.elements).collect();
-    let Some(first) = elements.first() else {
-        return level.into();
-    };
+    let first = elements.first()?;
     let is_one = group.len() == 1;
     let named = first.name.as_deref().filter(|n| !is_blank(n));
     let what = match named {
@@ -358,22 +374,21 @@ fn finding(group: &[&Finding], screen: Option<Size>) -> String {
             let text = elements.get(1).and_then(|text| text.name.as_deref());
             let text = text.map_or("a text".into(), |text| format!("the text {}", quoted(text)));
             let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
-            return format!(
-                "{level}. {what} has {text} on it that is not in its name. Somebody who says to \
-                 the iPhone what they see may not reach it. WCAG 2.5.3. Where: {}.",
-                place.join(". The text is ")
+            let what = format!(
+                "{what} has {text} on it that is not in its name. Somebody who says to the \
+                 iPhone what they see may not reach it. WCAG 2.5.3."
             );
+            return Some((what, place.join(". The text is ")));
         }
         Rule::ReadingOrder => {
             let place: Vec<_> = elements.iter().map(|e| place(e, screen)).collect();
-            return format!(
-                "{level}. {what} is read after something further down. Does this order make sense \
-                 by ear? Where: {}.",
-                place.join(". It comes right after ")
+            let what = format!(
+                "{what} is read after something further down. Does this order make sense by ear?"
             );
+            return Some((what, place.join(". It comes right after ")));
         }
     };
-    format!("{level}. {text} Where: {}.", places(elements, screen))
+    Some((text, places(elements, screen, most)))
 }
 
 fn not_judged(open: &NotJudged, screen: Option<Size>) -> String {
@@ -398,14 +413,14 @@ fn not_judged(open: &NotJudged, screen: Option<Size>) -> String {
         ),
         Why::SizeUnknown => (format!("the size of {number}"), "none arrived"),
     };
-    let places = places(open.elements.iter().collect(), screen);
+    let places = places(open.elements.iter().collect(), screen, MOST_LISTED);
     format!("Not judged: {what}, because {why}. Where: {places}.")
 }
 
 /// Of the first few. All of them are in the JSON.
-fn places(elements: Vec<&Found>, screen: Option<Size>) -> String {
-    let more = elements.len().saturating_sub(MOST_LISTED);
-    let first = elements.into_iter().take(MOST_LISTED);
+fn places(elements: Vec<&Found>, screen: Option<Size>, most: usize) -> String {
+    let more = elements.len().saturating_sub(most);
+    let first = elements.into_iter().take(most);
     let mut places: Vec<_> = first.map(|e| place(e, screen)).collect();
     if more > 0 {
         places.push(format!("and {more} more"));
@@ -483,4 +498,164 @@ fn kind(kind: Kind) -> &'static str {
 
 fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+// --- Files for people ---
+
+/// Call it on a report without names.
+pub(super) fn page(report: &Report) -> Page {
+    let groups = groups(&report.findings, true);
+    let app = &report.app;
+    let unknown = || "not known".to_owned();
+    let screen = report
+        .screen
+        .map_or_else(unknown, |s| format!("{} by {} points", s.width, s.height));
+    let facts = vec![
+        ("App", app.name.as_deref().map_or_else(unknown, quoted)),
+        (
+            "Bundle ID",
+            app.bundle_id.as_deref().map_or_else(unknown, quoted),
+        ),
+        ("Checked", quoted(&report.captured_at)),
+        ("Screen", screen),
+        ("Made by", format!("ohand {}", env!("CARGO_PKG_VERSION"))),
+    ];
+    // The name can be anything, and is among the facts.
+    let mut nameless = report.clone();
+    nameless.app.name = None;
+    let mut limits = limits(&report.not_judged, &report.not_checked, report.screen);
+    limits.insert(
+        0,
+        "Automatic checks find only a part of the problems. When nothing is found, the app can \
+         still be hard to use."
+            .into(),
+    );
+    limits.push(
+        "Names on the screen are left out, because they can be private. Places are in points \
+         from the top left, as in `ohand screen`."
+            .into(),
+    );
+    limits.extend(warnings(&report.warnings));
+    Page {
+        title: "Accessibility report",
+        facts,
+        summary: summary(&nameless, &groups),
+        entries: (1..)
+            .zip(&groups)
+            .filter_map(|(number, group)| entry(number, group, report.screen))
+            .collect(),
+        rule: "Rule",
+        limits,
+        steps: &[
+            "Open the app and go to the screen: (say how to get there)",
+            "Turn on VoiceOver and move through the screen by swiping right",
+            "Compare what you hear with what is below, or run `ohand check` on the same screen",
+        ],
+        headings: Headings {
+            found: "What was found",
+            order: "The most serious first",
+            limits: "What this report does not say",
+            steps: "Steps to repeat it",
+        },
+    }
+}
+
+fn entry(number: usize, group: &[&Finding], screen: Option<Size>) -> Option<Entry> {
+    let finding = group[0];
+    let (what, place) = said(group, screen, usize::MAX)?;
+    let kind = finding.elements.first()?.kind;
+    let (effect, fix) = help(finding.rule, kind);
+    let judge = match finding.level {
+        Level::Problem => "Likely a problem. Listen to it once to be sure.",
+        Level::Confirm => "Yes. A program cannot tell whether this is a problem.",
+        Level::Advice => "Yes. It works, but is not what Apple recommends.",
+    };
+    Some(Entry {
+        title: format!(
+            "{number}. {}: {}",
+            level(finding.level),
+            about(finding.rule)
+        ),
+        parts: vec![
+            ("What", what),
+            ("Where", format!("{place}.")),
+            ("What happens to a person", effect.into()),
+            ("How to fix it", fix.into()),
+            ("Does a person have to judge it", judge.into()),
+        ],
+        rule: wcag(finding.rule),
+    })
+}
+
+/// What happens to a person, and how to fix it. "Can" and "may", because nobody has
+/// listened to it yet.
+fn help(rule: Rule, kind: Kind) -> (&'static str, &'static str) {
+    match rule {
+        Rule::NoName => (
+            "Somebody who listens to the screen may only hear \"button\", and cannot know what it \
+             does.",
+            "Set an accessibility label that says what it does, such as \"Close\".",
+        ),
+        Rule::SmallTarget => (
+            "Somebody whose hands shake, or who does not see well, can miss it or hit what is \
+             next to it.",
+            "Make the area that takes taps larger. What is drawn can stay as it is.",
+        ),
+        Rule::SameName => (
+            "Somebody who listens to the screen hears the same words several times, and may not \
+             know which one is meant.",
+            "If they do different things, say in each name what it belongs to, such as \"Delete, \
+             shopping list\".",
+        ),
+        Rule::ReadingOrder => (
+            "Somebody who listens to the screen may hear things in an order that makes no sense, \
+             or miss that something is there.",
+            "If the order is wrong by ear, put the elements into the order in which they should \
+             be read.",
+        ),
+        Rule::UnclearName if kind == Kind::Image => (
+            "Somebody who listens to the screen may hear the name of a file, and not what the \
+             picture shows.",
+            "Set an accessibility label that says what the picture shows.",
+        ),
+        Rule::UnclearName => (
+            "Somebody who listens to the screen hears a name, but may not learn from it what it \
+             does.",
+            "Set an accessibility label that says what it does, such as \"Close\".",
+        ),
+        Rule::PictureWithoutName => (
+            "Somebody who listens to the screen may hear that there is a picture, but not what \
+             it shows.",
+            "If it is only for looks, hide it from screen readers. Otherwise set an \
+             accessibility label that says what it shows.",
+        ),
+        Rule::TextNotInName => (
+            "Somebody who controls the iPhone by voice says the text that they see, and nothing \
+             may happen.",
+            "Begin the accessibility label with the text that is shown, or add that text to the \
+             names for voice input.",
+        ),
+        Rule::StateNotTold => (
+            "Somebody who listens to the screen may not hear whether it is on or off, or how \
+             far it is turned up.",
+            "Use a control of iOS, or set the accessibility value and keep it up to date.",
+        ),
+    }
+}
+
+/// The closest rule and its address.
+fn wcag(rule: Rule) -> (&'static str, String) {
+    let (name, page) = match rule {
+        Rule::NoName | Rule::StateNotTold => ("WCAG 4.1.2 Name, Role, Value", "name-role-value"),
+        // That one asks for 24 by 24, and Apple for more.
+        Rule::SmallTarget => ("WCAG 2.5.8 Target Size (Minimum)", "target-size-minimum"),
+        Rule::SameName | Rule::UnclearName => {
+            ("WCAG 2.4.6 Headings and Labels", "headings-and-labels")
+        }
+        Rule::ReadingOrder => ("WCAG 1.3.2 Meaningful Sequence", "meaningful-sequence"),
+        Rule::PictureWithoutName => ("WCAG 1.1.1 Non-text Content", "non-text-content"),
+        Rule::TextNotInName => ("WCAG 2.5.3 Label in Name", "label-in-name"),
+    };
+    let address = format!("https://www.w3.org/WAI/WCAG22/Understanding/{page}.html");
+    (name, address)
 }

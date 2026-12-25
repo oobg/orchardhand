@@ -802,6 +802,19 @@ async fn a_check_is_saved_without_names_and_compared() {
     let it: serde_json::Value = serde_json::from_slice(&it.stdout).unwrap();
     assert_eq!(it["still_there"].as_array().unwrap().len(), 2);
 
+    // For people.
+    let page = folder.0.join("report.html");
+    let saving = run(&folder, &["check", "--save", page.to_str().unwrap()]).await;
+    assert_eq!(saving.status.code(), Some(0), "{}", text(&saving.stderr));
+    let page = std::fs::read_to_string(page).unwrap();
+    assert!(
+        page.contains("<th scope=\"col\">How to fix it</th>"),
+        "{page}"
+    );
+    for private in ["Save", "hunter2", "value:56"] {
+        assert!(!page.contains(private), "{private}: {page}");
+    }
+
     // Another app, so only the saving works, and it says so.
     let mut other: serde_json::Value = serde_json::from_str(&saved).unwrap();
     other["app"]["bundle_id"] = "com.example.other".into();

@@ -63,6 +63,24 @@ have. Its report has the names, unless you call `without_names`.
 
 Both show characters that cannot be seen, such as zero-width spaces and marks that change the reading direction, as `\u` escapes. Some of them are normal: `\u{200d}` and `\u{fe0f}` belong to many emoji.
 
+## Save a report to pass on
+
+```sh
+ohand check --save report.html
+```
+
+| File | What it is |
+| --- | --- |
+| `.txt` | Text, one thing per line |
+| `.html` | A table with headings for its rows and columns, which screen readers can say |
+| `.md` | A bug report in Markdown, with steps to repeat it. Fill in how to get to the screen |
+| `.json`, or anything else | For `--compare` and for programs |
+
+The most serious comes first. Each one says where it is, what can happen to a person, how to fix it, the closest WCAG rule
+with a link, and whether a person has to judge it. For small touch areas, WCAG asks for less than Apple does. The end says
+what was not checked. There are no names from the screen in any of them, but the name and bundle ID of the app, its screen
+size and the time.
+
 ## Compare with an earlier version
 
 ```sh

@@ -6,7 +6,10 @@
 
 pub mod compare;
 mod english;
+mod share;
 mod unclear;
+
+pub use share::Format;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
