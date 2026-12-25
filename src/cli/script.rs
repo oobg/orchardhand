@@ -10,7 +10,7 @@ use super::{
     points::Target,
 };
 use crate::{
-    elements::{Kind as ElementKind, Named, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Spot},
     phone::{Error, Result},
 };
 
@@ -121,6 +121,9 @@ enum StepCommand {
         double: bool,
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE")]
+        zone: Option<String>,
     },
     /// Move a finger by about a third of the screen
     Swipe { way: Way },
@@ -150,10 +153,11 @@ enum StepCommand {
 
 /// Reads all lines before anything is done, so that a mistake in the last one
 /// does not stop halfway. Every step comes with the number of its line. `place` finds
-/// what a saved place stands for.
+/// what a saved place stands for, and `zone` the zones with a name.
 pub fn steps(
     text: &str,
     mut place: impl FnMut(&str) -> Result<Spot>,
+    mut zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<Vec<(usize, Move)>> {
     let mut steps = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -174,9 +178,10 @@ pub fn steps(
                 kind,
                 double,
                 hold,
+                zone: inside,
             } => {
                 let press = Press::from_options(double, hold);
-                match (at, y) {
+                let step = match (at, y) {
                     (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
                     (Some(Target::Center), None) => Move::Tap {
                         x: 0.5,
@@ -202,6 +207,12 @@ pub fn steps(
                             "line {number}: give a point, a place or a name"
                         )));
                     }
+                };
+                match inside {
+                    None => step,
+                    Some(name) => zone(&name)
+                        .and_then(|zones| step.inside(zones))
+                        .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
                 }
             }
             StepCommand::Swipe { way } => Move::Swipe { way },
@@ -244,9 +255,11 @@ mod tests {
     use super::*;
 
     fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
-        super::steps(text, |_| {
-            Err(Error::Invalid("there is no such place".into()))
-        })
+        super::steps(
+            text,
+            |_| Err(Error::Invalid("there is no such place".into())),
+            |_| Ok(Vec::new()),
+        )
     }
 
     #[test]
@@ -298,6 +311,52 @@ mod tests {
             assert!(error.starts_with("line 2:"), "{error}");
         }
         assert!(steps("# nothing").is_err());
+    }
+
+    #[test]
+    fn a_zoom_is_a_factor_and_an_angle_can_be_negative() {
+        for good in [
+            "pinch 0.5 0.5 --zoom 2",
+            "pinch 0.5 0.5 --zoom 0.5 --time 1",
+            "rotate 0.5 0.5 --by 90",
+            "rotate 0.5 0.5 --by -45",
+        ] {
+            assert!(command(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "pinch 0.5 0.5",
+            "pinch 0.5 0.5 --zoom 1",
+            "pinch 0.5 0.5 --zoom 0",
+            "pinch 0.5 0.5 --zoom NaN",
+            "pinch 0.5 0.5 --zoom 5.1",
+            "pinch 0.5 0.5 --zoom 0.19",
+            "rotate 0.5 0.5",
+        ] {
+            assert!(command(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_least_and_the_most_zoom_arrive_at_the_iphone() {
+        use crate::{
+            cli::{answer::Ending, answer::Request, rules::Rules, session::Session},
+            control::Limits,
+            fake::Fake,
+        };
+        for zoom in ["0.2", "5"] {
+            let phone = Fake::default();
+            let folder = format!("ohand-zoom-{}", uuid::Uuid::new_v4().simple());
+            let rules = Rules::in_folder(std::env::temp_dir().join(folder));
+            let mut session = Session::start(phone.clone(), Limits::default(), rules);
+            session.handle(&Request::Screen, &|_| {}).await;
+            let line = format!("pinch 0.5 0.5 --zoom {zoom}");
+            let asked = super::super::request(command(&line).unwrap().unwrap());
+            let answer = session.handle(&asked.unwrap().0, &|_| {}).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+            let actions = phone.actions();
+            let count = |way| actions.iter().filter(|a| a.starts_with(way)).count();
+            assert_eq!((count("down"), count("up")), (2, 2), "{actions:?}");
+        }
     }
 
     #[test]

@@ -138,6 +138,8 @@ impl State {
         Frame {
             is_key: true,
             data: self.picture().0.into(),
+            came: std::time::Instant::now(),
+            made: Some(std::time::Instant::now()),
         }
     }
 
@@ -300,7 +302,6 @@ impl Fake {
     }
 
     /// From now on it tells on its own what is in front, like a real one.
-    #[cfg(test)]
     pub fn tells(&self) {
         self.state().heard = Some(watch::Sender::new(None));
         let phone = Arc::downgrade(&self.0);
@@ -313,7 +314,6 @@ impl Fake {
         });
     }
 
-    #[cfg(test)]
     fn tell(&self) {
         let state = self.state();
         let Some(heard) = &state.heard else {
@@ -489,6 +489,17 @@ impl Screen for Fake {
             }
         });
         watching
+    }
+
+    /// Every frame is one.
+    fn wants_key(&self) {}
+
+    fn fronts(&self) -> Option<Fronts> {
+        let is_telling = self.state().heard.is_some();
+        if !is_telling {
+            self.tells();
+        }
+        self.state().heard.as_ref().map(watch::Sender::subscribe)
     }
 
     fn still(&self) -> Option<Vec<u8>> {
@@ -697,13 +708,30 @@ impl Device for Fake {
                 self.act(place("down", at)).await
             }
             Touch::Move(_) => Ok(()),
-            Touch::Up(at) => {
+            Touch::Several(fingers) if fingers.are_down => {
+                let is_down = std::mem::replace(&mut self.state().finger, true);
+                if !is_down {
+                    for at in fingers.at() {
+                        self.act(place("down", *at)).await?;
+                    }
+                }
+                Ok(())
+            }
+            Touch::Up(_) | Touch::Several(_) => {
                 if self.state().trouble == Trouble::Lift {
                     std::future::pending::<()>().await;
                 }
                 let mut state = self.state();
                 state.finger = false;
-                state.actions.push(place("up", at));
+                match touch {
+                    Touch::Several(fingers) => {
+                        let ups = fingers.at().iter().map(|at| place("up", *at));
+                        state.actions.extend(ups);
+                    }
+                    Touch::Down(at) | Touch::Move(at) | Touch::Up(at) => {
+                        state.actions.push(place("up", at));
+                    }
+                }
                 state.is_dark = !state.is_dark;
                 drop(state);
                 self.moves();

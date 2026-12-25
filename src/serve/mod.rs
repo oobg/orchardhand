@@ -276,6 +276,7 @@ pub async fn run_until<C: Connect>(
             }),
         }
     }
+    hooks.spawn(feed.clone().follow_screen(desk.screen_memory()));
     let app = app(sites, desk.clone(), store.clone(), feed, runs);
     let owner = async {
         let door = async {
