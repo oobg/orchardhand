@@ -45,4 +45,4 @@ A `Selector` finds elements. Every condition you give has to hold.
 When several elements match and `nth` is missing, nothing is tapped and the [reason](results.md) lists the candidates. A
 button and its own text count as one.
 
-The planned JSON output is described in the [screen tree format](../spec/screen-tree-format.md). No command prints it yet.
+`ohand screen --json` prints them in the [screen tree format](../spec/screen-tree-format.md).

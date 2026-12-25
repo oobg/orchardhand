@@ -72,6 +72,9 @@ and then the name:
 tailscale status
 ```
 
+On a Mac, the command may only be inside the app. If `tailscale` is not found, write
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead of it, here and below.
+
 The iPhone's address starts with `100.` and has four numbers. To get it alone, give the iPhone's name:
 
 ```sh
@@ -152,7 +155,20 @@ VoiceOver should say something from Calculator. Not checked.
 **Leave out `ohand tap` for now while VoiceOver is on.** With VoiceOver, one tap only selects an item. What a tap from
 `ohand` does then is not checked ([#55](https://github.com/oobg/orchardhand/issues/55)).
 
-## 5. When the connection is lost
+## 5. Hear what is on the screen
+
+These commands were only tried with a pretend iPhone, and not while VoiceOver is on.
+
+- **In a few sentences:** `ohand screen --summary` says which app it is and what can be done there. With `--speak` after
+  it, the computer reads it aloud, and everybody near it hears that. [More](../cli.md#in-a-few-sentences)
+- **All texts and buttons:** `ohand screen`, one on each line.
+- **Tap something by its name:** `ohand tap --name "Save"`. No picture is needed. It is a tap like any other, so what is
+  said about VoiceOver above counts here too. [More](../cli.md#tap-by-name)
+- **What your commands and agents do:** `ohand events --speak` says it aloud until you press Control-C.
+  [More](../reference/events.md#spoken)
+- **Buttons without a name:** `ohand check` finds them on the open screen. [More](../check.md)
+
+## 6. When the connection is lost
 
 Run `ohand status`. The first line says what went wrong, and the line that begins with "Next:" says what to do. The list
 below says more about the first line. `ohand status --verbose` also says each step
