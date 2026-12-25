@@ -13,10 +13,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::{process::Command, time::timeout};
 
+use super::session;
+use crate::serve::tailnet;
+
 /// It answers from memory, so anything longer means that it hangs.
 const LIMIT: Duration = Duration::from_secs(2);
 /// When nothing works without the answer. A busy computer starts programs slowly.
 const LIMIT_ONCE: Duration = Duration::from_secs(10);
+/// As long as a name can be in DNS.
+const LONGEST_NAME: usize = 63;
 
 /// For whoever waits long. Tailscale begins with a relay and looks for a direct way
 /// then, so this is not worth a word at once:
@@ -169,7 +174,7 @@ fn read_iphones(said: &[u8]) -> Tailnet {
         .filter_map(|peer| {
             let address = peer.addresses.into_iter().flatten().find(IpAddr::is_ipv4)?;
             let name = peer.name.split('.').next().unwrap_or_default();
-            let name: String = name.chars().filter(|c| !c.is_control()).collect();
+            let name = shown(name);
             Some(Iphone {
                 name: if name.is_empty() {
                     address.to_string()
@@ -211,6 +216,7 @@ fn read_names(said: &[u8]) -> Vec<String> {
 }
 
 /// A device, for the owner to read. It is what Tailscale says, and proves nothing.
+/// Agents never hear it, and it is in no log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Device {
     /// Or a proxy on it that hides who is behind.
@@ -219,26 +225,42 @@ pub enum Device {
     /// Its name and the login of whoever it belongs to.
     Of(String, String),
     Tagged(String),
+    /// It passes on what others send, so it may be one of them.
+    Between(Box<Self>),
     Unknown(IpAddr),
 }
 
 impl fmt::Display for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::This => write!(f, "this computer"),
-            Self::Own(name) => write!(f, "{name}"),
-            Self::Of(name, user) => write!(f, "{name}, which belongs to {user}"),
-            Self::Tagged(name) => write!(f, "{name}, a tagged device"),
-            Self::Unknown(ip) => write!(f, "{ip}"),
+            Self::This => write!(f, "this computer or a proxy on it"),
+            Self::Own(name) => write!(f, "{}", shown(name)),
+            Self::Of(name, user) => {
+                write!(f, "{}, which belongs to {}", shown(name), shown(user))
+            }
+            Self::Tagged(name) => write!(f, "{}, a tagged device", shown(name)),
+            Self::Between(device) => write!(f, "{device}, or a device behind it"),
+            Self::Unknown(ip) => write!(f, "{ip} (Tailscale does not say whose it is)"),
         }
     }
 }
 
-/// Which devices these are.
+/// Others chose these names. So nothing stays that moves the cursor or turns text
+/// around, and nobody can fill the screen.
+fn shown(name: &str) -> String {
+    let mut name = session::shown(name);
+    if let Some((end, _)) = name.char_indices().nth(LONGEST_NAME) {
+        name.truncate(end);
+        name.push('…');
+    }
+    name
+}
+
+/// Which devices these are. Asks nobody when none of them is an address of Tailscale.
 pub async fn devices(addresses: &[IpAddr]) -> Vec<Device> {
-    let said = match addresses {
-        [] => None,
-        _ => timeout(LIMIT, ask_any()).await.ok().flatten(),
+    let said = match addresses.iter().any(|ip| tailnet::in_range(*ip)) {
+        false => None,
+        true => timeout(LIMIT, ask_any()).await.ok().flatten(),
     };
     let status = said.and_then(|said| serde_json::from_slice(&said).ok());
     let device = |ip: &IpAddr| {
@@ -280,15 +302,15 @@ fn read_whose(status: &Status, ip: IpAddr) -> Option<Whose> {
     };
     let has_it = |entry: &&Entry| entry.addresses.iter().flatten().any(|own| *own == ip);
     let entry = status.peers.as_ref()?.values().find(has_it)?;
-    let passes_on = entry.exit_node_option || entry.primary_routes.iter().flatten().count() > 0;
     let is_computer = ["macos", "windows", "linux"].contains(&&*entry.system.to_lowercase());
     // The owner reads it, so nothing that can look like something else.
     let is_plain = name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if passes_on || !is_computer || !is_plain {
+    if !is_computer || !is_plain {
         return Some(Whose::Other);
     }
     let user = status.users.as_ref()?.get(&entry.owner?)?;
-    let owner = user.login.chars().filter(char::is_ascii_graphic).collect();
+    let owner: String = user.login.chars().filter(char::is_ascii_graphic).collect();
+    let owner = shown(&owner);
     Some(Whose::Own(Computer { name, owner }))
 }
 
@@ -298,26 +320,25 @@ fn read_device(status: &Status, ip: IpAddr) -> Option<Device> {
         return Some(Device::This);
     }
     let found = status.peers.as_ref()?.values().find(has_it)?;
-    let plain = |text: &str| -> String { text.chars().filter(|c| !c.is_control()).collect() };
-    let name = plain(
-        found
-            .name
-            .split('.')
-            .next()
-            .filter(|name| !name.is_empty())?,
-    );
-    if found.tags.iter().flatten().next().is_some() {
-        return Some(Device::Tagged(name));
+    let name = found.name.split('.').next().unwrap_or_default().to_owned();
+    if shown(&name).is_empty() {
+        return None;
     }
-    if found.owner.is_some() && found.owner == status.this.as_ref()?.owner {
-        return Some(Device::Own(name));
-    }
-    let users = status.users.as_ref()?;
-    let user = users.get(&found.owner?).map(|user| plain(&user.login));
-    Some(Device::Of(
-        name,
-        user.unwrap_or_else(|| "someone else".into()),
-    ))
+    let device = if found.tags.iter().flatten().next().is_some() {
+        Device::Tagged(name)
+    } else if found.owner.is_some() && found.owner == status.this.as_ref()?.owner {
+        Device::Own(name)
+    } else {
+        let user = status.users.as_ref()?.get(&found.owner?);
+        let user = user.map(|user| user.login.clone());
+        let user = user.filter(|login| !shown(login).is_empty());
+        Device::Of(name, user.unwrap_or_else(|| "someone else".into()))
+    };
+    let passes_on = found.exit_node_option || found.primary_routes.iter().flatten().count() > 0;
+    Some(match passes_on {
+        true => Device::Between(device.into()),
+        false => device,
+    })
 }
 
 /// The command, and where the app of macOS or Windows keeps it.
@@ -450,12 +471,23 @@ mod tests {
         let status: Status = serde_json::from_value(said.clone()).unwrap();
         let device =
             |end: u8| read_device(&status, [100, 64, 0, end].into()).map(|d| d.to_string());
-        assert_eq!(device(9).unwrap(), "this computer");
+        assert_eq!(device(9).unwrap(), "this computer or a proxy on it");
         assert_eq!(device(1).unwrap(), "laptop");
         assert_eq!(device(2).unwrap(), "desk, which belongs to she@example.com");
         assert_eq!(device(3).unwrap(), "build, a tagged device");
         assert_eq!(device(4).unwrap(), "shared, which belongs to someone else");
         assert_eq!(device(5), None);
+        let mut between = said.clone();
+        between["Peer"]["b"]["PrimaryRoutes"] = json!(["192.168.0.0/24"]);
+        between["Peer"]["c"]["ExitNodeOption"] = true.into();
+        let status_between: Status = serde_json::from_value(between).unwrap();
+        for end in [2, 3] {
+            let found = read_device(&status_between, [100, 64, 0, end].into()).unwrap();
+            assert_eq!(
+                found.to_string(),
+                format!("{}, or a device behind it", device(end).unwrap())
+            );
+        }
 
         // Only the first one may ask to be let in.
         let asks = |end: u8, change: &dyn Fn(&mut serde_json::Value)| {
@@ -499,6 +531,24 @@ mod tests {
         let mut off = said;
         off["CurrentTailnet"]["MagicDNSEnabled"] = false.into();
         assert!(names(&off).is_empty() && names(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_name_cannot_change_what_the_owner_reads() {
+        let bad = "\u{1b}[2Jlap\u{202e}\n\u{200b}top";
+        assert_eq!(Device::Own(bad.into()).to_string(), "[2Jlap   top");
+        let long = "a".repeat(5000);
+        let said = Device::Of(long.clone(), format!("{bad}{long}")).to_string();
+        assert!(said.chars().count() < 200 && !said.contains('\n'), "{said}");
+        assert_eq!(Device::Own("a".repeat(63)).to_string(), "a".repeat(63));
+        let unknown = Device::Unknown([100, 64, 0, 1].into()).to_string();
+        assert!(unknown.contains("does not say"), "{unknown}");
+    }
+
+    #[tokio::test]
+    async fn nobody_is_asked_about_other_addresses() {
+        let here = [127, 0, 0, 1].into();
+        assert_eq!(devices(&[here]).await, [Device::Unknown(here)]);
     }
 
     #[test]
