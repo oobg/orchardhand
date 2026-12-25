@@ -111,8 +111,13 @@ pub async fn look(native: Native) -> Result<Health, Error> {
     let power = iphone.ask_power();
     let asked = iphone.ask_front();
     let front = timeout(LOOK, asked).await.unwrap_or(Err(Fault::Slow));
-    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect)?;
-    Ok(Health::from(front, power).await)
+    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect);
+    let health = match front {
+        Ok(front) => Ok(Health::from(front, power).await),
+        Err(e) => Err(e),
+    };
+    iphone.finish().await;
+    health
 }
 
 impl Status {
@@ -457,6 +462,14 @@ mod tests {
         assert!(ask().await.reason.is_none(), "nobody asked for apps yet");
 
         assert!(control.apps().await.is_err());
+        assert!(ask().await.reason.is_none(), "apps may still open");
+        let open = || {
+            control.open(crate::control::Launch {
+                app: "com.example.orchard".into(),
+                ..Default::default()
+            })
+        };
+        open().await;
         let now = ask().await;
         assert!(now.connected);
         assert_eq!(now.reason.as_ref().unwrap().code, "apps_silent");
@@ -468,11 +481,7 @@ mod tests {
         phone.show(Front::Home);
 
         phone.trouble(Trouble::None);
-        let opened = control.open(crate::control::Launch {
-            app: "com.example.orchard".into(),
-            ..Default::default()
-        });
-        opened.await;
+        open().await;
         assert!(ask().await.reason.is_none());
     }
 
@@ -528,7 +537,7 @@ mod tests {
             let (means, next) = cause.in_korean();
             assert_eq!(said[..2], ["아이폰에 연결할 수 없습니다.", means]);
             assert_eq!(said[2], "자세한 이유는 영어로 이렇습니다. it said so");
-            assert!(said.last().unwrap().ends_with(next));
+            assert!(said.last().unwrap().ends_with(&by_line(next)));
             for text in [means, next] {
                 let ends = ["다.", "요."];
                 assert!(ends.iter().any(|end| text.ends_with(end)), "{text}");

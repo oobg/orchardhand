@@ -122,4 +122,5 @@ reopening an app has to wait.
 | --- | --- |
 | `Invalid` | The request itself is wrong. The message says how |
 | `AppChoice` | Not exactly one installed app has that name |
-| `AppsSilent` | Listing or opening apps got no answer in time, but the iPhone still said what is in front. After an open with `Unknown`, look at the screen first. A restart of the iPhone helped the one time that this was seen |
+| `AppsSilent` | Opening an app got no answer in time, but the iPhone still said what is in front. Look at the screen first. A restart of the iPhone helped the one time that this was seen |
+| `AppsUnlisted` | The list of apps got no answer in time, or it is too soon to ask again. Open the app by its bundle ID, which can work all the same |

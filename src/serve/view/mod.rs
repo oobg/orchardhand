@@ -51,7 +51,10 @@ use super::{
 };
 use crate::{
     aloud::{warn, warn_once},
-    cli::setup::words::{Line, Words},
+    cli::{
+        setup::words::{Line, Words},
+        why,
+    },
     control::{Fronts, Heard},
     phone::{Error, Result},
 };
@@ -142,9 +145,7 @@ fn change_door<T>(store: &Store, change: impl FnOnce(&mut Door) -> T) -> io::Res
 /// A new address of the page, for the owner. It works once.
 pub fn address(store: &Store) -> Result<String> {
     if !handover::is_served(store) {
-        return Err(Error::Invalid(
-            "`ohand serve` is not running. Start it first".into(),
-        ));
+        return Err(why::NO_SERVER.error(&[]));
     }
     let code = secret();
     let until = store.now() + CODE_LIFE;
