@@ -2436,6 +2436,10 @@ impl Hands<'_> {
                 if is_typing.load(Ordering::Relaxed) || newer.is_some_and(guide::is_typing) {
                     self.guiding.typing();
                 }
+                if is_guided && report.outcome == Outcome::NotSent && newer.is_none() {
+                    // Its reason need not say that another app came to the front.
+                    self.front_there(run).await?;
+                }
                 if is_guided {
                     // They could show more than is told.
                     (report.screen, report.capture) = (None, None);
