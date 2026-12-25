@@ -4155,6 +4155,16 @@ async fn the_page_takes_control_and_returns_it() {
 }
 
 #[tokio::test]
+async fn the_page_and_its_script_get_the_same_words() {
+    let window = window().await;
+    let get = async |path| window.get(path).send().await.unwrap().text().await.unwrap();
+    let (page, words) = (get("/").await, get("/words.js").await);
+    let take = words.split("\"take\":\"").nth(1).unwrap();
+    let take = take.split('"').next().unwrap();
+    assert!(page.contains(&format!(">{take}</button>")), "{page}");
+}
+
+#[tokio::test]
 async fn the_page_knows_what_apps_are_called() {
     let window = window().await;
     let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
