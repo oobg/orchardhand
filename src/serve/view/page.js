@@ -13,6 +13,8 @@ let isOpen = false;
 let isOver = false;
 let lastWork = -Infinity;
 let canPlay = null;
+// When what is known about the screen was seen.
+let seenAt = null;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -66,7 +68,11 @@ async function follow() {
         const lines = text.split("\n");
         text = lines.pop();
         const last = lines.findLast((line) => line);
-        if (last) now = JSON.parse(last);
+        if (last) {
+          now = JSON.parse(last);
+          const age = now.screen.age_ms;
+          seenAt = Number.isFinite(age) ? performance.now() - age : null;
+        }
         isOpen = true;
         show();
       });
@@ -135,6 +141,7 @@ function show() {
   setText("title", title);
   setText("detail", detail);
   speak(title, detail);
+  showFront();
   const waiting = isOpen && now ? now.waiting : 0;
   $("waiting").hidden = waiting === 0;
   setText("waiting", `${waiting} waiting`);
@@ -187,6 +194,50 @@ function speak(title, detail) {
   setText("say-held", held);
   setText("say-picture", isLive && now.has_picture ? HIDDEN[now.hidden] ?? "" : "");
 }
+
+const KEYBOARDS = { korean: "Korean keyboard", english: "English keyboard", other: "Another keyboard" };
+
+/** The app in front and what covers it, or nothing when nobody knows. */
+function front() {
+  const { place, app, covered_by } = now.screen;
+  if (place === "home") return "Home Screen";
+  if (place === "app_switcher") return "App switcher";
+  if (place === "locked") return "Locked";
+  if (place !== "app") return "";
+  const name = app === "hidden" ? "An app that is not shown here" : now.names[app] ?? app;
+  return covered_by === "system" ? `${name}, covered by something of iOS` : name;
+}
+
+function age() {
+  if (now.screen.sure) return "nothing has changed since";
+  if (seenAt === null) return "";
+  const seconds = Math.max(0, Math.round((performance.now() - seenAt) / 1000));
+  return seconds < 60 ? `${seconds} s ago` : `${Math.floor(seconds / 60)} min ago`;
+}
+
+// The app and the cover that screen readers were told last.
+let saidFront = "";
+
+/** What agents and commands last saw. Screen readers only hear of another app or cover. */
+function showFront() {
+  const isKnown = isOpen && !isOver && now?.control === "agent";
+  const what = isKnown ? front() : "";
+  $("front").hidden = !what;
+  setText("front", what && [what, KEYBOARDS[now.screen.keyboard], age()].filter(Boolean).join(", "));
+  if (!isKnown) {
+    saidFront = "";
+    setText("say-front", "");
+    return;
+  }
+  const { place, app, covered_by } = now.screen;
+  // After an input nobody knows the cover for a moment. That is no news.
+  const isSame = covered_by === "unknown" && saidFront.startsWith(`${place} ${app} `);
+  const key = `${place} ${app} ${covered_by}`;
+  if (!what || isSame || key === saidFront) return;
+  saidFront = key;
+  setText("say-front", what);
+}
+setInterval(showFront, 1000);
 
 /** Without touching what has not changed, so that it is not read out again. */
 function setText(id, text) {

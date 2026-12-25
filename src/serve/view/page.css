@@ -44,7 +44,8 @@ header {
 }
 .status { flex: 1; min-width: 0; }
 h1 { font-size: 19px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
-#detail { color: var(--quiet); font-size: 15px; }
+#detail, #front { color: var(--quiet); font-size: 15px; }
+#front { font-variant-numeric: tabular-nums; }
 #waiting { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .spoken {

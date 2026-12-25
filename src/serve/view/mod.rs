@@ -51,7 +51,11 @@ use super::{
 };
 use crate::{
     aloud::{warn, warn_once},
-    cli::setup::words::{Line, Words},
+    cli::{
+        rules::Rules,
+        screen_state::{Age, ScreenState, Unknown},
+        setup::words::{Line, Words},
+    },
     phone::{Error, Result},
 };
 
@@ -489,10 +493,12 @@ struct Now {
     working: Option<Working>,
     waiting: usize,
     connected: Option<bool>,
+    /// What agents and commands last saw. Nobody asks the iPhone for the page.
+    screen: ScreenState,
     has_picture: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
-    /// Names of the apps in the events, by bundle ID.
+    /// Names of the apps in the events and on the screen, by bundle ID.
     names: BTreeMap<String, String>,
     events: Vec<Event>,
 }
@@ -539,6 +545,8 @@ impl Page {
         let released = state
             .as_ref()
             .and_then(|s| handover::released(&self.store, s.takes()));
+        let rules = Rules::in_folder(self.store.dir().to_owned());
+        let screen = self.desk.screen(&rules);
         Now {
             control: state
                 .as_ref()
@@ -551,7 +559,8 @@ impl Page {
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
             hidden: self.curtain.seen.borrow().hidden,
-            names: live.names(&events),
+            names: live.names(&events, screen.names()),
+            screen,
             events,
         }
     }
@@ -591,11 +600,14 @@ async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> R
         let mut last = Vec::new();
         let mut sent = Instant::now();
         loop {
-            let mut line = serde_json::to_vec(&shown.now())?;
-            line.push(b'\n');
-            if line != last {
+            let mut now = shown.now();
+            let line = [serde_json::to_vec(&now)?, b"\n".into()].concat();
+            // The page counts the seconds itself.
+            now.screen.age_ms = Age::Unknown(Unknown::Unknown);
+            let news = serde_json::to_vec(&now)?;
+            if news != last {
                 send(&mut to, &line).await?;
-                (last, sent) = (line, Instant::now());
+                (last, sent) = (news, Instant::now());
             } else if sent.elapsed() > SIGN_OF_LIFE {
                 send(&mut to, b"\n").await?;
                 sent = Instant::now();

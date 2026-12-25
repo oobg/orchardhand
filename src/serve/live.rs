@@ -396,14 +396,15 @@ impl Live {
         };
     }
 
-    /// The names of the apps in these events, by bundle ID.
-    pub fn names(&self, events: &[Event]) -> BTreeMap<String, String> {
+    /// The names of the apps in these events and of this one, by bundle ID.
+    pub fn names(&self, events: &[Event], app: Option<&str>) -> BTreeMap<String, String> {
         let inner = self.inner();
         let Names::Known(names) = &inner.names else {
             return BTreeMap::new();
         };
-        let ids = events.iter().filter_map(|event| event.app.as_ref());
-        ids.filter_map(|id| Some((id.clone(), names.get(id)?.clone())))
+        let ids = events.iter().filter_map(|event| event.app.as_deref());
+        ids.chain(app)
+            .filter_map(|id| Some((id.to_owned(), names.get(id)?.clone())))
             .collect()
     }
 
