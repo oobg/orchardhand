@@ -149,6 +149,67 @@ async fn every_step_is_done_on_the_page_that_it_names() {
     assert_eq!(on.phone.at().launched, [APP]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_sees_which_preset_stopped_fitting() {
+    let steps = "tap --type button --name New";
+    let old = [page(&[("New", BUTTON), ("Mina Park", TEXT)])];
+    let on = Setup::new(&old).await;
+    let dir = &on.folder.0;
+    Own::read(APP, steps).unwrap().save(dir, "note").unwrap();
+    let file = dir.join("presets/note.json");
+    let saved = std::fs::read(&file).unwrap();
+    let does = async || {
+        let own = Own::load(dir, "note").unwrap();
+        own::run(dir, &on.address, &own, &[], false, None)
+            .await
+            .unwrap()
+    };
+    let listed = || own::list_with_uses(dir)[0].1.clone();
+    let before = listed();
+    assert!(
+        !before.contains("worked") && !before.contains('!'),
+        "{before}"
+    );
+    assert_eq!(does().await.outcome, Ending::Sent);
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    // Neither an owner who has control nor another app says anything about the preset.
+    on.folder.rules(true);
+    assert_ne!(does().await.outcome, Ending::Sent);
+    on.folder.rules(false);
+    on.phone.at().front_after_tree = Some(Front::App("com.example.other".into()));
+    let answer = does().await;
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(message(&answer).contains("another app"), "{answer:?}");
+    assert!(!listed().contains('!'), "{}", listed());
+    assert!(listed().contains("worked once"), "{}", listed());
+
+    on.phone.at().tree = Some(page(&[("Write", BUTTON), ("Mina Park", TEXT)]));
+    assert_eq!(code(&does().await), "screen_differs");
+    assert!(
+        listed().contains("! step 1 did not fit the last time"),
+        "{}",
+        listed()
+    );
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("The preset was not changed"), "{shown}");
+    // A walk does the same steps, so it counts too.
+    let own = Own::load(dir, "note").unwrap();
+    let (answer, _) = own::walk::walk(dir, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(listed().contains("the last 2 times"), "{}", listed());
+    // Nothing of the screen is kept, and an older ohand can still read the preset.
+    let kept = std::fs::read_to_string(dir.join("preset-uses/note.json")).unwrap();
+    assert!(!kept.contains("Mina") && !kept.contains("Write"), "{kept}");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+    let yes = on.person(true);
+    assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
+    assert!(!dir.join("preset-uses/note.json").exists());
+}
+
 /// Pairs that a picture could not tell apart.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_button_with_another_name_is_never_pressed() {

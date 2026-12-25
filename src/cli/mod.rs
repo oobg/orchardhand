@@ -38,6 +38,7 @@ pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
 pub mod update;
+mod uses;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -1738,12 +1739,12 @@ async fn use_preset(
             for link in &links::ALL {
                 println!("{}  {}", link.name, link.about);
             }
-            for (name, about) in own::list(dir) {
+            for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
-            println!("{}", own::Own::load(dir, &name)?.describe());
+            println!("{}", own::show(dir, &name)?);
         }
         PresetAction::Show { name } => println!(
             "{}",
