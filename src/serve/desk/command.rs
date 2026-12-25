@@ -70,6 +70,7 @@ fn name(request: &Request) -> String {
         // Not the text only to learn that it is one.
         Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };
     let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));

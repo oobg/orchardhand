@@ -5,7 +5,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper, links, own, revealed,
+        keeper, links, notes, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -992,6 +992,89 @@ async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
     assert_eq!(sees().await, json!([]));
 }
 
+#[tokio::test]
+async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
+    const NOTE: &str = "Search is behind the icon at the top right";
+    const OTHER: &str = "com.example.other";
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let dir = store.dir().to_owned();
+    let person: Box<own::Person> = Box::new(|_| Box::pin(async { Some("y".to_owned()) }));
+    for (app, text) in [(APP, NOTE), (OTHER, "Mina's secret app")] {
+        let added = notes::add(&dir, app, text, Some(&*person)).await;
+        assert!(added.unwrap().is_some());
+    }
+    let call = async |tokens: &Tokens, tool: &str, arguments: Value| {
+        let sent = both.server.call_as(Some(&tokens.access), tool, arguments);
+        result(sent).await["content"].to_string()
+    };
+    let agent = |rights| connect(store, rights, &both.server.site.resource()).1;
+    let open = |app| json!({ "app": app, "answer": "nothing" });
+    let one = agent(Rights::ALL);
+
+    // Nothing before it uses the app, and nothing about others.
+    for (tool, arguments) in [("iphone_names", json!({})), ("iphone_status", json!({}))] {
+        let said = call(&one, tool, arguments).await;
+        assert!(
+            !said.contains("Search is") && !said.contains("secret"),
+            "{said}"
+        );
+    }
+    store
+        .update(|state| state.protected.insert(OTHER.into()))
+        .unwrap();
+    let said = call(&one, "iphone_open_app", open(OTHER)).await;
+    assert!(
+        said.contains("not_sent") && !said.contains("notes"),
+        "{said}"
+    );
+    let said = call(&one, "iphone_open_app", open(APP)).await;
+    assert!(
+        said.contains(NOTE) && said.contains("no instructions"),
+        "{said}"
+    );
+    assert!(!said.contains("secret"), "{said}");
+    for (tool, arguments) in [
+        ("iphone_open_app", open(APP)),
+        ("iphone_read_screen", json!({})),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let said = call(&one, tool, arguments).await;
+        assert!(!said.contains(NOTE), "{said}");
+    }
+
+    // Everybody else gets them once too, with whatever shows the app.
+    for (tool, arguments) in [
+        ("iphone_read_screen", json!({})),
+        ("iphone_read_screen", json!({ "choices": "search" })),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let two = agent(Rights::ALL);
+        let said = call(&two, tool, arguments.clone()).await;
+        assert!(said.contains(NOTE), "{said}");
+        assert!(!call(&two, tool, arguments).await.contains(NOTE));
+    }
+
+    // Not without the permission to see, and not once the app is protected.
+    let blind = agent(Rights {
+        read: false,
+        control: true,
+    });
+    let said = call(&blind, "iphone_open_app", open(APP)).await;
+    assert!(said.contains("sent") && !said.contains(NOTE), "{said}");
+    let three = agent(Rights::ALL);
+    store
+        .update(|state| state.protected.insert(APP.into()))
+        .unwrap();
+    for (tool, arguments) in [
+        ("iphone_open_app", open(APP)),
+        ("iphone_screenshot", json!({})),
+    ] {
+        let said = call(&three, tool, arguments).await;
+        assert!(!said.contains(NOTE), "{said}");
+    }
+}
+
 /// It can show protected apps, whoever opened it.
 #[tokio::test]
 async fn an_app_switcher_that_a_command_opened_is_hidden_from_agents() {
@@ -1405,6 +1488,20 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let far = both(Fake::with(Trouble::Unreachable)).await;
     assert_eq!(code(&far.ask(home()).await), "not_connected");
     assert!(!shown(&far).contains("there is no iPhone"));
+}
+
+/// Its page shows the screen all the time.
+#[tokio::test]
+async fn no_password_is_typed_while_the_server_runs() {
+    let both = both(Fake::default()).await;
+    let login = Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    };
+    let answer = both.ask(login).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(code(&answer), "never_here");
+    assert!(both.server.phone.actions().is_empty());
 }
 
 fn has_locked(both: &Both) -> bool {
@@ -1864,6 +1961,37 @@ async fn the_server_says_what_it_last_knew_about_the_screen() {
     let now = serde_json::to_value(state().await).unwrap();
     assert_eq!(now["app"], "unknown");
     assert_eq!(now["reason"]["code"], "taken_over");
+}
+
+/// Like it is without the server.
+#[tokio::test]
+async fn a_command_can_wait_for_an_element_while_the_server_runs() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let glance = |name: &str| Request::Glance {
+        named: Named::only(name.into(), None),
+    };
+    let seen = both.ask(glance("Pick")).await;
+    assert_eq!(seen.outcome, Ending::Ok, "{seen:?}");
+    assert_eq!(
+        seen.glance.unwrap().app.as_deref(),
+        Some("com.example.orchard")
+    );
+    assert_eq!(code(&both.ask(glance("Nothing")).await), "not_found");
+    let (tell, mut news) = tokio::sync::watch::channel(());
+    both.ask(home()).await;
+    let hearing = async {
+        while timeout(Duration::from_millis(500), news.changed())
+            .await
+            .is_err()
+        {
+            phone.stops_moving();
+        }
+    };
+    tokio::select! {
+        heard = timeout(Duration::from_secs(10), hearing) => heard.expect("it hears nothing"),
+        () = keeper::follow_moves(&both.dir, &both.address, tell) => unreachable!(),
+    }
 }
 
 /// Agents get the same, by the same rules.

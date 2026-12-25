@@ -1,8 +1,10 @@
 //! `ohand events --speak`: says aloud what happens, with the voice of this computer.
 //!
 //! It runs in the process that shows the events, so no command ever waits for it.
-//! It only says sentences from this file: never the name of an app, typed text or a
-//! message from somewhere else.
+//! It only says sentences from this file and from [`agents`]: never the name of an app,
+//! typed text or a message from somewhere else.
+
+pub mod agents;
 
 use std::{collections::VecDeque, path::PathBuf, process::Stdio, time::Duration};
 
@@ -17,7 +19,9 @@ use super::reason::Code;
 use crate::{
     hooks,
     phone::{Error, Result},
+    serve::state::Store,
 };
+use agents::{Act, Acts, Ended};
 
 /// Commands that end within this time are told together.
 const GATHER: Duration = Duration::from_secs(1);
@@ -34,6 +38,7 @@ pub enum News {
     Partial,
     Failed,
     Unclear,
+    Agent(Act, Ended),
     Refused(&'static str),
     Control(&'static str),
 }
@@ -82,6 +87,7 @@ struct Gathered {
     partial: usize,
     failed: usize,
     unclear: usize,
+    agents: Acts,
     /// When to tell it.
     due: Option<Instant>,
 }
@@ -94,6 +100,7 @@ impl Gathered {
             News::Partial => self.partial += 1,
             News::Failed => self.failed += 1,
             News::Unclear => self.unclear += 1,
+            News::Agent(act, ended) => self.agents.add(act, ended),
             News::Refused(_) | News::Control(_) => return,
         }
         self.due.get_or_insert_with(|| Instant::now() + GATHER);
@@ -107,16 +114,20 @@ impl Gathered {
         self.partial + self.failed + self.unclear
     }
 
+    fn is_important(&self) -> bool {
+        self.went_wrong() > 0 || self.agents.went_wrong()
+    }
+
     /// It ended the command that began.
     fn was_refused(&mut self) {
         self.began = false;
-        if self.ended() == 0 {
+        if self.ended() == 0 && self.agents.is_empty() {
             self.due = None;
         }
     }
 
     fn words(&self) -> String {
-        if self.ended() == 0 {
+        if self.ended() == 0 && self.agents.is_empty() {
             return if self.began { "Working." } else { "" }.into();
         }
         let count = |count: usize, word: &str| match count {
@@ -130,7 +141,9 @@ impl Gathered {
             count(self.failed, "Failed"),
             count(self.unclear, "Unclear"),
         ];
-        all.into_iter().flatten().collect::<Vec<_>>().join(" ")
+        let mut all: Vec<_> = all.into_iter().flatten().collect();
+        all.extend(self.agents.words());
+        all.join(" ")
     }
 }
 
@@ -159,7 +172,7 @@ pub async fn run(mut news: mpsc::UnboundedReceiver<News>, mut voice: impl Voice)
                 .is_some_and(|due| due <= Instant::now() || !is_open)
             {
                 let gathered = std::mem::take(&mut gathered);
-                voice.say(&gathered.words(), gathered.went_wrong() > 0);
+                voice.say(&gathered.words(), gathered.is_important());
                 now = Some((News::Done, Instant::now()));
             } else if !is_open {
                 return;
@@ -351,6 +364,18 @@ impl Speaker {
     pub fn hear(&self, event: &Value) {
         if let Some(news) = News::of(event) {
             let _ = self.news.send(news);
+        }
+    }
+
+    /// What agents do through the server. Only ends when nobody can know that any more,
+    /// and says so.
+    pub async fn hear_agents(&self, store: &Store) {
+        let hear = |news| {
+            let _ = self.news.send(news);
+        };
+        if let Err(e) = agents::follow(store, hear).await {
+            eprintln!("warning: the activity log cannot be read, so agents are not heard: {e}");
+            hear(News::Control("What agents do cannot be told any more."));
         }
     }
 

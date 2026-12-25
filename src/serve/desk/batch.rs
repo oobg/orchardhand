@@ -144,7 +144,7 @@ pub struct Batched {
     /// The steps that asked for a picture, counted from 0.
     pub pictures: Vec<(usize, Vec<u8>)>,
     /// The screen at the end.
-    pub view: Option<View>,
+    pub view: Option<Box<View>>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
     /// It was stopped or refused because the owner has taken control.
@@ -605,7 +605,7 @@ impl Hands<'_> {
                 _ => self.screenshot(run).await,
             };
             match view {
-                Ok(view) => batched.view = Some(view),
+                Ok(view) => batched.view = Some(Box::new(view)),
                 Err(why) => {
                     let before = batched.detail.take();
                     let before = before.map_or(String::new(), |d| format!("{d}. "));

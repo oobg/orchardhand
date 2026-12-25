@@ -46,6 +46,7 @@ use tokio::{
     sync::{Mutex, oneshot, watch},
     time::{Instant, sleep, timeout},
 };
+use zeroize::Zeroizing;
 
 use listen::{Listener, Shown};
 use motion::Motion;
@@ -265,7 +266,8 @@ struct Keyboard {
     /// What was connected right after this keyboard, which the library does not
     /// tell apart.
     listed: Vec<u64>,
-    held: Vec<u8>,
+    /// Overwritten when they are dropped, because they may be a password.
+    held: Zeroizing<Vec<u8>>,
 }
 
 /// The app service without the library's parsing, which drops unknown fields.
@@ -444,7 +446,7 @@ impl IPhone {
                     client,
                     service,
                     listed: listed.iter().map(|s| s.service_id).collect(),
-                    held: Vec::new(),
+                    held: Zeroizing::default(),
                 });
                 sleep(KEYBOARD_READY).await;
             }
@@ -1041,7 +1043,7 @@ impl Device for IPhone {
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
         self.acts(!down.is_empty());
         if let Some(k) = self.keyboard.as_mut() {
-            k.held = down.to_vec();
+            k.held = Zeroizing::new(down.to_vec());
         }
         match self.report_keys().await {
             Ok(()) => Ok(()),
