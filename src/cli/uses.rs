@@ -7,7 +7,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -22,6 +22,8 @@ use super::{
 use crate::phone::{Error, Result};
 
 const FOLDER: &str = "preset-uses";
+/// Empty. Its time says since when the uses are known.
+const SINCE: &str = "preset-uses-since";
 /// In seconds.
 const UNUSED: u64 = 30 * 24 * 60 * 60;
 
@@ -29,6 +31,8 @@ const UNUSED: u64 = 30 * 24 * 60 * 60;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Went {
     Worked,
+    /// It ended for another reason, so it only counts as used.
+    Tried,
     /// Its app was in front, and this step was not on the screen. The first one is 1.
     Differed(usize),
 }
@@ -89,6 +93,7 @@ fn note_at(dir: &Path, name: &str, steps: &[String], went: Went, now: u64) -> Re
             uses.worked += 1;
             uses.differed = None;
         }
+        Went::Tried => {}
         Went::Differed(step) => {
             let times = uses.differed.map_or(0, |differed| differed.times);
             uses.differed = Some(Differed {
@@ -105,9 +110,19 @@ pub fn forget(dir: &Path, name: &str) {
     let _ = fs::remove_file(file(dir, name));
 }
 
+/// From now on nobody knows about earlier uses.
+pub fn begin(dir: &Path) -> Result<()> {
+    saved::write_private(&dir.join(SINCE), b"").map_err(|e| {
+        Error::Invalid(format!(
+            "cannot remember since when the uses of presets are known: {e}"
+        ))
+    })
+}
+
 /// With the history.
 pub fn clear(dir: &Path) -> Result<()> {
     let _lock = saved::lock(dir, FOLDER)?;
+    begin(dir)?;
     match fs::remove_dir_all(dir.join(FOLDER)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Invalid(format!(
             "cannot delete how the presets went: {e}"
@@ -127,12 +142,40 @@ pub struct Seen {
     pub step: Option<usize>,
 }
 
-/// `saved`: when the preset was, in seconds since 1970. It counts until the first use.
-pub fn seen(dir: &Path, name: &str, steps: &[String], saved: Option<u64>) -> Seen {
-    seen_at(load(dir, name, steps), history::is_on(dir), saved, now())
+/// In seconds since 1970.
+pub(super) fn changed_at(file: &Path) -> Option<u64> {
+    let changed = fs::metadata(file).and_then(|file| file.modified()).ok()?;
+    Some(changed.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-fn seen_at(uses: Option<Uses>, is_on: bool, saved: Option<u64>, now: u64) -> Seen {
+/// Not before the uses are known, because it may have been used until then.
+fn counts_from(dir: &Path, saved: Option<u64>) -> Option<u64> {
+    saved.max(changed_at(&dir.join(SINCE)))
+}
+
+/// `saved`: when the preset was, in seconds since 1970.
+pub fn seen(dir: &Path, name: &str, steps: &[String], saved: Option<u64>) -> Seen {
+    let from = counts_from(dir, saved);
+    seen_at(load(dir, name, steps), history::is_on(dir), from, now())
+}
+
+/// For how many seconds nobody used or saved it. `None` if nobody knows.
+pub fn unused(dir: &Path, name: &str, steps: &[String], saved: Option<u64>) -> Option<u64> {
+    let from = counts_from(dir, saved);
+    unused_at(
+        load(dir, name, steps).as_ref(),
+        history::is_on(dir),
+        from,
+        now(),
+    )
+}
+
+fn unused_at(uses: Option<&Uses>, is_on: bool, from: Option<u64>, now: u64) -> Option<u64> {
+    let last = uses.map(|uses| uses.last).max(from).filter(|_| is_on)?;
+    Some(now.saturating_sub(last))
+}
+
+fn seen_at(uses: Option<Uses>, is_on: bool, from: Option<u64>, now: u64) -> Seen {
     let mut seen = Seen::default();
     let times = |count: u64| match count {
         1 => "once".to_owned(),
@@ -153,8 +196,7 @@ fn seen_at(uses: Option<Uses>, is_on: bool, saved: Option<u64>, now: u64) -> See
         }
     }
     // Without the history, nobody knows.
-    let last = uses.map(|uses| uses.last).or(saved).filter(|_| is_on);
-    if let Some(unused) = last.map(|last| now.saturating_sub(last))
+    if let Some(unused) = unused_at(uses.as_ref(), is_on, from, now)
         && unused >= UNUSED
     {
         seen.marks
