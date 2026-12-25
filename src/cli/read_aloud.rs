@@ -146,6 +146,10 @@ pub fn words(answer: Option<&Answer>, language: Language) -> String {
             "The screen was not read. The iPhone is locked.",
             "화면을 읽지 못했습니다. 아이폰이 잠겨 있습니다.",
         ),
+        c if c == Code::IosAsks.as_str() => (
+            "The screen was not read. iOS asks something. Answer it on the iPhone.",
+            "화면을 읽지 못했습니다. iOS가 무언가를 묻고 있습니다. 아이폰에서 답하세요.",
+        ),
         _ => ("The screen was not read.", "화면을 읽지 못했습니다."),
     };
     match language {

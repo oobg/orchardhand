@@ -63,6 +63,10 @@ const LOCKED: Words = Words::new(
     "Refused. The iPhone is locked.",
     "거절했습니다. 아이폰이 잠겨 있습니다.",
 );
+const IOS_ASKS: Words = Words::new(
+    "Refused. Answer the question on the iPhone.",
+    "거절했습니다. 아이폰에 뜬 질문에 직접 답하세요.",
+);
 const REFUSED: Words = Words::new("Refused.", "거절했습니다.");
 const TAKEN: Words = Words::new("You have control.", "제어권은 나에게 있습니다.");
 const RETURNED: Words = Words::new("You gave control back.", "제어권을 돌려줬습니다.");
@@ -104,6 +108,7 @@ impl News {
                 c if c == Code::Protected.as_str() => PROTECTED,
                 c if c == Code::TakenOver.as_str() => TAKEN_OVER,
                 c if c == Code::Locked.as_str() => LOCKED,
+                c if c == Code::IosAsks.as_str() => IOS_ASKS,
                 _ => REFUSED,
             }),
             "control.taken" => Self::Control(TAKEN),

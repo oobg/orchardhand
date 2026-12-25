@@ -64,6 +64,39 @@ pub enum Front {
     Unclear(String),
 }
 
+/// What a question of iOS is about. It is over every app until somebody answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    Location,
+    /// iOS does not say what.
+    Something,
+}
+
+impl Asks {
+    pub const ALL: [Self; 2] = [Self::Location, Self::Something];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Location => "iOS asks something about the location.",
+            Self::Something => "iOS asks something.",
+        }
+    }
+}
+
+impl Front {
+    pub(crate) fn asked(asks: Asks) -> Self {
+        Self::Unclear(asks.as_str().into())
+    }
+
+    /// When the app in front is unclear because iOS asks something.
+    pub fn asks(&self) -> Option<Asks> {
+        let Self::Unclear(why) = self else {
+            return None;
+        };
+        Asks::ALL.into_iter().find(|asks| asks.as_str() == why)
+    }
+}
+
 impl fmt::Display for Front {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -258,6 +291,9 @@ pub trait Device: Send + 'static {
     /// The emoji keyboard was open at the last answer about the app in front. Keys
     /// then write Latin letters, whatever the keyboard was before.
     fn has_emoji_keyboard(&self) -> bool;
+    /// A reading may still be running on the phone, so this connection takes no other. A
+    /// new connection does.
+    fn is_reading_stuck(&self) -> bool;
     /// Hold down exactly these keys, and let go of all others in the same moment.
     fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
@@ -636,6 +672,13 @@ pub enum Reason {
         "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
     )]
     Restyled,
+    /// All of the text is there. Only its field had more in it before.
+    #[error("the text is there, but the field already held something, and both are in it now")]
+    TextAdded,
+    #[error(
+        "the field holds something else than when the text was checked, so Return was not pressed"
+    )]
+    ChangedSince,
     /// Counted from 1. The text has no words in it, because it may be kept.
     #[error(
         "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
@@ -1479,6 +1522,14 @@ pub struct BatchReport {
     pub not_shown: Option<Reason>,
 }
 
+impl BatchReport {
+    /// The first step whose text went behind something that the field already held.
+    pub fn added_to(&self) -> Option<usize> {
+        let is_added = |step: &Report| step.reason == Some(Reason::TextAdded);
+        self.done.iter().position(is_added)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     /// Counted from 0.
@@ -1554,6 +1605,19 @@ enum Ask {
 }
 
 impl Ask {
+    /// It is worth a new connection when this one gives no more readings. Not for what
+    /// may rest on something the caller saw, because that does not count any more then.
+    fn may_begin_anew(&self) -> bool {
+        matches!(
+            self,
+            Self::Tree(..)
+                | Self::TapRead(..)
+                | Self::SlideRead(..)
+                | Self::Capture(..)
+                | Self::Open(..)
+        )
+    }
+
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
@@ -1692,6 +1756,8 @@ pub struct HandOver {
 
 /// How long [`Control::hand_over`] waits for [`HandOver::at_rest`].
 const REST: Duration = Duration::from_secs(3);
+/// How long [`Control::app_meant`] waits for the list of apps.
+const MEANT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Control {
@@ -1872,6 +1938,21 @@ impl Control {
         self.ask(|tx| Ask::Resolve(app.into(), tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// The app that was meant when opening `asked` was refused, because its name looks
+    /// like a bundle ID. Only the exact name of one app counts. Whoever asks has to check
+    /// the rules for it again.
+    pub async fn app_meant(&self, asked: &str, report: &Report) -> Option<String> {
+        let was_refused = report.outcome == Outcome::NotSent
+            && matches!(report.reason, Some(Reason::Phone(Fault::Failed(_))));
+        if !was_refused || !worker::is_bundle_id(asked) || self.are_apps_silent() {
+            return None;
+        }
+        let apps = tokio::time::timeout(MEANT, self.apps()).await.ok()?.ok()?;
+        let mut named = apps.iter().filter(|a| a.name.eq_ignore_ascii_case(asked));
+        let one = named.next().filter(|app| app.bundle_id != asked)?;
+        named.next().is_none().then(|| one.bundle_id.clone())
     }
 
     /// Read the screen as text, waiting at most `wait` for the phone.

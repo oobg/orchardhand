@@ -128,6 +128,9 @@ looks at the keyboard on the screen, which takes about 7 seconds. This was teste
 With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
 
 At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+When `ohand key return` comes right after it, the field is read once more. If the app has changed it meanwhile, such as an
+address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
+repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
 holds the text so far, and otherwise stops with `field_changed`.
 
@@ -135,6 +138,7 @@ holds the text so far, and otherwise stops with `field_changed`.
 | --- | --- |
 | `sent`, no reason | The field holds the text |
 | `sent`, `restyled` | The iPhone or the app changed quotes, dots or dashes, or how a sentence starts |
+| `sent`, `text_added` | The field already held something, and the text went in there too. If only the text should be there, empty the field first |
 | `partial`, `words_changed` | Auto-correction or the app changed some words, such as `Greg` for `grep`. The message says which ones, counted from 1, but not what is there now. Correct them before you send the text |
 | `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
 | `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
@@ -372,7 +376,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
   changed.
 - `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
   `--watch` goes on and prints what changes.
-- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
+- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer, in English or Korean.
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
@@ -522,6 +526,7 @@ swipe up
 - The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
+- With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   The same for `pinch` and `rotate`. Without any of these, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
@@ -586,11 +591,12 @@ ohand run steps.txt --name morning --once-per 12h
 - A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
   true for one whose process was killed. Look at the iPhone first.
 - `ohand runs` lists the runs that wait or run, the last 5 for each name, and who ran them.
-- An agent can also give a name to [`iphone_batch`](serve.md#several-steps-at-once). Its names are its own: the same name
-  of yours or of another agent is another routine.
-- You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
+- An agent can also give a name and a time to [`iphone_batch`](serve.md#several-steps-at-once). A name is the same
+  routine for you and for every agent. So when an agent did your `morning`, `--once-per` skips yours, and says which
+  agent it was. Give a routine that must not depend on agents a name that they do not use.
+- You and each agent have room for 50 names. A name that you used is always in your room. The oldest one makes room for a new one, but never while the time of its
   `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
-  agent are forgotten after 30 days. An agent that is approved again starts with no names.
+  agent are forgotten after 30 days.
 - If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
   `--once-per`, and the times fit again.
 
@@ -938,7 +944,10 @@ refuses it on cellular data.
   running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
 - It remembers the last picture. A new process starts without one.
-- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then.
+- Commands wait for each other. After 3 seconds, one that waits says why, for example that the iPhone has to be unlocked.
+  After 60 seconds it is given up with `busy`, and nothing was sent. `ohand key lock` goes on waiting.
+- Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then. While the command still
+  waits for another one, nothing was sent, and the result is `not_sent`.
 
 **Two computers that use the same iPhone do not know about each other.** Their inputs can mix, so use one at a time.
 

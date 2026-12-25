@@ -247,6 +247,7 @@ pub const MORE: &[More] = &[
             "ohand events",
             "ohand events --json",
             "ohand events --speak",
+            "ohand events --speak=ko",
         ],
         ..NONE
     },
@@ -591,7 +592,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For text_added it is there too, but the field already held something: empty it first if only the text should be there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
@@ -729,7 +730,7 @@ pub const MORE: &[More] = &[
         fields: &["name", "by", "state", "began", "ended", "once_per"],
         notes: &[
             "Only runs with a --name, and those of agents that gave a name to iphone_batch. The last 5 for each name.",
-            "by is the agent, and null for ohand run. An agent has names of its own, so its morning is not yours.",
+            "by is the agent, and null for ohand run. A name is the same routine for you and for every agent.",
             "once_per is there when --once-per was given: for how many seconds after it ended the run is not forgotten.",
             "--json prints a list. Times are in seconds since 1970. The state is queued, running, sent, not_sent, partial or unknown. A run whose process was killed is unknown.",
         ],
@@ -1687,6 +1688,7 @@ const PROBLEMS: &str = "\
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
 - `app_not_found`: the iPhone lists some apps in English. 노션 finds Notion by its sound, but a name that means the same
   in another language does not. Look in `ohand apps`, use the bundle ID, and add a short name for the next time.
+- `ios_asks`: iOS asks something, such as whether an app may use the location. Ask the owner to answer it on the iPhone.
 - `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
 - Digits and spaces: both keyboards type them, so name the one that you see.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,
