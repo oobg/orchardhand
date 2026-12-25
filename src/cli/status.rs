@@ -49,6 +49,8 @@ pub struct Status {
     pub last_failure: Option<LastFailure>,
     /// `None` when the owner did not turn the shortcut on.
     pub shortcut: Option<Works>,
+    /// A newer `ohand`, as far as this one has heard.
+    pub new_version: Option<String>,
 }
 
 /// Waits for `main`, and only a moment longer for `side`.
@@ -285,6 +287,9 @@ impl Status {
                 None => "Shortcut on the iPhone: can take control".into(),
                 Some(why) => format!("Warning: {}", shortcut::closed(why)),
             });
+        }
+        if let Some(version) = &self.new_version {
+            lines.push(format!("New version: {version}. See `ohand update`"));
         }
         lines
     }
