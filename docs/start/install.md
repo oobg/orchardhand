@@ -33,9 +33,10 @@ scripts/install.sh               # macOS and Linux
 scripts\install.ps1              # Windows
 ```
 
-This builds `ohand` and puts it in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no
-administrator rights and does not change your `PATH`. Add that folder to your `PATH` to call it as `ohand`, as the other
-pages do.
+This builds `ohand` and puts it in `.local/bin`, `bin` or `.cargo/bin` in your home folder, the first of them that is in
+your `PATH` already. Then you can call it as `ohand`, as the other pages do. If none is, it goes to `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
+end it shows one line to copy that adds the folder.
 
 After the first installation in a terminal, [`ohand setup`](../reference/setup.md) begins by itself and connects your
 iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
@@ -71,4 +72,5 @@ The files are not signed by Apple or Microsoft. The commands above are not affec
 
 To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 
-Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.
+Next: [`ohand setup`](../reference/setup.md), or [connect an iPhone by hand](connect.md). With VoiceOver, read [Set up without
+looking at the screen](without-looking.md).

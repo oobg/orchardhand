@@ -28,6 +28,7 @@ pub mod setup;
 pub mod speak;
 pub mod status;
 pub(crate) mod switcher;
+pub mod terminal;
 pub(crate) mod times;
 pub mod way;
 pub mod wire;

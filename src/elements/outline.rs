@@ -29,6 +29,9 @@ pub enum Part {
     Section(String),
 }
 
+/// The last line, instead of an outline that would save nothing.
+const WHOLE: &str = "(this is the whole screen: its sections would not be shorter to read)\n";
+
 struct Section<'a> {
     name: &'a str,
     /// Named by the app, and not here.
@@ -46,39 +49,76 @@ pub enum NoSection {
 }
 
 pub fn part(tree: &Tree, part: &Part) -> Result<String, NoSection> {
-    let short = tree.short();
-    let mut above: Vec<&str> = short.lines().collect();
-    // Every element is one line, whatever its name.
-    let elements = above.split_off(above.len() - tree.elements.len());
-    let sections = sections(&tree.elements);
-    let mut out = above.join("\n") + "\n";
-    match part {
-        Part::All => return Ok(super::text(tree)),
-        Part::Outline => {
-            let _ = writeln!(out, "sections: {}", sections.len());
-            for section in &sections {
-                let _ = writeln!(out, "{}", section.line(tree));
-            }
-        }
+    let whole = || super::text(tree);
+    Ok(match part {
+        Part::All => whole(),
+        Part::Outline => outline(tree).unwrap_or_else(|| whole() + WHOLE),
         Part::Section(name) => {
-            let mut found = sections.iter().filter(|s| s.is_called(name)).peekable();
-            if found.peek().is_none() {
+            let sections = sections(&tree.elements);
+            let found: Vec<_> = sections.iter().filter(|s| s.is_called(name)).collect();
+            if found.is_empty() {
                 return Err(if tree.missing.contains(&"elements") {
                     NoSection::Incomplete
                 } else {
                     NoSection::Unknown
                 });
             }
-            for section in found {
-                let _ = writeln!(out, "section {}", section.line(tree));
-                for line in &elements[section.elements.clone()] {
-                    out += line;
-                    out.push('\n');
-                }
-            }
+            Page::of(tree).with(&found)
+        }
+    })
+}
+
+/// `None` when even the shortest section after it would make it as long as the whole
+/// screen, so that it could save nothing.
+fn outline(tree: &Tree) -> Option<String> {
+    let page = Page::of(tree);
+    let sections = sections(&tree.elements);
+    let outline = page.outline(&sections);
+    let count = |text: &str| text.chars().count();
+    let shortest = sections.iter().map(|s| count(&page.with(&[s]))).min()?;
+    (count(&outline) + shortest < count(&super::text(tree))).then_some(outline)
+}
+
+/// The lines of the whole screen.
+struct Page<'a> {
+    tree: &'a Tree,
+    above: String,
+    /// Every element is one line, whatever its name.
+    elements: Vec<String>,
+}
+
+impl<'a> Page<'a> {
+    fn of(tree: &'a Tree) -> Self {
+        let short = tree.short();
+        let mut above: Vec<String> = short.lines().map(Into::into).collect();
+        let elements = above.split_off(above.len() - tree.elements.len());
+        Self {
+            tree,
+            above: above.join("\n") + "\n",
+            elements,
         }
     }
-    Ok(format!("{NOTE}\n{}", visible(&out)))
+
+    fn outline(&self, sections: &[Section<'_>]) -> String {
+        let mut out = self.above.clone();
+        let _ = writeln!(out, "sections: {}", sections.len());
+        for section in sections {
+            let _ = writeln!(out, "{}", section.line(self.tree));
+        }
+        format!("{NOTE}\n{}", visible(&out))
+    }
+
+    fn with(&self, sections: &[&Section<'_>]) -> String {
+        let mut out = self.above.clone();
+        for section in sections {
+            let _ = writeln!(out, "section {}", section.line(self.tree));
+            for line in &self.elements[section.elements.clone()] {
+                out += line;
+                out.push('\n');
+            }
+        }
+        format!("{NOTE}\n{}", visible(&out))
+    }
 }
 
 /// Together they hold every element once, in the same order.
@@ -215,6 +255,11 @@ mod tests {
         Part::Section(name.into())
     }
 
+    /// Whether or not it is worth it.
+    fn listed(tree: &Tree) -> String {
+        Page::of(tree).outline(&sections(&tree.elements))
+    }
+
     /// 26 letters with shift between them.
     fn keyboard() -> Vec<(&'static str, u64)> {
         let mut keys = vec![("a", KEY); 19];
@@ -236,7 +281,7 @@ mod tests {
             ("More", BUTTON),
         ];
         let tree = tree(&screen).await;
-        let outline = part(&tree, &Part::Outline).unwrap();
+        let outline = listed(&tree);
         assert!(outline.starts_with(NOTE), "{outline}");
         assert_eq!(
             lines(&outline),
@@ -275,10 +320,39 @@ mod tests {
             );
         }
         let empty = self::tree(&[]).await;
-        assert_eq!(
-            lines(&part(&empty, &Part::Outline).unwrap()),
-            ["sections: 0"]
-        );
+        assert_eq!(lines(&listed(&empty)), ["sections: 0"]);
+    }
+
+    #[tokio::test]
+    async fn an_outline_that_saves_nothing_is_the_whole_screen() {
+        let row = ("A row with a name of some length", BUTTON);
+        let screen = |rows| {
+            [
+                &[("One", HEADING)][..],
+                &vec![row; rows],
+                &[("Two", HEADING)],
+            ]
+            .concat()
+        };
+        let length = |text: &str| text.chars().count();
+        let mut were_long = Vec::new();
+        for rows in 0..20 {
+            let tree = tree(&screen(rows)).await;
+            let whole = part(&tree, &Part::All).unwrap();
+            let outline = part(&tree, &Part::Outline).unwrap();
+            let is_long = outline == listed(&tree);
+            if is_long {
+                let two = part(&tree, &section("Two")).unwrap();
+                assert!(length(&outline) + length(&two) < length(&whole));
+            } else {
+                assert_eq!(outline, whole + WHOLE);
+            }
+            were_long.push(is_long);
+        }
+        assert!(!were_long[0] && were_long[19] && were_long.is_sorted());
+        // One section is always the whole screen.
+        let one = tree(&[row; 30]).await;
+        assert!(part(&one, &Part::Outline).unwrap().ends_with(WHOLE));
     }
 
     #[tokio::test]
@@ -301,7 +375,7 @@ mod tests {
         });
         let control = Control::start(phone, Limits::default());
         let tree = control.read_tree(Read::default()).await.unwrap();
-        let outline = part(&tree, &Part::Outline).unwrap();
+        let outline = listed(&tree);
         let lines = &lines(&outline)[2..];
         assert!(
             lines[0].starts_with("\"\" name=withheld: 1 of 3"),
@@ -322,7 +396,7 @@ mod tests {
         ]
         .concat();
         assert!(has_one(&chat).await);
-        let outline = part(&tree(&chat).await, &Part::Outline).unwrap();
+        let outline = listed(&tree(&chat).await);
         assert!(outline.contains("keyboard: 27 of 29 elements (1 button, 26 key), from e3 to e29"));
 
         // The keys of a calculator, and a few keys below a field.
@@ -336,7 +410,7 @@ mod tests {
         // What comes after it stays a section of its own.
         let mut more = chat;
         more.push(("Allow", 1 << 6));
-        let outline = part(&tree(&more).await, &Part::Outline).unwrap();
+        let outline = listed(&tree(&more).await);
         assert!(
             outline.contains("after the keyboard: 1 of 30 elements"),
             "{outline}"

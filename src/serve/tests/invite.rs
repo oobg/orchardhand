@@ -4,8 +4,8 @@ use super::*;
 use crate::cli::saved::Address;
 use crate::notices::Kind as Notable;
 use crate::serve::{
-    begin::{Start, begin},
-    invite::{self, Message, invite, note},
+    begin::{Running, is_ready, running},
+    invite::{self, invite, note},
     login::{INVITATION, INVITED},
 };
 
@@ -114,6 +114,15 @@ fn with_code(code: &str) -> [(&'static str, &str); 3] {
 fn logged(store: &Store) -> Vec<(String, String, String)> {
     let all = journal::read(store, 100).unwrap().into_iter();
     all.map(|e| (e.app, e.action, e.result)).collect()
+}
+
+/// For [`crate::aloud`].
+pub(crate) async fn a_used_invitation_comes_back() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let code = code(&server, Rights::ALL);
+    assert_eq!(server.token(&with_code(&code)).await.0, 200);
+    assert_eq!(server.token(&with_code(&code)).await.0, 400);
 }
 
 #[tokio::test]
@@ -299,30 +308,14 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
     iphone.save(store.dir()).unwrap();
 
     let _serving = serving(&server, Trust::Nothing);
-    let set_up = || async {
-        let (tell, told) = std::sync::mpsc::channel();
-        let tell = move |message: Message| tell.send(message.text).unwrap();
-        let done = begin(store.clone(), Start::Here, tell).await;
-        done.map(|()| told.iter().collect::<Vec<_>>())
-    };
-    let why = set_up().await.unwrap_err().to_string();
-    assert!(why.contains("another iPhone"), "{why}");
-
+    let store = &server.store;
+    assert!(matches!(running(store).unwrap(), Running::ForAnother));
     let sites = std::slice::from_ref(&server.site);
-    let place = Err("none".into());
+    let (place, none) = (Err("none".into()), Err("none".into()));
     store.update(|s| s.serves(&pairing.iphone())).unwrap();
-    note(
-        store,
-        sites,
-        Trust::Nothing,
-        &pairing.iphone(),
-        place,
-        Err("none".into()),
-    )
-    .unwrap();
-    let texts = set_up().await.unwrap();
-    assert_eq!(texts.len(), 1);
-    assert!(texts[0].contains(&server.url("/mcp")), "{}", texts[0]);
+    note(store, sites, Trust::Nothing, &pairing.iphone(), place, none).unwrap();
+    assert!(matches!(running(store).unwrap(), Running::Yes));
+    is_ready(store).await.unwrap();
 }
 
 /// The app has not picked up its tokens yet.

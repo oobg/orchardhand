@@ -275,6 +275,9 @@ impl<C: Connect> Worker<C> {
                 next_question = Instant::now();
             }
             sent += frame.starts;
+            if std::ptr::eq(frame, &frames[0]) {
+                self.permitted()?;
+            }
             // The phone may have caught up during a wait, which only makes this less.
             *behind = frame.behind;
             let was_caps = down.contains(&Stroke::SWITCH.key);

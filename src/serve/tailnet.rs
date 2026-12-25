@@ -7,7 +7,11 @@ use std::{
 
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::warn_once,
+    cli::setup::words::Line,
+    phone::{Error, Result},
+};
 
 /// One address of one network interface of this computer.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,9 +119,13 @@ impl axum::serve::Listener for TailnetOnly {
                 .local_addr()
                 .is_ok_and(|ours| (self.allow)(peer.ip(), ours.ip()));
             if !is_near {
-                complain!("refused a connection from outside the tailnet");
+                warn_once(Line::RefusedAway, || {
+                    complain!("refused a connection from outside the tailnet");
+                });
             } else if self.only.is_some_and(|device| device != peer.ip()) {
-                complain!("refused a connection that is not from the iPhone");
+                warn_once(Line::RefusedOther, || {
+                    complain!("refused a connection that is not from the iPhone");
+                });
             } else {
                 return (stream, peer);
             }

@@ -15,6 +15,7 @@ use orchardhand::{
         saved::{self, Address, write_new},
         setup::{self, World, words::Line},
         status::{self, Status},
+        terminal::Terminal,
         way::{self, Kind, Way},
     },
     developer_mode,
@@ -103,6 +104,16 @@ enum Command {
         /// pairing file
         #[arg(long)]
         pair_again: bool,
+        /// Which of your iPhones it is, by its name in Tailscale. Otherwise setup asks
+        /// when several are online
+        #[arg(long, value_name = "NAME")]
+        iphone: Option<String>,
+        /// Start the server when you log in to this computer, without asking
+        #[arg(long)]
+        at_login: bool,
+        /// Only stop starting the server when you log in
+        #[arg(long, conflicts_with_all = ["at_login", "pair_again", "iphone"])]
+        not_at_login: bool,
     },
     /// Check that the iPhone can be controlled, or say why not
     Status {
@@ -252,7 +263,15 @@ fn start(
             Ok(None) => finish(run(target, Command::Lock)),
             Err(e) => fail(&e),
         },
-        Command::Setup { pair_again } => set_up(&target, pair_again).unwrap_or_else(|e| fail(&e)),
+        Command::Setup {
+            not_at_login: true, ..
+        } => finish(not_at_login()),
+        Command::Setup {
+            pair_again,
+            at_login,
+            iphone,
+            ..
+        } => set_up(&target, pair_again, iphone.as_deref(), at_login).unwrap_or_else(|e| fail(&e)),
         Command::Status { verbose, json } => status(&target, verbose, json),
         command => finish(run(target, command)),
     }
@@ -632,7 +651,12 @@ async fn control(mut phone: impl Phone, command: Command) -> Result<()> {
 }
 
 #[tokio::main]
-async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
+async fn set_up(
+    target: &Target,
+    pair_again: bool,
+    iphone: Option<&str>,
+    at_login: bool,
+) -> Result<ExitCode> {
     let given = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let elsewhere = [
         "OHAND_HOST",
@@ -655,27 +679,33 @@ async fn set_up(target: &Target, pair_again: bool) -> Result<ExitCode> {
         ));
     }
     let dir = saved::folder()?;
-    let world = setup::Real::new(&dir);
+    let terminal = Terminal::new();
+    let world = setup::Real::new(&dir, &terminal);
     let done = tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => {
             world.say(&Line::Stopped.into());
             None
         }
-        done = Box::pin(setup::run(&dir, pair_again, &world)) => done?,
+        done = Box::pin(setup::run(&dir, pair_again, iphone, &world)) => done?,
     };
-    let Some(iphone) = done else {
+    let Some(ready) = done else {
         return Ok(ExitCode::FAILURE);
     };
-    let_agents_in(&iphone, &world);
-    Ok(ExitCode::SUCCESS)
+    let home = setup::end::Real::new(&dir, &terminal)?;
+    Ok(
+        match Box::pin(setup::end::finish(&home, at_login, ready.is_new)).await? {
+            true => ExitCode::SUCCESS,
+            false => ExitCode::FAILURE,
+        },
+    )
 }
 
-/// The place for the last step of #111: start the server for this iPhone and make
-/// one message for the agent. Until then it only says where to read on.
-fn let_agents_in(_iphone: &Address, world: &impl World) {
-    world.say(&Line::TryIt.into());
-    world.say(&Line::LetAgentsIn.into());
+#[tokio::main]
+async fn not_at_login() -> Result<()> {
+    serve::begin::not_at_login().await?;
+    Terminal::new().say(&Line::NoLongerAtLogin.into());
+    Ok(())
 }
 
 async fn show_developer_mode() -> Result<()> {
