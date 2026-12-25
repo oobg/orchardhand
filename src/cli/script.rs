@@ -315,10 +315,34 @@ mod tests {
             "pinch 0.5 0.5 --zoom 1",
             "pinch 0.5 0.5 --zoom 0",
             "pinch 0.5 0.5 --zoom NaN",
-            "pinch 0.5 0.5 --zoom 7",
+            "pinch 0.5 0.5 --zoom 5.1",
+            "pinch 0.5 0.5 --zoom 0.19",
             "rotate 0.5 0.5",
         ] {
             assert!(command(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_least_and_the_most_zoom_arrive_at_the_iphone() {
+        use crate::{
+            cli::{answer::Ending, answer::Request, rules::Rules, session::Session},
+            control::Limits,
+            fake::Fake,
+        };
+        for zoom in ["0.2", "5"] {
+            let phone = Fake::default();
+            let folder = format!("ohand-zoom-{}", uuid::Uuid::new_v4().simple());
+            let rules = Rules::in_folder(std::env::temp_dir().join(folder));
+            let mut session = Session::start(phone.clone(), Limits::default(), rules);
+            session.handle(&Request::Screen, &|_| {}).await;
+            let line = format!("pinch 0.5 0.5 --zoom {zoom}");
+            let asked = super::super::request(command(&line).unwrap().unwrap());
+            let answer = session.handle(&asked.unwrap().0, &|_| {}).await;
+            assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+            let actions = phone.actions();
+            let count = |way| actions.iter().filter(|a| a.starts_with(way)).count();
+            assert_eq!((count("down"), count("up")), (2, 2), "{actions:?}");
         }
     }
 

@@ -216,7 +216,7 @@ pub enum Command {
         x: f64,
         /// From 0 at the top to 1 at the bottom
         y: f64,
-        /// How much larger it gets: 2 opens the fingers to twice as far apart, 0.5 closes them to half
+        /// How much larger it gets, from 0.2 to 5. 2 opens the fingers to twice as far apart, 0.5 closes them to half
         #[arg(long, value_name = "FACTOR", value_parser = zoom)]
         zoom: f64,
         /// How long it takes, up to 10
@@ -2253,13 +2253,14 @@ fn request(command: Command) -> Result<Asked> {
     })
 }
 
-/// The fingers cannot begin or end closer together than a sixth of [`WIDE`].
+/// At the limits, the fingers begin or end a fifth of [`WIDE`] apart. The control module
+/// takes them down to a tenth of the width.
 fn zoom(text: &str) -> std::result::Result<f64, String> {
     let zoom: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
-    if (1.0 / 6.0..=6.0).contains(&zoom) && zoom != 1.0 {
+    if (0.2..=5.0).contains(&zoom) && zoom != 1.0 {
         Ok(zoom)
     } else {
-        Err("give a number between 0.17 and 6, but not 1".into())
+        Err("give a number from 0.2 to 5, but not 1".into())
     }
 }
 
