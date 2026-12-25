@@ -38,6 +38,7 @@ pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
 pub mod update;
+mod uses;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -707,6 +708,11 @@ pub enum SkillAction {
         /// From `ohand skill list`
         name: String,
     },
+    /// Change the steps of a preset in your editor. Only the owner does this
+    Edit {
+        /// From `ohand skill list`
+        name: String,
+    },
     /// Remove a draft or a preset. Only the owner removes a preset
     Remove {
         /// From `ohand skill list`
@@ -839,7 +845,7 @@ impl Command {
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
-                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+                SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
             ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
@@ -1701,6 +1707,14 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
             };
             println!("{}", words.told_in(language, &setup::words::this_program()));
         }
+        SkillAction::Edit { name } => {
+            let person = own::person();
+            if skill::edit(dir, &name, &skill::editor(), person.as_deref()).await? {
+                println!("Saved. `ohand do {name}` runs it.");
+            } else {
+                println!("Nothing was changed.");
+            }
+        }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {
                 println!("Removed.");
@@ -1725,12 +1739,12 @@ async fn use_preset(
             for link in &links::ALL {
                 println!("{}  {}", link.name, link.about);
             }
-            for (name, about) in own::list(dir) {
+            for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
-            println!("{}", own::Own::load(dir, &name)?.describe());
+            println!("{}", own::show(dir, &name)?);
         }
         PresetAction::Show { name } => println!(
             "{}",

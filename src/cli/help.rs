@@ -871,6 +871,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "preset list",
+        notes: &[
+            "For your own ones it says how often they worked and when they were used last. A ! marks one that did not fit the screen the last time, or that was not used for 30 days.",
+        ],
         examples: &["ohand preset list"],
         ..NONE
     },
@@ -950,6 +953,14 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "skill edit",
+        notes: &[
+            "It opens the program in VISUAL or EDITOR, and then asks the same as `ohand preset save`. So it needs a person at a terminal.",
+        ],
+        examples: &["ohand skill edit note"],
+        ..NONE
+    },
+    More {
         command: "skill remove",
         notes: &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
@@ -1011,6 +1022,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "history clear",
+        notes: &["It also forgets how your own presets went."],
         examples: &["ohand history clear"],
         ..NONE
     },
