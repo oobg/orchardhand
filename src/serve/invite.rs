@@ -11,7 +11,10 @@ use super::{
     login::{INVITATION, INVITED, Site},
     state::{INVITATION_LIFE, Invitation, Rights, Store, hash, secret},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    cli::why,
+    phone::{Error, Result},
+};
 
 pub(super) const FILE: &str = "serving.json";
 
@@ -76,20 +79,20 @@ pub fn noted(store: &Store) -> Option<std::time::SystemTime> {
 }
 
 /// The server that runs, or why there is none that this program can talk about.
-pub fn look(store: &Store) -> std::result::Result<Serving, &'static str> {
-    const NONE: &str = "`ohand serve` is not running. Start it first";
+pub fn look(store: &Store) -> std::result::Result<Serving, String> {
+    let none = why::NO_SERVER.text(&[]);
     // No other server can start in between.
-    let _lock = store.lock(false).map_err(|_| NONE)?;
+    let _lock = store.lock(false).map_err(|_| none.clone())?;
     if !handover::is_served(store) {
-        return Err(NONE);
+        return Err(none);
     }
-    let starting = "`ohand serve` is still starting. Try again in a moment";
+    let starting = || why::SERVER_STARTS.text(&[]);
     // A server deletes what the last one wrote, before anything else.
-    let data = std::fs::read(store.dir().join(FILE)).map_err(|_| starting)?;
+    let data = std::fs::read(store.dir().join(FILE)).map_err(|_| starting())?;
     let serving = serde_json::from_slice(&data).ok();
     serving
         .filter(|serving: &Serving| !serving.addresses.is_empty())
-        .ok_or("`ohand serve` runs, but another version of it. Stop it and start it again")
+        .ok_or_else(|| why::OTHER_SERVER.text(&[]))
 }
 
 /// It has no `Debug`, because the text is a secret.
@@ -111,7 +114,7 @@ pub fn invite_to(
     rights: Rights,
 ) -> Result<Message> {
     let now = store.now();
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     if iphone.is_some_and(|iphone| iphone != serving.iphone) {
         return Err(another_iphone());
     }
@@ -139,19 +142,11 @@ pub fn invite_to(
 }
 
 pub(super) fn another_server() -> Error {
-    Error::Invalid(
-        "nobody was invited, because `ohand serve` just started for another iPhone. Try again"
-            .into(),
-    )
+    why::SERVER_CHANGED.error(&[])
 }
 
 pub fn another_iphone() -> Error {
-    Error::Invalid(
-        "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
-         starts at login with its own --host or --fake, those arguments were kept. Install the \
-         autostart again with the ones you want"
-            .into(),
-    )
+    why::OTHER_IPHONE.error(&[])
 }
 
 /// The text, and the hash of its invitation, which is worth nothing yet. `starts`: the

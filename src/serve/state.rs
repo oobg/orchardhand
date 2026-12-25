@@ -26,7 +26,7 @@ use subtle::ConstantTimeEq;
 
 use super::{invite, journal, private, shortcut};
 use crate::{
-    cli::way::Computer,
+    cli::{way::Computer, why},
     phone::{Error, Result},
 };
 
@@ -1258,11 +1258,9 @@ impl Marks {
             let mark = dir.join(Self::FOLDER).join(name);
             match fs::remove_file(&mark) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(Error::Invalid(format!(
-                        "you still have control, because {} cannot be deleted: {e}. Delete it \
-                         yourself, and run `ohand give` again",
-                        mark.display()
-                    )));
+                    return Err(
+                        why::MARK_STAYS.error(&[&mark.display().to_string(), &e.to_string()])
+                    );
                 }
                 _ => {}
             }
@@ -1488,13 +1486,7 @@ impl Store {
             state.count(&known.marks);
             Some(state.give())
         })?;
-        let again = || {
-            Error::Invalid(
-                "you took control again meanwhile, so you still have it. Run `ohand give` once \
-                 more to return it"
-                    .into(),
-            )
-        };
+        let again = || why::TAKEN_AGAIN.error(&[]);
         let given = given.ok_or_else(again)?;
         known.marks.remove(&self.dir)?;
         if self.marks()?.are_there() {
