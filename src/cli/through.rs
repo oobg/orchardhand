@@ -209,8 +209,24 @@ pub fn check_new(file: PathBuf) -> Result<PathBuf> {
         return Err(Error::Invalid(format!("{} already exists", file.display())));
     }
     let folder = file.parent().filter(|f| !f.as_os_str().is_empty());
-    if folder.is_some_and(|f| !f.is_dir()) || file.file_name().is_none() {
-        return Err(Error::Invalid(format!("cannot save {}", file.display())));
+    if let Some(folder) = folder.filter(|f| !f.is_dir()) {
+        // The shells of Windows can leave it as it is.
+        let home = if folder.starts_with("~") {
+            ". Write the folder out instead of ~"
+        } else {
+            ". Choose one that exists"
+        };
+        return Err(Error::Invalid(format!(
+            "cannot save {}: there is no folder {}{home}",
+            file.display(),
+            folder.display()
+        )));
+    }
+    if file.file_name().is_none() {
+        return Err(Error::Invalid(format!(
+            "cannot save {}: it is no file name",
+            file.display()
+        )));
     }
     Ok(file)
 }
@@ -218,6 +234,14 @@ pub fn check_new(file: PathBuf) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_folder_is_named() {
+        let why = |file: &str| check_new(file.into()).unwrap_err().to_string();
+        assert!(why("no-such-folder/a.plist").contains("no folder no-such-folder."));
+        assert!(why("~/a.plist").ends_with("instead of ~"));
+        assert!(check_new("no-such-file.plist".into()).is_ok());
+    }
 
     #[test]
     fn standard_input_is_one_line_with_the_whole_text() {
