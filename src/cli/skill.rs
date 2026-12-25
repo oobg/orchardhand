@@ -196,6 +196,7 @@ pub async fn accept(
     }
     // From here on, only what the owner heard counts, whatever becomes of the file.
     let mut own = Own::load(&folder(dir), name)?;
+    own.check_keys()?;
     own::check_room(dir, name, &own)?;
     let mut asking = Asking {
         person,

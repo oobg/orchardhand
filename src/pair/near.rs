@@ -70,7 +70,14 @@ impl Near {
         let failed = |e: std::io::Error| Error::Invalid(format!("not started: {e}"));
         let all = tailnet::local_addresses().map_err(failed)?;
         let ip = tailnet::choose(&all, address)?;
-        let listener = TcpListener::bind((ip, port)).await.map_err(failed)?;
+        let listener = TcpListener::bind((ip, port)).await.map_err(|e| {
+            if e.kind() != std::io::ErrorKind::AddrInUse {
+                return failed(e);
+            }
+            Error::Invalid(format!(
+                "not started: another program uses port {port}, maybe `ohand serve`. Choose another port with --port"
+            ))
+        })?;
         let announce = |records: &[(String, String)], id: &str, port| {
             Announced::start(PAIRABLE_HOST_SERVICE_TYPE, records, id, port)
                 .map(Some)
