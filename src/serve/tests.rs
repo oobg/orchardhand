@@ -2990,9 +2990,21 @@ async fn logged_actions(store: &Store, action: &str, result: &str) -> String {
 /// Its agent hangs up while it runs.
 async fn abandon(server: &Server, tool: &str, arguments: Value) {
     let before = server.phone.actions().len();
-    let connection = server.send(&server.raw(tool, arguments)).await;
+    // The iPhone does not answer until the server has noticed.
+    let (noticed, holding) = std::sync::mpsc::channel::<()>();
+    server.phone.during_input(move || {
+        let _ = holding.recv();
+    });
+    let mut connection = server.send(&server.raw(tool, arguments)).await;
     wait_while!(server.phone.actions().len() == before);
-    drop(connection);
+    connection.shutdown().await.unwrap();
+    // The server closes its side when it gives the request up.
+    let mut answer = Vec::new();
+    let _ = connection.read_to_end(&mut answer).await;
+    assert!(answer.is_empty(), "it was answered");
+    // The request runs in a task of its own, which was told already.
+    tokio::task::yield_now().await;
+    drop(noticed);
     let done = || {
         let entries = journal::read(&server.store, 1).unwrap();
         entries.last().is_some_and(|e| e.action == tool)
