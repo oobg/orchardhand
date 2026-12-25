@@ -261,8 +261,13 @@ pub const MORE: &[More] = &[
             "Only a hint from what other commands read, `age_ms` ago. Look at the screen before you rely on it.",
             "What nobody knows is `unknown`. Null means that there is none, for example no keyboard. An app that the owner protects is `hidden`.",
             "`covered_by` is `system` when something of iOS such as Control Center is on top of the app. Nobody can tell which.",
+            "--watch does not ask the iPhone either. It only tells what other commands find out.",
         ],
-        examples: &["ohand state", "ohand state --json"],
+        examples: &[
+            "ohand state",
+            "ohand state --json",
+            "ohand state --watch --json",
+        ],
         ..NONE
     },
     More {
@@ -274,7 +279,7 @@ pub const MORE: &[More] = &[
             "The outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
-            "So far ohand only notices `control.taken` and `control.returned`. The others end with `unknown` at once.",
+            "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
             "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[
@@ -461,6 +466,36 @@ pub const MORE: &[More] = &[
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
             "ohand swipe 0.2 0.3 0.8 0.3 --hold 1 --time 1",
+        ],
+    },
+    More {
+        command: "pinch",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "For a map, a photo or a page: 2 makes it about twice as large, 0.5 about half. How far it goes is up to the app.",
+            "The fingers are up to 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand pinch 0.5 0.5 --zoom 2 --image now.png",
+            "ohand pinch 0.5 0.5 --zoom 0.5",
+        ],
+    },
+    More {
+        command: "rotate",
+        group: "Touch and type",
+        picture: true,
+        time: "like `ohand swipe`",
+        fields: INPUT,
+        notes: &[
+            "Up to 360 degrees at a time.",
+            "The fingers are 0.6 of the width apart, so the point has to be at least 0.3 from the left and right edge.",
+        ],
+        examples: &[
+            "ohand rotate 0.5 0.5 --by 90 --image now.png",
+            "ohand rotate 0.5 0.5 --by -45",
         ],
     },
     More {
@@ -912,6 +947,14 @@ pub const MORE: &[More] = &[
             "Then it is a preset like any other: `ohand do` uses it, and the same names still ask a person each time.",
         ],
         examples: &["ohand skill accept note"],
+        ..NONE
+    },
+    More {
+        command: "skill edit",
+        notes: &[
+            "It opens the program in VISUAL or EDITOR, and then asks the same as `ohand preset save`. So it needs a person at a terminal.",
+        ],
+        examples: &["ohand skill edit note"],
         ..NONE
     },
     More {

@@ -17,7 +17,7 @@ use std::{
 
 use tokio::{
     sync::watch,
-    time::{Instant, sleep, sleep_until, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 use super::{
@@ -41,6 +41,9 @@ const CHANGE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 500
 /// Something small can move before the app covers the screen, such as a banner. So
 /// the time begins again with every change, but not longer than this.
 const LONGEST: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 5000 });
+/// How often to look at the owner's rules for whoever waits for news.
+const RULES: Duration = Duration::from_millis(200);
+const NOTES: Duration = Duration::from_millis(20);
 /// How often to look for another change meanwhile.
 const NOTICE: Duration = Duration::from_millis(100);
 /// How long the app switcher may take to open. Only a still screen shows when it
@@ -91,6 +94,22 @@ impl Memory {
                 self.watch.shown.state(&policy, self.is_open(), has_left)
             }
             Err(why) => ScreenState::nothing(Some(why)),
+        }
+    }
+
+    /// Comes back as soon as something else is known than `last`. It asks the iPhone
+    /// nothing. The owner can change the rules without anything else happening.
+    pub(crate) async fn other_than(&self, last: &ScreenState, rules: &Rules) -> ScreenState {
+        let mut news = self.watch.shown.news();
+        loop {
+            let now = self.state(rules);
+            if !now.is_like(last) {
+                return now;
+            }
+            if let Ok(Ok(())) = timeout(RULES, news.changed()).await {
+                // One input notes several things.
+                sleep(NOTES).await;
+            }
         }
     }
 

@@ -79,6 +79,8 @@ const SERVER_STARTS: Duration = Duration::from_secs(5);
 /// A request is there as soon as someone connects.
 pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
+/// How often whoever follows the screen looks for a process with the connection.
+const FOLLOW_AGAIN: Duration = Duration::from_millis(500);
 /// After so long without an answer or a word, the way to the iPhone may be why.
 const SLOW: Duration = Duration::from_secs(10);
 /// How long a client may take to receive its answer. A picture is there at once.
@@ -214,7 +216,8 @@ pub async fn keep_claimed<C: Connect>(
     let mut hooks = JoinSet::new();
     let feed = Feed::new(dir, CancellationToken::new());
     hooks.spawn(hooks::run(dir.to_owned(), feed.listen()));
-    hooks.spawn(feed.follow());
+    hooks.spawn(feed.clone().follow());
+    hooks.spawn(feed.follow_screen(keeper.screen.clone()));
     hooks.spawn(learning);
     let mut follow_owner = Box::pin(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
@@ -475,6 +478,10 @@ impl Keeper {
         if matches!(message, ToKeeper::State { .. }) {
             return self.answer(client, message).await;
         }
+        if matches!(message, ToKeeper::Follow { .. }) {
+            let _watching = Counted::new(&self.watching);
+            return self.answer(client, message).await;
+        }
         *self.last_used() = Instant::now();
         self.answer(client, message).await;
         *self.last_used() = Instant::now();
@@ -494,6 +501,7 @@ impl Keeper {
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
             | ToKeeper::State { address, .. }
+            | ToKeeper::Follow { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if address != self.address =>
@@ -502,6 +510,7 @@ impl Keeper {
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
+            ToKeeper::Follow { .. } => return tell_states(&self.screen, &self.rules, client).await,
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -744,6 +753,26 @@ pub(crate) async fn pass_on(control: &Control, client: Server) {
             let event = FromKeeper::Event(serde_json::to_value(event)?);
             wire::send(&mut to, &event, &[]).await?;
         }
+        io::Result::Ok(())
+    };
+    tokio::select! {
+        _ = telling => {}
+        _ = wire::receive::<ToKeeper>(&mut from) => {}
+    }
+}
+
+/// Tells a client what is known about the screen, and again whenever that is something
+/// else, until it leaves.
+pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) {
+    let (mut from, mut to) = tokio::io::split(client);
+    let telling = async {
+        let mut state = screen.state(rules);
+        loop {
+            let message = FromKeeper::State(Box::new(state.clone()));
+            wire::send(&mut to, &message, &[]).await?;
+            state = screen.other_than(&state, rules).await;
+        }
+        #[allow(unreachable_code)]
         io::Result::Ok(())
     };
     tokio::select! {
@@ -1142,6 +1171,52 @@ pub async fn state(dir: &Path, address: &Address) -> Result<ScreenState> {
         _ => Ok(ScreenState::nothing(
             Rules::in_folder(dir.to_owned()).permit().err(),
         )),
+    }
+}
+
+/// Hands `each` what is known about the screen, and again whenever that is something else.
+/// Like [`state`], it starts nothing, and waits until something else does.
+pub async fn follow_state(
+    dir: &Path,
+    address: &Address,
+    mut each: impl FnMut(&ScreenState) -> Result<()>,
+) -> Result<()> {
+    let message = ToKeeper::Follow {
+        version: wire::VERSION.into(),
+        address: address.clone(),
+    };
+    let rules = Rules::in_folder(dir.to_owned());
+    let mut last = None;
+    let mut tell = |state: ScreenState| {
+        if last.as_ref().is_some_and(|last| state.is_like(last)) {
+            return Ok(());
+        }
+        each(&state)?;
+        last = Some(state);
+        Ok(())
+    };
+    loop {
+        if let Ok(mut keeper) = wire::connect(dir).await
+            && wire::send(&mut keeper, &message, &[]).await.is_ok()
+        {
+            loop {
+                match wire::receive(&mut keeper).await {
+                    Ok((FromKeeper::State(state), _)) => tell(*state)?,
+                    Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+                    Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
+                    // Asking it again and again would hold up its other commands.
+                    Ok((FromKeeper::OtherVersion, _)) => {
+                        return Err(Error::Invalid(
+                            "another version of ohand has the connection. Run `ohand stop` first"
+                                .into(),
+                        ));
+                    }
+                    _ => break,
+                }
+            }
+        }
+        tell(ScreenState::nothing(rules.permit().err()))?;
+        sleep(FOLLOW_AGAIN).await;
     }
 }
 

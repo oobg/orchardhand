@@ -31,7 +31,8 @@ use idevice::{
         PasteboardServiceClient, ScreenCaptureServiceClient,
         hid::{
             ButtonState, IndigoHidClient, KeyboardUsage, MainKeyboardError, MainKeyboardService,
-            TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient,
+            TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, TouchscreenContact,
+            UniversalHidServiceClient,
         },
     },
     dvt::remote_server::RemoteServerClient,
@@ -54,8 +55,8 @@ pub(crate) use video::Reel;
 use video::Reel;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Listing,
-    Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input, Launch,
+    Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
     watching::Film,
 };
@@ -455,6 +456,7 @@ impl IPhone {
         let (state, at) = match touch {
             Touch::Down(at) | Touch::Move(at) => (TOUCHSCREEN_STATE_CONTACT, at),
             Touch::Up(at) => (TOUCHSCREEN_STATE_RELEASE, at),
+            Touch::Several(fingers) => return self.try_fingers(fingers).await,
         };
         let (x, y) = to_hid(at);
         let mut client = match self.touches.take() {
@@ -462,6 +464,28 @@ impl IPhone {
             None => self.connect().await?,
         };
         client.send_touchscreen(state, x, y, None).await?;
+        self.touches = Some(client);
+        Ok(())
+    }
+
+    async fn try_fingers(&mut self, fingers: Fingers) -> Result<(), IdeviceError> {
+        let contacts: Vec<_> = (0..)
+            .zip(fingers.at())
+            .map(|(identity, at)| {
+                let (x, y) = to_hid(*at);
+                TouchscreenContact {
+                    identity,
+                    touching: fingers.are_down,
+                    x,
+                    y,
+                }
+            })
+            .collect();
+        let mut client = match self.touches.take() {
+            Some(client) => client,
+            None => self.connect().await?,
+        };
+        client.send_multitouch(&contacts, None).await?;
         self.touches = Some(client);
         Ok(())
     }
