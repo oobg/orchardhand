@@ -14,8 +14,8 @@ use crate::{
 const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
-pub const NO_CAPTURE: &str =
-    "a batch that taps, types or scrolls needs the number of your newest screenshot";
+pub const NO_CAPTURE: &str = "a batch that taps, types or scrolls needs the number of your newest screenshot as `capture`. \
+     Take one with iphone_screenshot";
 
 const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
@@ -488,6 +488,10 @@ impl Hands<'_> {
         run.ended.set(Some(last));
         if last == Outcome::NotSent {
             self.guiding.go_on(grants);
+        }
+        let instead = stopped.and_then(|s| s.report.reason.as_ref()?.front());
+        if let Some(front) = instead {
+            self.guiding.saw(front);
         }
         task.note(|trail| learn::batch_ended(trail, steps, &report, last));
         if run.stopping.get() {

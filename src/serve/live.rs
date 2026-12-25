@@ -198,10 +198,12 @@ impl Live {
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
             Request::Open { .. } | Request::Link { .. } => event("input.open"),
-            Request::Type { text, .. } => Event {
+            Request::Type { text, .. } | Request::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
+            // Not even how long it is.
+            Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
                 ..event("input.batch")
@@ -216,6 +218,7 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         let is_command = true;

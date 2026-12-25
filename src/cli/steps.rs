@@ -370,12 +370,14 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
+            Request::TypeRead { .. } => self.typed(None),
             Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
             Request::TapInside { .. } => self.other("a preset does not know your zones"),
             Request::Swipe { .. } | Request::SwipeRead { .. } => self.other(SWIPED),
             Request::Slide { .. } => self.other("a preset cannot move a slider"),
+            Request::Login { .. } => self.other("a preset never types a password"),
             Request::Go { to: Go::Home, .. }
             | Request::Key {
                 key: Key::Home | Key::Lock,
