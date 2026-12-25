@@ -665,7 +665,7 @@ impl Command {
                 }
                 | Self::Tap { name: Some(_), .. }
                 | Self::Tap {
-                    at: Some(Target::Place(_)),
+                    at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
                 }
                 | Self::Point { .. }
@@ -982,6 +982,28 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             });
             let kind = history::kind(&request);
             return finish(&dir, kind, answer, None, out, began);
+        }
+        Command::Tap {
+            at: Some(Target::Beside(place, by)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapBeside {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                by,
+                press: Press::from_options(double, hold),
+                wait,
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
         }
         Command::Tap {
             at: Some(Target::Place(place)),
@@ -1876,7 +1898,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Place(_)), None, _) => {
+                (Some(Target::Place(_) | Target::Beside(..)), None, _) => {
                     return Err(Error::Invalid("a place does not work here".into()));
                 }
                 _ => {

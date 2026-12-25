@@ -192,6 +192,11 @@ pub fn steps(
                         let Named { name, kind, .. } = chosen(name, kind)?;
                         Move::TapNamed { name, kind, press }
                     }
+                    (Some(Target::Beside(..)), None) => {
+                        return Err(Error::Invalid(format!(
+                            "line {number}: a point beside a place does not work in run yet"
+                        )));
+                    }
                     _ => {
                         return Err(Error::Invalid(format!(
                             "line {number}: give a point, a place or a name"

@@ -436,6 +436,10 @@ the places on this iPhone, and `ohand point remove calc.7` removes one.
 - **Outside of Calculator, a key with one digit cannot be saved**, because it may belong to a passcode or a payment.
 - A name has a group, a dot and a place. The place can be one sign, such as `calc.+`. It belongs to one app.
 - `@screen.center` is always there. It is a point, so it needs a picture like any other.
+- `ohand tap "@calc.7 + (0, 0.05)"` taps beside a place: this far to the right and down, as fractions of the screen, and
+  with a minus to the left and up. It is for something without a name of its own. The place is looked for by its name
+  first, but what is beside it is not known. So this is a point as well: it needs a picture from just before it, and
+  everything that refuses a tap at a point refuses this one too. It does not work in `run` yet.
 - [`run`](#several-steps) takes places too: `tap @calc.7`. Each one is found by its name right before its tap, and the
   names that stop a run also stop it here (`risky`). When the steps before it open another app than the one of the place,
   the run is refused before the first step (`wrong_app`).

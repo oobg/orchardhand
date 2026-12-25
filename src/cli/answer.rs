@@ -61,6 +61,15 @@ pub enum Request {
         wait: Wait,
         show: bool,
     },
+    /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
+    TapBeside {
+        spot: Spot,
+        by: (f64, f64),
+        press: Press,
+        wait: Wait,
+        capture: Option<String>,
+        show: bool,
+    },
     Tap {
         x: f64,
         y: f64,

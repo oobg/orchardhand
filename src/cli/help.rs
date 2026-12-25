@@ -362,6 +362,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Reply --number 2",
             "ohand tap --type search_field",
             "ohand tap @calc.7",
+            "ohand tap \"@calc.7 + (0, 0.05)\"",
         ],
     },
     More {

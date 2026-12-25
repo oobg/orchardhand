@@ -152,6 +152,16 @@ pub struct Spot {
 impl Spot {
     /// Its name and type have to be there. Only when several have them, the one that is
     /// where this was is meant.
+    /// The point this far to the right of its middle and below it, all as fractions of the
+    /// screen. It can be outside of the screen.
+    pub fn beside(&self, tree: &Tree, by: (f64, f64)) -> Result<(f64, f64), Unclear> {
+        let at = self.find(tree)?.tap;
+        let (Some(at), Some((width, height))) = (at, size_of(tree)) else {
+            return Err(Unclear::NotTappable);
+        };
+        Ok((at.x / width + by.0, at.y / height + by.1))
+    }
+
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
         let mut named = Named {
             name: self.name.clone(),

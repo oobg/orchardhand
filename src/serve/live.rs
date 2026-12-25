@@ -179,9 +179,10 @@ impl Live {
         }
         let event = match request {
             // Not its name, which is on the screen.
-            Request::TapNamed { .. } | Request::TapSpot { .. } | Request::Pick { .. } => {
-                event("input.tap")
-            }
+            Request::TapNamed { .. }
+            | Request::TapSpot { .. }
+            | Request::TapBeside { .. }
+            | Request::Pick { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
                 point: Some(Place {
                     x: *x,

@@ -35,13 +35,14 @@ use crate::{
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Unclear, Wanted, WhyNot},
+    elements::{self, Lists, Named, NoSection, Part, Spot, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
+const OTHER_APP: &str = "the app in front is not the one that this place was saved for";
 const POLL: Duration = Duration::from_millis(20);
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -373,6 +374,27 @@ impl Session {
             } => {
                 let wanted = Wanted::Spot(spot.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
+            Request::TapBeside {
+                spot,
+                by,
+                press,
+                wait,
+                capture,
+                show,
+            } => {
+                // Before the screen is read for it.
+                self.last_picture(capture.as_deref())?;
+                let (x, y) = self.beside(spot, *by, timer).await?;
+                let tap = Request::Tap {
+                    x,
+                    y,
+                    press: *press,
+                    wait: *wait,
+                    capture: capture.clone(),
+                    show: *show,
+                };
+                self.input(&tap, capture.as_deref(), *show, timer).await
             }
             Request::Tap { capture, show, .. }
             | Request::Key { capture, show, .. }
@@ -881,6 +903,28 @@ impl Session {
         Ok(answer)
     }
 
+    /// Where a point beside a place is now. What is there has no name, so all rules for a
+    /// point count for it.
+    async fn beside(
+        &mut self,
+        spot: &Spot,
+        by: (f64, f64),
+        timer: &mut Timer,
+    ) -> Result<(f64, f64), Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        if front != Front::App(spot.app.clone()) {
+            return Err(Why::new(Code::WrongApp, OTHER_APP));
+        }
+        let at = spot.beside(&tree, by).map_err(|why| Why::from(&why))?;
+        point(at.0, at.1).map_err(|_| {
+            Why::new(
+                Code::Invalid,
+                "this point beside the place is not on the screen",
+            )
+        })?;
+        Ok(at)
+    }
+
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
         // Most of the screen is left out.
         let (front, tree) = self.tree(false, true, timer).await?;
@@ -930,10 +974,7 @@ impl Session {
         let screen = match &wanted {
             Wanted::Named(named) => named.screen.clone(),
             Wanted::Spot(spot) if expect != Expect::App(spot.app.clone()) => {
-                return Err(Why::new(
-                    Code::WrongApp,
-                    "the app in front is not the one that this place was saved for",
-                ));
+                return Err(Why::new(Code::WrongApp, OTHER_APP));
             }
             Wanted::Spot(_) => None,
         };

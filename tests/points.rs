@@ -163,6 +163,49 @@ async fn the_center_is_a_point_that_needs_a_picture() {
     assert_eq!(phone.taps(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_point_beside_a_place_follows_it_and_needs_a_picture() {
+    let (folder, phone) = setup(&[("Title", TEXT, 180.0)]).await;
+    point(&folder, "notes.title", "Title").await;
+    let beside = "@notes.title + (0.1, 0.25)";
+    assert_eq!(refused(&folder, &phone, beside).await, "no_capture");
+    let picture = folder.0.join("a.png");
+    let screen = ["screen", "--image", picture.to_str().unwrap()];
+    assert_ok(&run(&folder, &screen).await);
+    assert_ok(&run(&folder, &["tap", beside]).await);
+    let is_at = |x: f64, y: f64| {
+        let last = phone.at().touches.last().copied();
+        let Some(Touch::Up(at)) = last else {
+            panic!("{last:?}");
+        };
+        assert!(
+            (at.x() - x).abs() < 1e-6 && (at.y() - y).abs() < 1e-6,
+            "{at:?}"
+        );
+    };
+    is_at(0.6, 0.5);
+    // The place moved, and the point with it.
+    phone.at().tree = Some(page(&[("Title", TEXT, 380.0)]));
+    assert_ok(&run(&folder, &screen).await);
+    assert_ok(&run(&folder, &["tap", beside]).await);
+    is_at(0.6, 0.75);
+
+    assert_ok(&run(&folder, &screen).await);
+    let outside = "@notes.title + (0, 0.6)";
+    assert_eq!(refused(&folder, &phone, outside).await, "invalid");
+    phone.at().tree = Some(page(&[("Other", TEXT, 380.0)]));
+    assert_eq!(refused(&folder, &phone, beside).await, "not_found");
+    phone.at().tree = Some(page(&[("Title", TEXT, 380.0)]));
+    phone.at().front = Front::App("com.example.other".into());
+    assert_eq!(refused(&folder, &phone, beside).await, "wrong_app");
+    // Also with a picture of that app.
+    assert_ok(&run(&folder, &screen).await);
+    assert_eq!(refused(&folder, &phone, beside).await, "wrong_app");
+    let (_, code) = steps(&folder, "tap \"@notes.title + (0, 0.1)\"").await;
+    assert_ne!(code, Some(0));
+    assert_eq!(phone.taps(), 2);
+}
+
 async fn point(folder: &Folder, place: &str, name: &str) {
     assert_ok(&run(folder, &["point", "set", place, "--name", name]).await);
 }
