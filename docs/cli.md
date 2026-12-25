@@ -461,6 +461,9 @@ ohand do family "I am on my way"
 - **Names like `Next`, `Done`, `Change` and `Follow` ask when the screen or a `see` right before them says something risky:**
   a word about money, sending, deleting, or ending or changing an account, a price, or letters of another language. Words
   that many apps always show, like `Comments`, only count there in a question. These words count in English and Korean.
+- **Names like `Cancel`, `Close` and `Stop` ask when the screen or a `see` right before them asks about just that**, such
+  as "Cancel your subscription?". `Cancel` next to "Delete this chat?" does not ask. They also ask beside a
+  warning that this cannot be undone, and `No` does beside a question about keeping something.
 - **`ohand` does not know every such name**, and none in other languages: `Enviar` looks harmless to it. So saving lists
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.

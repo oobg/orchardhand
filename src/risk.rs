@@ -817,18 +817,23 @@ pub fn asks_on(name: &str, texts: &[&str], plain: &[&str]) -> bool {
     }
 }
 
+/// Whether a button leaves or ends something, or says no to a question.
+pub fn ends_something(name: &str) -> bool {
+    let words = Words::of(name);
+    words.refuse()
+        || LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
+        || words.begin(&STOPS)
+        || words.contain(&STOPS_KOREAN)
+}
+
 /// The text on the screen that makes a button end something: "Cancel" when a dangerous
 /// question or a warning speaks of cancelling, and "No" when a question is about keeping
 /// something. See [`dangerous_texts`] for the texts.
 pub fn ends_what_is_asked<'a>(name: &str, texts: &[&'a str], plain: &[&'a str]) -> Option<&'a str> {
-    let words = Words::of(name);
-    if words.refuse() {
+    if Words::of(name).refuse() {
         return asks_to_keep(texts, plain);
     }
-    let ends = LEAVES.iter().any(|(leaves, _)| *leaves == words.joined)
-        || words.begin(&STOPS)
-        || words.contain(&STOPS_KOREAN);
-    if !ends {
+    if !ends_something(name) {
         return None;
     }
     let dangerous = dangerous_texts(texts, plain);
