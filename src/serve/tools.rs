@@ -406,6 +406,19 @@ enum Step {
         #[serde(default = "a_moment")]
         seconds: f64,
     },
+    /// Go on as soon as something with this name is on the screen. The next step can tap
+    /// it, or something else that comes with it.
+    WaitForName {
+        /// Exactly its name, like in iphone_read_screen.
+        #[serde(default)]
+        name: Option<String>,
+        /// Only something of this type. Without `name`, any search_field or text_field.
+        #[serde(default, rename = "type")]
+        kind: Option<ElementKind>,
+        /// Stop the batch after this long, at most 10. 0 only checks.
+        #[serde(default = "a_moment")]
+        seconds: f64,
+    },
     /// Wait, for example until an app has drawn itself.
     Pause {
         /// At most 10.
@@ -415,18 +428,165 @@ enum Step {
     Picture,
 }
 
+/// One step, or one with steps of its own.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+enum Entry {
+    Step(Step),
+    If(If),
+    Repeat(Repeat),
+}
+
+impl<'de> Deserialize<'de> for Entry {
+    /// Unlike what serde makes of it, this says what is wrong with a step.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let step = serde_json::Value::deserialize(from)?;
+        let line = match step["action"].as_str() {
+            Some("if_name") => serde_json::from_value(step).map(Self::If),
+            Some("repeat_until_name") => serde_json::from_value(step).map(Self::Repeat),
+            _ => serde_json::from_value(step).map(Self::Step),
+        };
+        line.map_err(serde::de::Error::custom)
+    }
+}
+
+/// Look whether something with this name is on the screen, and do the steps of `then` or
+/// those of `else`. The others are left out, which the answer says. It counts as one step,
+/// followed by those of `then` and then those of `else`.
+#[derive(Deserialize, JsonSchema)]
+struct If {
+    #[serde(rename = "action")]
+    #[allow(dead_code, reason = "only for the schema")]
+    action: IfName,
+    /// Exactly its name, like in iphone_read_screen.
+    #[serde(default)]
+    name: Option<String>,
+    /// Only something of this type. Without `name`, any search_field or text_field.
+    #[serde(default, rename = "type")]
+    kind: Option<ElementKind>,
+    /// How long it may take to come up, at most 10. Without it, only what is there now
+    /// counts.
+    #[serde(default)]
+    seconds: f64,
+    /// When it is there. Tap by name or by a point, but do not type without a tap here.
+    #[serde(default)]
+    then: Vec<Step>,
+    /// When it is not there.
+    #[serde(default, rename = "else")]
+    other: Vec<Step>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum IfName {
+    IfName,
+}
+
+/// Do `steps` again and again, such as scrolling, until something with this name is on the
+/// screen. It looks before each round. The batch stops when it does not come up. It counts
+/// as one step, followed by those of `steps`.
+#[derive(Deserialize, JsonSchema)]
+struct Repeat {
+    #[serde(rename = "action")]
+    #[allow(dead_code, reason = "only for the schema")]
+    action: RepeatUntilName,
+    /// Exactly its name, like in iphone_read_screen.
+    #[serde(default)]
+    name: Option<String>,
+    /// Only something of this type. Without `name`, any search_field or text_field.
+    #[serde(default, rename = "type")]
+    kind: Option<ElementKind>,
+    /// No tap at a point and no picture here.
+    steps: Vec<Step>,
+    /// How many rounds at most, up to 10.
+    #[serde(default = "some_rounds")]
+    times: u32,
+    /// No new round begins after this long, at most 40.
+    #[serde(default = "a_while")]
+    seconds: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RepeatUntilName {
+    RepeatUntilName,
+}
+
+fn some_rounds() -> u32 {
+    5
+}
+
+fn a_while() -> f64 {
+    20.0
+}
+
+impl Repeat {
+    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+        if self.steps.is_empty() {
+            return Err("give the steps to repeat".into());
+        }
+        if !(1..=10).contains(&self.times) {
+            return Err("times must be between 1 and 10".into());
+        }
+        let time = Duration::try_from_secs_f64(self.seconds).ok();
+        let time = time.filter(|time| *time <= Duration::from_secs(40));
+        moves.push(Move::Until {
+            wanted: Named::chosen(self.name, self.kind)?,
+            at_most: time.ok_or("seconds must be between 0 and 40")?,
+            times: self.times,
+            body: self.steps.len(),
+        });
+        for step in self.steps {
+            let step = step.plan()?;
+            if matches!(step, Move::Tap { .. } | Move::Picture) {
+                return Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into());
+            }
+            moves.push(step);
+        }
+        Ok(())
+    }
+}
+
+impl Entry {
+    /// In a row, as they are counted. An error has the number of its step from 0.
+    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+        let line = match self {
+            Self::Step(step) => {
+                moves.push(step.plan()?);
+                return Ok(());
+            }
+            Self::Repeat(line) => return line.plan(moves),
+            Self::If(line) => line,
+        };
+        if line.then.is_empty() && line.other.is_empty() {
+            return Err("give steps in then or in else".into());
+        }
+        moves.push(Move::If {
+            wanted: Named::chosen(line.name, line.kind)?,
+            at_most: time(line.seconds)?,
+            then: line.then.len(),
+            other: line.other.len(),
+        });
+        for step in line.then.into_iter().chain(line.other) {
+            moves.push(step.plan()?);
+        }
+        Ok(())
+    }
+}
+
+fn time(seconds: f64) -> Result<Duration, &'static str> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|time| *time <= Duration::from_secs(10))
+        .ok_or("seconds must be between 0 and 10")
+}
+
 fn a_moment() -> f64 {
     5.0
 }
 
 impl Step {
     fn plan(self) -> Result<Move, String> {
-        let time = |seconds: f64| {
-            Duration::try_from_secs_f64(seconds)
-                .ok()
-                .filter(|time| *time <= Duration::from_secs(10))
-                .ok_or("seconds must be between 0 and 10")
-        };
         Ok(match self {
             Self::Tap {
                 x,
@@ -465,6 +625,14 @@ impl Step {
                 app,
                 at_most: time(seconds)?,
             },
+            Self::WaitForName {
+                name,
+                kind,
+                seconds,
+            } => Move::WaitForNamed {
+                wanted: Named::chosen(name, kind)?,
+                at_most: time(seconds)?,
+            },
             Self::Pause { seconds } => Move::Pause(time(seconds)?),
             Self::Picture => Move::Picture,
         })
@@ -473,8 +641,8 @@ impl Step {
 
 #[derive(Deserialize, JsonSchema)]
 struct Batch {
-    /// Between 1 and 20, done in this order.
-    steps: Vec<Step>,
+    /// Between 1 and 20, done in this order. Those inside another one count too.
+    steps: Vec<Entry>,
     /// The number of your newest screenshot. Needed when a step taps, types or
     /// scrolls.
     #[serde(default)]
@@ -483,8 +651,19 @@ struct Batch {
     /// Nothing is sent while another batch of yours with the same name waits or runs.
     #[serde(default)]
     name: Option<String>,
-    /// Answer with a picture of the screen at the end.
+    /// How to show the screen at the end. "picture" is the default, "nothing" the fastest.
+    /// "text" is as from iphone_read_screen. "choices" is a short list for `pick` in
+    /// iphone_tap.
+    #[serde(default)]
+    #[schemars(with = "Shows")]
+    answer: Option<Shows>,
+    /// For "choices": what you want to do next, in a few words.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    goal: Option<String>,
+    /// The earlier way to say "nothing".
     #[serde(default = "yes")]
+    #[schemars(skip)]
     show: bool,
     /// Get a smaller picture, which arrives faster. Enough for a screen you know, but
     /// small text may be hard to read.
@@ -514,6 +693,12 @@ struct BatchReport {
     reason: Option<Reason>,
     /// How many steps were done.
     done: usize,
+    /// The steps that an if_name or repeat_until_name left out, counted from 1.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<usize>,
+    /// How often each repeat_until_name did all of its steps, if it did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    repeated: Vec<Repeated>,
     /// The step that ended the batch early.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<StoppedStep>,
@@ -531,6 +716,13 @@ struct BatchReport {
     app: Option<String>,
     /// Where the time went.
     time: Times,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Repeated {
+    /// Counted from 1.
+    step: usize,
+    times: u32,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -828,18 +1020,19 @@ impl Tools {
         Parameters(batch): Parameters<Batch>,
     ) -> CallToolResult {
         let mut steps = Vec::new();
-        for (i, step) in batch.steps.into_iter().enumerate() {
-            match step.plan() {
-                Ok(step) => steps.push(self.named(step)),
-                Err(why) => {
-                    let mut failed = Batched::failed(0, false, why);
-                    if let Some(stopped) = &mut failed.stopped {
-                        stopped.step = i;
-                    }
-                    return batch_report(failed, Times::default());
+        for line in batch.steps {
+            if let Err(why) = line.plan(&mut steps) {
+                let mut failed = Batched::failed(0, false, why);
+                if let Some(stopped) = &mut failed.stopped {
+                    stopped.step = steps.len();
                 }
+                return batch_report(failed, Times::default());
             }
         }
+        let steps = steps
+            .into_iter()
+            .map(|step| self.named(step))
+            .collect::<Vec<_>>();
         let run = match batch.name {
             Some(name) => match self.start_run(&parts, name).await {
                 Ok(run) => Some(run),
@@ -853,7 +1046,7 @@ impl Tools {
         let order = Order::Batch {
             steps,
             capture: batch.capture,
-            show: batch.show,
+            then: then(batch.answer, batch.goal, batch.show),
         };
         self.submit_run(&parts, left, order, batch.small, run).await
     }
@@ -1215,7 +1408,17 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
             control::Outcome::Unknown => BatchOutcome::Unknown,
         },
         reason: batch.taken_over.then_some(Reason::TakenOver),
-        done: batch.done,
+        done: batch.acted(),
+        left_out: batch.left_out.iter().map(|step| step + 1).collect(),
+        repeated: {
+            let rounds = batch.rounds.iter();
+            rounds
+                .map(|&(at, times)| Repeated {
+                    step: at + 1,
+                    times,
+                })
+                .collect()
+        },
         stopped: batch.stopped.map(|stopped| StoppedStep {
             step: stopped.step + 1,
             outcome: stopped.outcome.into(),
@@ -1236,6 +1439,8 @@ fn batch_report(batch: Batched, time: Times) -> CallToolResult {
     let pictures = batch.pictures.iter().map(|(_, png)| png);
     let pictures = pictures.chain(batch.view.as_ref().map(|v| &v.png));
     result.content.extend(pictures.map(|png| image(png)));
+    let text = batch.text.map(|text| ContentBlock::text(text.text));
+    result.content.extend(text);
     result
 }
 

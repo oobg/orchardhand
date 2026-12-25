@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Hidden, Move, Order},
+    desk::{Answer, Hidden, Move, Order, Then},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -3940,7 +3940,7 @@ async fn the_page_shows_a_batch_as_one_action() {
         let batch = Order::Batch {
             steps,
             capture: None,
-            show: false,
+            then: Then::Nothing,
         };
         window.desk.submit(caller.clone(), batch).await;
         let last = |now: &Value| now["events"].as_array().unwrap().last().cloned();
@@ -4008,7 +4008,7 @@ async fn the_app_switcher_that_a_command_left_open_is_not_shown() {
     let batch = |steps: Vec<Move>| Order::Batch {
         steps,
         capture: None,
-        show: true,
+        then: Then::Picture,
     };
 
     for leave in [Move::Open("com.example.other".into()), Move::Home] {
@@ -4612,7 +4612,7 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
     let batch = Order::Batch {
         steps: vec![Move::Open("com.example.other".into())],
         capture: None,
-        show: false,
+        then: Then::Nothing,
     };
     for order in [open("com.example.next"), batch] {
         let (left, meanwhile) = std::sync::mpsc::channel();
