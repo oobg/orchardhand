@@ -105,7 +105,7 @@ pub fn kind(request: &Request) -> &'static str {
         | Request::TapInside { .. }
         | Request::TapBeside { .. } => "tap",
         Request::Check { .. } => "check",
-        Request::Swipe { .. } => "swipe",
+        Request::Swipe { .. } | Request::SwipeRead { .. } => "swipe",
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } => "type",
