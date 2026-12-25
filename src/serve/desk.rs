@@ -877,6 +877,10 @@ impl Desk {
         self.switcher.state(rules)
     }
 
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
+    }
+
     /// Whether the screen may be shown while this is in front. `None` when the iPhone
     /// has not told. It asks nothing.
     pub fn may_show(&self, front: Option<&Front>) -> Result<Shows, Hidden> {
