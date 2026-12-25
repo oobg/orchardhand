@@ -901,6 +901,47 @@ async fn a_batch_repeats_steps_until_a_name_comes_up() {
 }
 
 #[tokio::test]
+async fn repeating_ends_with_control_and_at_a_protected_app() {
+    async fn repeats(change: impl FnOnce(&Server)) -> (Server, Value) {
+        let server = start(keypad()).await;
+        let scroll = json!({ "action": "scroll", "direction": "down" });
+        let until = json!({
+            "action": "repeat_until_name", "name": "Nowhere", "steps": [scroll], "times": 10
+        });
+        let scrolls = |server: &Server| {
+            let actions = server.phone.actions();
+            actions.iter().filter(|a| a.starts_with("up")).count()
+        };
+        let (answer, ()) = tokio::join!(server.batch(json!([until])), async {
+            wait_while!(scrolls(&server) < 2);
+            change(&server);
+        });
+        let before = scrolls(&server);
+        assert!(before < 10, "{answer}");
+        sleep(2 * SLOW).await;
+        assert_eq!(scrolls(&server), before, "nothing comes later");
+        (server, answer)
+    }
+    let take = repeats(|server| {
+        server.store.update(|s| s.take()).unwrap();
+    });
+    let protect = repeats(|server| {
+        let protect = |s: &mut state::State| s.protected.insert("com.example.new".into());
+        server.store.update(protect).unwrap();
+    });
+    let vault = repeats(|server| server.phone.show(app_in_front(VAULT)));
+    let (take, protect, vault) = tokio::join!(take, protect, vault);
+    for ((_, answer), taken) in [(take, true), (protect, false), (vault, false)] {
+        let report = &answer["structuredContent"];
+        assert_eq!(report["reason"] == "taken_over", taken, "{answer}");
+        // What earlier rounds did still counts.
+        let outcome = report["outcome"].as_str().unwrap();
+        assert!(["partly_sent", "unknown"].contains(&outcome), "{answer}");
+        assert!(!answer.to_string().contains(VAULT), "{answer}");
+    }
+}
+
+#[tokio::test]
 async fn repeating_has_limits_and_the_same_rules() {
     let phone = Fake::default();
     let mut tree = keypad_tree();
