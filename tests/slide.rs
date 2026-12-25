@@ -276,7 +276,7 @@ async fn after_a_move_a_value_that_cannot_be_read_is_unknown() {
     let takes_over = move |_: &mut Phone| {
         let mut state = orchardhand::serve::state::State::default();
         state.take();
-        std::fs::write(dir.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+        common::write_state(&dir, &state);
     };
     let cases: Vec<Then> = vec![
         (shows(|| vec![label("Done", 300.0)]), "not_found"),

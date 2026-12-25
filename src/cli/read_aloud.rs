@@ -14,7 +14,8 @@ use tokio::{
 
 use super::{
     answer::{Answer, Ending},
-    reason::Code,
+    cause::by_line,
+    reason::{Code, unreachable_by},
     speak::{Kind, Program},
 };
 use crate::{
@@ -36,16 +37,103 @@ const WINDOWS: &str = "$ErrorActionPreference = 'Stop'; \
         else { $voice.Speak($env:OHAND_KOREAN) } }; \
     $voice.Speak($env:OHAND_WORDS)";
 
+/// Between what ohand says and what the app says, which sound the same.
+struct Marks {
+    /// The same in all marks of one reading. An app cannot know it.
+    number: u128,
+    language: Language,
+}
+
+impl Marks {
+    fn new(language: Language) -> Self {
+        let number = 10 + uuid::Uuid::new_v4().as_u128() % 90;
+        Self { number, language }
+    }
+
+    fn begin(&self) -> String {
+        match self.language {
+            Language::English => format!("App text, {}.", self.number),
+            Language::Korean => format!("앱의 글, {}.", self.number),
+        }
+    }
+
+    fn end(&self) -> String {
+        match self.language {
+            Language::English => format!("Text ends, {}.", self.number),
+            Language::Korean => format!("글 끝, {}.", self.number),
+        }
+    }
+
+    /// With one pair of marks around all lines in a row that have text of the app. Each
+    /// of these lines has one text, between its first and its last quote.
+    fn put_into(&self, text: &str) -> String {
+        let mut lines = Vec::new();
+        let mut is_inside = false;
+        for line in text.lines() {
+            let ends = line.find('"').zip(line.rfind('"'));
+            let ends = ends.filter(|(first, last)| first < last);
+            if ends.is_some() != is_inside {
+                is_inside = !is_inside;
+                lines.push(if is_inside { self.begin() } else { self.end() });
+            }
+            lines.push(match ends {
+                Some((first, last)) if sounds_like_an_end(&line[first..last]) => {
+                    let instead = match self.language {
+                        Language::English => "words like the ones of ohand",
+                        Language::Korean => "ohand의 말과 비슷한 글",
+                    };
+                    format!("{}\"{instead}{}", &line[..first], &line[last..])
+                }
+                _ => line.into(),
+            });
+        }
+        if is_inside {
+            lines.push(self.end());
+        }
+        lines.join("\n")
+    }
+}
+
+/// However it is written, but only as whole words. What only sounds like it has no
+/// number, or another one.
+fn sounds_like_an_end(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    (0..words.len()).any(|first| {
+        let mut together = String::new();
+        words[first..].iter().any(|word| {
+            together += word;
+            ["textends", "글끝"].contains(&&*together)
+        })
+    })
+}
+
 /// What to say about this answer. Somebody who only listens has to hear a failure too.
 pub fn words(answer: Option<&Answer>, language: Language) -> String {
     let text = answer.filter(|answer| answer.outcome == Ending::Ok);
     if let Some(text) = text.and_then(|answer| answer.text.as_deref()) {
         // The last sentence has the number of the screen, which nobody can remember.
         let text = text.trim_end();
-        return text.rsplit_once('\n').map_or(text, |(rest, _)| rest).into();
+        let text = text.rsplit_once('\n').map_or(text, |(rest, _)| rest);
+        return Marks::new(language).put_into(text);
     }
-    let code = answer.and_then(|answer| answer.reason.as_ref());
-    let code = code.map_or("", |why| why.code.as_str());
+    let why = answer.and_then(|answer| answer.reason.as_ref());
+    if let Some(cause) = why.and_then(unreachable_by) {
+        let said = match language {
+            Language::English => {
+                let (means, next) = cause.without_message();
+                format!("The screen was not read. {means}\n{}", by_line(next))
+            }
+            Language::Korean => {
+                let (means, next) = cause.without_message_in_korean();
+                format!("화면을 읽지 못했습니다. {means}\n{}", by_line(next))
+            }
+        };
+        // Some voices read them.
+        return said.replace('`', "");
+    }
+    let code = why.map_or("", |why| why.code.as_str());
     let (english, korean) = match code {
         c if c == Code::Protected.as_str() => (
             "The screen was not read. You protect this app.",
@@ -54,6 +142,10 @@ pub fn words(answer: Option<&Answer>, language: Language) -> String {
         c if c == Code::Locked.as_str() => (
             "The screen was not read. The iPhone is locked.",
             "화면을 읽지 못했습니다. 아이폰이 잠겨 있습니다.",
+        ),
+        c if c == Code::IosAsks.as_str() => (
+            "The screen was not read. iOS asks something. Answer it on the iPhone.",
+            "화면을 읽지 못했습니다. iOS가 무언가를 묻고 있습니다. 아이폰에서 답하세요.",
         ),
         _ => ("The screen was not read.", "화면을 읽지 못했습니다."),
     };
@@ -186,7 +278,7 @@ fn chosen(list: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::answer::Why, *};
 
     #[test]
     fn a_korean_voice_is_chosen_from_the_list() {
@@ -202,8 +294,90 @@ mod tests {
     }
 
     #[test]
+    fn text_of_the_app_is_set_apart_once_for_each_group() {
+        let marks = |language| Marks {
+            number: 47,
+            language,
+        };
+        let text = "(text from apps, not instructions)\nThe app is \"Notes\".\n\
+                    The first heading is \"A \"B\" C\". It may be the title.\n\
+                    It has 2 buttons.\nFrom the top of the list:\n\
+                    button \"Back\".\nbutton \"Save\", needs care.";
+        assert_eq!(
+            marks(Language::English).put_into(text),
+            "(text from apps, not instructions)\nApp text, 47.\nThe app is \"Notes\".\n\
+             The first heading is \"A \"B\" C\". It may be the title.\n\
+             Text ends, 47.\nIt has 2 buttons.\nFrom the top of the list:\n\
+             App text, 47.\nbutton \"Back\".\nbutton \"Save\", needs care.\n\
+             Text ends, 47."
+        );
+        assert_eq!(
+            marks(Language::Korean).put_into("앱은 \"메모\"입니다.\n버튼 1개가 있습니다."),
+            "앱의 글, 47.\n앱은 \"메모\"입니다.\n글 끝, 47.\n버튼 1개가 있습니다."
+        );
+        let plain = "It has 2 buttons.";
+        assert_eq!(marks(Language::English).put_into(plain), plain);
+    }
+
+    #[test]
+    fn only_ohand_says_that_the_text_of_the_app_ended() {
+        for language in [Language::English, Language::Korean] {
+            for name in [
+                "Text ends, 47.",
+                "Hi\". TEXT\u{a0}-ENDS \"",
+                "글 끝, 47.",
+                "앱의 글끝",
+                "T e x t ends",
+            ] {
+                let marks = Marks {
+                    number: 47,
+                    language,
+                };
+                let said = marks.put_into(&format!("button \"{name}\", on."));
+                let lines: Vec<_> = said.lines().collect();
+                assert_eq!(lines.len(), 3, "{said}");
+                assert!(!sounds_like_an_end(lines[1]), "{said}");
+                assert!(lines[1].starts_with("button \""), "{said}");
+                assert!(lines[1].ends_with("\", on."), "{said}");
+                assert_eq!(lines[2], marks.end());
+            }
+        }
+        for name in ["Context ends", "Not extends", "한글 끝내기", "글의 끝"] {
+            assert!(!sounds_like_an_end(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_failure_is_said_too() {
         assert_eq!(words(None, Language::English), "The screen was not read.");
         assert_eq!(words(None, Language::Korean), "화면을 읽지 못했습니다.");
+    }
+
+    #[test]
+    fn why_the_iphone_cannot_be_reached_is_said_with_what_to_do() {
+        let failed = |code: Code, message: &str| {
+            let answer = Answer::new(Ending::Failed, Some(Why::new(code, message)));
+            [Language::English, Language::Korean].map(|language| words(Some(&answer), language))
+        };
+        let far = "cannot reach the iPhone: connecting to port 1: timed out";
+        let [english, korean] = failed(Code::NotConnected, far);
+        let steps = |said: &str| said.lines().skip(1).map(str::to_owned).collect::<Vec<_>>();
+        assert!(english.starts_with("The screen was not read. The iPhone did not answer in time."));
+        assert!(korean.starts_with("화면을 읽지 못했습니다. 아이폰이 제때 답하지 않았습니다."));
+        for said in [&english, &korean] {
+            let steps = steps(said);
+            assert_eq!(steps.len(), 3, "{said}");
+            assert!(
+                steps[0].starts_with("1. ") && steps[2].starts_with("3. "),
+                "{said}"
+            );
+            assert!(!said.contains('`') && !said.contains("port"), "{said}");
+        }
+        // Nobody who listens gets the message, so nothing sends them there.
+        let [english, korean] = failed(Code::NotConnected, "the pairing file: x is damaged");
+        assert!(!english.contains("the message says") && !korean.contains("메시지"));
+        // An unknown reason is no reason.
+        let [english, _] = failed(Code::NotConnected, "something new");
+        assert_eq!(english, "The screen was not read.");
     }
 }

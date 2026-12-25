@@ -8,14 +8,14 @@ use tokio::time::timeout;
 
 use super::{
     answer::Why,
-    cause::{Cause, LastFailure},
+    cause::{Cause, LastFailure, by_line},
     devices::Found,
     saved,
     setup::words::Language,
     way::{Kind, Peer, Way},
 };
 use crate::{
-    control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
+    control::{Asks, Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
     serve::shortcut::{self, Works},
@@ -72,11 +72,13 @@ pub struct Health {
     pub locked: Option<bool>,
     pub power: Power,
     pub developer_mode: Option<bool>,
+    pub asks: Option<Asks>,
 }
 
 impl Health {
     pub async fn from(front: Option<Front>, power: Powering) -> Self {
         Self {
+            asks: front.as_ref().and_then(Front::asks),
             locked: match &front {
                 Some(Front::Locked) => Some(true),
                 Some(Front::App(_) | Front::Home | Front::Hidden) => Some(false),
@@ -138,14 +140,16 @@ impl Status {
             None if found.connected => status,
             None => status.because("not connected", &way),
         };
-        if let Some(why) = status.reason.as_mut().filter(|_| !found.connected) {
+        let says_so = |why: &Why| why.message.starts_with("cannot reach the iPhone");
+        let reason = status.reason.as_mut();
+        if let Some(why) = reason.filter(|why| !found.connected && !says_so(why)) {
             why.message = Error::Connect(why.message.clone()).to_string();
         }
         status.reached(way)
     }
 
     pub fn connected(health: Health, paired: Option<bool>) -> Self {
-        Self {
+        let status = Self {
             connected: true,
             locked: health.locked,
             battery: health.power.percent,
@@ -155,6 +159,10 @@ impl Status {
             developer_image: Some(true),
             paired,
             ..Self::default()
+        };
+        match health.asks {
+            Some(asks) => status.because(asks.as_str(), &Way::default()),
+            None => status,
         }
     }
 
@@ -213,6 +221,11 @@ impl Status {
             }
             _ => self.last_failure = LastFailure::load(dir),
         }
+        self.with_stops()
+    }
+
+    /// Also says why nothing can be done although there is a connection.
+    pub fn with_stops(mut self) -> Self {
         // With a connection these keep every input out all the same.
         let stops = match (self.locked, self.developer_mode) {
             (Some(true), _) => Some(Cause::Locked),
@@ -287,7 +300,7 @@ impl Status {
             let (when, means) = (saved::ago(last.age()), last.code.means());
             lines.push(format!("Last failure: {when}. {means}"));
         }
-        lines.extend(self.next.map(|next| format!("Next: {next}")));
+        lines.extend(self.next.map(|next| by_line(&format!("Next: {next}"))));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "Shortcut on the iPhone: can take control".into(),
@@ -384,7 +397,9 @@ impl Status {
             lines.push(format!("마지막 실패는 {when} 있었습니다. {means}"));
         }
         lines
-            .extend(known.map(|(cause, _)| format!("이제 이렇게 하세요. {}", cause.in_korean().1)));
+            .extend(known.map(|(cause, _)| {
+                by_line(&format!("이제 이렇게 하세요. {}", cause.in_korean().1))
+            }));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),
@@ -469,6 +484,15 @@ mod tests {
         // That comes first.
         phone.show(Front::Locked);
         assert!(ask().await.reason.is_none());
+        phone.show(Front::asked(Asks::Location));
+        let asks = ask().await;
+        assert_eq!(asks.reason.as_ref().unwrap().code, "ios_asks_location");
+        let korean = asks.in_korean().join(" ");
+        assert!(
+            korean.contains("iOS가 위치에 대해 묻고 있습니다."),
+            "{korean}"
+        );
+        assert!(!korean.contains("영어로"), "{korean}");
         phone.show(Front::Home);
 
         phone.trouble(Trouble::None);
@@ -528,7 +552,7 @@ mod tests {
             let (means, next) = cause.in_korean();
             assert_eq!(said[..2], ["아이폰에 연결할 수 없습니다.", means]);
             assert_eq!(said[2], "자세한 이유는 영어로 이렇습니다. it said so");
-            assert!(said.last().unwrap().ends_with(next));
+            assert!(said.last().unwrap().ends_with(&by_line(next)));
             for text in [means, next] {
                 let ends = ["다.", "요."];
                 assert!(ends.iter().any(|end| text.ends_with(end)), "{text}");

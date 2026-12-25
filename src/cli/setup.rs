@@ -814,7 +814,7 @@ impl<W: World> Flow<'_, W> {
             "app_hidden" => todo(Line::DeveloperModeOff, here()),
             "taken_over" => todo(Line::Taken, Watch::Control),
             // The iPhone answered, and what it shows is not for ohand.
-            "protected" | "app_unclear" | "app_switcher" | "app_changed" => {
+            "protected" | "app_unclear" | "ios_asks" | "app_switcher" | "app_changed" => {
                 self.world.say(&Line::ConnectedUnseen.into());
                 Ok(address.clone())
             }
@@ -852,18 +852,26 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
             return Stop::End(Words::with(Line::PairingFile, sentence(message)));
         }
         Cause::OtherDevice => return Stop::End(Line::OtherDevice.into()),
-        Cause::NoTailscale => return Stop::Todo(Line::TailscaleOff.into(), Watch::Tailnet),
+        // The iPhone is tried again, because without a Tailscale command nothing else tells
+        // that it is on.
+        Cause::NoTailscale => Line::TailscaleOff,
         Cause::Locked => Line::Locked,
         Cause::DeveloperMode => Line::DeveloperModeOff,
         Cause::Refused => Line::NotOnWifi,
         Cause::NoAnswer | Cause::Lost | Cause::Offline | Cause::NotInTailnet => Line::NoAnswer,
         Cause::Preparing | Cause::Connecting => Line::Preparing,
         Cause::DeveloperImage => Line::NotReady,
-        Cause::InUse => Line::InUse,
+        Cause::InUse | Cause::OtherOhand => Line::InUse,
         Cause::Proxy => Line::Proxy,
         Cause::Tunnel => Line::Tunnel,
-        // Setup asks for no apps.
-        Cause::AppsSilent | Cause::NoCable | Cause::Unknown => Line::Unknown,
+        // Setup asks for no apps, and it does not look at what is in front.
+        Cause::AppsSilent
+        | Cause::NoCable
+        | Cause::NoNetwork
+        | Cause::NoInternet
+        | Cause::AsksLocation
+        | Cause::Asks
+        | Cause::Unknown => Line::Unknown,
     };
     let words = match line {
         Line::Unknown => Words::with(line, sentence(message)),

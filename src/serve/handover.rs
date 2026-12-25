@@ -22,10 +22,11 @@ use uuid::Uuid;
 use super::{
     invite, journal, private,
     state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
+    view,
 };
 use crate::{
     aloud::warn,
-    cli::setup::words::Line,
+    cli::{setup::words::Line, why},
     phone::{Error, Result},
 };
 
@@ -115,7 +116,7 @@ pub fn serve(store: &Store) -> Result<Running> {
         let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                for old in [FILE, invite::FILE] {
+                for old in [FILE, invite::FILE, view::FILE] {
                     forget(store, old)?;
                 }
                 return Ok(Running(file));
@@ -333,11 +334,11 @@ pub(super) fn take_to_invite(
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(Error::Invalid(format!(
-                    "nobody was invited, because another program keeps {} locked. End it and try \
-                     again",
-                    store.dir().join(INVITING_LOCK).display()
-                )));
+                return Err(why::INVITING_LOCKED.error(&[&store
+                    .dir()
+                    .join(INVITING_LOCK)
+                    .display()
+                    .to_string()]));
             }
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }

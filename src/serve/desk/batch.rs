@@ -135,6 +135,8 @@ pub struct Batched {
     pub done: usize,
     /// The steps among them that a condition left out, counted from 0.
     pub left_out: Vec<usize>,
+    /// How long each step took. `None` when it did not begin or did not end.
+    pub took: Vec<Option<Duration>>,
     /// How many whole rounds each [`Move::Until`] had, if any, with its number from 0.
     pub rounds: Vec<(usize, u32)>,
     pub of: usize,
@@ -147,6 +149,8 @@ pub struct Batched {
     pub view: Option<Box<View>>,
     /// Instead of the picture.
     pub text: Option<Box<Text>>,
+    /// The screen at the end is as it was before. Only when all steps were done.
+    pub unchanged: Option<Unchanged>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
 }
@@ -174,6 +178,7 @@ impl Batched {
             outcome,
             done: 0,
             left_out: Vec::new(),
+            took: Vec::new(),
             rounds: Vec::new(),
             of,
             stopped: Some(Stopped {
@@ -186,6 +191,7 @@ impl Batched {
             pictures: Vec::new(),
             view: None,
             text: None,
+            unchanged: None,
             taken_over: false,
         }
     }
@@ -229,6 +235,17 @@ struct Counts {
     again: bool,
     /// How the step ended that was not done.
     failed: Option<Outcome>,
+    /// When each step began that has not ended, and how long it took.
+    times: Vec<(Option<Instant>, Option<Duration>)>,
+}
+
+impl Counts {
+    fn time(&mut self, step: usize) -> &mut (Option<Instant>, Option<Duration>) {
+        if self.times.len() <= step {
+            self.times.resize(step + 1, (None, None));
+        }
+        &mut self.times[step]
+    }
 }
 
 /// How far a batch got, also when nobody waits for its report any more.
@@ -240,8 +257,15 @@ impl Progress {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// How long each of so many steps took. `None` when it did not begin or did not end.
+    fn took(&self, steps: usize) -> Vec<Option<Duration>> {
+        let mut counts = self.counts();
+        (0..steps).map(|step| counts.time(step).1).collect()
+    }
+
     /// The answer when the server ended the batch.
     pub fn cut(&self, steps: &[Move], why: String) -> Batched {
+        let took = self.took(steps.len());
         let counts = self.counts();
         let (done, begun) = (counts.done, counts.begun);
         let open = steps.get(done..begun).unwrap_or_default();
@@ -265,6 +289,7 @@ impl Progress {
             ),
             done,
             left_out: counts.left_out.clone(),
+            took,
             stopped: Some(stopped),
             ..Batched::failed(steps.len(), false, why)
         }
@@ -314,6 +339,7 @@ impl Gate for Guard {
         &'a self,
         next: Next<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        self.progress.counts().time(next.step).0 = Some(Instant::now());
         Box::pin(async move {
             Apart::before(&self.watch, next.action).await;
             self.check(&next)?;
@@ -329,10 +355,17 @@ impl Gate for Guard {
 
     fn after(&self, step: usize, report: &Report) {
         let mut counts = self.progress.counts();
+        let time = counts.time(step);
+        if let Some(began) = time.0.take() {
+            // All rounds of a step that came again.
+            *time.1.get_or_insert_default() += began.elapsed();
+        }
         let is_done = report.outcome != Outcome::Unknown
             && matches!(
                 report.reason,
-                None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::LeftOut)
+                None | Some(
+                    Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded | Reason::LeftOut
+                )
             );
         if report.reason == Some(Reason::LeftOut) {
             counts.left_out.push(step);
@@ -559,15 +592,33 @@ impl Hands<'_> {
             ),
             done,
             left_out,
+            took: run.progress.took(steps.len()),
             rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
-            detail: run.held.get().then(|| HELD.to_owned()),
+            detail: match (run.held.get(), report.added_to()) {
+                (true, _) => Some(HELD.to_owned()),
+                (false, Some(step)) => Some(format!("Step {}: {}", step + 1, Reason::TextAdded)),
+                (false, None) => None,
+            },
             pictures: Vec::new(),
             view: None,
             text: None,
+            unchanged: None,
             taken_over: false,
         };
+        // Other steps, such as opening an app that is there already, may change nothing.
+        let mut done = steps.iter().take(batched.done).enumerate();
+        let has_acted = done.any(|(i, step)| step.needs_look() && !batched.left_out.contains(&i));
+        if batched.stopped.is_none() && has_acted {
+            let look = self.looks.get(&run.caller.connection);
+            let mut look = look.copied().unwrap_or_default();
+            if steps.iter().any(|step| matches!(step, Move::Type { .. })) {
+                // What is in most fields is withheld, so a text says the same then.
+                look.text = None;
+            }
+            run.before.set(look);
+        }
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
             self.looks.clear();
@@ -587,7 +638,8 @@ impl Hands<'_> {
                 && let Some(shot) = step.capture.take()
             {
                 *self.latest = Some(shot.id);
-                if may_look && self.may_show(step.front.as_ref())? {
+                // The batch was sent, so only the picture is missing when nobody can tell.
+                if may_look && self.may_show(step.front.as_ref()).unwrap_or(false) {
                     batched.pictures.push((i, shot.png));
                 }
             }
@@ -624,7 +676,11 @@ impl Hands<'_> {
         };
         if may_look && !is_locking && is_worth_a_look {
             match self.read_result(run, None, goal).await {
-                Ok((text, _)) => batched.text = Some(Box::new(text)),
+                Ok((text, is_same)) => {
+                    batched.text = Some(Box::new(text));
+                    let is_same = is_same == Some(true);
+                    batched.unchanged = is_same.then_some(Unchanged::SameText);
+                }
                 Err(why) => {
                     let before = batched.detail.take();
                     let before = before.map_or(String::new(), |d| format!("{d}. "));

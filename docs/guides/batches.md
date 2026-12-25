@@ -1,6 +1,6 @@
 # Send several steps at once
 
-A batch sends up to 20 steps in one request, in up to 120 seconds unless you set another `time`. Use it for keypads and
+A batch sends up to 20 steps in one request, in up to 120 seconds unless you set another `time`. Use it for Calculator and
 other screens you know, where looking after every tap takes too long. It is part of the [Rust module](open-connection.md),
 not of the commands.
 

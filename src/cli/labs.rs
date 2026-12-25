@@ -8,7 +8,10 @@
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 use super::saved;
-use crate::phone::{Error, Result};
+use crate::{
+    phone::{Error, Result},
+    plain,
+};
 
 const FILE: &str = "labs.json";
 
@@ -81,8 +84,9 @@ pub fn describe(dir: &Path, all: &[Lab]) -> Result<String> {
     let on = load(dir)?;
     let lines = all.iter().map(|lab| {
         let state = if on.contains(lab.name) { "on" } else { "off" };
+        let gap = plain::gap();
         format!(
-            "{}  {state}  {}  Known problems: {}  (issue #{})",
+            "{}{gap}{state}{gap}{}{gap}Known problems: {}{gap}(issue #{})",
             lab.name, lab.about, lab.problems, lab.issue
         )
     });

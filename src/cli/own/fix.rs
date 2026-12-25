@@ -5,9 +5,9 @@ use std::{ops::RangeInclusive, path::Path};
 
 use clap::ValueEnum;
 
-use super::{Own, Page, Person, Step, agrees, printable, word};
+use super::{Own, Page, Person, Step, agrees, asked, printable, word};
 use crate::{
-    cli::steps::quoted,
+    cli::{setup::words::Language, steps::quoted},
     phone::Result,
     risk::{Asks, asks, ends_something, is_risky, is_vague},
 };
@@ -122,6 +122,7 @@ impl Own {
         let mut lines = self.lines.clone();
         lines[at] = line;
         let new = Self::new(self.app.clone(), lines).ok()?;
+        new.check_keys().ok()?;
         let new = new.made_by(self.by.clone());
         let same_wish = new.steps[at].wants() == (self.steps[at].wants().0, name);
         let same_asks = |at| new.asks_at(at) == self.asks_at(at);
@@ -159,17 +160,10 @@ pub(super) fn find(
 }
 
 impl Fix {
-    fn question(&self, name: &str, old: &Own) -> String {
+    fn question(&self, name: &str, old: &Own, language: Language) -> String {
         let Self { at, own } = self;
-        format!(
-            "Step {} of {name} is not on the screen, but one thing with a similar name is.\n  \
-             saved: {}\n  now:   {}\nThe new name is from the app, so it can say \
-             anything. Look at the iPhone.\nChange the preset {name} to this? Nothing is tapped \
-             now. [y/N] ",
-            at + 1,
-            printable(&old.lines[*at]),
-            own.lines[*at],
-        )
+        let saved = printable(&old.lines[*at]);
+        asked::change(name, at + 1, &saved, &own.lines[*at], language)
     }
 
     /// Asks the owner, and changes the preset only after a yes.
@@ -180,7 +174,7 @@ impl Fix {
         old: &Own,
         person: &Person,
     ) -> Result<bool> {
-        if !agrees(person, self.question(name, old)).await {
+        if !agrees(person, self.question(name, old, person.language)).await {
             return Ok(false);
         }
         // The question may have been there for a while.
@@ -273,6 +267,21 @@ mod tests {
         assert_eq!(proposed("New", &["New note", "New chat"]), None);
         assert_eq!(proposed("New", &["New note", "New note"]), None);
         assert_eq!(proposed("New", &["New", "New", "New note"]), None);
+    }
+
+    #[test]
+    fn both_languages_show_what_would_be_saved() {
+        let old = tap("New");
+        let fix = find(&old, &page(&[("button", "New note")]), 0..=0, 0, &[]).unwrap();
+        for (language, asks) in [
+            (Language::English, "Change the preset mine to this?"),
+            (Language::Korean, "프리셋 mine, 이렇게 바꿀까요?"),
+        ] {
+            let question = fix.question("mine", &old, language);
+            for part in [asks, &old.lines[0], &fix.own.lines[0]] {
+                assert!(question.contains(part), "{part}: {question}");
+            }
+        }
     }
 
     #[test]

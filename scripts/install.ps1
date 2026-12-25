@@ -320,9 +320,15 @@ try {
         if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
             throw 'Building needs Rust (https://rustup.rs). To install a built ohand use -Download.'
         }
-        & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target"
+        # With a target in the settings of cargo, it goes to a folder of its own. Only that
+        # part of the path is used, because other letters may not arrive as they are.
+        $said = & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target" `
+            --message-format=json-render-diagnostics
         if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
-        $From = "$repo\target\release\ohand.exe"
+        $built = $said | Select-String -CaseSensitive '"executable":".*\\\\target\\\\((?:[^\\"]+\\\\)?release\\\\ohand\.exe)"' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value.Replace('\\', '\') }
+        if (-not $built) { throw 'cargo did not say where it put ohand.' }
+        $From = "$repo\target\$built"
     }
     if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
 
