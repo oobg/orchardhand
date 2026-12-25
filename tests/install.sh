@@ -56,6 +56,22 @@ cmp "$ohand" "$bin"                         # the old version survived
 )
 cmp "$ohand" "$bin"
 
+# The record cannot get its place once the program has.
+mkdir "$tmp/no-record"
+# shellcheck disable=SC2016 # for the other script
+echo 'case "$3" in */installed) exit 1 ;; esac; exec /bin/mv "$@"' > "$tmp/no-record/mv"
+chmod +x "$tmp/no-record/mv"
+{ echo '#!/bin/sh'; echo 'echo "ohand 9"'; } > "$tmp/newer"
+chmod +x "$tmp/newer"
+refused env PATH="$tmp/no-record:$PATH" "$install" --from "$tmp/newer"
+cmp "$ohand" "$bin"
+"$install" --check --replaces "$bin"
+[ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
+"$install" --uninstall
+refused env PATH="$tmp/no-record:$PATH" "$install" --from "$ohand"
+[ ! -e "$bin" ] || fail "left a program that it does not know"
+"$install" --from "$ohand"
+
 (unset OHAND_INSTALL_DIR && "$install" --uninstall) # it knows where
 "$install" --uninstall                      # again
 [ ! -e "$bin" ] || fail "did not remove $bin"
