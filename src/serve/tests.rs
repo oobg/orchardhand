@@ -272,7 +272,7 @@ fn names(list: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     /// In characters. There is a little room for one or two more tools.
-    const TOOLS_AT_MOST: usize = 21_300;
+    const TOOLS_AT_MOST: usize = 22_500;
     const INSTRUCTIONS_AT_MOST: usize = 2_200;
     let server = start(Fake::default()).await;
     let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
@@ -2570,6 +2570,7 @@ async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
         ("iphone_tap", json!({ "name": "Secret plan" })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2856,6 +2857,7 @@ async fn every_action_can_answer_with_a_short_list() {
     assert_eq!(server.phone.looks(), 0);
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2887,6 +2889,10 @@ async fn a_goal_that_is_too_long_is_refused_at_once() {
         ("iphone_tap", json!({ "pick": 1, "screen": screen })),
         ("iphone_tap", json!({ "name": "Recipes", "screen": screen })),
         ("iphone_open_app", json!({ "app": APP })),
+        (
+            "iphone_scroll",
+            json!({ "direction": "down", "capture": capture }),
+        ),
         (
             "iphone_enter_text",
             json!({ "text": "a", "keyboard": "english", "capture": capture }),
@@ -3560,6 +3566,34 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     server.look().await;
     let opened = result(server.call("iphone_open_app", open_app())).await;
     assert_eq!(detail(&opened), "", "{opened}");
+}
+
+#[tokio::test]
+async fn an_agent_chooses_what_it_gets_after_a_scroll() {
+    const SAME: &str = "the same as when you last looked";
+    let server = start(keypad()).await;
+    let scroll = |capture: u64, answer: Option<&str>| {
+        let mut scroll = json!({ "direction": "down", "capture": capture });
+        if let Some(answer) = answer {
+            scroll["answer"] = answer.into();
+        }
+        server.call("iphone_scroll", scroll)
+    };
+    for (answer, pictures) in [(None, 1), (Some("picture"), 1), (Some("nothing"), 0)] {
+        let capture = server.look().await;
+        let done = result(scroll(capture, answer)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(images(&done), pictures, "{answer:?}: {done}");
+        assert!(!done.to_string().contains("Secret plan"), "{done}");
+    }
+
+    // A text is compared with the text before.
+    read_now(&server).await;
+    let capture = server.look().await;
+    let same = result(scroll(capture, Some("text"))).await;
+    assert!(same.to_string().contains("Secret plan"), "{same}");
+    assert_eq!(images(&same), 0);
+    assert!(detail(&same).contains(SAME), "{same}");
 }
 
 #[tokio::test]

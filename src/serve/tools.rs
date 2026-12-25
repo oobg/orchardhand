@@ -292,6 +292,14 @@ struct Scroll {
     /// The number of your newest screenshot.
     #[schemars(required)]
     capture: Option<u64>,
+    /// What to show afterwards. The default is "picture".
+    #[serde(default)]
+    #[schemars(with = "Shows")]
+    answer: Option<Shows>,
+    /// For "choices": what you want to do next.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    goal: Option<String>,
     /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
@@ -1017,14 +1025,19 @@ impl Tools {
         Parameters(Scroll {
             direction,
             capture,
+            answer,
+            goal,
             small,
         }): Parameters<Scroll>,
     ) -> CallToolResult {
         let Some(capture) = capture else {
             return refused(NO_CAPTURE.into());
         };
-        let direction = direction.into();
-        let order = Order::Scroll { direction, capture };
+        let order = Order::Scroll {
+            direction: direction.into(),
+            capture,
+            then: then(answer, goal, true),
+        };
         self.submit(&parts, left, order, small).await
     }
 

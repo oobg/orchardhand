@@ -154,6 +154,7 @@ pub enum Order {
     Scroll {
         direction: Direction,
         capture: u64,
+        then: Then,
     },
     Open {
         /// A bundle ID or the exact name of an installed app.
@@ -205,6 +206,7 @@ impl Order {
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
+            | Self::Scroll { then, .. }
             | Self::Type { then, .. }
             | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
