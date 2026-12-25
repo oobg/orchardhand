@@ -9,6 +9,7 @@ mod passed_on;
 
 use std::{
     cell::Cell,
+    fmt,
     future::pending,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
@@ -100,7 +101,7 @@ const PATIENT: Limits = Limits {
 };
 
 /// What happens while this computer waits for an iPhone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// The iPhone can find this computer from now on.
     Listening,
@@ -124,6 +125,25 @@ pub enum Event {
     /// The same, with the library's own words, which do not name the iPhone.
     #[serde(skip)]
     CannotStart(String),
+}
+
+/// Without the digits, so that they get into no log.
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Listening => "Listening",
+            Self::Came => "Came",
+            Self::Code(_) => "Code(..)",
+            Self::WrongCode => "WrongCode",
+            Self::Again => "Again",
+            Self::WrongCodes(pause) => return write!(f, "WrongCodes({pause:?})"),
+            Self::GoesOn => "GoesOn",
+            Self::TooOld => "TooOld",
+            Self::Ended => "Ended",
+            Self::NotStarted => "NotStarted",
+            Self::CannotStart(why) => return write!(f, "CannotStart({why:?})"),
+        })
+    }
 }
 
 /// Nobody came before the time was up.
