@@ -25,6 +25,7 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     aloud::warn_once,
@@ -32,7 +33,7 @@ use crate::{
         saved,
         setup::words::{Line, Words},
     },
-    notices::{Kind, Notice},
+    notices::{Feed, Kind, Notice},
     phone::{Error, Result},
 };
 
@@ -56,6 +57,17 @@ pub struct Hook {
 struct Hooks {
     last: u64,
     hooks: Vec<Hook>,
+}
+
+/// The one place that everyone hears about an iPhone from, in whichever process has the
+/// connection: the hooks, waiting agents, and whoever else listens to the feed. It tells by
+/// itself when control changes hands. That and the hooks end when the set is dropped.
+pub fn open_feed(dir: &Path, stop: CancellationToken) -> (Feed, JoinSet<()>) {
+    let feed = Feed::new(dir, stop);
+    let mut telling = JoinSet::new();
+    telling.spawn(run(dir.to_owned(), feed.listen()));
+    telling.spawn(feed.clone().follow());
+    (feed, telling)
 }
 
 fn load(dir: &Path) -> Result<Hooks> {
@@ -159,7 +171,7 @@ fn is_program(file: &Path) -> bool {
 
 /// Runs the hooks for every notice. When this is dropped, those that still run are
 /// ended.
-pub async fn run(dir: PathBuf, notices: Receiver<Notice>) {
+async fn run(dir: PathBuf, notices: Receiver<Notice>) {
     run_for(dir, notices, LONGEST).await;
 }
 
@@ -429,10 +441,10 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use tokio::time::sleep;
-    use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+    use tokio_util::task::AbortOnDropHandle;
 
     use super::*;
-    use crate::{notices::Feed, serve::state::temporary};
+    use crate::serve::state::temporary;
 
     const HELPER: &str = "hooks::tests::is_a_hook";
 
@@ -565,6 +577,32 @@ pub(crate) mod tests {
             (&"control.lost".into(), &2.into())
         );
         assert!(!taken.exists());
+    }
+
+    #[tokio::test]
+    async fn hooks_and_listeners_hear_the_same_event() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let taken = dir.join("taken");
+        add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
+        let (feed, telling) = open_feed(&dir, CancellationToken::new());
+        let mut heard = [feed.listen(), feed.listen()];
+        // Its first look has to be before the change.
+        sleep(Duration::from_millis(50)).await;
+        store.update(|s| s.take()).unwrap();
+        let text = until(|| {
+            fs::read_to_string(&taken)
+                .ok()
+                .filter(|t| t.ends_with('\n'))
+        })
+        .await;
+        let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for heard in &mut heard {
+            let notice = heard.recv().await.unwrap();
+            assert_eq!(serde_json::json!(notice), event);
+        }
+        drop(telling);
+        until(|| (feed.listeners() == heard.len()).then_some(())).await;
     }
 
     #[tokio::test]

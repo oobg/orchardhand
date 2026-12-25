@@ -665,6 +665,9 @@ pub enum Reason {
         "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
     )]
     NoEarlierApp,
+    /// For the steps of a [`Step::If`] or [`Step::Until`] that did not have to be done.
+    #[error("it was left out")]
+    LeftOut,
     #[error("the owner paused control")]
     Halted,
     #[error("ran out of time")]
@@ -925,6 +928,12 @@ impl Picker {
     }
 }
 
+impl fmt::Debug for Picker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Picker")
+    }
+}
+
 /// Why a [`Picker`] chose nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unpicked {
@@ -1162,6 +1171,9 @@ pub enum Condition {
     Shown(Selector),
     /// No longer on screen. Stops the batch when the screen cannot be read.
     Gone(Selector),
+    /// The screen that [`Step::TapRead`] reads has what this looks for. Only the app that
+    /// the batch expects counts.
+    Read(Picker),
     /// In front. From then on the batch expects this app.
     Front(Expect),
 }
@@ -1219,6 +1231,26 @@ pub enum Step {
     Pause(Duration),
     /// For the caller to look at later. It does not allow any further step.
     Capture,
+    /// Reads the screen like [`Condition::Read`]. When `pick` finds something within `time`,
+    /// the `then` steps right after this are done. When it surely finds nothing, the
+    /// `other` steps after those are. The rest of them is [`Reason::LeftOut`]. The batch
+    /// stops when nobody can tell. None of them can be another one of these.
+    If {
+        pick: Picker,
+        time: Duration,
+        then: usize,
+        other: usize,
+    },
+    /// Does the `body` steps right after this again and again until `pick` finds something,
+    /// and looks before each round. The batch stops when it is still not there after this
+    /// many rounds or this long. When it is there at once, they are [`Reason::LeftOut`].
+    /// None of them can be a [`Step::If`] or another one of these.
+    Until {
+        pick: Picker,
+        time: Duration,
+        times: u32,
+        body: usize,
+    },
 }
 
 impl Step {
@@ -1230,6 +1262,8 @@ impl Step {
             Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
+            // Each of its steps is one of its own.
+            Self::If { .. } | Self::Until { .. } => false,
         }
     }
 }
@@ -1254,6 +1288,12 @@ impl fmt::Debug for Step {
             Self::Check(condition) => write!(f, "Check({condition:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Capture => write!(f, "Capture"),
+            Self::If {
+                time, then, other, ..
+            } => write!(f, "If({time:?}, {then}, {other})"),
+            Self::Until {
+                time, times, body, ..
+            } => write!(f, "Until({time:?}, {times}, {body})"),
         }
     }
 }
@@ -1287,6 +1327,7 @@ pub trait Gate: fmt::Debug + Send + Sync {
 
     /// Told how each step ended, also a refused one and also when the caller has
     /// left. For taps in quick succession this comes after later ones have begun.
+    /// The steps of a [`Step::Until`] can come again, and once more when it is over.
     /// It should return soon, because the iPhone waits meanwhile.
     fn after(&self, step: usize, report: &Report);
 }
@@ -1329,8 +1370,12 @@ impl Batch {
 pub struct BatchReport {
     /// Names the batch in the [`Control::events`]. Each tap has its own number.
     pub input: Option<u64>,
-    /// The steps that were done, in order.
+    /// The steps that were done, in order. Those that were done again are only here with
+    /// their last round.
     pub done: Vec<Report>,
+    /// How many whole rounds each [`Step::Until`] had, by its number from 0. Only those
+    /// with one.
+    pub rounds: Vec<(usize, u32)>,
     /// `None` when every step was done.
     pub stopped: Option<Stopped>,
     /// Whether the screen stream showed a change since the first tap of the batch.
@@ -2021,6 +2066,7 @@ fn batch_failed(input: Option<u64>, report: Report) -> BatchReport {
     BatchReport {
         input,
         done: Vec::new(),
+        rounds: Vec::new(),
         stopped: Some(Stopped {
             step: 0,
             more_sent: 0,

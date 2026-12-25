@@ -5010,6 +5010,130 @@ async fn a_batch_with_an_impossible_gesture_sends_nothing() {
     }
 }
 
+/// Everything that moves a finger at a place that nobody looked at in a batch.
+fn blind() -> [Step; 3] {
+    [
+        one_swipe(),
+        Step::Swipe(swipe((0.2, 0.7), (0.8, 0.3), 300)),
+        Step::Gesture(two(0.2, 0.6, 0.0)),
+    ]
+}
+
+/// Repeats so many steps for three rounds, because what it looks for never comes.
+fn repeat(body: usize) -> Step {
+    Step::Until {
+        pick: Picker::new(|_| Err(Unpicked::NotYet)),
+        time: Duration::from_secs(60),
+        times: 3,
+        body,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_drags_and_moves_two_fingers_in_every_round() {
+    let phone = phone();
+    let [_, drag, zoom] = blind();
+    let batch = steps([repeat(2), drag, zoom]);
+    let report = start(&phone).batch(batch).await;
+    assert_eq!(report.rounds, [(0, 3)]);
+    assert_eq!(report.stopped.unwrap().step, 0);
+    let p = at(&phone);
+    let lifted = p.fingers.iter().filter(|fingers| !fingers.are_down).count();
+    assert_eq!(lifted, 3);
+    let drags = p.events.windows(2);
+    let drags = drags.filter(|two| **two == [Event::Down, Event::Move]);
+    assert_eq!(drags.count(), 3);
+}
+
+/// What nobody looked at since the keyboard came is not touched, also not in the next round.
+#[tokio::test(start_paused = true)]
+async fn a_text_in_a_repeat_or_a_condition_keeps_every_gesture_away() {
+    let tap_and_type = || [on("Field"), enter("ab", Field::Focused)];
+    let when = |then, other| Step::If {
+        pick: Picker::new(|_| Err(Unpicked::NotYet)),
+        time: Duration::from_secs(1),
+        then,
+        other,
+    };
+    for gesture in blind() {
+        let [tap, text] = tap_and_type();
+        let mut cases = vec![(vec![repeat(3), tap, text, gesture.clone()], 3)];
+        let [tap, text] = tap_and_type();
+        cases.push((vec![repeat(3), gesture.clone(), tap, text], 1));
+        let [tap, text] = tap_and_type();
+        cases.push((vec![repeat(2), tap, text, gesture.clone()], 3));
+        let [tap, text] = tap_and_type();
+        cases.push((vec![when(3, 0), tap, text, gesture.clone()], 3));
+        let [tap, text] = tap_and_type();
+        cases.push((vec![when(2, 0), tap, text, gesture.clone()], 3));
+        for (batch, refused_at) in cases {
+            let phone = phone();
+            let report = start(&phone).batch(steps(batch)).await;
+            let stopped = report.stopped.unwrap();
+            assert_eq!(stopped.step, refused_at, "{gesture:?}");
+            assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+            assert!(at(&phone).events.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gesture_in_a_repeat_waits_for_a_look_when_one_is_due() {
+    for gesture in blind() {
+        let phone = phone();
+        let control = start(&phone);
+        let long = Tap {
+            press: Press::Long(Duration::from_secs(5)),
+            ..middle()
+        };
+        let left = tokio::time::timeout(Duration::from_secs(2), control.tap(long)).await;
+        assert!(left.is_err());
+        sleep(Duration::from_millis(100)).await;
+        let before = at(&phone).events.len();
+        let report = control.batch(steps([repeat(1), gesture])).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!(stopped.step, 1);
+        assert_eq!(stopped.report.reason, Some(Reason::LookFirst));
+        assert_eq!(at(&phone).events.len(), before);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gesture_in_a_repeat_asks_every_round_whether_a_part_is_off_limits() {
+    for gesture in blind() {
+        let phone = phone();
+        let control = start(&phone);
+        let rounds = Arc::new(Mutex::new(0));
+        control.avoiding(move |front, way| {
+            if way.is_empty() {
+                return Ok(());
+            }
+            assert_eq!(front.cloned(), here());
+            let mut rounds = rounds.lock().unwrap();
+            *rounds += 1;
+            // One finger asks once, and two ask twice.
+            match *rounds > 2 {
+                true => Err(Reason::OffLimits),
+                false => Ok(()),
+            }
+        });
+        let report = control.batch(steps([repeat(1), gesture.clone()])).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!(stopped.step, 1, "{gesture:?}");
+        assert_eq!(stopped.report.outcome, Outcome::NotSent);
+        assert_eq!(stopped.report.reason, Some(Reason::OffLimits));
+        let expected = match gesture {
+            Step::Gesture(_) => 1,
+            _ => 2,
+        };
+        assert_eq!(rounds_done(&report.rounds), expected);
+    }
+}
+
+fn rounds_done(rounds: &[(usize, u32)]) -> u32 {
+    rounds.iter().map(|(_, rounds)| rounds).sum()
+}
+
 fn key(key: Key) -> KeyPress {
     KeyPress {
         key,

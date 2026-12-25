@@ -9,7 +9,7 @@ use crate::{
         answer::{Keyboard, Press},
         steps::{IN_BATCH, SWIPED, Trail},
     },
-    control::{self, Front, Outcome, Report, keys::Layout},
+    control::{self, BatchReport, Front, Outcome, Reason, Report, keys::Layout},
     serve::access::Caller,
 };
 
@@ -107,19 +107,33 @@ pub(super) fn ended(trail: &mut Trail, order: &Order, report: &Report, opened: O
     }
 }
 
-/// The same for a batch, of which the first steps were done. `last` is how it ended.
-pub(super) fn batch_ended(trail: &mut Trail, steps: &[Move], done: usize, last: Outcome) {
+/// The same for a batch. `last` is how it ended.
+pub(super) fn batch_ended(trail: &mut Trail, steps: &[Move], report: &BatchReport, last: Outcome) {
     if !trail.ends() {
         return;
     }
-    for step in &steps[..done.min(steps.len())] {
+    let is_done = |i: usize| {
+        let step = report.done.get(i);
+        step.is_some_and(|step| step.reason != Some(Reason::LeftOut))
+    };
+    // What earlier rounds did is in none of the reports when the last one was cut short.
+    if !report.rounds.is_empty() {
+        trail.other(IN_BATCH);
+    }
+    for (i, step) in steps.iter().enumerate().filter(|(i, _)| is_done(*i)) {
         match step {
             // Whether it is in front was not said for each step.
             Move::Open(_) => trail.forget(),
             Move::Home => trail.left(),
             Move::Back => trail.elsewhere(),
             Move::Scroll(_) => trail.other(SWIPED),
-            Move::WaitFor { .. } | Move::Pause(_) | Move::Picture => {}
+            Move::WaitFor { .. } | Move::WaitForNamed { .. } | Move::Pause(_) | Move::Picture => {}
+            // A preset cannot say when its steps are done.
+            Move::If { then, other, .. } if (i + 1..=i + then + other).any(is_done) => {
+                trail.other(IN_BATCH);
+            }
+            Move::Until { body, .. } if (i + 1..=i + body).any(is_done) => trail.other(IN_BATCH),
+            Move::If { .. } | Move::Until { .. } => {}
             Move::Tap { .. } | Move::TapNamed { .. } | Move::Type { .. } => trail.other(IN_BATCH),
         }
     }
