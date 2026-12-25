@@ -703,7 +703,7 @@ impl Session {
         if !front.is_some_and(|front| is_guided(&policy, front)) {
             return Err(changed());
         }
-        let view = guide::view(&tree);
+        let view = guide::told(&tree);
         let mut answer = Answer::new(Ending::Ok, None);
         answer.text = Some(match json {
             true => elements::json(&view),
@@ -746,11 +746,9 @@ impl Session {
         };
         let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
         let pick = move |tree: &Tree| {
-            let picked = pick(&guide::view(tree))?;
-            match guide::may_press(tree, &picked) {
-                true => Ok(picked),
-                false => Err(ONLY_ROWS.into()),
-            }
+            let picked = guide::reference(tree, &pick(&guide::told(tree))?);
+            let picked = picked.filter(|picked| guide::may_press(tree, picked));
+            picked.ok_or_else(|| ONLY_ROWS.into())
         };
         self.seen = None;
         let control = self.asking();
@@ -759,6 +757,9 @@ impl Session {
             .await;
         // They could show more than is told.
         (done.0.tree, done.0.screen, done.0.capture) = (None, None, None);
+        if matches!(done.0.reason, Some(Reason::Overlapped(_))) {
+            done.0.reason = Some(Reason::Covered);
+        }
         if let (None, Some(Reason::NotPicked(why))) = (&done.1, &done.0.reason) {
             self.still_permitted()?;
             done.1 = Some(match unclear() {

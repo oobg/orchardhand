@@ -773,7 +773,7 @@ async fn settings_can_be_opened_and_read_in_part() {
         tap(),
         typing("hi"),
         key(Key::VolumeUp),
-        named("Airplane", None, None),
+        named("Airplane Mode", None, None),
         batch(vec![tap_step()]),
     ] {
         let answer = ask(&mut session, request).await;
@@ -784,6 +784,17 @@ async fn settings_can_be_opened_and_read_in_part() {
     let hidden = ask(&mut session, named("Somebody", None, None)).await;
     assert_eq!(hidden.outcome, Ending::NotSent);
     assert_eq!(phone.taps(), 0);
+
+    // Something that is not told is in the same place.
+    let whole = phone.at().tree.clone().unwrap();
+    let mut covered = whole.clone();
+    covered.elements[0].frame = covered.elements[2].frame;
+    phone.at().tree = Some(covered);
+    let refused = ask(&mut session, named("General", None, None)).await;
+    let why = refused.reason.unwrap();
+    assert_eq!((refused.outcome, &*why.code), (Ending::NotSent, "overlapped"));
+    assert!(!why.message.contains("button") && !why.message.contains("300"), "{}", why.message);
+    phone.at().tree = Some(whole);
 
     let opened = ask(&mut session, named("General", None, None)).await;
     assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);

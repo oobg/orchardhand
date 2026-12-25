@@ -880,6 +880,13 @@ impl Tree {
         self.warnings.push(why);
     }
 
+    /// Gives the elements that are left the references of a screen with nothing else on it.
+    pub(crate) fn number_again(&mut self) {
+        for (element, number) in self.elements.iter_mut().zip(1..) {
+            element.id = format!("e{number}");
+        }
+    }
+
     /// The phone confirmed that it stopped reading its screen.
     pub(super) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
