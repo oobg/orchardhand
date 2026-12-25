@@ -18,12 +18,14 @@ pub(crate) mod links;
 pub mod named;
 mod names;
 pub mod net;
+pub mod notes;
 pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
 pub mod reason;
 pub mod revealed;
+mod room;
 pub mod rules;
 pub mod runs;
 pub mod saved;
@@ -402,6 +404,11 @@ pub enum Command {
         #[command(subcommand)]
         action: SkillAction,
     },
+    /// Short facts about apps that agents get when they use the app, such as where search is
+    Note {
+        #[command(subcommand)]
+        action: NoteAction,
+    },
     /// What a Safari tab sends and receives, for listening. Shows no values
     Net {
         #[command(subcommand)]
@@ -740,6 +747,38 @@ pub enum SkillAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum NoteAction {
+    /// Write one down. Only the owner does this
+    Add {
+        /// Bundle ID from `ohand apps`, or a short name of yours
+        app: String,
+        /// One short fact, in quotes
+        text: String,
+    },
+    /// List them
+    List {
+        /// Only the ones that were put away, because nobody used their app for 90 days
+        #[arg(long)]
+        away: bool,
+    },
+    /// Show one
+    Show {
+        /// From `ohand note list`
+        name: String,
+    },
+    /// Bring one back that was put away
+    Restore {
+        /// From `ohand note list --away`
+        name: String,
+    },
+    /// Remove one. Only the owner does this
+    Remove {
+        /// From `ohand note list`
+        name: String,
+    },
+}
+
 fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     // A place can be named = itself.
     let parsed = text.rsplit_once('=').and_then(|(name, at)| {
@@ -816,6 +855,7 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Note { .. }
                 | Self::Stats { .. }
                 | Self::Forget
                 | Self::Runs { .. }
@@ -830,6 +870,7 @@ impl Command {
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
+                | Self::Note { .. }
                 | Self::Stats { .. }
                 | Self::Forget
                 | Self::Labs { .. }
@@ -865,6 +906,9 @@ impl Command {
                 )
             }
             Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
+            Self::Note { action } => {
+                matches!(action, NoteAction::Add { .. } | NoteAction::Remove { .. })
+            }
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Edit { .. } | SkillAction::Remove { .. }
@@ -1119,6 +1163,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
+        Command::Note { action } => return use_notes(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
         Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
@@ -1742,6 +1787,40 @@ async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
         }
         SkillAction::Remove { name } => {
             if skill::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
+    match action {
+        NoteAction::Add { app, text } => {
+            let app = Aliases::load(dir)?.app(&app);
+            let person = own::person();
+            match notes::add(dir, &app, &text, person.as_deref()).await? {
+                Some(name) => println!("Saved as {name}."),
+                None => println!("Nothing was saved."),
+            }
+        }
+        NoteAction::List { away } => {
+            for (name, about) in notes::list(dir, away)? {
+                println!("{name}  {about}");
+            }
+            if !away && let Some(hint) = notes::hint(dir)? {
+                println!("{hint}");
+            }
+        }
+        NoteAction::Show { name } => println!("{}", notes::show(dir, &name)?),
+        NoteAction::Restore { name } => {
+            notes::restore(dir, &name)?;
+            println!("It is back in the list, and agents get it again.");
+        }
+        NoteAction::Remove { name } => {
+            if notes::remove(dir, &name, own::person().as_deref()).await? {
                 println!("Removed.");
             } else {
                 println!("Nothing was removed.");
@@ -2449,6 +2528,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Runs { .. }
         | Command::Preset { .. }
         | Command::Skill { .. }
+        | Command::Note { .. }
         | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {

@@ -25,6 +25,7 @@ use super::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
     names::{self, Names},
+    notes::Notes,
     state::{Rights, Store},
     timing::Times,
 };
@@ -810,6 +811,7 @@ pub struct Tools {
     runs: PathBuf,
     /// Only one draft at a time, so that none replaces another one.
     drafting: Arc<Mutex<()>>,
+    notes: Notes,
 }
 
 #[tool_router]
@@ -1204,6 +1206,7 @@ impl Tools {
             waiting: Places::default(),
             runs,
             drafting: Arc::default(),
+            notes: Notes::default(),
         }
     }
 
@@ -1296,7 +1299,11 @@ impl Tools {
         };
         times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
-        match answer {
+        let notes = match answer.app() {
+            Some(app) => self.notes.tell(&self.store, caller, app).await,
+            None => None,
+        };
+        let mut result = match answer {
             Answer::Status(status, screen) => {
                 let said = [status.clone(), serde_json::json!(screen).to_string()];
                 let answer = Status {
@@ -1323,7 +1330,9 @@ impl Tools {
             Answer::Batch(batch) => batch_report(*batch, times),
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
-        }
+        };
+        result.content.extend(notes.map(ContentBlock::text));
+        result
     }
 }
 
@@ -1345,6 +1354,7 @@ fn refused(why: String) -> CallToolResult {
         text: None,
         unchanged: None,
         taken_over: false,
+        opened: None,
     };
     report(acted, Times::default())
 }
@@ -1392,7 +1402,7 @@ fn report(acted: Acted, time: Times) -> CallToolResult {
         control::Outcome::Sent if !acted.is_partial => CallToolResult::structured(report),
         _ => CallToolResult::structured_error(report),
     };
-    result.content.extend(acted.view.as_ref().map(picture));
+    result.content.extend(acted.view.as_deref().map(picture));
     let text = acted.text.map(|text| ContentBlock::text(text.text));
     result.content.extend(text);
     result
