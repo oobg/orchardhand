@@ -762,9 +762,7 @@ async fn a_server_that_stops_lets_a_read_end() {
     };
     let both = both(Fake::at_pace(pace)).await;
     let stop = async {
-        while both.desk.live().working().is_none() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(both.desk.live().working().is_none());
         sleep(Duration::from_millis(100)).await;
         both.desk.close().await
     };
@@ -835,9 +833,7 @@ async fn turning_the_screen_off_ends_a_batch_between_two_steps() {
     let both = both(Fake::default()).await;
     assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
     let lock_soon = async {
-        while both.server.phone.actions().is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(both.server.phone.actions().is_empty());
         sleep(Duration::from_millis(300)).await;
         let locked = both.ask(lock()).await;
         assert_eq!(locked.outcome, Ending::Sent, "{locked:?}");
@@ -866,9 +862,7 @@ async fn turning_the_screen_off_ends_the_batch_of_an_agent_too() {
     let both = both(Fake::default()).await;
     both.server.look().await;
     let lock_soon = async {
-        while both.server.phone.actions().is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(both.server.phone.actions().is_empty());
         assert_eq!(both.ask(lock()).await.outcome, Ending::Sent);
     };
     let batch = result(both.server.call("iphone_batch", agent_waits()));
@@ -894,9 +888,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
         in_use(&both.server.phone).await;
         let ask = || both.ask(home());
         let locks = async {
-            while both.desk.waiting() < 3 {
-                sleep(Duration::from_millis(2)).await;
-            }
+            wait_while!(both.desk.waiting() < 3);
             both.ask(lock()).await
         };
         tokio::join!(ask(), ask(), ask(), locks)
@@ -999,9 +991,7 @@ async fn background(phone: &Fake) -> (std::path::PathBuf, Address, Keeping) {
     let (at, to, phone) = (dir.clone(), address.clone(), phone.clone());
     let idle = Duration::from_secs(60);
     let keeping = tokio::spawn(async move { keeper::keep(&at, to, phone, idle).await });
-    while keeper::describe(&dir).await.is_none() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(keeper::describe(&dir).await.is_none());
     (dir, address, keeping)
 }
 
@@ -1065,9 +1055,7 @@ async fn taken_while_the_server_takes_over(is_locked: bool) {
     let store = Store::open(&dir).unwrap();
     let running = asks(&dir, &address, home_and_wait());
     // The first press after a new connection waits.
-    while phone.actions().is_empty() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(phone.actions().is_empty());
     let waiting = asks(&dir, &address, home());
     sleep(Duration::from_millis(100)).await;
     let server = {
@@ -1138,9 +1126,7 @@ async fn a_command_does_not_begin_once_the_owner_took_control() {
         assert_eq!(phone.actions(), [""; 0]);
         assert_eq!((told.outcome, code(&told)), (Ending::NotSent, "taken_over"));
         // It lets go of the iPhone, and gets ready again for the next one.
-        while phone.is_ready() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(phone.is_ready());
     }
     // The screen can be turned off all the same. The take may end the wait for the
     // answer, so how it ended is not always known.
@@ -1213,9 +1199,7 @@ async fn the_owner_stops_everything_while_another_process_keeps_the_lock() {
             ),
             None => (dir, address, store),
         };
-        while keeper::describe(&dir).await.is_none() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(keeper::describe(&dir).await.is_none());
         let ask = |request| {
             let (dir, address) = (dir.clone(), address.clone());
             tokio::spawn(async move {
@@ -1230,9 +1214,7 @@ async fn the_owner_stops_everything_while_another_process_keeps_the_lock() {
             capture: None,
             show: false,
         });
-        while phone.actions().is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(phone.actions().is_empty());
         let (owner, begin) = (store.clone(), std::time::Instant::now());
         let said = tokio::task::spawn_blocking(move || {
             let take = handover::take(&owner).unwrap();

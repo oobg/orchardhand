@@ -216,9 +216,7 @@ async fn text_after_a_tap_is_read_when_the_screen_is_still() {
             json!({ "name": "Secret plan", "screen": screen, "answer": "text" })
         )),
         async {
-            while !server.phone.actions().iter().any(|a| a.starts_with("up")) {
-                sleep(ms(2)).await;
-            }
+            wait_while!(!server.phone.actions().iter().any(|a| a.starts_with("up")));
             sleep(ms(350)).await;
             server.phone.shows(later);
         }
@@ -326,9 +324,7 @@ async fn the_queue_adds_less_than_20_ms() {
         let idle = Duration::from_secs(60);
         tokio::spawn(async move { keeper::keep(&dir, address, Fake::default(), idle).await })
     };
-    while keeper::describe(&alone).await.is_none() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(keeper::describe(&alone).await.is_none());
     let (first, second) = (address(&alone), both.address.clone());
     let mut times = [Vec::new(), Vec::new()];
     // In turns, so that both meet the same load.

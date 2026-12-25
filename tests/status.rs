@@ -1,6 +1,7 @@
 //! `ohand status` as a real program, with a pretend iPhone and a stand-in for the
 //! `tailscale` command.
 
+#[macro_use]
 mod common;
 
 use std::time::{Duration, Instant};
@@ -149,11 +150,7 @@ async fn says_why_and_remembers_it() {
     // The background process notices it without anyone asking.
     phone.at().reachable = false;
     let _ending = keep(&folder, &phone, LONG).await;
-    let until = Instant::now() + Duration::from_secs(5);
-    while last() != Cause::Unknown {
-        assert!(Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_while!(last() != Cause::Unknown);
     orchardhand::cli::keeper::stop(&folder.0).await.unwrap();
     phone.at().reachable = true;
     let _keeping = keep(&folder, &phone, LONG).await;
@@ -174,9 +171,7 @@ async fn a_long_batch_is_in_use_and_not_silent() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    while phone.at().buttons.is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.at().buttons.is_empty());
     let began = Instant::now();
     // Also later than an iPhone may take to answer.
     for after in [0, 12] {

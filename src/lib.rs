@@ -23,6 +23,11 @@ macro_rules! complain {
     }};
 }
 
+#[cfg(test)]
+#[macro_use]
+#[path = "../tests/common/wait.rs"]
+mod wait;
+
 mod aloud;
 pub mod bounded;
 pub mod check;

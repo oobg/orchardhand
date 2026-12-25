@@ -1,6 +1,7 @@
 //! The process that keeps the connection between commands. The commands run as
 //! real programs, and the process runs here, with a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::{
@@ -46,10 +47,10 @@ fn save(folder: &Folder) -> Address {
 async fn keep(folder: &Folder, phone: &Fake, idle: Duration) -> JoinHandle<std::io::Result<()>> {
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
     let keeping = tokio::spawn(async move { keeper::keep(&dir, address, phone, idle).await });
-    while keeper::describe(&folder.0).await.is_none() {
+    wait_while!({
         assert!(!keeping.is_finished());
-        sleep(Duration::from_millis(5)).await;
-    }
+        keeper::describe(&folder.0).await.is_none()
+    });
     keeping
 }
 
@@ -152,9 +153,7 @@ async fn a_command_that_is_killed_leaves_no_finger_down() {
         .args(["tap", "0.5", "0.5", "--hold", "8"])
         .spawn()
         .unwrap();
-    while !phone.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(!phone.is_held());
     hold.kill().unwrap();
     hold.wait().unwrap();
     let lifted = async {
@@ -394,10 +393,10 @@ async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
         .unwrap();
     let input = background.stdin.take().unwrap();
     serde_json::to_writer(input, &address).unwrap();
-    while keeper::describe(&folder.0).await.is_none() {
+    wait_while!({
         assert!(background.try_wait().unwrap().is_none());
-        sleep(Duration::from_millis(5)).await;
-    }
+        keeper::describe(&folder.0).await.is_none()
+    });
     let dir = folder.0.clone();
     let server = tokio::spawn(async move { keeper::take_over(&dir).await });
     background.kill().unwrap();
@@ -558,9 +557,7 @@ async fn what_waited_while_the_owner_took_control_is_dropped() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    while !phone.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(!phone.is_held());
     // This one waits for its turn.
     let waiting = ohand(&folder)
         .args(["home", "--json"])
@@ -603,9 +600,7 @@ async fn what_comes_during_a_pause_is_refused_at_once() {
     // Even a pause cannot stop this touch, so others have to wait for their turn.
     phone.at().touch_time = Duration::from_secs(4);
     let mut busy = ohand(&folder).args(["tap", "0.5", "0.5"]).spawn().unwrap();
-    while phone.taps() == 0 {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.taps() == 0);
     for damaged in [false, true] {
         folder.rules(true);
         if damaged {
@@ -938,9 +933,7 @@ async fn text_that_was_read_while_something_changed_is_not_shown() {
             phone.trees
         };
         let reading = async {
-            while phone.at().trees == before {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(phone.at().trees == before);
             change();
         };
         let args = [command, "--json"];
@@ -980,9 +973,7 @@ async fn taking_control_is_confirmed_without_a_server() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    while !phone.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(!phone.is_held());
     phone.at().keeps_finger = true;
     let taken = run(&folder, &["take"]).await;
     assert!(!taken.status.success(), "{}", text(&taken.stdout));
@@ -991,9 +982,7 @@ async fn taking_control_is_confirmed_without_a_server() {
     assert_eq!(code(&held), "taken_over");
     // It goes on trying, and then it knows.
     phone.at().keeps_finger = false;
-    while phone.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.is_held());
     let taken = run(&folder, &["take"]).await;
     assert!(taken.status.success(), "{taken:?}");
     run(&folder, &["stop"]).await;
@@ -1011,9 +1000,7 @@ async fn hold(folder: &Folder, phone: &Fake, seconds: &str) -> std::process::Chi
         .args(["tap", "0.5", "0.5", "--hold", seconds])
         .spawn()
         .unwrap();
-    while !phone.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(!phone.is_held());
     held
 }
 
@@ -1069,9 +1056,7 @@ async fn wants_a_big_picture(folder: &Folder, phone: &Fake) -> (wire::Client, us
         asked: None,
     };
     wire::send(&mut client, &work, &[]).await.unwrap();
-    while phone.at().captures == captures {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(phone.at().captures == captures);
     // Until the answer is on its way.
     sleep(Duration::from_millis(300)).await;
     (client, size)
@@ -1223,9 +1208,7 @@ async fn stays_unconfirmed(folder: &Folder) {
     // Its own inputs say nothing about the finger from before.
     run(folder, &["give"]).await;
     hold(folder, &new, "8").await.kill().unwrap();
-    while new.is_held() {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_while!(new.is_held());
     fails().await;
     let checked = run(folder, &["take", "--checked"]).await;
     assert!(checked.status.success(), "{checked:?}");
@@ -1384,9 +1367,7 @@ async fn a_picture_ends_when_the_owner_takes_control() {
     let picture = folder.0.join("now.png");
     let screen = ["screen", "--json", "--image", picture.to_str().unwrap()];
     let taking = async {
-        while phone.at().captures == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(phone.at().captures == 0);
         run(&folder, &["take"]).await
     };
     let (screen, taken) = tokio::join!(run(&folder, &screen), taking);
@@ -1473,9 +1454,7 @@ async fn a_slow_hook_does_not_delay_the_owner() {
         .args(["tap", "0.5", "0.5", "--hold", "9"])
         .spawn()
         .unwrap();
-    while !phone.is_held() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    wait_while!(!phone.is_held());
     for _ in 0..2 {
         let began = std::time::Instant::now();
         let take = run(&folder, &["take"]).await;
@@ -1643,9 +1622,7 @@ async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
     };
     let owner = async {
         // Empty until that process says why it ends.
-        while std::fs::read(&log).unwrap_or_default().is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(std::fs::read(&log).unwrap_or_default().is_empty());
         handover::take(&store).unwrap();
         handover::give(&store).unwrap();
         let _keeping = common::keep_claimed(starting, &folder, &phone, LONG).await;

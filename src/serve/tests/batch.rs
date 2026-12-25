@@ -188,9 +188,7 @@ async fn while_running(change: impl FnOnce(&Store)) -> (Server, Value) {
     let batch = server.call("iphone_batch", json!({ "steps": steps }));
     let began = std::time::Instant::now();
     let (answer, ()) = tokio::join!(result(batch), async {
-        while server.phone.actions().len() < 2 {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(server.phone.actions().len() < 2);
         change(&server.store);
     });
     // Otherwise the step only ended because the iPhone did not answer.
@@ -441,9 +439,7 @@ async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
     let (first, second) = tokio::join!(
         result(server.call("iphone_batch", named("morning"))),
         async {
-            while runs::list(&folder).unwrap().is_empty() {
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_while!(runs::list(&folder).unwrap().is_empty());
             result(server.call("iphone_batch", named("Morning"))).await
         }
     );

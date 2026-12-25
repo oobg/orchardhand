@@ -1,5 +1,6 @@
 //! The commands' own rules, against a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::time::Duration;
@@ -226,9 +227,7 @@ async fn taking_control_refuses_new_requests_and_stops_a_running_one() {
     let mut session = start(&phone, &folder);
     ask(&mut session, Request::Screen).await;
     let take = async {
-        while phone.taps() == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(phone.taps() == 0);
         folder.rules(true);
     };
     let (answer, ()) = tokio::join!(ask(&mut session, pressing(Press::Seconds(5.0))), take);
@@ -568,9 +567,7 @@ async fn text_is_shown_once_an_app_that_kept_moving_is_still() {
     // It covers the app switcher and goes on moving, like a film.
     phone.at().covers_after = None;
     let opening = async {
-        while phone.at().launched.is_empty() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(phone.at().launched.is_empty());
         phone.at().plays();
     };
     tokio::join!(ask(&mut session, open(APP)), opening);
@@ -1517,9 +1514,7 @@ async fn nothing_is_tapped_by_name_where_the_owner_does_not_want_it() {
             phone.at().tree_time = Duration::from_secs(1);
             let before = phone.at().trees;
             let change = async {
-                while phone.at().trees == before {
-                    sleep(Duration::from_millis(10)).await;
-                }
+                wait_while!(phone.at().trees == before);
                 match is_taken {
                     true => folder.rules(true),
                     false => folder.protect(false, &[APP]),
@@ -1670,9 +1665,7 @@ async fn pausing_stops_the_remaining_steps() {
     ask(&mut session, Request::Screen).await;
     let steps = vec![tap_step(), Move::Wait { seconds: 30.0 }, tap_step()];
     let take = async {
-        while phone.taps() == 0 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(phone.taps() == 0);
         sleep(Duration::from_secs(5)).await;
         folder.rules(true);
     };
