@@ -6303,6 +6303,29 @@ async fn no_key_goes_down_without_permission() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn permission_is_asked_right_before_the_first_key() {
+    let again = Type {
+        clear: true,
+        ..typing("hi")
+    };
+    // Also where the keys begin with a pause.
+    for text in [typing("hi"), typing(" hi"), typing("한"), again] {
+        let phone = phone();
+        at(&phone).elements = field();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        let control = start(&phone).asking_first(move || {
+            kept.lock().unwrap().push(Instant::now());
+            Ok(())
+        });
+        let what = text.text.clone();
+        control.type_text(text).await;
+        let first = at(&phone).times[0];
+        assert_eq!(asked.lock().unwrap()[0], first, "{what}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_input_of_a_request_needs_its_own_permission() {
     for allowed in 0..4 {
         let phone = phone();
