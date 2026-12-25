@@ -457,6 +457,9 @@ pub(super) struct Worker<C: Connect> {
     asking: Arc<Mutex<()>>,
     /// When the last of these questions went out.
     question_sent: Arc<OnceLock<Instant>>,
+    /// The right app, and when the question about it was asked that came after the last
+    /// input. Only for a reading that begins right then.
+    just_seen: Option<(Front, Instant)>,
     /// The last answer that is not from the news. [`Worker::read_tree`] takes it.
     answered: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
@@ -544,6 +547,7 @@ impl<C: Connect> Worker<C> {
             answer_ms: Arc::default(),
             asking: Arc::default(),
             question_sent: Arc::default(),
+            just_seen: None,
             answered: None,
             batch_watch: None,
             lacks_ids: false,
@@ -772,6 +776,7 @@ impl<C: Connect> Worker<C> {
         self.front = None;
         self.checking = None;
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
     }
 
@@ -1014,6 +1019,7 @@ impl<C: Connect> Worker<C> {
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
         self.touched = false;
+        self.just_seen = None;
         self.basis = None;
         self.guard = None;
     }
@@ -1025,6 +1031,7 @@ impl<C: Connect> Worker<C> {
         self.touched = true;
         self.may_send();
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.checking = None;
         self.input_at = Some(Instant::now());
@@ -1272,8 +1279,18 @@ impl<C: Connect> Worker<C> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
-        let began = Instant::now();
-        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
+        // Whatever came since that question shows after the reading.
+        let just_seen = self.just_seen.take();
+        let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
+        let (before, began) = match just_seen {
+            Some(seen) => seen,
+            None => {
+                let began = Instant::now();
+                let before = self.front_or_unclear().await.map_err(Unread::Refused)?;
+                (before, began)
+            }
+        };
+        let before = match before {
             Front::Locked => return Err(Unread::Locked),
             front => front,
         };

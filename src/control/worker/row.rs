@@ -156,6 +156,7 @@ impl<C: Connect> Worker<C> {
         pick: &mut PickRow,
         ready: &Row,
     ) -> Result<(), Reason> {
+        // The question from after the last tap is also the one before this reading.
         let mut expect = Some(ready.expect.clone());
         let shown = match self.read_to_tap(&row.how, &mut expect).await {
             // The last tap may still have changed the screen meanwhile.
