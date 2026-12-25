@@ -731,7 +731,7 @@ async fn a_batch_waits_for_a_name_and_ends_with_the_text_of_the_screen() {
     let capture = server.look().await;
     let batch = json!({ "steps": steps, "capture": capture, "answer": "text" });
     let answer = tokio::select! {
-        answer = server.call("iphone_batch", batch) => result(answer).await,
+        answer = result(server.call("iphone_batch", batch)) => answer,
         () = after_an_input(&server, |phone| phone.shows(next)) => unreachable!(),
     };
     let report = &answer["structuredContent"];
@@ -771,10 +771,19 @@ async fn a_name_that_does_not_come_ends_a_batch() {
     );
     let why = stopped["reason"].as_str().unwrap();
     assert!(
-        why.starts_with("it did not come up in time: nothing on the screen"),
+        why.starts_with("it did not come up: nothing on the screen"),
         "{why}"
     );
     assert_eq!(server.phone.actions().len(), 2);
+
+    // On the Home Screen nothing has a name, so nobody waits there.
+    let answer = server
+        .batch(json!([act("home"), wait_step("Next page", 10.0)]))
+        .await;
+    let why = &answer["structuredContent"]["stopped"]["reason"];
+    assert!(why.to_string().contains("Home Screen"), "{answer}");
+    server.phone.show(app_in_front(APP));
+    assert_eq!(server.phone.actions().len(), 3);
 
     for bad in [
         json!({ "action": "wait_for_name" }),
@@ -785,7 +794,7 @@ async fn a_name_that_does_not_come_ends_a_batch() {
         let step = &answer["structuredContent"]["stopped"]["step"];
         assert_eq!(step, 2, "{answer}");
     }
-    assert_eq!(server.phone.actions().len(), 2);
+    assert_eq!(server.phone.actions().len(), 3);
 }
 
 #[tokio::test]
@@ -807,7 +816,7 @@ async fn waiting_for_a_name_ends_at_a_protected_app() {
         phone.shows(other);
     };
     let answer = tokio::select! {
-        answer = server.call("iphone_batch", batch) => result(answer).await,
+        answer = result(server.call("iphone_batch", batch)) => answer,
         () = after_an_input(&server, comes) => unreachable!(),
     };
     let stopped = &answer["structuredContent"]["stopped"];

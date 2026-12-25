@@ -436,7 +436,7 @@ impl Hands<'_> {
                     None => "nobody could check this step".into(),
                     Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
                     Some(reason) => match &unclear {
-                        Some(Ok(why)) if is_wait => format!("it did not come up in time: {why}"),
+                        Some(Ok(why)) if is_wait => format!("it did not come up: {why}"),
                         Some(Err(why)) if is_wait => why.clone(),
                         None => self.explain(reason),
                         Some(Ok(why)) => format!("{NOT_ONE}: {why}"),

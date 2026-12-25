@@ -387,7 +387,7 @@ pub fn shown_for_batch(wanted: Named) -> (Picker, WhyNot) {
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
         shown(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
-            let is_final = why == Unclear::NoName;
+            let is_final = matches!(why, Unclear::NoName | Unclear::NoApp);
             *kept.lock() = Some(why);
             match is_final {
                 true => Unpicked::Never,
