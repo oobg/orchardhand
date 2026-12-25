@@ -29,18 +29,20 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN},
+    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
     live::{Live, Working},
     state::is_bundle_id,
     timing::{Clock, Timed, Times},
 };
 use crate::{
+    aloud::warn,
     cli::{
         calls::{Calls, Measured},
         rules::Rules,
         runs,
         saved::Address,
         session::Session,
+        setup::words::Line,
         switcher::{Memory, Watched},
         times,
     },
@@ -49,9 +51,9 @@ use crate::{
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
         Wait,
         keys::Layout,
-        tree::{Read, Tree, Unread},
+        tree::{Read, Told, Tree, Unread},
     },
-    elements::{self, Given, Named, NoSection, Part},
+    elements::{self, Named, NoSection, Part},
     phone::Point,
 };
 
@@ -102,16 +104,14 @@ pub enum Order {
         at: Point,
         press: Press,
         capture: u64,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     /// Reads the screen right before it, so it needs no picture. What it finds there
     /// is only for agents that may look.
     TapNamed {
         named: Named,
         press: Press,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     Scroll {
         direction: Direction,
@@ -126,6 +126,7 @@ pub enum Order {
         text: String,
         keyboard: Layout,
         capture: u64,
+        then: Then,
     },
     Batch {
         steps: Vec<Move>,
@@ -136,7 +137,29 @@ pub enum Order {
     },
 }
 
+impl Then {
+    /// Until then the control module waits.
+    fn wait(self, quickest: Wait) -> Wait {
+        match self {
+            Self::Picture => Wait::Settled,
+            Self::Text => Wait::Drawn,
+            Self::Nothing => quickest,
+        }
+    }
+}
+
 impl Order {
+    /// What the agent asked to see of the result.
+    fn then(&self) -> Then {
+        match self {
+            Self::Open { then, .. }
+            | Self::Tap { then, .. }
+            | Self::TapNamed { then, .. }
+            | Self::Type { then, .. } => *then,
+            _ => Then::Picture,
+        }
+    }
+
     /// Its name in the activity log.
     fn name(&self) -> &'static str {
         match self {
@@ -251,8 +274,7 @@ impl Answer {
     /// Whether it says what is on the screen, also when it does not count as a look.
     fn shows_anything(&self) -> bool {
         self.shows()
-            || self.text().is_some()
-            || matches!(self, Self::Acted(acted) if acted.found.is_some())
+            || self.shows_text()
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
     }
 
@@ -285,6 +307,11 @@ impl Answer {
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
         *detail = Some(format!("{before}No picture: {why}"));
+    }
+
+    /// Whether it says what is on the screen.
+    fn shows_text(&self) -> bool {
+        self.text().is_some() || matches!(self, Self::Acted(acted) if acted.found.is_some())
     }
 
     fn shows(&self) -> bool {
@@ -574,7 +601,7 @@ impl Desk {
                         stopped_for: None,
                         handed_over: false,
                         looked: HashMap::new(),
-                        given: HashMap::new(),
+                        readers: HashSet::new(),
                         limits,
                         control: None,
                         captures: HashMap::new(),
@@ -785,8 +812,8 @@ struct Worker<F> {
     handed_over: bool,
     /// After which take each connection last saw the screen.
     looked: HashMap<String, u64>,
-    /// The screens that were read out to each connection.
-    given: HashMap<String, Given>,
+    /// Connections that may still name a screen they have read.
+    readers: HashSet<String>,
     limits: Limits,
     control: Option<Control>,
     /// By connection. Nobody sent an input since any of them.
@@ -891,6 +918,8 @@ struct Run<'a> {
     apps: &'a RefCell<Vec<String>>,
     /// The protected apps when a batch began, which could lead to any app.
     keep_out: &'a RefCell<Option<Vec<String>>>,
+    /// The screen that is in the answer.
+    told: &'a RefCell<Option<Told>>,
     progress: &'a Progress,
 }
 
@@ -958,14 +987,6 @@ fn check_allowed(
     Ok(())
 }
 
-/// Like [`check_allowed`], but it also fails when the count cannot be read.
-fn may_begin(access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
-    match access.takes()? {
-        (now, false) if now == takes => access.permit(caller, Need::Act),
-        _ => Err(TAKEN.into()),
-    }
-}
-
 /// Answers everything that was asked for before the owner took control.
 fn drop_waiting(
     access: &dyn Access,
@@ -997,7 +1018,9 @@ pub(crate) async fn hand_over(control: &Control) -> bool {
     match timeout(LET_GO + REST, control.hand_over("taken_over")).await {
         Ok(handed) => {
             if !handed.at_rest {
-                complain!("warning: the iPhone may not show its own keyboard for a moment");
+                warn(Line::KeyboardLate, || {
+                    complain!("warning: the iPhone may not show its own keyboard for a moment");
+                });
             }
             handed.lifted
         }
@@ -1110,6 +1133,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
+        let told = RefCell::new(None);
         let run = Run {
             caller,
             order,
@@ -1123,6 +1147,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             left_behind: &left_behind,
             apps: &apps,
             keep_out: &keep_out,
+            told: &told,
             progress: &progress,
         };
         let control = self.control();
@@ -1137,7 +1162,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 if let Err(why) = check_protected(&*access, &apps.borrow()) {
                     break why;
                 }
-                if let Err(why) = check_kept_out(&*access, keep_out.borrow().as_deref()) {
+                // Another protected app ends a batch.
+                let is_kept_out =
+                    |apps: Vec<_>| check_kept_out(&apps, keep_out.borrow().as_deref());
+                if let Err(why) = access.protected().and_then(is_kept_out) {
                     break why;
                 }
                 sleep(WATCH).await;
@@ -1150,7 +1178,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             limits: &self.limits,
             captures: &mut self.captures,
             looked: &mut self.looked,
-            given: &mut self.given,
+            readers: &mut self.readers,
             must_look: &self.must_look,
             numbers: &mut self.numbers,
             latest: &mut self.latest,
@@ -1212,10 +1240,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        // What a batch tells is only about its last step.
+        let is_batch = matches!(order, Order::Batch { .. });
+        let sent = given.get() && (is_batch || ended.get() != Some(Outcome::NotSent));
         if let Some(session) = &mut self.session
-            && (given.get() || self.latest != latest)
+            && (sent || self.latest != latest)
         {
-            session.others_were_here(given.get());
+            session.others_were_here(sent);
         }
         // Otherwise the next take or the end of the server tells.
         let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
@@ -1238,7 +1269,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            complain!("warning: {HELD}. Check its screen");
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
         }
         access.record(caller, order.name(), &result);
         self.live.work(None);
@@ -1248,6 +1281,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if is_read {
             self.looked.insert(caller.connection.clone(), takes);
         }
+        let told = told.take().filter(|_| answer.shows_text());
         let connection = caller.connection.clone();
         let times = self.clock.stop(job.came, began);
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
@@ -1256,8 +1290,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             if answer.outcome().is_some_and(|o| o != Outcome::NotSent) {
                 self.must_look.insert(connection);
             }
-        } else if shown {
-            self.must_look.remove(&connection);
+        } else {
+            if shown {
+                self.must_look.remove(&connection);
+            }
+            if let Some(told) = told {
+                told.set();
+            }
         }
     }
 
@@ -1313,17 +1352,6 @@ fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Ends a batch when the owner protects another app.
-fn check_kept_out(access: &dyn Access, kept_out: Option<&[String]>) -> Result<(), String> {
-    let Some(kept_out) = kept_out else {
-        return Ok(());
-    };
-    if access.protected()?.iter().all(|app| kept_out.contains(app)) {
-        return Ok(());
-    }
-    Err("the user protected another app meanwhile".into())
-}
-
 impl Run<'_> {
     /// Right before the control module gets the input.
     fn give(&self, access: &dyn Access) {
@@ -1340,7 +1368,7 @@ struct Hands<'a> {
     limits: &'a Limits,
     captures: &'a mut HashMap<String, Capture>,
     looked: &'a mut HashMap<String, u64>,
-    given: &'a mut HashMap<String, Given>,
+    readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
     numbers: &'a mut u64,
     latest: &'a mut Option<ShotId>,
@@ -1438,7 +1466,7 @@ impl Hands<'_> {
                  Read it again"
             }
         })?;
-        self.give(run, &tree);
+        run.told.replace(Some(tree.told.clone()));
         Ok(Answer::Text(Text {
             text,
             // A dialog may be in another section.
@@ -1446,18 +1474,23 @@ impl Hands<'_> {
         }))
     }
 
-    /// The same for the app that was opened just now.
-    async fn read_opened(&mut self, run: &Run<'_>, opened: &Front) -> Result<Text, String> {
+    /// The same after an action, if `expected` is still in front.
+    async fn read_result(&mut self, run: &Run<'_>, expected: &Front) -> Result<Text, String> {
+        let is_opened = matches!(run.order, Order::Open { .. });
         // An app shows a picture of its own at first.
-        if let Some(launched) = self.clock.launched() {
+        if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
         }
-        let (front, tree) = self.tree(run, false, false).await?;
-        if front != *opened {
-            return Err(CHANGED_WHILE_READING.into());
+        let (front, tree) = match self.tree(run, false, false).await {
+            // Not to try the action again.
+            Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
+            read => read?,
+        };
+        if front != *expected {
+            return Err(OTHER_APP.into());
         }
         let text = elements::text(&tree);
-        self.give(run, &tree);
+        run.told.replace(Some(tree.told.clone()));
         Ok(Text {
             text,
             is_complete: tree.has_all_elements(),
@@ -1481,12 +1514,24 @@ impl Hands<'_> {
         }
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
+        let gone = self.access.ended(self.readers);
         let how = Read {
             keep_out,
+            gone: gone.clone(),
             quick: !ids,
+            reader: run.caller.connection.clone(),
             is_part,
+            is_result: matches!(
+                run.order,
+                Order::Tap { .. } | Order::TapNamed { .. } | Order::Type { .. }
+            ),
         };
         let tree = self.phone.read_tree(how).await;
+        if tree.is_ok() {
+            // Only now the control module has heard of them.
+            self.readers.retain(|reader| !gone.contains(reader));
+            self.readers.insert(run.caller.connection.clone());
+        }
         // A protected app could have come to the front.
         let after = self.front(run).await?;
         let tree = tree.map_err(|unread| match unread {
@@ -1525,10 +1570,15 @@ impl Hands<'_> {
         Ok(self.phone.keeping_out(apps))
     }
 
-    /// Asks for the owner's permission again right before every input.
+    /// Asks for all of the owner's rules again right before every input.
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
-        control.asking_first(move || may_begin(&*access, &caller, takes))
+        let needs: &[Need] = match run.order {
+            Order::TapNamed { .. } => &[Need::Act, Need::Look],
+            _ => &[Need::Act],
+        };
+        let kept_out = run.keep_out.borrow().clone();
+        control.asking_first(move || access.may_begin(&caller, needs, takes, kept_out.as_deref()))
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -1701,16 +1751,12 @@ impl Hands<'_> {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
         });
-        if let Order::TapNamed { named, .. } = run.order {
+        if let Order::TapNamed { .. } = run.order {
             if self.switcher.memory.watch.is_leaving() {
                 self.wait_for_switcher(&front).await;
             }
             if self.may_be_in_switcher() {
                 return Err(SWITCHER.into());
-            }
-            let given = self.given.get(&run.caller.connection);
-            if !given.is_some_and(|given| given.has(named.screen.as_deref())) {
-                return Err(OLD_SCREEN.into());
             }
         }
         if reply.is_closed() {
@@ -1722,28 +1768,29 @@ impl Hands<'_> {
         let mut found = None;
         let report = match run.order.clone() {
             Order::Tap {
-                at, press, show, ..
+                at, press, then, ..
             } => {
                 let tap = Tap {
                     expect,
                     seen,
                     target: Target::Point(at),
                     press,
-                    wait: if show { Wait::Settled } else { Wait::Checked },
+                    wait: then.wait(Wait::Checked),
                 };
                 control.tap(tap).await
             }
-            Order::TapNamed { named, press, show } => {
+            Order::TapNamed { named, press, then } => {
                 let tap = TapRead {
                     how: Read {
                         keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
                         quick: true,
+                        reader: run.caller.connection.clone(),
                         ..Read::default()
                     },
                     seen: named.screen.clone(),
                     expect,
                     press,
-                    wait: if show { Wait::Settled } else { Wait::Checked },
+                    wait: then.wait(Wait::Checked),
                 };
                 let (pick, why) = elements::picker(named);
                 let mut report = control.tap_read(tap, pick).await;
@@ -1755,7 +1802,7 @@ impl Hands<'_> {
                 found = match (&report.reason, report.tree.take()) {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
                     (_, Some(tree)) => {
-                        self.give(run, &tree);
+                        run.told.replace(Some(tree.told.clone()));
                         Some((CHOOSE_AGAIN, elements::text(&tree)))
                     }
                     _ => None,
@@ -1772,7 +1819,12 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            Order::Type { text, keyboard, .. } => {
+            Order::Type {
+                text,
+                keyboard,
+                then,
+                ..
+            } => {
                 let text = Type {
                     expect,
                     seen,
@@ -1782,7 +1834,8 @@ impl Hands<'_> {
                     clear: false,
                     submit: false,
                 };
-                control.type_text(text).await
+                // Always lets go of the keyboard, which hides the one on the screen.
+                control.type_text_and(text, then.wait(Wait::Drawn)).await
             }
             Order::Open { app, then } => {
                 let app = Launch {
@@ -1804,7 +1857,7 @@ impl Hands<'_> {
         if run.stopping.get() {
             return Err("it was stopped".into());
         }
-        let mut acted = self.outcome(run, report).await;
+        let mut acted = self.outcome(run, report, &front).await;
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
             self.front(run).await?;
@@ -1812,11 +1865,6 @@ impl Hands<'_> {
             acted.found = Some(found);
         }
         Ok(acted)
-    }
-
-    fn give(&mut self, run: &Run<'_>, tree: &Tree) {
-        let given = self.given.entry(run.caller.connection.clone());
-        given.or_default().add(tree);
     }
 
     /// Once the owner had control, the iPhone may look different, so an agent has to
@@ -1884,7 +1932,8 @@ impl Hands<'_> {
     }
 
     /// What the agent learns about an input, with a picture where possible.
-    async fn outcome(&mut self, run: &Run<'_>, report: Report) -> Acted {
+    /// `before` was in front then.
+    async fn outcome(&mut self, run: &Run<'_>, report: Report, before: &Front) -> Acted {
         let why = report.reason.as_ref().map(|r| self.explain(r));
         let detail: Vec<_> = why
             .into_iter()
@@ -1913,25 +1962,18 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
-        if let Order::Open { then, .. } = run.order
-            && *then != Then::Picture
-        {
-            let front = report.front.filter(|_| {
-                opened && *then == Then::Text && self.access.permit(run.caller, Need::Look).is_ok()
-            });
-            if let Some(front) = front {
-                match self.read_opened(run, &front).await {
+        let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        let then = run.order.then();
+        if then != Then::Picture {
+            if then == Then::Text && may_look && report.outcome == Outcome::Sent {
+                let front = if opened { report.front.as_ref() } else { None };
+                match self.read_result(run, front.unwrap_or(before)).await {
                     Ok(text) => acted.text = Some(Box::new(text)),
                     Err(why) => acted.add(&format!("No text: {why}")),
                 }
             }
             return acted;
         }
-        let is_wanted = !matches!(
-            run.order,
-            Order::Tap { show: false, .. } | Order::TapNamed { show: false, .. }
-        );
-        let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
         // With a reading, the front could be from another moment.
         let has_apps = run
@@ -1974,6 +2016,7 @@ impl Hands<'_> {
 const SWITCHER: &str = "the app switcher may be open. Open an app first, and another one if that is not enough. \
                         Going home only counts when an app was in front before";
 const CHANGED_WHILE_READING: &str = "the app in front changed while the screen was read. Try again";
+const OTHER_APP: &str = "another app came to the front. Look at the screen before you go on";
 const LOCKED: &str = "the iPhone is locked. Ask the user to unlock it";
 const OLD: &str = "that capture is too old or was already used. Take a new screenshot";
 const NOT_NEWEST: &str = "that is not your newest capture. Take a new screenshot";
@@ -1987,8 +2030,8 @@ const MOVED: &str = "nothing was tapped, because the screen changed before the t
 at it again";
 const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
 Choose again from the screen below, with its number";
-const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that were read. Read \
-it again and choose from that";
+const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that you read. When \
+many agents use the iPhone, fewer are known. Read it again and choose from that";
 const OVERLAPPED: &str = "nothing was tapped, because something else on the screen is in the same place. Take a \
 screenshot and tap a point";
 const NO_SUCH_APP: &str = "no single installed app has this name. Give its bundle ID, such as \
@@ -2124,7 +2167,7 @@ mod tests {
             stopped_for: None,
             handed_over: false,
             looked: HashMap::new(),
-            given: HashMap::new(),
+            readers: HashSet::new(),
             limits: Limits::default(),
             control: None,
             captures: HashMap::new(),

@@ -160,6 +160,8 @@ keyboard: 35 of 48 elements (6 button, 29 key), from e14 to e48
 $ ohand screen --section Anna
 ```
 
+- **When the list and one section would be as long as the whole screen, `--outline` gives the whole screen**, and says so
+  in the last line. Short screens and screens without headings are like that.
 - A section begins at a heading and goes on until the next one. `start` is what comes before the first heading. An app
   without headings has only that.
 - `keyboard` is the keyboard on the screen, while a field has the cursor.
@@ -196,7 +198,7 @@ for people who cannot.
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
-  right before the tap. The last 8 screens are known
+  right before the tap. The last 8 screens are known, or fewer when many use the iPhone
   (`old_screen`). The same app has to be in front (`wrong_app`).
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
@@ -244,6 +246,8 @@ $ ohand pick 1f0c22ab-1:1 --look
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
     "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
+  - Nobody can tell a dialog from the rest of a screen for sure, so this also happens on ordinary screens, such as a chat
+    with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
     button with a harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
@@ -328,14 +332,13 @@ swipe up
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
   picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
-- A `tap` at a point before a `type` has to be the first step, or come after `open`, `home` or `back` with only `wait`
-  between them. After any other step the field may be in another place, so such a run is refused before the first step
-  goes out. Tap by name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
-- Look at a picture first where an app opens with its keyboard already up.
+- A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
+  after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
+  name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`).
-- After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, for the same reason. A `tap` by
-  name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
+- After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
+  screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
 

@@ -40,8 +40,13 @@ param(
     [Parameter(ParameterSetName = 'Install')] [switch] $NoAutostart,
     # Never begin "ohand setup" afterwards.
     [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
+    # Only say why the rest would not work.
+    [Parameter(ParameterSetName = 'Install')] [switch] $Check,
+    # Only stop running it at sign-in.
+    [Parameter(ParameterSetName = 'RemoveAutostart', Mandatory)] [switch] $RemoveAutostart,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
-    # Default: where it is installed, or %LOCALAPPDATA%\Programs\orchardhand.
+    # Default: where it is installed, or .local\bin, bin or .cargo\bin in the user's
+    # folder if that is in PATH already and only theirs to change, or %LOCALAPPDATA%\Programs\orchardhand.
     [string] $InstallDir
 )
 Set-StrictMode -Version 2
@@ -57,8 +62,61 @@ $Installed = $null
 if (Test-Path -LiteralPath $Record) {
     $Installed = Get-Content -LiteralPath $Record -Raw -Encoding UTF8 | ConvertFrom-Json
 }
+$Usual = '.local\bin', 'bin', '.cargo\bin' | ForEach-Object { Join-Path $env:USERPROFILE $_ }
+
+function Test-InPath([string] $Folder) {
+    return @($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $Folder.TrimEnd('\')
+}
+
+# Whether other users can change what is in this folder, also through a folder above it or
+# where a link points. What is above the folder of the user is not looked at.
+function Test-Shared([string] $Folder, [bool] $IsAbove = $false) {
+    # Deleting, or changing who may do that. Also for "everything".
+    $replaces = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000
+    # Writing and adding too. That is usual in C:\, and replaces nothing that is there.
+    $changes = $replaces -bor 0x2 -bor 0x4 -bor 0x40000000
+    # The user, Windows itself, administrators, and whoever makes a file.
+    $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    while ($Folder) {
+        if (Test-Path -LiteralPath $Folder -PathType Container) {
+            $acl = Get-Acl -LiteralPath $Folder
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+            if (-not $owner -or $trusted -notcontains $owner.Value) { return $true }
+            $wanted = if ($IsAbove) { $replaces } else { $changes }
+            $found = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+                $_.AccessControlType -eq 'Allow' -and ([int] $_.FileSystemRights -band $wanted) -and
+                    $trusted -notcontains $_.IdentityReference.Value -and
+                    # Some are only for what is made in it later.
+                    -not ($IsAbove -and ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly))
+            })
+            if ($found.Count) { return $true }
+            if ($Folder.TrimEnd('\') -eq "$env:USERPROFILE".TrimEnd('\')) { return $false }
+            $item = Get-Item -LiteralPath $Folder -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                foreach ($target in @($item.Target | Where-Object { $_ })) {
+                    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $Folder) $target }
+                    if (Test-Shared $target $IsAbove) { return $true }
+                }
+            }
+        }
+        $IsAbove = $true
+        $Folder = Split-Path -Parent $Folder
+    }
+    return $false
+}
+function Assert-NotShared([string] $Folder) {
+    if (Test-Shared $Folder) {
+        throw "Other users can change $Folder or a folder above it, so ohand must not start by itself there. Look at it with: icacls"
+    }
+}
+
 if (-not $InstallDir) {
-    $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else { Join-Path $Programs 'orchardhand' }
+    $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else {
+        $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) -and -not (Test-Shared $_) } |
+            Select-Object -First 1
+        if ($found) { $found } else { Join-Path $Programs 'orchardhand' }
+    }
 }
 if ($InstallDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
     throw '-InstallDir must be a full path, such as C:\Tools\orchardhand.'
@@ -166,6 +224,18 @@ function Register-Autostart {
         -Description $TaskAbout | Out-Null
 }
 
+if ($RemoveAutostart) {
+    if (Get-Autostart) {
+        Remove-Autostart
+        Write-Output 'ohand does not start when you sign in any more.'
+    } elseif (Get-Task) {
+        throw "The task $TaskName was not made by this script, or was changed since. Remove it yourself if it is not needed."
+    } else {
+        Write-Output 'ohand does not start when you sign in.'
+    }
+    return
+}
+
 if ($Autostart -and $NoAutostart) { throw 'Use either -Autostart or -NoAutostart.' }
 if ($Download -and $From) { throw 'Use either -Download or -From.' }
 if ($ServeArgs.Count -and -not $Autostart) { throw '-ServeArgs needs -Autostart.' }
@@ -176,6 +246,12 @@ if (Test-Path -LiteralPath $Bin) {
         $Installed.Hash -ne (Get-FileHash -LiteralPath $Bin).Hash) {
         throw "$Bin was not installed by this script, or was changed since. Move it away first."
     }
+}
+$runsAtLogin = $Autostart
+# Also when it was installed there before, or the owner named the folder.
+if ($runsAtLogin) { Assert-NotShared $InstallDir }
+elseif (-not $NoAutostart -and -not $Uninstall -and (Get-Autostart) -and (Test-Shared $InstallDir)) {
+    Write-Warning "ohand starts by itself from $InstallDir, but other users can change that folder or one above it. Look at it with: icacls"
 }
 if ($Autostart -and (Get-Task) -and -not (Get-Autostart)) {
     throw "The task $TaskName was not made by this script, or was changed since. Rename it first."
@@ -198,12 +274,15 @@ if ($Uninstall) {
     foreach ($file in $Bin, $Old, $Record) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }
-    if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
+    # The usual folders are for other programs too.
+    if ($Usual -notcontains $InstallDir -and (Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
         Remove-Item -LiteralPath $InstallDir
     }
     Write-Output 'Removed ohand. Pairing files and downloads were not touched.'
     return
 }
+
+if ($Check) { return }
 
 # Copying and checking comes before replacing, so that a failure leaves the old
 # version in place.
@@ -228,6 +307,7 @@ try {
     if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    if ($runsAtLogin) { Assert-NotShared $InstallDir }
     $replaced = Test-Path -LiteralPath $Bin
     $new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
     Copy-Item -LiteralPath $From -Destination $new
@@ -262,16 +342,25 @@ if (Get-Autostart) {
     Start-ScheduledTask -TaskName $TaskName -TaskPath '\'
     Write-Output 'ohand serve starts when you sign in, in its own window, and is starting now.'
 }
-if (($env:Path -split ';') -notcontains $InstallDir) {
-    Write-Output "To run it by name, add $InstallDir to your PATH."
-}
 
 # An update leaves everything as it is, and whoever wants the autostart has an iPhone.
-if ($NoSetup -or -not $isFirst -or (Get-Autostart)) { return }
-if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
-    & $Bin setup
+if ($NoSetup -or -not $isFirst -or (Get-Autostart)) {
+    # Nothing to begin.
+} elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    # Not with "&": where the output of this script goes into a variable or a pipe, the
+    # owner would not see what setup asks. This one always has the window itself.
+    $start = New-Object Diagnostics.ProcessStartInfo $Bin, 'setup'
+    $start.UseShellExecute = $false
+    $setup = [Diagnostics.Process]::Start($start)
+    $setup.WaitForExit()
     # The installation is done, however this ended.
     $global:LASTEXITCODE = 0
 } else {
     Write-Output "To connect your iPhone, run: & '$Bin' setup"
+}
+# Last, where it is still seen after a long setup. The owner decides whether to run it.
+if (-not (Test-InPath $InstallDir)) {
+    $quoted = $InstallDir -replace "'", "''"
+    Write-Output 'To run it by name, copy this line, and then open a new terminal:'
+    Write-Output "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$quoted', 'User')"
 }

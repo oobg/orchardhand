@@ -9,7 +9,8 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 ## Invite an agent
 
 1. On the computer that runs `ohand serve`, run `ohand invite`. It says what the agent may do.
-2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone.
+2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone. If it is still
+   locked, the page opens by itself after you unlock it.
 3. Press **Invite an agent** there, then **Copy**.
 4. Paste the text to your agent. The page and the terminal say when it is connected.
 
@@ -17,8 +18,9 @@ These ways lead to the same invitation:
 
 - **Without the iPhone:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
   clipboard.
-- **By typing:** open the short address from the terminal in Safari, and enter the 6 digits.
-- **With the camera:** scan the QR code, which comes last. `--no-qr` leaves it out for a screen reader.
+- **By typing:** type `a`. Open the short address that you hear in Safari, and enter the 6 digits. `s` says the address
+  letter by letter.
+- **With the camera:** type `q` and scan the QR code. It is shown only then.
 - **From another computer of yours:** the agent there can [ask by itself](#an-agent-on-another-computer-of-yours).
 - **In a script:** `ohand invite --text` only prints the text. That also happens without a terminal.
 
@@ -59,13 +61,15 @@ The agent asks, and you allow it on the iPhone. Nobody has to carry a text to th
 
 1. Run `ohand invite` and open the page on the iPhone, as above. Keep the page open.
 2. Tell the agent to open the address under **More**, such as `http://my-mac:7719`. It says how to ask.
-3. The page shows the computer's name, its owner and a number. Press **Allow** only if the agent shows the same number.
+3. The page shows the computer's name, its owner and a number. The terminal says the name and the number too. Press
+   **Allow** only if the agent shows the same number.
 
 - **Being your computer allows nothing.** Only your button does. The agent then gets the usual invitation.
 - Only a Mac, Windows or Linux computer that Tailscale lists as yours can ask. A tagged device, someone else's device, the computer that runs
   `ohand serve`, and a subnet router or exit node cannot. They need the text.
 - Nobody can ask while the page is not open. One request waits at a time, for two minutes after the agent was last
-  heard. Three can come for each `ohand invite`. A computer that you refused cannot ask again until the next one.
+  heard. If the same computer asks again before you allowed it, its new request takes the place of the old one. Three
+  requests can come for each `ohand invite`. A computer that you refused cannot ask again until the next one.
 - When another request takes the place of one, the buttons wait a second, and each request has another number.
 - If the agent does not connect after you allowed it, run `ohand invite` again.
 - It uses the port two after the one for agents. If your access rules in Tailscale do not allow that port, use the text.

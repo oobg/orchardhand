@@ -851,6 +851,14 @@ fn shows_characters_that_cannot_be_seen() {
         '\u{3164}',
         '\u{fe0f}',
         '\u{e0100}',
+        '\u{70f}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{1107f}',
+        '\u{13430}',
+        '\u{1343f}',
+        '\u{16fe4}',
+        '\u{1d159}',
     ];
     for c in hidden {
         let name = format!("a{c}b\\");

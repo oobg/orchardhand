@@ -5,12 +5,14 @@
 //! command that leaves stops its input.
 
 use super::*;
+use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
     keeper::interrupted,
     reason::Code,
     rules::Rules,
     session::{batch_time, until_connected},
+    setup::words::Line,
 };
 
 /// No connection of an agent has this ID.
@@ -358,7 +360,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             access.input_ended();
         }
         if held {
-            complain!("warning: {HELD}. Check its screen");
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
             let why = answer.reason.get_or_insert_with(stopping);
             why.message = format!("{}. {HELD}", why.message);
         }

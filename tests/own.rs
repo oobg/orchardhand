@@ -1,5 +1,6 @@
 //! Presets of the owner, which name buttons, against a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::{
@@ -510,9 +511,7 @@ async fn the_rules_of_the_owner_count_in_the_middle_too() {
         async move {
             let on = Setup::new(&pages).await;
             let change = async {
-                while on.phone.taps() == 0 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
+                wait_while!(on.phone.taps() == 0);
                 match wanted {
                     "taken_over" => on.folder.rules(true),
                     "protected" => on.phone.at().front = Front::App(BANK.into()),

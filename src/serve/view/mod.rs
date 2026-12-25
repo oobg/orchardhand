@@ -49,7 +49,11 @@ use super::{
     only,
     state::{Store, hash, same, secret},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    aloud::{warn, warn_once},
+    cli::setup::words::{Line, Words},
+    phone::{Error, Result},
+};
 
 const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
@@ -325,7 +329,9 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
             () = curtain.follow(&desk) => {}
             result = axum::serve(listener, router(page)) => {
                 if let Err(e) = result {
-                    complain!("warning: `ohand view` stopped working: {e}");
+                    warn_once(Words::because(Line::NoView, &e), || {
+                        complain!("warning: `ohand view` stopped working: {e}");
+                    });
                 }
             }
         }
@@ -454,7 +460,9 @@ fn done<T>(result: Result<T>) -> Response {
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
-            complain!("warning: the page could not change who has control: {e}");
+            warn(Line::ControlUnchanged, || {
+                complain!("warning: the page could not change who has control: {e}");
+            });
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

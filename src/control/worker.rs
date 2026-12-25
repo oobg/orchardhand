@@ -1,7 +1,7 @@
 //! The one task that owns the connection and runs requests in order.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -18,14 +18,14 @@ use tokio::{
 
 use super::{
     Ask, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect, Fault,
-    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, Method, Outcome,
-    Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled,
-    Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type,
-    Typed, Wait,
+    Field, Front, Go, Halt, Input, Job, Key, KeyPress, Launch, Limits, Link, Look, MOST_SCREENS,
+    Method, Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene,
+    Scroll, Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks,
+    TreeReading, Turn, Type, Typed, Wait,
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, RawTree, Read, Says, Tree, Unread},
+    tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -88,7 +88,16 @@ enum After {
     /// Only at the app in front. The next step of a batch looks for itself.
     Front,
     Once,
+    /// Until it is still, but without a picture.
+    Drawn,
     Settled,
+}
+
+impl After {
+    /// Whoever asked looks at the screen next, or gets to see it.
+    fn is_shown(self) -> bool {
+        matches!(self, Self::Drawn | Self::Settled)
+    }
 }
 
 /// Runs one call with a time limit and keeps track of the connection's health.
@@ -204,6 +213,8 @@ impl Watched {
 /// A screen that a caller got.
 struct Known {
     id: String,
+    reader: String,
+    told: Told,
     front: Option<Front>,
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
@@ -740,16 +751,16 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, tx) => {
-                let is_part = how.is_part;
-                let tree = self.read_tree(how).await.map_err(|unread| match unread {
+                let read = how.clone();
+                let tree = self.read(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if !is_part && tree.has_all_elements() && front.is_some() {
+                    if !read.is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front);
+                    self.keep(&tree, front, &read);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -802,7 +813,7 @@ impl<C: Connect> Worker<C> {
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
-                if wait == Wait::Settled || !is_done {
+                if after_keys(wait).is_shown() || !is_done {
                     // The on-screen keyboard is hidden until then, and whoever looks
                     // next would see everything in another place.
                     self.release().await;
@@ -946,6 +957,26 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Reading ---
+
+    /// Like [`Self::read_tree`]. What an input did may still change on its way, so this
+    /// watches as long as [`Self::picture_of_result`], and also reads again only once.
+    async fn read(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
+        if !how.is_result {
+            return self.read_tree(how).await;
+        }
+        let begun = Instant::now();
+        let first = self.read_tree(how.clone()).await;
+        let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
+        let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
+        let _ = self.hold(left.unwrap_or_default()).await;
+        let changed = self.scene().and_then(|scene| scene.changed);
+        if changed < Some(begun) {
+            return first;
+        }
+        let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
+        drawn.map_err(Unread::Refused)?;
+        self.read_tree(how).await
+    }
 
     /// Also what was in front both before and after the reading, if that is known.
     async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
@@ -1744,7 +1775,7 @@ impl<C: Connect> Worker<C> {
         before: Option<&Screen>,
         after: After,
     ) -> Result<Report, Reason> {
-        let settle = after == After::Settled;
+        let settle = after.is_shown();
         let sent = Instant::now();
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
@@ -1770,7 +1801,9 @@ impl<C: Connect> Worker<C> {
         if settle && report.checked.is_none() {
             let latest = sent + BEFORE_CAPTURE;
             // It only informs, so without it the input still counts as sent.
-            if let Ok((shot, front)) = self.picture_of_result(latest, front.clone()).await {
+            if after == After::Drawn {
+                let _ = self.until_drawn(latest).await;
+            } else if let Ok((shot, front)) = self.picture_of_result(latest, front.clone()).await {
                 report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 pictured = front;
@@ -1893,10 +1926,14 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        self.settle_screens();
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
-                let kept = self.screens.iter().find(|kept| kept.id == *id);
+                let kept = self
+                    .screens
+                    .iter()
+                    .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
                 let of = match &kept.front {
                     Some(Front::App(app)) => Expect::App(app.clone()),
@@ -1918,7 +1955,7 @@ impl<C: Connect> Worker<C> {
             // Another app may say the same.
             self.judge(shown.front.clone(), &of)?;
             if shows != Some(shown.tree.shows()) {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
         }
         let says = shown.tree.says();
@@ -1941,32 +1978,60 @@ impl<C: Connect> Worker<C> {
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
             let is_same = shown.tree.says() == says
                 && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
             if !is_same {
-                return Ok(self.moved(shown));
+                return Ok(self.moved(shown, &how));
             }
             readings += 1;
         }
     }
 
     /// The caller can choose again from what is there now.
-    fn moved(&mut self, shown: Shown) -> Report {
-        self.keep(&shown.tree, Some(shown.front));
+    fn moved(&mut self, shown: Shown, how: &Read) -> Report {
+        self.keep(&shown.tree, Some(shown.front), how);
         Report {
             tree: Some(shown.tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
         }
     }
 
-    fn keep(&mut self, tree: &Tree, front: Option<Front>) {
-        self.screens.truncate(SCREENS_KEPT - 1);
+    /// Keeps only what its reader got to know, and not too much of it.
+    fn settle_screens(&mut self) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        self.screens.retain(|known| {
+            let count = counts.entry(known.reader.clone()).or_default();
+            let stays = known.told.is_set() && *count < SCREENS_KEPT;
+            *count += usize::from(stays);
+            stays
+        });
+        // Only one was added since the last time.
+        if self.screens.len() > MOST_SCREENS {
+            // The oldest of the one who has the most.
+            let most = counts.iter().max_by_key(|(_, count)| **count);
+            let is_theirs = |known: &Known| most.is_some_and(|(most, _)| known.reader == *most);
+            if let Some(oldest) = self.screens.iter().rposition(is_theirs) {
+                self.screens.remove(oldest);
+            }
+        }
+    }
+
+    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read) {
+        self.settle_screens();
+        self.screens
+            .retain(|known| !how.gone.contains(&known.reader));
+        if how.reader.is_empty() {
+            // Nobody stands in between who could keep it back.
+            tree.told.set();
+        }
         self.screens.push_front(Known {
             id: tree.screen_id.clone(),
+            reader: how.reader.clone(),
+            told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),
@@ -2248,7 +2313,7 @@ impl<C: Connect> Worker<C> {
             self.press_all(&expect, &[stroke], Some(known)).await
         }
         .await;
-        if after == After::Settled {
+        if after.is_shown() {
             // The on-screen keyboard is hidden until then.
             self.release().await;
         }
@@ -2596,6 +2661,7 @@ impl<C: Connect> Worker<C> {
         } else {
             if request.method == Method::Paste {
                 self.check_front(&expect).await?;
+                self.permitted()?;
                 // The clipboard belongs to the owner, so changing it counts.
                 self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))
@@ -2617,7 +2683,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 After::Settled
             };
-            if after == After::Settled && !request.submit {
+            if after.is_shown() && !request.submit {
                 self.release().await;
             }
             self.aftermath(&expect, None, after).await?
@@ -2778,6 +2844,7 @@ impl<C: Connect> Worker<C> {
 fn after_keys(wait: Wait) -> After {
     match wait {
         Wait::Settled => After::Settled,
+        Wait::Drawn => After::Drawn,
         Wait::Sent | Wait::Seen | Wait::Checked => After::Front,
     }
 }
@@ -2810,6 +2877,7 @@ fn after_tap(wait: Wait) -> After {
         Wait::Sent => After::Nothing,
         Wait::Seen => After::Change,
         Wait::Checked => After::Once,
+        Wait::Drawn => After::Drawn,
         Wait::Settled => After::Settled,
     }
 }

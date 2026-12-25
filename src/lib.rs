@@ -9,7 +9,9 @@
 macro_rules! say {
     ($($what:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($what)*);
+        if !crate::aloud::is_quiet() {
+            let _ = writeln!(std::io::stdout(), $($what)*);
+        }
     }};
 }
 
@@ -21,6 +23,12 @@ macro_rules! complain {
     }};
 }
 
+#[cfg(test)]
+#[macro_use]
+#[path = "../tests/common/wait.rs"]
+mod wait;
+
+mod aloud;
 pub mod bounded;
 pub mod check;
 pub mod cli;

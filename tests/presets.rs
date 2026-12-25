@@ -270,14 +270,25 @@ async fn a_suspended_process_holds_up_no_command() {
     let lock = folder.0.join("aliases.json.lock");
     let lock = std::fs::File::options().write(true).open(lock).unwrap();
     lock.lock().unwrap();
-    let began = std::time::Instant::now();
-    assert!(run(&folder, &["open", "memo"]).await.status.success());
-    assert_eq!(run(&folder, &["nothing"]).await.status.code(), Some(2));
-    assert!(run(&folder, &["alias", "list"]).await.status.success());
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    let mut times = Vec::new();
+    for (command, code) in [
+        (&["open", "memo"][..], 0),
+        (&["nothing"], 2),
+        (&["alias", "list"], 0),
+    ] {
+        let began = std::time::Instant::now();
+        assert_eq!(run(&folder, command).await.status.code(), Some(code));
+        times.push(began.elapsed());
+    }
 
+    let began = std::time::Instant::now();
     let add = run(&folder, &["alias", "add", "b", BANK]).await;
+    // This one waits, and the others did not.
+    let waited = began.elapsed();
+    assert!(
+        times.iter().all(|took| *took < waited),
+        "{times:?} {waited:?}"
+    );
     let why = text(&add.stderr);
     assert_eq!(add.status.code(), Some(1), "{why}");
     assert!(
