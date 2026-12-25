@@ -1,7 +1,7 @@
 //! The one task that owns the connection and runs requests in order.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -25,7 +25,7 @@ use super::{
     event::{Evidence, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, RawTree, Read, Says, Tree, Unread},
+    tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -205,6 +205,7 @@ impl Watched {
 struct Known {
     id: String,
     reader: String,
+    told: Told,
     front: Option<Front>,
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
@@ -1891,6 +1892,7 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        self.settle_screens();
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
@@ -1964,33 +1966,37 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Keeps only what its reader got to know, and not too much of it.
+    fn settle_screens(&mut self) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        self.screens.retain(|known| {
+            let count = counts.entry(known.reader.clone()).or_default();
+            let stays = known.told.is_set() && *count < SCREENS_KEPT;
+            *count += usize::from(stays);
+            stays
+        });
+        while self.screens.len() > MOST_SCREENS {
+            // The oldest of the one who has the most.
+            let most = counts.iter_mut().max_by_key(|(_, count)| **count);
+            let Some((reader, count)) = most else { return };
+            let oldest = self.screens.iter().rposition(|k| k.reader == *reader);
+            oldest.map(|at| self.screens.remove(at));
+            *count -= 1;
+        }
+    }
+
     fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read) {
-        let reader = &how.reader;
+        self.settle_screens();
         self.screens
             .retain(|known| !how.gone.contains(&known.reader));
-        let count = |screens: &VecDeque<Known>, reader: &str| {
-            screens
-                .iter()
-                .filter(|known| known.reader == reader)
-                .count()
-        };
-        // The oldest of this reader, or of the one who has the most.
-        let from = if count(&self.screens, reader) >= SCREENS_KEPT {
-            Some(reader.clone())
-        } else if self.screens.len() >= MOST_SCREENS {
-            let readers = self.screens.iter().map(|known| &known.reader);
-            readers.max_by_key(|r| count(&self.screens, r)).cloned()
-        } else {
-            None
-        };
-        if let Some(from) = from
-            && let Some(oldest) = self.screens.iter().rposition(|known| known.reader == from)
-        {
-            self.screens.remove(oldest);
+        if how.reader.is_empty() {
+            // Nobody stands in between who could keep it back.
+            tree.told.set();
         }
         self.screens.push_front(Known {
             id: tree.screen_id.clone(),
-            reader: reader.clone(),
+            reader: how.reader.clone(),
+            told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
             is_quick: tree.is_quick(),

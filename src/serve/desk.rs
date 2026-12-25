@@ -49,7 +49,7 @@ use crate::{
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
         Wait,
         keys::Layout,
-        tree::{Read, Tree, Unread},
+        tree::{Read, Told, Tree, Unread},
     },
     elements::{self, Named, NoSection, Part},
     phone::Point,
@@ -251,8 +251,7 @@ impl Answer {
     /// Whether it says what is on the screen, also when it does not count as a look.
     fn shows_anything(&self) -> bool {
         self.shows()
-            || self.text().is_some()
-            || matches!(self, Self::Acted(acted) if acted.found.is_some())
+            || self.shows_text()
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
     }
 
@@ -285,6 +284,11 @@ impl Answer {
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
         *detail = Some(format!("{before}No picture: {why}"));
+    }
+
+    /// Whether it says what is on the screen.
+    fn shows_text(&self) -> bool {
+        self.text().is_some() || matches!(self, Self::Acted(acted) if acted.found.is_some())
     }
 
     fn shows(&self) -> bool {
@@ -891,6 +895,8 @@ struct Run<'a> {
     apps: &'a RefCell<Vec<String>>,
     /// The protected apps when a batch began, which could lead to any app.
     keep_out: &'a RefCell<Option<Vec<String>>>,
+    /// The screen that is in the answer.
+    told: &'a RefCell<Option<Told>>,
     progress: &'a Progress,
 }
 
@@ -1110,6 +1116,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let (ended, stopping) = (Cell::new(None), Cell::new(false));
         let apps = RefCell::new(Vec::new());
         let (keep_out, progress) = (RefCell::new(None), Progress::default());
+        let told = RefCell::new(None);
         let run = Run {
             caller,
             order,
@@ -1123,6 +1130,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             left_behind: &left_behind,
             apps: &apps,
             keep_out: &keep_out,
+            told: &told,
             progress: &progress,
         };
         let control = self.control();
@@ -1212,10 +1220,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        // What a batch tells is only about its last step.
+        let is_batch = matches!(order, Order::Batch { .. });
+        let sent = given.get() && (is_batch || ended.get() != Some(Outcome::NotSent));
         if let Some(session) = &mut self.session
-            && (given.get() || self.latest != latest)
+            && (sent || self.latest != latest)
         {
-            session.others_were_here(given.get());
+            session.others_were_here(sent);
         }
         // Otherwise the next take or the end of the server tells.
         let is_known = stopping.get() || answer.outcome() != Some(Outcome::Unknown);
@@ -1248,6 +1259,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if is_read {
             self.looked.insert(caller.connection.clone(), takes);
         }
+        let told = told.take().filter(|_| answer.shows_text());
         let connection = caller.connection.clone();
         let times = self.clock.stop(job.came, began);
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
@@ -1256,8 +1268,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             if answer.outcome().is_some_and(|o| o != Outcome::NotSent) {
                 self.must_look.insert(connection);
             }
-        } else if shown {
-            self.must_look.remove(&connection);
+        } else {
+            if shown {
+                self.must_look.remove(&connection);
+            }
+            if let Some(told) = told {
+                told.set();
+            }
         }
     }
 
@@ -1438,6 +1455,7 @@ impl Hands<'_> {
                  Read it again"
             }
         })?;
+        run.told.replace(Some(tree.told.clone()));
         Ok(Answer::Text(Text {
             text,
             // A dialog may be in another section.
@@ -1456,6 +1474,7 @@ impl Hands<'_> {
             return Err(CHANGED_WHILE_READING.into());
         }
         let text = elements::text(&tree);
+        run.told.replace(Some(tree.told.clone()));
         Ok(Text {
             text,
             is_complete: tree.has_all_elements(),
@@ -1480,16 +1499,19 @@ impl Hands<'_> {
         let keep_out = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let gone = self.access.ended(self.readers);
-        self.readers.retain(|reader| !gone.contains(reader));
-        self.readers.insert(run.caller.connection.clone());
         let how = Read {
             keep_out,
-            gone,
+            gone: gone.clone(),
             quick: !ids,
             reader: run.caller.connection.clone(),
             is_part,
         };
         let tree = self.phone.read_tree(how).await;
+        if tree.is_ok() {
+            // Only now the control module has heard of them.
+            self.readers.retain(|reader| !gone.contains(reader));
+            self.readers.insert(run.caller.connection.clone());
+        }
         // A protected app could have come to the front.
         let after = self.front(run).await?;
         let tree = tree.map_err(|unread| match unread {
@@ -1754,7 +1776,10 @@ impl Hands<'_> {
                 }
                 found = match (&report.reason, report.tree.take()) {
                     (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
-                    (_, Some(tree)) => Some((CHOOSE_AGAIN, elements::text(&tree))),
+                    (_, Some(tree)) => {
+                        run.told.replace(Some(tree.told.clone()));
+                        Some((CHOOSE_AGAIN, elements::text(&tree)))
+                    }
                     _ => None,
                 };
                 report

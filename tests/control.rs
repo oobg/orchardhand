@@ -6168,6 +6168,7 @@ async fn each_reader_has_screens_of_their_own() {
     };
     let read = async |reader: &str| {
         let tree = control.read_tree(by(reader)).await.unwrap();
+        tree.told.set();
         tree.screen_id
     };
     // `None` when it can be tapped.
@@ -6200,6 +6201,29 @@ async fn each_reader_has_screens_of_their_own() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_screen_can_be_named_once_its_reader_got_it() {
+    let phone = phone();
+    let control = start(&phone);
+    let how = Read {
+        reader: "agent".into(),
+        ..Read::default()
+    };
+    for is_told in [true, false] {
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        if is_told {
+            tree.told.set();
+        }
+        let tap = TapRead {
+            how: how.clone(),
+            seen: Some(tree.screen_id),
+            ..reading()
+        };
+        let reason = control.tap_read(tap, first).await.reason;
+        assert_eq!(reason, (!is_told).then_some(Reason::OldMark));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn readers_that_have_left_take_no_place_from_others() {
     let phone = phone();
     let control = start(&phone);
@@ -6209,7 +6233,7 @@ async fn readers_that_have_left_take_no_place_from_others() {
             reader: reader.clone(),
             ..Read::default()
         };
-        control.read_tree(how).await.unwrap();
+        control.read_tree(how).await.unwrap().told.set();
     }
     for (gone, reason) in [(others, None), (Vec::new(), Some(Reason::OldMark))] {
         let how = Read {

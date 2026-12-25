@@ -1841,11 +1841,50 @@ async fn agents_that_were_disconnected_take_no_screens_from_others() {
     }
     let disconnect = |s: &mut state::State| s.connections.retain(|id, _| !others.contains(id));
     server.store.update(disconnect).unwrap();
+    // One that fails does not count.
+    server.phone.show(Front::Locked);
+    let locked = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(locked["isError"], true);
+    server.phone.show(app_in_front(APP));
     let screen = read_now(&server).await;
     for _ in 0..7 {
         read_now(&server).await;
     }
     let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_failed_reading_takes_no_place() {
+    let server = start(keypad()).await;
+    let screen = read_now(&server).await;
+    for _ in 0..9 {
+        let failed = json!({ "section": "not there" });
+        let failed = result(server.call("iphone_read_screen", failed)).await;
+        assert_eq!(failed["isError"], true);
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_text_of_an_opened_app_belongs_to_who_opened_it() {
+    let server = start(keypad()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let open = json!({ "app": APP, "answer": "text" });
+    let opened = result(server.call("iphone_open_app", open)).await;
+    let mut texts = opened["content"].as_array().unwrap().iter();
+    let screen = texts
+        .find_map(|c| c["text"].as_str()?.split("\nscreen ").nth(1))
+        .unwrap_or_else(|| panic!("{opened}"));
+    let screen = screen.split(' ').next().unwrap();
+    // So that the other one has read something too.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    let theirs = server.call_as(Some(&other.access), "iphone_tap", tap.clone());
+    let theirs = result(theirs).await;
+    assert_eq!(theirs["structuredContent"]["outcome"], "not_sent");
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
 }
 

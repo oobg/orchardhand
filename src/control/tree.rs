@@ -7,8 +7,8 @@ use std::{
     fmt,
     hash::{BuildHasher, RandomState},
     sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -46,7 +46,8 @@ pub struct Read {
     /// because only the identifier may say that one takes a password.
     pub quick: bool,
     /// Who reads, when several use the same iPhone. A screen can only be named by the one
-    /// who read it, and each has some of their own.
+    /// who read it, and each has some of their own. With a name here, that begins with
+    /// [`Told::set`] on [`Tree::told`].
     pub reader: String,
     /// Readers who will not come back, so that nothing is kept for them.
     pub gone: Vec<String>,
@@ -231,6 +232,27 @@ pub struct RawElement {
     pub is_odd: bool,
 }
 
+/// Whether the reader got to know what was read.
+#[derive(Debug, Clone, Default)]
+pub struct Told(Arc<AtomicBool>);
+
+impl Told {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// It says nothing about the screen.
+impl PartialEq for Told {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize)]
 pub struct Tree {
     format: &'static str,
@@ -247,6 +269,8 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    #[serde(skip)]
+    pub told: Told,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -456,6 +480,7 @@ impl Tree {
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            told: Told::default(),
             format: FORMAT,
             version: VERSION,
             screen_id: next_screen(),

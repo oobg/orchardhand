@@ -589,6 +589,7 @@ impl Session {
                 ),
             })?
         });
+        tree.told.set();
         Ok(answer)
     }
 
@@ -607,6 +608,7 @@ impl Session {
         let report = check::check(&tree.json(), policy.protected());
         let report = report.map_err(|refusal| Why::from(&refusal))?;
         let report = report.without_names();
+        tree.told.set();
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -831,6 +833,7 @@ impl Session {
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.list = Some(self.list(&tree, goal)?);
+        tree.told.set();
         Ok(answer)
     }
 
@@ -929,9 +932,10 @@ impl Session {
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
         let changed = done.0.tree.take().filter(|_| done.1.is_none());
-        if changed.is_some() {
+        if let Some(tree) = &changed {
             self.still_permitted()?;
             self.front().await?;
+            tree.told.set();
         }
         if let Some(why) = &why {
             self.still_permitted()?;
