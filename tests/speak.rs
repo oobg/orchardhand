@@ -13,7 +13,14 @@ use std::{
 };
 
 use common::{BANK, Fake, Folder, keep, ohand, run, text};
-use orchardhand::control::Front;
+use orchardhand::{
+    control::Front,
+    serve::{
+        handover,
+        journal::{self, Kind},
+        state::Store,
+    },
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -102,6 +109,49 @@ async fn says_the_end_of_commands_refusals_and_control() {
     let said = said(&folder);
     for secret in [BANK, "com.", "100."] {
         assert!(!said.contains(secret), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_what_agents_do_through_the_server() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let _listener = listen(&folder, "");
+    let until = Instant::now() + Duration::from_secs(20);
+    // The first ones can come before it listens.
+    while !said(&folder).contains("tapped") {
+        assert!(Instant::now() < until, "{}", said(&folder));
+        journal::write(
+            &store,
+            Kind::Action,
+            "CONNECTION",
+            "NAME",
+            "iphone_tap",
+            "sent",
+        );
+        journal::write(
+            &store,
+            Kind::Other,
+            "id",
+            "NAME",
+            "iphone_read_screen",
+            "ok",
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    journal::write(
+        &store,
+        Kind::Other,
+        "CONNECTION",
+        "NAME",
+        "iphone_tap",
+        "not_sent",
+    );
+    until_heard(&folder, "was not sent.", &["--version"]).await;
+    let said = said(&folder);
+    for hidden in ["NAME", "iphone", "CONNECTION"] {
+        assert!(!said.contains(hidden), "{said}");
     }
 }
 

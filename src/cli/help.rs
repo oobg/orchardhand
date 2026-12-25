@@ -236,7 +236,7 @@ pub const MORE: &[More] = &[
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
-            "While `ohand serve` runs, it only shows who has control.",
+            "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
         examples: &[
