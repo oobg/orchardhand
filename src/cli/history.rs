@@ -97,7 +97,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } => "type",
-        Request::Open { .. } => "open",
+        Request::Open { .. } | Request::Link { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",
         Request::Go {

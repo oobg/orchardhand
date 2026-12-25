@@ -587,6 +587,28 @@ ohand do calc "12+3" --image result.png
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
+### Pages, maps and weather
+
+These are built in too. They open an app and press nothing, so there is nothing to measure:
+
+```sh
+ohand do web example.com --image page.png
+ohand do maps "coffee near me"
+ohand do weather
+```
+
+- **`sent` means that the app is in front.** The iPhone does not say whether the page has loaded, so look.
+- `web` only opens `http` and `https`. Without either it takes `https`. An address with a password in it is refused.
+- `maps` searches in Apple Maps. `weather` shows what the app shows by itself.
+- If you protect the app, nothing is opened. The address is not saved or logged by `ohand`, but your shell may keep it in
+  its history, and Safari keeps its own.
+- Agents cannot use them through `ohand serve`.
+
+**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
+same way [did work](observations.md#opening-a-web-page).
+
+There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
+
 ## History
 
 `ohand history` shows what the commands did in the last 7 days:

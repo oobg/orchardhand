@@ -344,6 +344,10 @@ impl Trail {
             let is_there = answer.outcome == Ending::Sent && answer.reason.is_none();
             return self.opened(answer.app.clone().filter(|_| is_there));
         }
+        // It leads to a screen that `ohand open` alone does not.
+        if let Request::Link { .. } = request {
+            return self.forget();
+        }
         if answer.outcome != Ending::Sent {
             return self.other(UNCLEAR);
         }

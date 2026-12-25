@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     alias::{Alias, Aliases},
     answer::Ending,
-    labs, own, preset,
+    labs, links, own, preset,
     reason::Code,
     rules::Rules,
     saved::Address,
@@ -647,10 +647,15 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
+            "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
         ],
-        examples: &["ohand do calc \"12+3\" --image now.png"],
+        examples: &[
+            "ohand do calc \"12+3\" --image now.png",
+            "ohand do web example.com --image now.png",
+            "ohand do maps \"coffee\"",
+        ],
         ..NONE
     },
     More {
@@ -1855,6 +1860,11 @@ fn here(dir: &Path) -> Value {
             });
             json!({"name": name, "about": about, "measured": measured})
         })
+        .chain(
+            links::ALL
+                .iter()
+                .map(|link| json!({"name": link.name, "about": link.about, "measured": null})),
+        )
         .chain(own::list(dir).into_iter().map(|(name, about)| {
             // Nothing to measure.
             json!({"name": name, "about": about, "measured": null})

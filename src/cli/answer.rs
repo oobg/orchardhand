@@ -106,6 +106,12 @@ pub enum Request {
         app: String,
         show: bool,
     },
+    /// The same with a web address for the app, which has to be a bundle ID.
+    Link {
+        app: String,
+        url: String,
+        show: bool,
+    },
     Go {
         to: Go,
         show: bool,

@@ -1007,6 +1007,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    /// A web address for the app. That it was told does not mean that the page is there.
+    pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.
     pub ready: bool,
@@ -1026,6 +1028,7 @@ impl fmt::Debug for Launch {
             .field("restarts", &self.restarts())
             .field("arguments", &self.arguments.len())
             .field("environment", &self.environment.keys())
+            .field("has_link", &self.link.is_some())
             .finish()
     }
 }
