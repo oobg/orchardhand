@@ -16,7 +16,7 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 
 These ways lead to the same invitation:
 
-- **Without the iPhone:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
+- **If you talk to your agent on this computer:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
   clipboard.
 - **By typing:** type `a`. Open the short address that you hear in Safari, and enter the 6 digits. `s` says the address
   letter by letter.

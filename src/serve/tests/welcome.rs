@@ -76,7 +76,8 @@ impl Home {
     /// As when the owner has begun, and what an agent would have to know.
     fn begin(&self) -> String {
         let store = &self.server.store;
-        let inviting = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL).unwrap();
+        let inviting =
+            handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL, false).unwrap();
         let code = inviting.keys.code.clone();
         *self.command.lock().unwrap() = Some(inviting);
         code
@@ -414,7 +415,7 @@ async fn says_that_another_program_keeps_the_lock() {
     let store = &home.server.store;
     let lock = std::fs::File::create(store.dir().join("inviting.lock")).unwrap();
     lock.lock().unwrap();
-    let begun = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL);
+    let begun = handover::take_to_invite(store, "one", "Cloud".into(), Rights::ALL, false);
     let why = begun.err().unwrap().to_string();
     assert!(why.contains("inviting.lock"), "{why}");
     assert!(!home.is_taken(), "agents go on");
@@ -762,6 +763,8 @@ struct Someone<'a> {
     is_silent: bool,
     copied: std::sync::Mutex<Option<String>>,
     has_clipboard: bool,
+    /// As from the setup.
+    starts: bool,
 }
 
 impl<'a> Someone<'a> {
@@ -776,6 +779,7 @@ impl<'a> Someone<'a> {
             is_silent: false,
             copied: Default::default(),
             has_clipboard: true,
+            starts: false,
         };
         (someone, types)
     }
@@ -811,6 +815,7 @@ impl<'a> Someone<'a> {
         let invite = Invite {
             name: "Cloud".into(),
             rights: Rights::ALL,
+            starts: self.starts,
         };
         let done = let_in_with(&self.home.server.store, invite, self).await;
         assert!(!self.home.is_taken(), "agents go on");
@@ -918,6 +923,55 @@ async fn the_text_can_be_copied_when_the_page_does_not_open() {
         let (done, login) = tokio::join!(someone.is_invited(), owner);
         assert_eq!((done.unwrap(), login.0), (true, 200));
     }
+}
+
+/// The owner hears it before there is anything to paste.
+#[tokio::test]
+async fn only_the_setup_lets_the_agent_start_at_once_and_says_so_before() {
+    const TASK: &str = "press 7";
+    let home = home().await;
+    for starts in [true, false] {
+        let (mut someone, types) = Someone::new(&home);
+        someone.starts = starts;
+        let owner = async {
+            someone.hears(Line::OtherWays).await;
+            assert_eq!(someone.count(Line::WillTry), usize::from(starts));
+            let page = http().get(&home.page).send().await.unwrap();
+            let page = page.text().await.unwrap();
+            // Before the button, and next to the text.
+            assert_eq!(
+                page.matches("After you paste").count(),
+                if starts { 2 } else { 0 }
+            );
+            assert_eq!(page.contains("Your agent now opens"), starts);
+            types.send("c").unwrap();
+            someone.hears(Line::Copied).await;
+            let text = someone.copied.lock().unwrap().clone().unwrap();
+            assert_eq!(text.contains(TASK), starts, "{text}");
+            assert_eq!(text.contains("Only once"), starts);
+            home.log_in(&text).await
+        };
+        let (done, login) = tokio::join!(someone.is_invited(), owner);
+        assert_eq!((done.unwrap(), login.0), (true, 200));
+    }
+
+    for rights in [
+        Rights {
+            read: true,
+            control: false,
+        },
+        Rights {
+            read: false,
+            control: true,
+        },
+    ] {
+        let store = &home.server.store;
+        let begun = handover::take_to_invite(store, "one", "Cloud".into(), rights, true).unwrap();
+        let made = home.send("/invite", &begun.keys.code).await.1;
+        assert!(!made["text"].as_str().unwrap().contains(TASK));
+    }
+    let text = crate::serve::invite::invite(&home.server.store, "Cloud", Rights::ALL);
+    assert!(!text.unwrap().text.contains(TASK));
 }
 
 #[tokio::test]
