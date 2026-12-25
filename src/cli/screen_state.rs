@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::time::Instant;
 
-use super::{answer::Why, rules::Policy};
+use super::{
+    answer::Why,
+    rules::{Policy, Rules},
+};
 use crate::control::{
     Changes, Front,
     keys::Layout,
@@ -32,7 +35,7 @@ const DRAWS: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScreenState {
     pub v: u32,
-    /// When the oldest part of this was asked for.
+    /// When the oldest part of this was asked for. `unknown` when `app` is `hidden`.
     pub at: String,
     pub age_ms: Age,
     pub place: Place,
@@ -104,9 +107,9 @@ impl ScreenState {
 
     /// For a person.
     pub fn text(&self) -> String {
-        let Age::Known(age) = self.age_ms else {
+        if self.place == Place::Unknown && self.age_ms == Age::Unknown(Unknown::Unknown) {
             return "Nothing is known about the screen. Read it with `ohand screen`.".into();
-        };
+        }
         let place = match (self.place, self.app.as_deref()) {
             (Place::App, Some(HIDDEN)) => "an app that is not shown here",
             (Place::App, app) => app.unwrap_or(UNKNOWN),
@@ -131,10 +134,11 @@ impl ScreenState {
             true => "Nothing has changed since.",
             false => "It may have changed since.",
         };
-        format!(
-            "In front: {place}\nCovered: {cover}\nKeyboard: {keyboard}\n{} s old. {since}",
-            age / 1000
-        )
+        let age = match self.age_ms {
+            Age::Known(age) => format!("{} s old. {since}", age / 1000),
+            Age::Unknown(_) => "How old this is is not shown either.".into(),
+        };
+        format!("In front: {place}\nCovered: {cover}\nKeyboard: {keyboard}\n{age}")
     }
 }
 
@@ -143,16 +147,11 @@ impl ScreenState {
 pub(crate) struct When {
     at: Instant,
     clock: SystemTime,
+    /// See [`Policy::stamp`]. `None` also when nobody could read the rules.
+    rules: Option<u64>,
 }
 
 impl When {
-    pub(crate) fn now() -> Self {
-        Self {
-            at: Instant::now(),
-            clock: SystemTime::now(),
-        }
-    }
-
     /// Some clocks stand still while the computer sleeps.
     fn age(self) -> Duration {
         let by_clock = self.clock.elapsed().unwrap_or_default();
@@ -162,7 +161,11 @@ impl When {
 
 /// Keeps what passes by on the connection.
 #[derive(Clone, Default)]
-pub(crate) struct Shown(Arc<Mutex<Inner>>);
+pub(crate) struct Shown {
+    inner: Arc<Mutex<Inner>>,
+    /// Without any, it keeps nothing.
+    rules: Option<Rules>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -189,11 +192,44 @@ struct Switcher {
 }
 
 impl Shown {
+    pub(crate) fn under(rules: Option<Rules>) -> Self {
+        Self {
+            rules,
+            ..Self::default()
+        }
+    }
+
+    fn stamp(&self) -> Option<u64> {
+        self.rules.as_ref()?.read().ok()?.stamp()
+    }
+
+    /// Right before the iPhone is asked for something.
+    pub(crate) fn asks(&self) -> When {
+        When {
+            rules: self.stamp(),
+            at: Instant::now(),
+            clock: SystemTime::now(),
+        }
+    }
+
+    /// Whether the same rules held all the time since. If not, nothing is kept.
+    fn may_keep(&self, asked: When) -> bool {
+        let may_keep = asked.rules.is_some() && asked.rules == self.stamp();
+        if !may_keep {
+            let mut inner = self.inner();
+            (inner.front, inner.read) = (None, None);
+        }
+        may_keep
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn is_in_front(&self, front: &Front, asked: When) {
+        if !self.may_keep(asked) {
+            return;
+        }
         let mut inner = self.inner();
         let before = inner.front.as_ref();
         if before.is_some_and(|(_, at)| at.at > asked.at) {
@@ -215,6 +251,9 @@ impl Shown {
     }
 
     pub(crate) fn was_read(&self, surface: Surface, asked: When) {
+        if !self.may_keep(asked) {
+            return;
+        }
         let mut inner = self.inner();
         let has_drawn = inner.sent.is_none_or(|sent| sent + DRAWS <= asked.at);
         if surface.is_of_an_app && has_drawn {
@@ -286,19 +325,21 @@ impl Inner {
     fn state(&self, policy: &Policy, may_be_open: bool, has_left: bool) -> ScreenState {
         let mut state = ScreenState::nothing(None);
         let is_after = |change: Option<Instant>, at: When| change.is_none_or(|c| c <= at.at);
-        let read = self.read.filter(|(_, at)| is_after(self.sent, *at));
+        // What was seen under other rules may be the owner's own business.
+        let holds = |at: When| at.rules.is_some() && at.rules == policy.stamp();
+        let known = self.front.as_ref().filter(|(_, at)| holds(*at));
+        let read = self
+            .read
+            .filter(|(_, at)| holds(*at) && is_after(self.sent, *at));
         // The same was in front before and after it. Otherwise it may be of another app.
-        let read = read.filter(|(_, at)| {
-            let front = self.front.as_ref();
-            front.is_some_and(|(_, asked)| at.at <= asked.at)
-        });
+        let read = read.filter(|(_, at)| known.is_some_and(|(_, asked)| at.at <= asked.at));
         let mut oldest: Option<When> = None;
         let mut uses = |at: When| {
             if oldest.is_none_or(|oldest| at.at < oldest.at) {
                 oldest = Some(at);
             }
         };
-        if let Some((front, asked)) = &self.front {
+        if let Some((front, asked)) = known {
             let is_system = read.is_some_and(|(surface, _)| !surface.is_of_an_app);
             let switcher = self.switcher.as_ref().filter(|_| !has_left);
             let is_opened = switcher.is_some_and(|s| {
@@ -328,7 +369,7 @@ impl Inner {
                 uses(at);
             }
         }
-        let is_hidden = match &self.front {
+        let is_hidden = match known {
             Some((Front::App(id), _)) if policy.protects(id) => true,
             // Any app can be on the screen then.
             Some((Front::Hidden | Front::Unclear(_), _)) => !policy.protected().is_empty(),
@@ -339,6 +380,8 @@ impl Inner {
             state.covered_by = Some(Cover::Unknown);
             if state.place == Place::App {
                 state.app = Some(HIDDEN.into());
+                // When the owner used it is not said either.
+                return state;
             }
         } else if let Some((surface, at)) =
             read.filter(|(_, at)| is_after(self.keyboard_changed, *at))
@@ -377,7 +420,7 @@ mod tests {
     use tokio::{sync::watch, time::sleep};
 
     use super::*;
-    use crate::control::Scene;
+    use crate::{control::Scene, serve::state::State};
 
     const NOTES: &str = "com.example.notes";
     const BANK: &str = "com.example.bank";
@@ -394,20 +437,64 @@ mod tests {
         Front::App(id.into())
     }
 
-    fn policy(protected: &[&str]) -> Policy {
-        let text = serde_json::json!({"version": 1, "paused": false, "protected": protected});
-        serde_json::from_value(text).unwrap()
+    /// With a folder for the owner's rules, removed at the end.
+    struct Owned(Shown);
+
+    impl Owned {
+        fn new(protected: &[&str]) -> Self {
+            let dir = std::env::temp_dir().join(format!("oh-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let shown = Self(Shown::under(Some(Rules::in_folder(dir))));
+            shown.protects(protected);
+            shown
+        }
+
+        fn rules(&self) -> &Rules {
+            self.0.rules.as_ref().unwrap()
+        }
+
+        fn change<T>(&self, change: impl FnOnce(&mut State) -> T) {
+            let file = self.rules().folder().join("state.json");
+            let old = std::fs::read(&file).ok();
+            let mut state =
+                old.map_or_else(State::default, |old| serde_json::from_slice(&old).unwrap());
+            change(&mut state);
+            std::fs::write(file, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+
+        fn protects(&self, apps: &[&str]) {
+            let apps = apps.iter().map(|id| (*id).to_owned()).collect();
+            self.change(|state| state.protected = apps);
+        }
+
+        fn says(&self, may_be_open: bool, has_left: bool) -> ScreenState {
+            let policy = self.rules().read().unwrap();
+            self.0.state(&policy, may_be_open, has_left)
+        }
     }
 
-    fn now(shown: &Shown) -> ScreenState {
-        shown.state(&policy(&[]), false, false)
+    impl std::ops::Deref for Owned {
+        type Target = Shown;
+        fn deref(&self) -> &Shown {
+            &self.0
+        }
+    }
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.rules().folder());
+        }
+    }
+
+    fn now(shown: &Owned) -> ScreenState {
+        shown.says(false, false)
     }
 
     /// Something else is in front before, during and after the reading.
     fn look(shown: &Shown, front: &Front, surface: Surface) {
-        shown.is_in_front(front, When::now());
-        shown.was_read(surface, When::now());
-        shown.is_in_front(front, When::now());
+        shown.is_in_front(front, shown.asks());
+        shown.was_read(surface, shown.asks());
+        shown.is_in_front(front, shown.asks());
     }
 
     async fn recents(shown: &Shown) {
@@ -421,11 +508,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn says_only_what_was_read() {
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         assert_eq!(now(&shown), ScreenState::nothing(None));
 
         // The app in front does not say what is on top of it.
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         let state = now(&shown);
         assert_eq!(
             (state.place, state.app.as_deref()),
@@ -466,7 +553,7 @@ mod tests {
             (Front::Hidden, Place::Unknown),
             (Front::Unclear("two".into()), Place::Unknown),
         ] {
-            shown.is_in_front(&front, When::now());
+            shown.is_in_front(&front, shown.asks());
             let state = now(&shown);
             assert_eq!(state.place, place);
             assert_eq!(state.app.is_some(), place == Place::Unknown);
@@ -477,9 +564,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_input_and_another_app_end_what_was_read_before() {
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         look(&shown, &app(NOTES), APP);
-        let before = When::now();
+        let before = shown.asks();
         sleep(Duration::from_secs(1)).await;
         shown.sending();
         let state = now(&shown);
@@ -491,7 +578,7 @@ mod tests {
         assert_eq!(now(&shown).covered_by, Some(Cover::Unknown));
 
         look(&shown, &app(NOTES), APP);
-        shown.is_in_front(&app("com.example.other"), When::now());
+        shown.is_in_front(&app("com.example.other"), shown.asks());
         let state = now(&shown);
         assert_eq!(state.app.as_deref(), Some("com.example.other"));
         assert_eq!(state.keyboard, Some(Keyboard::Unknown));
@@ -507,10 +594,10 @@ mod tests {
                 keyboard: Some(Keys::Other),
                 ..APP
             };
-            shown.was_read(surface, When::now());
+            shown.was_read(surface, shown.asks());
             sleep(Duration::from_millis(1)).await;
             if is_answered {
-                shown.is_in_front(&app("com.example.other"), When::now());
+                shown.is_in_front(&app("com.example.other"), shown.asks());
             }
             let wanted = [Keyboard::Unknown, Keyboard::Other][usize::from(is_answered)];
             assert_eq!(now(&shown).keyboard, Some(wanted));
@@ -527,10 +614,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn its_age_is_that_of_the_oldest_part() {
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         look(&shown, &app(NOTES), APP);
         sleep(Duration::from_secs(3)).await;
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert_eq!(now(&shown).age_ms, Age::Known(3000));
         // Nothing of the reading is left.
         sleep(Duration::from_secs(1)).await;
@@ -544,16 +631,16 @@ mod tests {
             is_still: true,
             changed: None,
         };
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         let (screen, changes) = watch::channel(still);
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert!(!now(&shown).sure);
         // Nobody watched right after the answer.
         sleep(Duration::from_millis(1)).await;
         shown.is_watched(Some(changes.clone()));
         assert!(!now(&shown).sure);
 
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert!(now(&shown).sure);
         sleep(Duration::from_secs(1)).await;
         shown.is_watched(Some(changes.clone()));
@@ -565,7 +652,7 @@ mod tests {
         });
         assert!(!now(&shown).sure);
         sleep(Duration::from_millis(1)).await;
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert!(now(&shown).sure);
         screen.send_modify(|scene| scene.is_still = false);
         assert!(!now(&shown).sure);
@@ -575,7 +662,7 @@ mod tests {
         sleep(Duration::from_millis(1)).await;
         shown.sending();
         assert!(!now(&shown).sure);
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert!(now(&shown).sure);
         drop(screen);
         assert!(!now(&shown).sure);
@@ -586,13 +673,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_app_switcher_is_named_only_when_it_was_opened_and_seen() {
         // Opened by hand, it cannot be told from Control Center.
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         look(&shown, &app(NOTES), SYSTEM);
         assert_eq!(now(&shown).place, Place::App);
 
         sleep(Duration::from_secs(1)).await;
         recents(&shown).await;
-        shown.is_in_front(&app(NOTES), When::now());
+        shown.is_in_front(&app(NOTES), shown.asks());
         let state = now(&shown);
         assert_eq!(state.place, Place::Unknown);
         assert_eq!(state.app.as_deref(), Some(UNKNOWN));
@@ -612,8 +699,8 @@ mod tests {
         // Whatever makes it leave.
         recents(&shown).await;
         look(&shown, &app(NOTES), SYSTEM);
-        assert_eq!(shown.state(&policy(&[]), true, true).place, Place::App);
-        shown.is_in_front(&app("com.example.other"), When::now());
+        assert_eq!(shown.says(true, true).place, Place::App);
+        shown.is_in_front(&app("com.example.other"), shown.asks());
         assert_eq!(now(&shown).place, Place::App);
         recents(&shown).await;
         shown.switcher_is_gone();
@@ -625,52 +712,98 @@ mod tests {
             shown.sending();
             shown.home_goes_down();
         }
-        shown.is_in_front(&Front::Home, When::now());
+        shown.is_in_front(&Front::Home, shown.asks());
         assert_eq!(now(&shown).place, Place::Home);
     }
 
     /// The first app that is named may be the one below it.
     #[tokio::test(start_paused = true)]
     async fn an_app_switcher_from_an_earlier_process_leaves_the_place_unknown() {
-        let shown = Shown::default();
+        let shown = Owned::new(&[]);
         shown.switcher_may_be_open();
         for front in [app(NOTES), Front::Home, app(NOTES)] {
             look(&shown, &front, SYSTEM);
             assert_eq!(now(&shown).place, Place::Unknown);
         }
-        shown.is_in_front(&app("com.example.other"), When::now());
+        shown.is_in_front(&app("com.example.other"), shown.asks());
         assert_eq!(now(&shown).place, Place::App);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_protected_app_is_hidden() {
-        let shown = Shown::default();
-        let rules = policy(&["com.example.Bank"]);
+        let shown = Owned::new(&["com.example.Bank"]);
         let has_nothing_else = |state: &ScreenState| {
             assert_eq!(state.covered_by, Some(Cover::Unknown));
             assert_eq!(state.keyboard, Some(Keyboard::Unknown));
         };
         look(&shown, &app(BANK), SYSTEM);
-        let state = shown.state(&rules, false, false);
+        let state = shown.says(false, false);
         assert_eq!(
             (state.place, state.app.as_deref()),
             (Place::App, Some(HIDDEN))
         );
         has_nothing_else(&state);
+        assert_eq!((state.at.as_str(), state.sure), (UNKNOWN, false));
+        assert_eq!(state.age_ms, Age::Unknown(Unknown::Unknown));
+        assert!(state.text().contains("not shown here"));
         assert!(!serde_json::to_string(&state).unwrap().contains("bank"));
         assert!(!state.text().contains("bank"));
 
         // It could be on the screen while another one counts as in front.
         look(&shown, &app(NOTES), APP);
-        assert_eq!(
-            shown.state(&rules, false, false).app.as_deref(),
-            Some(NOTES)
-        );
-        let state = shown.state(&rules, true, false);
+        assert_eq!(shown.says(false, false).app.as_deref(), Some(NOTES));
+        let state = shown.says(true, false);
         assert_eq!(state.app.as_deref(), Some(HIDDEN));
         has_nothing_else(&state);
         look(&shown, &Front::Hidden, APP);
-        has_nothing_else(&shown.state(&rules, false, false));
+        has_nothing_else(&shown.says(false, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_what_was_seen_under_the_rules_of_now_is_said() {
+        let nothing = ScreenState::nothing(None);
+        let changes: [fn(&Owned); 4] = [
+            |shown| shown.change(State::take),
+            |shown| {
+                shown.change(State::take);
+                shown.change(State::give);
+            },
+            |shown| shown.protects(&[]),
+            |shown| shown.protects(&[BANK, NOTES]),
+        ];
+        for change in changes {
+            // Before it, and begun before it.
+            for is_late in [false, true] {
+                let shown = Owned::new(&[BANK]);
+                look(&shown, &app(NOTES), APP);
+                assert_eq!(now(&shown).app.as_deref(), Some(NOTES));
+                let asked = shown.asks();
+                change(&shown);
+                if is_late {
+                    shown.was_read(APP, asked);
+                    shown.is_in_front(&app(NOTES), asked);
+                }
+                assert_eq!(now(&shown), nothing);
+            }
+        }
+
+        // Begun meanwhile.
+        let shown = Owned::new(&[]);
+        shown.change(State::take);
+        look(&shown, &app(NOTES), APP);
+        let asked = shown.asks();
+        shown.change(State::give);
+        shown.is_in_front(&app(NOTES), asked);
+        assert_eq!(now(&shown), nothing);
+        look(&shown, &app(NOTES), APP);
+        assert_eq!(now(&shown).app.as_deref(), Some(NOTES));
+
+        // An answer that came under other rules, and those from before again.
+        let asked = shown.asks();
+        shown.protects(&[NOTES]);
+        shown.is_in_front(&app(NOTES), asked);
+        shown.protects(&[]);
+        assert_eq!(now(&shown), nothing);
     }
 
     #[test]

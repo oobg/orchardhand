@@ -23,7 +23,7 @@ use tokio::{
 use super::{
     rules::Rules,
     saved,
-    screen_state::{ScreenState, Shown, When},
+    screen_state::{ScreenState, Shown},
 };
 use crate::control::{
     App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
@@ -62,7 +62,10 @@ pub struct Memory {
 impl Memory {
     pub fn new(folder: Option<PathBuf>) -> Self {
         let is_open = folder.as_deref().is_some_and(saved::in_switcher);
-        let watch = Watch::default();
+        let watch = Watch {
+            shown: Shown::under(folder.clone().map(Rules::in_folder)),
+            ..Watch::default()
+        };
         if is_open {
             watch.shown.switcher_may_be_open();
         }
@@ -441,7 +444,7 @@ impl<D: Device> Device for Watched<D> {
 
     fn ask_front(&mut self) -> Asking {
         let (watch, pressed) = (self.watch.clone(), *self.watch.home());
-        let asked = When::now();
+        let asked = self.watch.shown.asks();
         let asking = self.inner.ask_front();
         Box::pin(async move {
             let front = asking.await;
@@ -462,7 +465,8 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        let (shown, asked) = (self.watch.shown.clone(), When::now());
+        let shown = self.watch.shown.clone();
+        let asked = shown.asks();
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
             let tree = reading.await;

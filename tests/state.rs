@@ -112,11 +112,18 @@ async fn the_owners_rules_count_here_too() {
     let _keeping = keep(&folder, &phone, LONG).await;
     assert!(run(&folder, &["screen"]).await.status.success());
     folder.protect(false, &[BANK, APP]);
+    assert_eq!(parts(&state(&folder).await), unknown().each_ref());
+    run(&folder, &["status"]).await;
     let now = state(&folder).await;
     assert_eq!(
         (&now["place"], &now["app"]),
         (&json!("app"), &json!("hidden"))
     );
+    assert_eq!(
+        (&now["at"], &now["age_ms"]),
+        (&json!("unknown"), &json!("unknown"))
+    );
+    assert_eq!(now["sure"], false);
     let said = text(&run(&folder, &["state"]).await.stdout);
     assert!(!said.contains(APP));
 
@@ -160,4 +167,23 @@ async fn asking_again_and_again_does_not_keep_the_connection_open() {
     let ended = tokio::time::timeout(Duration::from_secs(30), ends).await;
     assert!(ended.is_ok(), "it still runs after {answers} answers");
     assert!(answers > 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_owner_had_control_it_starts_anew() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    assert!(run(&folder, &["screen"]).await.status.success());
+    assert_eq!(state(&folder).await["app"], APP);
+    run(&folder, &["take"]).await;
+    run(&folder, &["status"]).await;
+    assert_eq!(state(&folder).await["reason"]["code"], "taken_over");
+    let given = run(&folder, &["give"]).await;
+    assert!(given.status.success(), "{}", text(&given.stderr));
+    let now = state(&folder).await;
+    assert_eq!(now["reason"], json!(null));
+    assert_eq!(parts(&now), unknown().each_ref());
+    assert_eq!(now["at"], "unknown");
+    assert!(run(&folder, &["screen"]).await.status.success());
+    assert_eq!(state(&folder).await["app"], APP);
 }
