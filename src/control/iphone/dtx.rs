@@ -1,4 +1,4 @@
-//! DTX messages, as far as reading the screen needs them.
+//! DTX messages, as far as reading the screen and hearing from it need them.
 //!
 //! Sending uses the library. Receiving is done here, because the library hides
 //! the numbers that match an answer to its question, and because giving up on a
@@ -22,6 +22,17 @@ pub fn call(id: u32, method: &str, argument: impl Into<Value>, wants_reply: bool
         MessageHeader::new(0, 1, id, 0, 0, wants_reply),
         PayloadHeader::method_invocation(),
         Some(Aux::from_values(vec![AuxValue::archived_value(argument)])),
+        Some(Value::from(method)),
+    )
+    .serialize()
+}
+
+/// The same without an argument. It always wants an answer.
+pub fn question(id: u32, method: &str) -> Vec<u8> {
+    Message::new(
+        MessageHeader::new(0, 1, id, 0, 0, true),
+        PayloadHeader::method_invocation(),
+        None,
         Some(Value::from(method)),
     )
     .serialize()

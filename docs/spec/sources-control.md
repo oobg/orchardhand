@@ -23,7 +23,7 @@ Tested on 2026-12-24 with one iPhone, a Korean and an English keyboard, over Tai
 
 | Test | Result |
 |---|---|
-| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴 |
+| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴. 위젯이 있는 홈 화면에서는 `WidgetRenderer_Default`(`com.apple.chrono.WidgetRenderer-Default`)도 나옴(iPhone 13 Pro Max에서 확인) |
 | `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
 | A virtual keyboard made with `create_main_keyboard` | Types with the chosen keyboard. While it is attached, the keyboard on the screen is gone, so the text field moves |
 | A space pressed within about 1 second after Control-space | Lost several times. Letters are not lost. A space pressed 2.5 seconds later is not lost |
@@ -191,7 +191,54 @@ Taps in a batch are only reported up to `sent`, because in a quick row nobody ca
 
 ## How often the app in front is checked
 
-글자를 넣는 동안 앞에 있는 앱을 0.1초마다 물으면서 계속 칩니다. 맞는 앱이라는 답을 받은 마지막 질문 뒤로는 키를 30개까지만 보내고, 넘으면 누른 키 없이 답을 기다립니다. 3초 넘게 걸린 답은 치지 않으며, 두 번 이어지면 멈춥니다.
+### 아이폰이 알려 주는 방식
+
+입력을 준비하면 연결 하나를 열어 아이폰이 보내는 앱 바뀜 알림을 듣습니다. 입력 중에 다른 앱이 앞에 왔다는 알림이 오면 그 자리에서 멈춥니다. 서비스 이름, 연결 순서, `deviceSetAppMonitoringEnabled:`, `hostAppStateChanged:`, `deviceApiVersion`은 [화면 읽기 규격](screen-reading-protocol.md) 3, 5, 6절에서 왔습니다.
+
+- 알림은 바뀐 것만 알려 줍니다. 처음에 무엇이 앞에 있는지는 프로세스 목록으로 압니다.
+- `state`가 8이면 앞에 있는 것으로 봅니다. 아이폰 두 대에서 본 값입니다. 첫 아이폰에서는 앱 사이를 오간 25번 가운데 화면이 자리 잡은 20번 모두 프로세스 목록과 답이 같았고, 알림이 늘 먼저 왔습니다.
+- 0.25초마다 `deviceApiVersion`을 물어 연결이 살아 있는지 확인합니다. 이 답은 연결이 살아 있다는 것만 말하고, 앱이 그대로라는 증거는 아닙니다. 알림이 늦게 올 수 있기 때문입니다. 잠금은 알림에 없어서 이때 함께 묻습니다.
+- 마지막 확인이 1초보다 오래되면 입력을 멈추고 다시 묻습니다. 3초 동안 답이 없으면 듣기를 끝내고, 아래의 묻는 방식으로 돌아갑니다. 서비스가 없는 폰도 같습니다.
+- 알림이 빠졌을 때를 대비해 5초마다 프로세스 목록과 맞춰 봅니다. 입력이 방금 물어 받은 목록이 있으면 그것을 쓰고, 입력이 묻고 있거나 답을 받은 지 2초가 안 됐으면 기다립니다. 연결한 뒤 처음 받는 목록도 같고, 그 목록은 2초 뒤에 한 번 더 맞춰 봅니다. 목록이 5초 안에 오지 않으면 듣기를 끝내고 아래의 묻는 방식으로 돌아갑니다. 다만 알림이 켜진 뒤에 물은 목록만 씁니다. 목록 하나에 1~3초가 걸려서, 따로 받으면 입력의 물음이 그만큼 줄을 섰습니다.
+- 무엇이 앞에 있는지 분명하지 않으면(예: 두 앱이 함께) 멈추지 않고 프로세스 목록으로 다시 묻습니다.
+- 입력 준비를 끝내면(마지막 요청 뒤 30초, 또는 오너가 조작권을 가져갈 때) 알림도 끕니다.
+
+글을 넣는 도중에 홈 화면으로 보내, 그 뒤로 나간 키를 세었습니다. 6번씩 재서 알림이 없을 때는 10~61개(평균 28개), 알림을 쓸 때는 6~26개(평균 13개)였습니다. 알림이 없을 때의 61개는 아이폰의 목록이 바뀐 앱을 늦게 보여 준 것으로 짐작합니다.
+
+### 물어보는 방식
+
+알림이 얼마나 늦는지는 iPhone 13 Pro Max(iOS 27.2.1)에서 명령을 보낸 때부터 20번씩 쟀습니다.
+
+| 바뀜 | 첫 알림 | 마지막 알림 |
+| --- | --- | --- |
+| 앱에서 다른 앱 | 0.26~0.41초 | 1.05~1.14초 |
+| 홈 화면에서 앱 | 0.18~0.35초 | 같음 |
+| 앱에서 홈 화면 | 0.47~0.72초, 연결한 직후 한 번 1.66초 | 1.15~1.2초, 연결한 직후 한 번 2.38초 |
+| 앱 전환 화면에서 홈 화면 | 0.46~0.73초 | 2.6~2.82초 |
+
+그래서 이렇게 판단합니다.
+
+- 다른 앱이 왔다는 알림은 바로 믿고 멈춥니다. 알림이 없다는 것은 2초 전까지의 일에만 증거가 됩니다. 글자를 칠 때는 1초 전까지로 봅니다. 다만 연결의 첫 알림을 쓴 뒤 5초 동안은 글자도 2초입니다. 이보다 늦은 알림은 잡지 못합니다.
+- 첫 알림부터 1.5초 동안 새 알림이 없을 때까지는 바뀌는 중으로 봅니다. 한 번 바뀔 때 알림 사이가 0.8초까지 벌어졌습니다. 그동안 온 것은 증거로 쓰지 않고 아이폰에 묻습니다.
+- 입력 전에는 화면이 2초 넘게 멈춰 있었고 알림도 없었으면 묻지 않습니다. 그 밖에는 묻습니다.
+- 부른 쪽이 앞 앱을 물을 때와, 막을 앱(`keep_out`)이 있을 때 화면 글과 사진을 내주기 전에는 늘 아이폰에 묻습니다. 알림이 없다는 것은 여기서 쓰지 않습니다.
+- 입력한 뒤와 묶음 안에서는 바로 묻고, 그 답과 2초가 지난 알림 가운데 먼저 온 것을 씁니다.
+
+글자를 넣는 동안에는 맞는 앱이었다고 밝혀진 때 뒤로 키를 30개까지만 보내고, 넘으면 누른 키 없이 기다립니다. 알림이 1초 안에 온다고 볼 수 있을 때는 3초마다 한 번만 묻습니다. 그 밖에는 앞에 있는 앱도 0.1초마다 묻습니다. 3초 넘게 걸린 답은 치지 않으며, 두 번 이어지면 멈춥니다.
+
+같은 아이폰의 계산기와 메모에서 번갈아 잰 시간의 중앙값입니다. 글은 매번 새로 연결해서 넣었고, Mac의 부하는 13~24였습니다. 알림 없이 섞인 글을 넣은 세 번 가운데 두 번만 27과 31이었습니다. 섞인 글은 한글, 영어, 기호 221자이고 자판을 8번 바꿉니다.
+
+| 일 | 잰 횟수 | 알림 없이 | 알림을 쓸 때 |
+| --- | --- | --- | --- |
+| 누르기 하나(`seen`까지) | 48번씩 | 1.2초 | 1.2초 |
+| 누르기 9번 묶음 | 6번씩 | 7.1초 | 6.8초 |
+| 한글 두 글자 | 5번씩 | 5.6초 | 5.8초 |
+| 한글 23자 | 5번씩 | 8.1초 | 8.4초 |
+| 섞인 글 221자 | 3번씩 | 35.9초(34.5~47.5) | 32.7초(30.1~32.7) |
+
+섞인 글에서 앱 확인을 기다린 시간은 4~5초입니다. 나머지는 거의 키와 자판 바꾸기입니다. 짧은 글은 연결한 직후라서 알림이 아직 증거가 되지 못해, 알림이 없을 때와 똑같이 묻습니다.
+
+아이폰은 앞 앱을 묻는 물음에 한 번에 하나씩만 답합니다. 그래서 다음 물음은 앞의 것이 끝날 때까지 기다리고, 답이 얼마나 오래됐는지는 그 물음이 실제로 나간 때부터 셉니다.
 
 No more than 8 keys that the iPhone has not written yet are sent ahead. The iPhone takes 18 to 36 ms per key, so by calculation the letters that still appear after a stop are done within 0.3 seconds. This was not measured on a real iPhone.
 
@@ -245,19 +292,25 @@ Because swiping along the edge does not work, going back opens the last app that
 
 Home, back, the app switcher and opening an app also work after an earlier input ended as unknown, because they do the same whatever is in front. Quitting and reopening an app is left out, because the app can lose its contents. Reaching the Home Screen alone does not count as proof that Control Center is closed.
 
-앱 전환 화면이 떠 있어도 앞에 있는 앱의 값이 그대로라서, 묶음에서 앱 전환 다음에는 앱 열기나 홈, 뒤로만 받습니다. 그 전에 본 캡처는 쓰지 못합니다. 막아 둔 앱이 있으면 앱 전환 화면의 그림을 주지 않습니다. 막은 앱의 카드가 보일 수 있기 때문입니다. 앱을 열거나 홈으로 가거나 다른 앱이 앞에 올 때까지 앱 전환 화면이 떠 있다고 봅니다.
+앱 전환 화면이 떠 있어도 앞에 있는 앱의 값이 그대로라서, 묶음에서 앱 전환 다음에는 앱 열기나 홈, 뒤로만 받습니다. 그 전에 본 캡처는 쓰지 못합니다. 막아 둔 앱이 있으면 앱 전환 화면의 그림을 주지 않습니다. 막은 앱의 카드가 보일 수 있기 때문입니다. 홈으로 가거나 다른 앱이 앞에 올 때까지 앱 전환 화면이 떠 있다고 봅니다. 앱 전환 화면을 연 바로 그 앱을 다시 열면, 화면이 바뀐 것을 본 뒤에만 닫혔다고 봅니다.
+
+홈을 뜻하는 누름 사이에는 0.6초를 둡니다. 더 빠르면 iOS가 두 번 누르기로 보고 앱 전환 화면을 엽니다. 0.12초 사이에서는 열리는 것을 봤고, 0.6초는 추정입니다.
 
 With touches prepared, the keyboard on the screen stayed visible.
 
 ## Pictures while some apps are kept out
 
-앞에 있는 앱의 답은 사진 앞뒤의 순간만 알려 줍니다. 그래서 막을 앱(`keep_out`)이 있으면, 처음 물은 때부터 사진 뒤 답까지(적어도 사진 뒤 300ms) 화면 스트림이 한 번도 움직이지 않았을 때만 사진을 내줍니다. 움직이는 화면은 1초까지 멈추기를 기다리고, 세 번까지 해 본 뒤 거절합니다. 스트림이 없거나 도중에 끊겨도 거절합니다. 그래서 영상이나 게임처럼 늘 움직이는 화면은 이때 사진으로 볼 수 없습니다.
+앞에 있는 앱의 답은 사진 앞뒤의 순간만 알려 줍니다. 그래서 막을 앱(`keep_out`)이 있으면, 처음 물은 때부터 사진 뒤 답까지(적어도 사진 뒤 300ms) 화면 스트림이 한 번도 움직이지 않았을 때만 사진을 내줍니다. 움직이는 화면은 1초까지 멈추기를 기다리고, 세 번까지 해 본 뒤 거절합니다. 스트림이 없거나 도중에 끊겨도 거절합니다.
+
+움직이는 화면도, 아이폰이 앱 바뀜을 알려 주는 동안에는 줍니다. 사진 2초 전부터 2초 뒤까지 연결이 살아 있었고 새 알림이 없었을 때만입니다. 나간 사진은 되돌릴 수 없어서 다른 곳의 두 배로 잡았습니다.
 
 Limits that remain:
 
 - The stream only shows the size of the frames. A small change, or one that falls together with a key frame, can be missed.
 - `Control::capture` takes no apps to keep out. A picture taken separately before an input does not have this check, so the caller has to check the app in front.
 - 300ms와 1초는 실기기에서 정한 값이 아닙니다.
+- 오너가 손으로 앱 전환 화면을 열면 알림이 오지 않습니다. 이때는 다른 앱의 카드가 사진에 보일 수 있습니다.
+- 막을 앱의 화면 속 화면(PiP)이 다른 앱 위에서 움직일 때도 사진이 나갈 것으로 짐작합니다. 실제 폰에서 확인하지 않았습니다.
 
 If only the process that draws web pages is in front and no app, the answer is unknown and not the Home Screen.
 
@@ -284,6 +337,7 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 
 - Whether the Developer Mode menu shows on an iPhone that was never connected to a computer, and whether it can be reached away from the Wi-Fi after pairing.
 - 누름이나 떼기 신호가 시간 안에 끝나지 않으면 그 서비스 연결을 버리고 새 연결로 떼기를 보냅니다. iOS가 이 떼기를 받아 손가락을 떼는지 확인합니다. 취소를 바로 듣게 되어 이 경우가 더 자주 생길 수 있습니다.
+- 알림의 `state` 값과 늦는 시간이 다른 아이폰에서도 같은지 확인합니다.
 - 앞에 있는 앱을 확인하는 시간이 줄었는지와, 두 번 누르기가 되는지 확인합니다.
 - Whether mounting the image waits for the unlock on a locked iPhone.
 - Whether the second press of Home and the new way back work, and whether pressing Home closes an open Control Center.

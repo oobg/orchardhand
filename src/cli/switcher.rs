@@ -26,9 +26,9 @@ use super::{
     screen_state::{ScreenState, Shown, When},
 };
 use crate::control::{
-    Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
-    Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step, Touch,
-    TreeReading,
+    Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
+    Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
+    Touch, TreeReading,
     tree::{RawTree, Tree},
 };
 
@@ -524,6 +524,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.changes()
     }
 
+    fn is_flickering(&mut self) -> bool {
+        self.inner.is_flickering()
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         self.watch.shown.sending();
         let result = self.inner.touch(touch).await;
@@ -543,6 +547,10 @@ impl<D: Device> Device for Watched<D> {
         let result = self.inner.keys(down).await;
         self.watch.shown.sending();
         result
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.inner.fronts()
     }
 
     fn has_emoji_keyboard(&self) -> bool {

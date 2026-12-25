@@ -3869,10 +3869,7 @@ async fn an_answer_says_why_it_has_no_picture() {
     assert_eq!(open["structuredContent"]["outcome"], "sent");
     assert_eq!(images(&open), 0);
     let why = open["structuredContent"]["detail"].as_str().unwrap();
-    assert!(
-        why.contains("No picture: the screen did not stay still"),
-        "{why}"
-    );
+    assert!(why.contains("No picture: the screen moved"), "{why}");
 }
 
 #[tokio::test]
