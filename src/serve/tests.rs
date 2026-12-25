@@ -1925,6 +1925,8 @@ async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
         let server = start(keypad()).await;
         if order["name"].is_null() {
             order["capture"] = server.look().await.into();
+        } else {
+            order["screen"] = read_now(&server).await.into();
         }
         order["answer"] = "text".into();
         let done = result(server.call(tool, order)).await;
