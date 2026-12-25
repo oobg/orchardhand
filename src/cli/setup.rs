@@ -292,7 +292,7 @@ impl<W: World> Flow<'_, W> {
         self.now
             .borrow()
             .iter()
-            .for_each(|words| self.world.say(words));
+            .for_each(|words| self.world.say(&words.again()));
     }
 
     /// Return says again what to do, while this goes on.
@@ -728,7 +728,13 @@ impl<W: World> Flow<'_, W> {
         let show = async |trust: &dyn Fn()| self.world.show_developer_mode(trust).await;
         let pairing = self.world.pair(total, &telling.leave, &tell);
         let paired = tokio::select! {
-            paired = self.during_or(pairing, || telling.let_go()) => paired,
+            paired = self.during_or(pairing, || {
+                let was_there = telling.let_go();
+                if !was_there {
+                    telling.help(&once);
+                }
+                was_there
+            }) => paired,
             () = telling.give_hints(&once, show) => unreachable!("never ends"),
         };
         // The digits are of no use anymore.

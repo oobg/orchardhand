@@ -7,7 +7,21 @@ use orchardhand::{
     serve::state::Rights,
 };
 
-/// `where_to` is the address of the server for this, or why there is none.
+/// Before the key, which is on the next line.
+pub fn shortcut_key(language: Language) -> &'static str {
+    match language {
+        English => {
+            "The next line is the key for the shortcut. It can only take control. It is shown once, \
+             and any key from before no longer works."
+        }
+        Korean => {
+            "다음 줄은 단축어에 넣을 키입니다. 이 키로는 아이폰을 되찾는 것만 할 수 있습니다. 키는 \
+             지금 한 번만 나오고, 전에 만든 키는 이제 쓸 수 없습니다."
+        }
+    }
+}
+
+/// After the key. `where_to` is the address of the server for this, or why there is none.
 pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
     match language {
         English => {
@@ -23,8 +37,7 @@ pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
                 ),
             };
             format!(
-                "\nThis key can only take control. It is shown once, and any key from before no \
-                 longer works.\n{place}, and the header\n  Authorization: Bearer <key>\nDo not \
+                "\n{place}, and the header\n  Authorization: Bearer <key>\nDo not \
                  share the shortcut, because the key is in it."
             )
         }
@@ -32,7 +45,7 @@ pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
             let place = match where_to {
                 Ok(address) => format!("단축어는 {address} 주소로 POST 요청을 보냅니다."),
                 Err(Why::Closed(why)) => format!(
-                    "주의: 지금은 단축어로 제어권을 가져올 수 없습니다. 이유는 영어로 이렇습니다. \
+                    "주의: 지금은 단축어로 아이폰을 되찾을 수 없습니다. 이유는 영어로 이렇습니다. \
                      {why}.\n이것을 해결하고 `ohand serve` 명령을 다시 실행하면 주소가 나옵니다. \
                      단축어는 그 주소로 POST 요청을 보냅니다."
                 ),
@@ -43,8 +56,7 @@ pub fn shortcut(where_to: Result<&str, &Why>, language: Language) -> String {
                 ),
             };
             format!(
-                "\n위에 나온 키로는 제어권만 가져올 수 있습니다. 키는 지금 한 번만 나오고, 전에 \
-                 만든 키는 이제 쓸 수 없습니다.\n{place}\n요청 헤더에는 Authorization: Bearer를 \
+                "\n{place}\n요청 헤더에는 Authorization: Bearer를 \
                  쓰고, 한 칸 띄어 키를 넣으세요.\n단축어 안에 키가 있으니 단축어를 다른 사람과 \
                  공유하지 마세요."
             )
@@ -62,7 +74,7 @@ pub fn shortcut_off(had_key: bool, language: Language) -> &'static str {
     match (language, had_key) {
         (English, true) => "The shortcut no longer works.",
         (English, false) => "There was no key.",
-        (Korean, true) => "이제 단축어로 제어권을 가져올 수 없습니다.",
+        (Korean, true) => "이제 단축어로 아이폰을 되찾을 수 없습니다.",
         (Korean, false) => "지울 키가 없습니다.",
     }
 }
@@ -75,15 +87,17 @@ pub fn may_open(language: Language) -> &'static str {
     }
 }
 
+/// Before the address, which is on the next line.
 pub fn view(language: Language) -> &'static str {
     match language {
         English => {
-            "Open it in a browser on this computer within 2 minutes. It works once. Whoever has \
-             that page can see the iPhone and return control to the agents."
+            "The next line is an address. Open it in a browser on this computer within 2 minutes. It \
+             works once. Whoever has that page can see the iPhone and return control to the agents."
         }
         Korean => {
-            "이 컴퓨터의 브라우저에서 2분 안에 위 주소를 여세요. 주소는 한 번만 쓸 수 있습니다. 그 \
-             페이지를 연 사람은 아이폰 화면을 보고, 에이전트에게 제어권을 돌려줄 수 있습니다."
+            "다음 줄은 주소입니다. 이 컴퓨터의 브라우저에서 2분 안에 여세요. 주소는 한 번만 쓸 수 \
+             있습니다. 그 페이지를 연 사람은 아이폰 화면을 보고, 에이전트가 다시 아이폰을 쓰게 할 \
+             수 있습니다."
         }
     }
 }
@@ -99,19 +113,33 @@ pub fn view_closed(had_server: bool, language: Language) -> &'static str {
     }
 }
 
-pub fn invited(name: &str, rights: Rights, language: Language) -> String {
+/// Before the text for the agent.
+pub fn invited(rights: Rights, language: Language) -> String {
     match language {
         English => format!(
-            "\nGive this text to one agent. Whoever has it can do this with your iPhone: {rights}. \
-             It works once and for 10 minutes. After that, `ohand connections` shows the agent as \
-             \"{name}\". To end the invitation earlier, run `ohand disconnect --all`."
+            "Give the text that comes next to one agent. Whoever has it can do this with your \
+             iPhone: {rights}. It works once and for 10 minutes.\n"
         ),
         Korean => format!(
-            "\n위 글을 에이전트 하나에게만 주세요. 글은 한 번만, 10분 동안 쓸 수 있습니다.\n\
-             글을 가진 쪽은 {}.\n연결되면 `ohand connections` 명령에서 이 에이전트는 \"{name}\" \
-             이름으로 나옵니다.\n초대를 더 일찍 끝내려면 `ohand disconnect --all` 명령을 \
-             실행하세요. 그러면 다른 에이전트의 연결도 모두 끊깁니다.",
+            "이제 나오는 글을 에이전트 하나에게만 주세요. 글은 한 번만, 10분 동안 쓸 수 있습니다.\n\
+             글을 가진 쪽은 {}.\n",
             rights.in_korean()
+        ),
+    }
+}
+
+/// After the text for the agent, whose end nobody hears otherwise.
+pub fn after_the_invitation(name: &str, language: Language) -> String {
+    match language {
+        English => format!(
+            "\nThat was the end of the text. Once it is used, `ohand connections` shows the agent as \
+             \"{name}\". To end the invitation earlier, run `ohand disconnect --all`. That \
+             disconnects your other agents too."
+        ),
+        Korean => format!(
+            "\n에이전트에게 줄 글은 여기까지입니다.\n연결되면 `ohand connections` 명령에서 이 \
+             에이전트는 \"{name}\" 이름으로 나옵니다.\n초대를 더 일찍 끝내려면 `ohand disconnect \
+             --all` 명령을 실행하세요. 그러면 다른 에이전트의 연결도 모두 끊깁니다."
         ),
     }
 }
@@ -194,6 +222,7 @@ mod tests {
         let stopped = Why::NoServer("another reason".into());
         let all = |l: Language| {
             vec![
+                shortcut_key(l).into(),
                 shortcut(Ok(address), l),
                 shortcut(Err(&closed), l),
                 shortcut(Err(&stopped), l),
@@ -202,7 +231,8 @@ mod tests {
                 view(l).into(),
                 view_closed(true, l).into(),
                 view_closed(false, l).into(),
-                invited("Helper", Rights::ALL, l),
+                invited(Rights::ALL, l),
+                after_the_invitation("Helper", l),
                 plain_http(l).into(),
                 certificate_replaced(3, l),
                 certificate_saved("/tmp/ca.pem", l),

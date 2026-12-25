@@ -463,8 +463,10 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
             Line::NoIphone,
             Line::Offline,
             Line::SameWifi,
+            Line::OpenMenu,
             Line::Choose,
             Line::PasscodeOnIphone,
+            Line::NotThere,
             Line::Digits,
             Line::Paired,
             Line::NotTyped,
@@ -504,9 +506,13 @@ async fn return_says_the_present_thing_again() {
     let begins = [
         "Now pair",
         "On the iPhone, open",
+        "In the list of other devices",
         "If the iPhone asks for its passcode",
+        "If a menu or the button is not there",
+        "If there is no list of devices",
         "Now pair",
         "On the iPhone, open",
+        "In the list of other devices",
         "If the iPhone asks for its passcode",
         "Type these six digits on the iPhone: 1, 1, 1, 1, 1, 1.",
         "The digits are 1, 1, 1, 1, 1, 1.",
@@ -692,8 +698,42 @@ async fn gives_hints_while_no_iphone_comes() {
     world.cable.replace([false, true, true].into());
     assert!(world.run(&folder).await);
     let after = [Line::Trust, Line::CableAgain, Line::Shown];
-    assert_eq!(world.lines()[8..11], after, "{:?}", world.lines());
+    assert_eq!(world.lines()[10..13], after, "{:?}", world.lines());
     assert_eq!(world.cable.borrow().len(), 1, "it is asked no more");
+}
+
+/// Nobody who finds no button should have to wait for the hints.
+#[tokio::test(start_paused = true)]
+async fn return_says_at_once_what_helps_before_there_are_digits() {
+    let folder = Folder::new();
+    let code = Event::Code("123456".into());
+    let world = Pretend::ready().there().during_the_pairing([(30, code)]);
+    world.presses.replace([5, 5, 5, 5].map(seconds).into());
+    // Long before its time.
+    world.cable.replace([true].into());
+    assert!(world.run(&folder).await);
+    let steps = [
+        Line::SameWifi,
+        Line::OpenMenu,
+        Line::Choose,
+        Line::PasscodeOnIphone,
+    ];
+    let mut expected = steps.to_vec();
+    expected.push(Line::NotThere);
+    expected.push(Line::DeveloperModeFirst);
+    expected.extend(steps);
+    expected.push(Line::DeveloperModeMissing);
+    expected.extend(steps);
+    let lines = world.lines();
+    assert_eq!(lines[2..2 + expected.len()], expected);
+    for line in [
+        Line::DeveloperModeFirst,
+        Line::DeveloperModeMissing,
+        Line::Shown,
+        Line::OtherWifi,
+    ] {
+        assert_eq!(world.count(line), 1, "{line:?}");
+    }
 }
 
 /// Someone may need longer than any limit.
@@ -703,7 +743,7 @@ async fn waits_for_a_pairing_until_it_is_stopped() {
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
     assert_eq!(world.pairs.get(), 1);
-    assert_eq!(world.lines().len(), 8, "{:?}", world.lines());
+    assert_eq!(world.lines().len(), 10, "{:?}", world.lines());
 }
 
 #[tokio::test(start_paused = true)]

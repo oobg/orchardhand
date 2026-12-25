@@ -1025,6 +1025,8 @@ async fn shows_only_what_was_asked_for() {
         assert!(someone.said().contains("m, y, hyphen, m, a, c, colon, "));
         types.send("q").unwrap();
         someone.hears(Line::QrBelow).await;
+        types.send("ㅗ").unwrap();
+        someone.hears(Line::MoreWays).await;
         types.send("x").unwrap();
         wait_while!(someone.count(Line::OtherWays) < 2);
         assert!(someone.said().contains('█'));

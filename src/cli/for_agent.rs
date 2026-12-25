@@ -228,6 +228,7 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
         false => {
             world.say(&Line::TextForAgent.into());
             world.show(&text.borrow());
+            world.say(&Line::TextEnds.into());
         }
     };
     let ready = |invitation: &str| {
@@ -265,7 +266,12 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
             typed.notify_one();
         }
         (At::Pairing, _) if telling.let_go() => {}
-        _ => now.borrow().iter().for_each(&say),
+        (at, _) => {
+            if at == At::Pairing {
+                telling.help(&once);
+            }
+            now.borrow().iter().for_each(|words| say(&words.again()));
+        }
     };
     let hints = async {
         // They are about the page on the iPhone.
