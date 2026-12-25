@@ -76,11 +76,14 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use screen_state::ScreenState;
 use speak::{News, Speaker};
 use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
+/// How far apart two fingers are at most, as a part of the width of the screen.
+const WIDE: f64 = 0.6;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -209,6 +212,40 @@ pub enum Command {
         /// Up or down inside of this zone from `ohand zone`
         #[arg(long = "in", value_name = "ZONE", conflicts_with_all = ["time", "hold"])]
         zone: Option<String>,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Zoom with two fingers around a point
+    Pinch {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How much larger it gets, from 0.2 to 5. 2 opens the fingers to twice as far apart, 0.5 closes them to half
+        #[arg(long, value_name = "FACTOR", value_parser = zoom)]
+        zoom: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
+        #[command(flatten)]
+        look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Turn two fingers around a point
+    Rotate {
+        /// From 0 at the left edge to 1 at the right
+        x: f64,
+        /// From 0 at the top to 1 at the bottom
+        y: f64,
+        /// How far, clockwise. Less than 0 turns the other way
+        #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+        by: f64,
+        /// How long it takes, up to 10
+        #[arg(long, value_name = "SECONDS", default_value_t = SWIPE_SECONDS)]
+        time: f64,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -386,6 +423,9 @@ pub enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+        /// Go on, with one line whenever something else is known. Ends with Ctrl-C
+        #[arg(long)]
+        watch: bool,
     },
     /// Wait until something happens
     Wait {
@@ -972,8 +1012,34 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             event,
             timeout,
             json,
-        } => return wait(&dir, event, timeout, json).await,
-        Command::State { json: as_json } => {
+        } => {
+            // Only the process with the connection knows.
+            let address = match event {
+                Kind::ScreenState => Some(saved_or(find(given)?)?),
+                _ => None,
+            };
+            return wait(&dir, address, event, timeout, json).await;
+        }
+        Command::State {
+            json: as_json,
+            watch: true,
+        } => {
+            let each = |state: &ScreenState| {
+                let line = match as_json {
+                    true => json(state)?,
+                    false => state.line(),
+                };
+                writeln!(std::io::stdout(), "{line}")
+                    .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
+            };
+            let address = saved_or(find(given)?)?;
+            tokio::select! {
+                ended = keeper::follow_state(&dir, &address, each) => ended?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::State { json: as_json, .. } => {
             let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
             match &state.reason {
                 _ if as_json => println!("{}", json(&state)?),
@@ -1984,10 +2050,40 @@ async fn follow(dir: &Path, mut each: impl FnMut(&serde_json::Value) -> Result<(
 
 /// The exit code is 0 when it happened, 4 when nobody knows and 6 when the time ran
 /// out.
-async fn wait(dir: &Path, kind: Kind, seconds: u32, as_json: bool) -> Result<ExitCode> {
+async fn wait(
+    dir: &Path,
+    address: Option<Address>,
+    kind: Kind,
+    seconds: u32,
+    as_json: bool,
+) -> Result<ExitCode> {
     let feed = Feed::new(dir, CancellationToken::new());
     let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
-    let told = Told::from(feed.wait(kind, Duration::from_secs(seconds.into())).await);
+    let waiting = feed.wait(kind, Duration::from_secs(seconds.into()));
+    let telling = async {
+        let Some(address) = &address else {
+            return std::future::pending().await;
+        };
+        // What was known before is no news.
+        let mut known: Option<ScreenState> = None;
+        let each = |state: &ScreenState| {
+            match &mut known {
+                Some(known) => {
+                    if known.learns(state) {
+                        feed.tell(kind);
+                    }
+                }
+                None => known = Some(state.clone()),
+            }
+            Ok(())
+        };
+        keeper::follow_state(dir, address, each).await
+    };
+    let told = tokio::select! {
+        biased;
+        told = waiting => Told::from(told),
+        ended = telling => return ended.map(|()| ExitCode::FAILURE),
+    };
     if as_json {
         println!("{}", json(&told)?);
     }
@@ -2210,6 +2306,37 @@ fn request(command: Command) -> Result<Asked> {
             };
             (request, look.image, out)
         }
+        Command::Pinch {
+            x,
+            y,
+            zoom,
+            time,
+            look,
+            out,
+        } => {
+            let (from, to) = if zoom > 1.0 {
+                (WIDE / zoom, WIDE)
+            } else {
+                (WIDE, WIDE * zoom)
+            };
+            (
+                two_fingers((x, y), from, to, 0.0, time, &look),
+                look.image,
+                out,
+            )
+        }
+        Command::Rotate {
+            x,
+            y,
+            by,
+            time,
+            look,
+            out,
+        } => (
+            two_fingers((x, y), WIDE, WIDE, by, time, &look),
+            look.image,
+            out,
+        ),
         Command::Slide {
             name,
             to,
@@ -2304,6 +2431,38 @@ fn request(command: Command) -> Result<Asked> {
             return Err(Error::Invalid("this command does not work here".into()));
         }
     })
+}
+
+/// At the limits, the fingers begin or end a fifth of [`WIDE`] apart. The control module
+/// takes them down to a tenth of the width.
+fn zoom(text: &str) -> std::result::Result<f64, String> {
+    let zoom: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
+    if (0.2..=5.0).contains(&zoom) && zoom != 1.0 {
+        Ok(zoom)
+    } else {
+        Err("give a number from 0.2 to 5, but not 1".into())
+    }
+}
+
+fn two_fingers(
+    around: (f64, f64),
+    from: f64,
+    to: f64,
+    turn: f64,
+    seconds: f64,
+    look: &Look,
+) -> Request {
+    Request::Swipe {
+        path: answer::Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        },
+        capture: look.capture.clone(),
+        show: look.image.is_some(),
+    }
 }
 
 fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Result<answer::Path> {

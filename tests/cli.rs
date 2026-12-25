@@ -131,6 +131,7 @@ async fn a_named_picture_has_to_be_the_last_one() {
         orchardhand::control::Touch::Down(at)
         | orchardhand::control::Touch::Move(at)
         | orchardhand::control::Touch::Up(at) => at.y(),
+        orchardhand::control::Touch::Several(fingers) => fingers.at()[0].y(),
     };
     assert!(y(&touches[0]) > y(&touches[5]));
 }
@@ -893,6 +894,42 @@ fn with_keypad() -> (Fake, Folder) {
     let phone = Fake::new();
     phone.at().tree = Some(keypad());
     (phone, Folder::new())
+}
+
+fn two_fingers(from: f64, to: f64, turn: f64) -> Request {
+    Request::Swipe {
+        path: Path::Two {
+            around: (0.5, 0.4),
+            from,
+            to,
+            turn,
+            seconds: 0.5,
+        },
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_fingers_go_out_with_a_picture_and_are_lifted_together() {
+    for (from, to, turn) in [(0.3, 0.6, 0.0), (0.6, 0.3, 0.0), (0.6, 0.6, -45.0)] {
+        let (phone, folder) = with_keypad();
+        let mut session = start(&phone, &folder);
+        let unseen = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_refused(&unseen, "no_capture");
+        ask(&mut session, Request::Screen).await;
+        let answer = ask(&mut session, two_fingers(from, to, turn)).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+        let touches = phone.at().touches.clone();
+        let fingers = touches.iter().map(|touch| match touch {
+            Touch::Several(fingers) => (fingers.at().len(), fingers.are_down),
+            other => panic!("{other:?}"),
+        });
+        let fingers: Vec<_> = fingers.collect();
+        let (last, down) = fingers.split_last().unwrap();
+        assert_eq!(*last, (2, false));
+        assert!(down.len() > 10 && down.iter().all(|f| *f == (2, true)));
+    }
 }
 
 #[tokio::test(start_paused = true)]

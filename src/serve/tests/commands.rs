@@ -225,6 +225,67 @@ async fn what_is_off_limits_counts_for_agents_and_commands() {
 }
 
 #[tokio::test]
+async fn what_is_off_limits_counts_in_conditions_and_repeats() {
+    use crate::cli::zones::{Area, Zone, Zones};
+    let zone = |both: &Both| {
+        let area = Area {
+            left: 0.4,
+            top: 0.4,
+            right: 0.6,
+            bottom: 0.6,
+            is_off_limits: true,
+        };
+        let zone = Zone {
+            app: APP.into(),
+            area,
+        };
+        Zones::change(&both.dir, |zones| zones.add(&both.address, "buy", zone)).unwrap();
+    };
+    let named = || json!({ "action": "tap", "name": "Secret plan" });
+    let point = || json!({ "action": "tap", "x": 0.5, "y": 0.5 });
+    let pair = json!([point(), { "action": "tap", "x": 0.1, "y": 0.9 }]);
+    let both = both(keypad()).await;
+    zone(&both);
+    let wait = || json!({ "action": "wait_for_name", "name": "Secret plan" });
+    for steps in [
+        json!([wait(), named()]),
+        json!([wait(), point()]),
+        json!([{ "action": "if_name", "name": "Secret plan", "then": [named()] }]),
+        json!([{ "action": "if_name", "name": "Secret plan", "then": pair }]),
+        json!([{ "action": "if_name", "name": "Nowhere", "else": [point()] }]),
+        json!([{ "action": "repeat_until_name", "name": "Nowhere", "steps": [named()] }]),
+    ] {
+        let answer = both.server.batch(steps).await;
+        let report = &answer["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent", "{answer}");
+        assert_eq!(report["stopped"]["step"], 2, "{answer}");
+        let why = report["stopped"]["reason"].as_str().unwrap();
+        assert!(why.contains("keeps out of"), "{why}");
+    }
+    assert_eq!(both.server.phone.actions(), [""; 0]);
+
+    // Also from the next round on.
+    let both = self::both(keypad()).await;
+    let until = json!({
+        "action": "repeat_until_name", "name": "Nowhere", "steps": [named()], "times": 10
+    });
+    let taps = || {
+        let actions = both.server.phone.actions();
+        actions.iter().filter(|a| a.starts_with("up")).count()
+    };
+    let (answer, ()) = tokio::join!(both.server.batch(json!([until])), async {
+        wait_while!(taps() < 2);
+        zone(&both);
+    });
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "partly_sent", "{answer}");
+    assert_eq!(report["stopped"]["step"], 2, "{answer}");
+    let why = report["stopped"]["reason"].as_str().unwrap();
+    assert!(why.contains("keeps out of"), "{why}");
+    assert!(taps() < 10);
+}
+
+#[tokio::test]
 async fn an_input_of_one_makes_the_picture_of_the_other_old() {
     let both = both(Fake::default()).await;
     let capture = both.server.look().await;
@@ -709,6 +770,32 @@ async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
         assert!(!text.contains(&"x".repeat(61)), "{text}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_draft_does_not_count_what_a_batch_left_out() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let tap = json!([{ "action": "tap", "name": "Mina Park" }]);
+    let when = |name: &str| json!({ "action": "if_name", "name": name, "then": tap });
+    let until = json!({
+        "action": "repeat_until_name",
+        "name": "Nowhere",
+        "times": 1,
+        "steps": [{ "action": "scroll", "direction": "down" }],
+    });
+    for (step, outcome, why) in [
+        (when("Mina Park"), "sent", Some("in a batch")),
+        (until, "partly_sent", Some("in a batch")),
+        (when("Nowhere"), "not_sent", None),
+    ] {
+        both.does(one, "Mina Park").await;
+        let answer = both.server.batch(json!([step])).await;
+        assert_eq!(answer["structuredContent"]["outcome"], outcome, "{answer}");
+        let (said, is_made) = both.drafts(one, "plan").await;
+        assert_eq!(is_made, why.is_none(), "{said}");
+        assert!(said.contains(why.unwrap_or("{name1}")), "{said}");
+    }
 }
 
 #[tokio::test]
