@@ -102,14 +102,14 @@ impl<C: Connect> Worker<C> {
                     elements.any(|e| e.id == id && e.focused == Some(true))
                 })
             });
+            let has_twin = tapped.is_some_and(|tapped| tapped.has_twin(&tree));
             let found = tree.ready_field().and_then(|(field, keyboard)| {
-                if !is_chosen || tapped.is_some_and(|tapped| !tapped.is(&field)) {
+                if !is_chosen || has_twin || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
                 Planned::new(text, keyboard).map(|_| (field, keyboard))
             });
             match found {
-                Ok(ready) if tapped.is_some_and(|tapped| tapped.is_checked) => return Ok(ready),
                 Ok(ready) => match self.with_identifier(ready).await? {
                     Some(ready) => return Ok(ready),
                     None if Instant::now() >= until => return Err(Reason::FieldUnclear),

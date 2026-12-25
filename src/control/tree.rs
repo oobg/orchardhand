@@ -158,14 +158,12 @@ pub(super) struct Tapped {
     pub(super) field: FocusedField,
     /// It was the only one on the screen with this name.
     pub(super) by_name: bool,
-    /// Its identifier is known, and does not speak of a password.
-    pub(super) is_checked: bool,
 }
 
 impl Tapped {
     /// For a tap on this element of a screen, by its name. An error says why no text can
     /// go there.
-    pub(super) fn on(tree: &Tree, element: &Element) -> Result<Self, Reason> {
+    pub(super) fn on(element: &Element) -> Result<Self, Reason> {
         if element.kind == Kind::PasswordField {
             return Err(Reason::SecureField);
         }
@@ -186,13 +184,9 @@ impl Tapped {
             None => return Err(Reason::FieldUnclear),
             Some(false) => {}
         }
-        let is_missing = tree.not_requested.contains(&"identifier")
-            || tree.missing.contains(&"identifier")
-            || element.withheld.contains(&"identifier");
         Ok(Self {
             field,
             by_name: true,
-            is_checked: !is_missing,
         })
     }
 
@@ -202,6 +196,17 @@ impl Tapped {
             true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
             false => now.is_tapped(&self.field),
         }
+    }
+
+    /// Whether another field with this name came after the tap. Then nobody can tell which
+    /// one has the keyboard.
+    pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
+        let fields = tree
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let same = fields.filter(|e| self.is(&FocusedField::from((*e).clone())));
+        self.by_name && same.count() > 1
     }
 }
 
@@ -935,7 +940,7 @@ const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
 
 impl Kind {
-    fn is_field(self) -> bool {
+    pub(crate) fn is_field(self) -> bool {
         matches!(
             self,
             Self::PasswordField | Self::SearchField | Self::TextField

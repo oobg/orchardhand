@@ -245,11 +245,12 @@ $ ohand pick 1f0c22ab-1:1 --look
   everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first.
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
-    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
+    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something, or warns that this
+    cannot be undone.
   - Nobody can tell a dialog from the rest of a screen for sure, so this also happens on ordinary screens, such as a chat
     with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
-    button with a harmless name, so it does not replace the owner's decision.
+    button with a harmless name or with that of a picture, such as "arrow.up", so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
 - Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
 
@@ -322,9 +323,12 @@ swipe up
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
-  and one like `Next` while such a word is on the screen. `Cancel` or `Stop` stops it while the screen asks about ending
-  something, such as a subscription. Of the keyboard, `return`, `Go` and others that send a text stop it too, but not
-  `Search`. Press them after the run. **No list knows every name**, so look at such a button yourself.
+  and one like `Next` while such a word is on the screen. What a button shows as its value counts like its name. `Cancel`
+  or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
+  undone. So does `No` or `Don't Keep` beside a question about keeping something. Of the keyboard, `return`, `Go` and
+  others that send a text stop it too, but not `Search`. Press them after the run.
+- **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
+  picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
@@ -336,7 +340,8 @@ swipe up
   after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
   name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
-  cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`).
+  cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
+  the screen has two fields of the same type and name after the tap.
 - After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
   screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.

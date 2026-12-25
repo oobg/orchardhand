@@ -400,7 +400,6 @@ impl<C: Connect> Worker<C> {
                     run.tapped = Some(Tapped {
                         field,
                         by_name: false,
-                        is_checked: false,
                     });
                 }
                 let tap = Tap {
@@ -633,7 +632,7 @@ impl<C: Connect> Worker<C> {
                 let field = || {
                     let id = picked.as_ref().ok()?;
                     let element = tree.elements.iter().find(|e| e.id == *id)?;
-                    Some(Tapped::on(tree, element))
+                    Some(Tapped::on(element))
                 };
                 let now = match (&picked, before_text) {
                     (Err(Unpicked::Never), _) => Chosen::Never,

@@ -7263,8 +7263,9 @@ async fn one_batch_fills_a_form_by_the_names_of_its_fields() {
     let (phone, control, _) = form().await;
     let report = control.batch(steps(fill(["가나", "다", "라마"]))).await;
     assert_eq!(report.stopped, None);
-    // Before the tap, for the cursor, before the first key and after the last one.
-    assert_eq!((taps(&phone), at(&phone).trees_read), (3, 12));
+    // Before the tap, for the cursor and the identifier, before the first key and after the
+    // last one.
+    assert_eq!((taps(&phone), at(&phone).trees_read), (3, 15));
     assert_eq!(held(&phone), ["가나", "다", "라마"]);
 }
 
@@ -7301,6 +7302,21 @@ async fn a_text_only_goes_into_the_field_that_was_tapped_by_its_name() {
     let batch = [called("받는 사람"), enter("가", Field::Focused)];
     let report = control.batch(steps(batch)).await;
     assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+
+    // After the tap there are two with its name.
+    let (phone, control, _) = form().await;
+    at(&phone).after_touches = Some((1, |p| p.form[2].0 = "받는 사람"));
+    let batch = [called("받는 사람"), enter("가", Field::Focused)];
+    let report = control.batch(steps(batch)).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+
+    // Only after the tap it says that it is for a password.
+    let (phone, control, _) = form().await;
+    let turns: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    at(&phone).after_touches = Some((1, turns));
+    let batch = [called("받는 사람"), enter("가", Field::Focused)];
+    let report = control.batch(steps(batch)).await;
+    assert_no_key(&phone, &report, 1, &Reason::SecureField);
 
     // The next one never gets it, so the first one still has it.
     let (phone, control, _) = form().await;

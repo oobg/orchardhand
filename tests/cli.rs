@@ -2392,7 +2392,39 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         key.frame = Some([20.0, 760.0, 30.0, 40.0]);
         tree.elements.push(key);
     };
-    let cases: [(Change, &str, Option<&str>); 23] = [
+    let holds =
+        |value: &'static str| move |tree: &mut RawTree| tree.elements[2].value = Some(value.into());
+    let field = |tree: &mut RawTree| {
+        holds("보내기")(tree);
+        tree.elements[2].traits = Some(1 << 18);
+    };
+    let cases: [(Change, &str, Option<&str>); 32] = [
+        // What a button shows beside its name.
+        (&holds("Delete"), "Save", Some("risky")),
+        (&holds("보내기"), "Save", Some("risky")),
+        (&holds("On"), "Save", None),
+        (&field, "Save", None),
+        (
+            &with("취소하면 되돌릴 수 없습니다.", "취소", button),
+            "취소",
+            Some("risky"),
+        ),
+        (
+            &with("예약 취소, 정말 진행할까요?", "다음", button),
+            "다음",
+            Some("risky"),
+        ),
+        (
+            &with("채팅방에서 나갈까요?", "계속", button),
+            "계속",
+            Some("risky"),
+        ),
+        (
+            &with("구독을 유지할까요?", "아니요", button),
+            "아니요",
+            Some("risky"),
+        ),
+        (&with("Delete this chat?", "No", button), "No", None),
         (
             &with(SUBSCRIPTION, "Cancel", button),
             "Cancel",

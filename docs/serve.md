@@ -226,7 +226,9 @@ The answer has a picture of the end, unless `show` is false. Only that one count
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
 - `tap` with a `name` reads the screen right before, so it also works after a `type`, when points are refused. It needs the
   permission to see the screen. It taps only when exactly one thing fits, and stops the batch at a name that may not be
-  undone, such as `Send`, at `Cancel` while the screen asks about cancelling something, and at keys that send a text, such as `return`. `Search` is allowed. No list knows every name. For a button that opens a field, give `type` the `name` of that field.
+  undone, such as `Send`, at `Cancel` while the screen asks about cancelling something or warns that this cannot be undone,
+  at `No` beside a question about keeping something, and at keys that send a text, such as `return`. `Search` is allowed.
+  No list knows every name, and a button can have only the name of a picture, such as `arrow.up`. Those are tapped. For a button that opens a field, give `type` the `name` of that field.
   This was only tried with a pretend iPhone.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
