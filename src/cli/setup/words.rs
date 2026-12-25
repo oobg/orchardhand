@@ -377,8 +377,8 @@ lines! {
         "The server of ohand ended, so the invitation is over."
         "ohand 서버가 끝나서 초대도 끝났습니다.";
     Allowed
-        "You allowed it. The agent on your other computer has the invitation."
-        "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받았습니다.";
+        "You allowed it. The agent on your other computer gets the invitation. If it does not connect, press Control-C here and run the same command again."
+        "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받습니다. 연결되지 않으면 여기서 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     MayNotHaveStopped
         "Agents have control again, but it is not known whether the one that used the iPhone stopped before. Look at the iPhone."
         "에이전트가 다시 아이폰을 쓸 수 있습니다. 다만 전에 아이폰을 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 아이폰을 확인하세요.";

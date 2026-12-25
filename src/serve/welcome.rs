@@ -240,6 +240,11 @@ const ENGLISH: Words = Words {
         ("allowed", "Allowed. The agent is getting its invitation."),
         ("refused", "Refused."),
         ("gone", "That agent is not waiting any more."),
+        (
+            "not_connected",
+            "If your agent does not connect, press Control-C on the computer, run “ohand invite” \
+             again, and let the agent ask again.",
+        ),
     ],
 };
 
@@ -301,6 +306,11 @@ const KOREAN: Words = Words {
         ("allowed", "허용했습니다. 에이전트가 초대를 받는 중입니다."),
         ("refused", "거절했습니다."),
         ("gone", "그 에이전트는 더 기다리지 않습니다."),
+        (
+            "not_connected",
+            "에이전트가 연결되지 않으면 컴퓨터에서 Control-C를 누르고 ohand invite를 다시 실행한 뒤, \
+             에이전트에게 다시 물어보라고 하세요.",
+        ),
     ],
 };
 
@@ -313,11 +323,12 @@ async fn step(State(store): State<Store>, code: String) -> Response {
         // Once it is allowed there is nothing left to answer.
         let waits = welcome.step == Step::Waiting && !welcome.is_answer();
         let plea = welcome.plea(now).filter(|_| waits);
-        let asks = plea.map(|plea| json!({ "of": plea.computer, "number": plea.number }));
-        Some((welcome.step, asks))
+        let asks =
+            plea.map(|plea| json!({ "id": plea.id, "of": plea.computer, "number": plea.number }));
+        Some(json!({ "step": welcome.step, "asks": asks, "answered": welcome.is_answer() }))
     });
     match step {
-        Ok(Some((step, asks))) => Json(json!({ "step": step, "asks": asks })).into_response(),
+        Ok(Some(step)) => Json(step).into_response(),
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -326,7 +337,8 @@ async fn step(State(store): State<Store>, code: String) -> Response {
 #[derive(serde::Deserialize)]
 struct Answer {
     code: String,
-    number: String,
+    /// Of the one that the page shows.
+    id: String,
     allows: bool,
 }
 
@@ -335,7 +347,7 @@ async fn answer(State(store): State<Store>, Json(answer): Json<Answer>) -> Respo
     let now = store.now();
     let done = store.update(|s| {
         s.welcomed_with(now, &answer.code)?;
-        Some(s.answer_plea(now, &answer.number, answer.allows))
+        Some(s.answer_plea(now, &answer.id, answer.allows))
     });
     match done {
         Ok(Some(is_there)) => Json(json!({ "done": is_there })).into_response(),

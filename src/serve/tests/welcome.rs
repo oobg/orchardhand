@@ -1,6 +1,9 @@
 //! The page on the iPhone that lets an agent in, and the terminal next to it.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use tokio::sync::{Mutex, mpsc};
 
@@ -8,7 +11,7 @@ use super::*;
 use crate::{
     cli::{
         setup::words::{Language, Line, Words as Said},
-        way::Computer,
+        way::{Computer, Whose},
     },
     notices::Kind as Notable,
     serve::{
@@ -16,7 +19,7 @@ use crate::{
         login::{INVITATION, INVITED},
         shortcut::Door,
         state::{INVITATION_LIFE, Step, WELCOME_LIFE},
-        welcome::{Invite, NotOpen, Owner, end_in_time, let_in_with},
+        welcome::{Invite, NotOpen, Owner, ask, end_in_time, let_in_with},
     },
 };
 
@@ -40,7 +43,7 @@ async fn home() -> Home {
     let mut door = door.await.unwrap();
     door.look = |_, _| {
         let (name, owner) = ("laptop".into(), "me@example.com".into());
-        Box::pin(async { Some(Computer { name, owner }) })
+        Box::pin(async { Whose::Own(Computer { name, owner }) })
     };
     let asks = door.asking();
     let sites = std::slice::from_ref(&server.site);
@@ -504,11 +507,11 @@ impl Home {
     }
 
     /// The owner's button on the page.
-    async fn decides(&self, code: &str, number: &Value, allows: bool) -> (u16, Value) {
+    async fn decides(&self, code: &str, id: &Value, allows: bool) -> (u16, Value) {
         let answer = http().post(format!("{}/answer", self.page));
         let answer = answer
             .header("Origin", &self.page)
-            .json(&json!({ "code": code, "number": number, "allows": allows }));
+            .json(&json!({ "code": code, "id": id, "allows": allows }));
         let answer = answer.send().await.unwrap();
         let status = answer.status().as_u16();
         (status, answer.json().await.unwrap_or_default())
@@ -529,28 +532,33 @@ async fn another_computer_is_let_in_when_the_owner_allows_it() {
     assert_eq!(status, 200);
     let (number, key) = (&asked["number"], asked["key"].as_str().unwrap());
     let shown = home.send("/step", &code).await.1;
+    let id = &shown["asks"]["id"];
+    assert!(id.as_str().unwrap().len() > 20);
     assert_eq!(
         shown["asks"],
-        json!({ "of": { "name": "laptop", "owner": "me@example.com" }, "number": number })
+        json!({ "id": id, "of": { "name": "laptop", "owner": "me@example.com" }, "number": number })
     );
+    assert_eq!(shown["answered"], false);
     assert!(!shown.to_string().contains(key));
     assert_eq!(home.asks().await.0, 429, "one at a time");
     assert_eq!(home.hears("wrong").await.0, 410);
     assert_eq!(home.step(), Step::Waiting, "nothing was made yet");
 
-    let other = if number == "11" { "22" } else { "11" };
-    let decided = home.decides(&code, &json!(other), true).await;
-    assert_eq!(decided, (200, json!({ "done": false })));
-    assert_eq!(home.decides("000", number, true).await.0, 403);
+    for other in [number, &json!(""), &json!("another")] {
+        let decided = home.decides(&code, other, true).await;
+        assert_eq!(decided, (200, json!({ "done": false })));
+    }
+    assert_eq!(home.decides("000", id, true).await.0, 403);
     let waits = home.hears(key);
     let allows = async {
         sleep(Duration::from_millis(100)).await;
-        home.decides(&code, number, true).await
+        home.decides(&code, id, true).await
     };
     let ((status, text), decided) = tokio::join!(waits, allows);
     assert_eq!(decided, (200, json!({ "done": true })));
     assert_eq!(status, 200, "{text}");
     assert_eq!(home.step(), Step::Invited);
+    assert_eq!(home.send("/step", &code).await.1["answered"], true);
     assert_eq!(home.hears(key).await.0, 410, "only once");
     assert_eq!(home.log_in(&text).await.0, 200);
     assert_eq!(home.step(), Step::Connected);
@@ -567,12 +575,25 @@ async fn nobody_can_bother_the_owner() {
     home.send("/step", &code).await;
     // Whoever left is not shown any more, and a late answer does nothing.
     let (_, left) = home.asks().await;
-    home.server.store.wait(31);
-    assert_eq!(home.send("/step", &code).await.1["asks"], Value::Null);
-    let late = home.decides(&code, &left["number"], true).await.1;
+    let shown = async || home.send("/step", &code).await.1["asks"].clone();
+    let before = shown().await;
+    home.server.store.wait(119);
+    assert_eq!(shown().await, before);
+    home.server.store.wait(1);
+    assert_eq!(shown().await, Value::Null);
+    let late = home.decides(&code, &before["id"], true).await.1;
     assert_eq!(late["done"], false);
     let (_, asked) = home.asks().await;
-    let refused = home.decides(&code, &asked["number"], false).await.1;
+    assert_ne!(asked["number"], left["number"]);
+    let after = shown().await;
+    assert_ne!(after["id"], before["id"]);
+    // What the page showed before does not count for the one there now.
+    let late = home.decides(&code, &before["id"], true).await.1;
+    assert_eq!(
+        (late["done"].as_bool(), shown().await),
+        (Some(false), after.clone())
+    );
+    let refused = home.decides(&code, &after["id"], false).await.1;
     assert_eq!(refused["done"], true);
     assert_eq!(home.hears(asked["key"].as_str().unwrap()).await.0, 410);
     assert_eq!(home.asks().await.0, 403, "not again");
@@ -591,10 +612,51 @@ async fn nobody_can_bother_the_owner() {
     let code = home.begin();
     home.send("/step", &code).await;
     let now = home.server.store.now();
-    for (last, after) in [(1, 0), (2, 40), (3, 80)] {
+    for (last, after) in [(1, 0), (2, 120), (3, 240)] {
         assert_eq!(ask(last, now + after), Ok(()));
     }
-    assert_eq!(ask(4, now + 120), Err(state::NoAsk::Enough));
+    assert_eq!(ask(4, now + 241), Err(state::NoAsk::Enough));
+}
+
+#[tokio::test]
+async fn whoever_cannot_ask_does_not_keep_others_waiting() {
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    let home = home().await;
+    let code = home.begin();
+    home.send("/step", &code).await;
+    let others: [(ask::Look, u16, &str); 2] = [
+        (
+            |_, _| {
+                LOOKS.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Whose::Other })
+            },
+            403,
+            "ohand invite",
+        ),
+        (
+            |_, _| {
+                LOOKS.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Whose::Unknown })
+            },
+            503,
+            "Ask again",
+        ),
+    ];
+    for (look, status, words) in others {
+        LOOKS.store(0, Ordering::Relaxed);
+        let me = home.server.address.ip();
+        let mut door = Door::at(SocketAddr::new(me, 0), me, &[]).await.unwrap();
+        door.look = look;
+        let asks = door.asking();
+        tokio::spawn(door.serve(home.server.store.clone(), home.server.stop.clone()));
+        for _ in 0..5 {
+            let asked = http().post(format!("{asks}/ask")).send().await.unwrap();
+            assert_eq!(asked.status(), status);
+            assert!(asked.text().await.unwrap().contains(words));
+        }
+        assert_eq!(LOOKS.load(Ordering::Relaxed), 1, "{status}");
+    }
+    assert_eq!(home.asks().await.0, 200, "one that can");
 }
 
 #[tokio::test]
@@ -621,10 +683,9 @@ async fn asking_is_not_for_browsers_or_other_devices() {
     let door = Door::at(SocketAddr::new(me, 0), me, &[]).await.unwrap();
     let asks = door.asking();
     tokio::spawn(door.serve(home.server.store.clone(), home.server.stop.clone()));
-    // Really asks Tailscale, and this computer itself may be a proxy.
+    // Really asks Tailscale, which may not be there. This computer itself may be a proxy.
     let asked = http().post(format!("{asks}/ask")).send().await.unwrap();
-    assert_eq!(asked.status(), 403);
-    assert!(asked.text().await.unwrap().contains("ohand invite"));
+    assert!([403, 503].contains(&asked.status().as_u16()));
     assert_eq!(home.send("/step", &code).await.1["asks"], Value::Null);
 }
 
