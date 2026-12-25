@@ -183,7 +183,7 @@ mod tests {
     fn the_korean_says_the_same_in_whole_sentences() {
         let address = "https://computer.example.ts.net:7717/take";
         let closed = Why::Closed("the reason".into());
-        let stopped = Why::NoServer("`ohand serve` is not running");
+        let stopped = Why::NoServer("another reason");
         let all = |l: Language| {
             vec![
                 shortcut(Ok(address), l),
@@ -206,7 +206,7 @@ mod tests {
         let same = [
             address,
             "the reason",
-            "not running",
+            "another reason",
             "/take",
             "Authorization: Bearer",
             "Helper",
