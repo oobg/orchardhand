@@ -550,8 +550,8 @@ lines! {
         "That was the last step. Save this as {detail}? For yes, type y and press Return. For no, only press Return."
         "마지막 단계까지 들었습니다. {detail} 이름으로 저장할까요? 저장하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
     DraftSaved
-        "Saved. To run it, use `{ohand} do {detail}`."
-        "저장했습니다. 실행하려면 `{ohand} do {detail}` 명령을 쓰세요.";
+        "Saved. To use it, run `{ohand} do {detail}`."
+        "저장했습니다. 쓰려면 `{ohand} do {detail}` 명령을 실행하세요.";
     DraftNotSaved
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";
