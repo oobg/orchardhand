@@ -370,3 +370,61 @@ fn the_docs_list_every_cause() {
         assert!(page.contains(&row), "{row}");
     }
 }
+
+/// Without a terminal, so nobody can be asked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn saves_an_iphone_by_its_name_only_when_it_is_the_only_one() {
+    let folder = Folder::new();
+    let file = folder.0.join("pairing.plist");
+    common::pair(&file);
+    let file = file.to_str().unwrap();
+    let use_it = async |name: &str, more: &[&str]| {
+        let out = with_tailscale(&folder, &[&["use", name][..], more].concat()).await;
+        (out.status.success(), text(&out.stderr))
+    };
+    let options = ["--pairing-file", file];
+    let saved = || std::fs::read_to_string(folder.0.join("iphone.json")).unwrap_or_default();
+    let asked = folder.0.join("asked");
+    let says = |state: &str| {
+        let peer = |name: &str, end: u8, owner: u8| {
+            json!({"DNSName": format!("{name}.example.ts.net."), "OS": "iOS", "UserID": owner,
+                "Online": end != 1, "TailscaleIPs": [format!("100.64.0.{end}")]})
+        };
+        let all = json!({"BackendState": state, "Self": {"UserID": 1}, "Peer": {
+            "a": peer("mine", 1, 1), "b": peer("same", 2, 1), "c": peer("same", 3, 2)}});
+        tailscale(
+            &folder,
+            &format!("echo >'{}'\necho '{all}'", asked.display()),
+        );
+    };
+    says("Running");
+
+    // Nothing is looked up for an address, or when the rest is wrong already.
+    assert!(use_it("100.64.0.9", &options).await.0);
+    let (done, said) = use_it("mine", &[]).await;
+    assert!(!done && said.contains("--pairing-file"), "{said}");
+    let both = [&options[..], &["--direct", "--proxy", "127.0.0.1:1"]].concat();
+    assert!(!use_it("mine", &both).await.0);
+    let (done, said) = use_it("mine.example.ts.net", &options).await;
+    assert!(!done && said.contains("without a dot"), "{said}");
+    assert!(!asked.exists());
+
+    // Also when it is offline.
+    assert!(use_it("MINE", &options).await.0);
+    assert!(asked.exists());
+    let before = saved();
+    assert!(before.contains("\"100.64.0.1\""), "{before}");
+
+    let (done, said) = use_it("same", &options).await;
+    assert!(!done && said.contains("2 devices"), "{said}");
+    let (done, said) = use_it("other", &options).await;
+    assert!(!done && said.contains("Yours are: mine, same"), "{said}");
+    says("Stopped");
+    let (done, said) = use_it("mine", &options).await;
+    assert!(!done && said.contains("Tailscale is off"), "{said}");
+    tailscale(&folder, "echo '{}'");
+    let (done, said) = use_it("mine", &options).await;
+    assert!(!done && said.contains("does not answer"), "{said}");
+    assert_eq!(saved(), before);
+}

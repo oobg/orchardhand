@@ -114,8 +114,14 @@ pub const MORE: &[More] = &[
     More {
         command: "use",
         group: "Connect",
-        notes: &["Saves the address and the place of the pairing file, not its contents."],
-        examples: &["ohand use 100.101.102.103 --pairing-file ~/iphone.plist"],
+        notes: &[
+            "Saves the address and the place of the pairing file, not its contents.",
+            "A name is looked up once, in Tailscale on this computer, and its address is saved. If several devices have the name, it asks which one, and without a terminal it saves nothing.",
+        ],
+        examples: &[
+            "ohand use 100.101.102.103 --pairing-file ~/iphone.plist",
+            "ohand use my-iphone --pairing-file ~/iphone.plist",
+        ],
         ..NONE
     },
     More {
