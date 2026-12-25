@@ -495,6 +495,10 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    /// What was in front all the time while this was read, as the phone said right before
+    /// and after. `None` when that changed.
+    #[serde(skip)]
+    pub front: Option<Front>,
     #[serde(skip)]
     pub told: Told,
 }
@@ -711,6 +715,7 @@ impl Tree {
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            front: front.cloned(),
             told: Told::default(),
             format: FORMAT,
             version: VERSION,

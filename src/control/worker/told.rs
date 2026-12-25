@@ -213,8 +213,12 @@ impl<C: Connect> Worker<C> {
                 heard.front != answer
                     && sent.is_some_and(|sent| heard.since + self.limits.news > sent)
             });
-            if !is_behind || Instant::now() >= until {
+            if !is_behind {
                 return Ok(answer);
+            }
+            if Instant::now() >= until {
+                let why = "the iPhone tells of another app than it lists";
+                return Ok(Front::Unclear(why.into()));
             }
             sleep(NOTICE).await;
         }

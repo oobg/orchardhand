@@ -16,6 +16,7 @@ use orchardhand::{
         setup::{self, World, words::Line},
         status::{self, Status},
         terminal::Terminal,
+        versions,
         way::{self, Kind, Way},
     },
     developer_mode,
@@ -216,7 +217,18 @@ fn main() -> ExitCode {
                     .error(ErrorKind::MissingRequiredArgument, e)
                     .exit();
             }
-            start(cli, &root)
+            // Not after what the background process or `update` itself does.
+            let may_tell = !matches!(
+                cli.command,
+                Some(Command::Phone(
+                    cli::Command::Keep | cli::Command::Update { .. }
+                ))
+            );
+            let code = start(cli, &root);
+            if may_tell && let Ok(dir) = saved::folder() {
+                versions::tell_once(&dir);
+            }
+            code
         })
         .map(|thread| thread.join().unwrap_or(ExitCode::FAILURE))
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
@@ -555,7 +567,9 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
         (None, Err(e)) => return fail(&e),
     };
     let store = saved::folder().and_then(|dir| Store::open(&dir));
+    let newer = saved::folder().ok().and_then(|dir| versions::newer(&dir));
     let found = Status {
+        new_version: newer.map(|newer| newer.to_string()),
         shortcut: store.ok().and_then(|store| Works::look(&store)),
         ..found
     };
