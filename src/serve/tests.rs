@@ -3579,8 +3579,21 @@ const EVER: Duration = Duration::from_secs(20);
 /// The first frame that the page gets, if there is one by then.
 async fn frame(window: &Window, longest: Duration) -> Option<u8> {
     let mut video = window.get("/video").send().await.unwrap();
-    let first = timeout(longest, video.chunk());
-    Some(first.await.ok()?.unwrap().unwrap()[0])
+    let first = async { first_frame(&mut video).await[0] };
+    timeout(longest, first).await.ok()
+}
+
+/// What comes after the signs of life, which have a length of zero.
+async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
+    let mut data = Vec::new();
+    while data.len() < 5 || data.starts_with(&[0; 5]) {
+        if data.starts_with(&[0; 5]) {
+            data.drain(..5);
+        } else {
+            data.extend(video.chunk().await.unwrap().unwrap());
+        }
+    }
+    data
 }
 
 #[tokio::test]
@@ -3618,7 +3631,7 @@ async fn protected_apps_are_not_on_the_page() {
 
     // It comes to the front while someone watches.
     let mut video = window.get("/video").send().await.unwrap();
-    video.chunk().await.unwrap().unwrap();
+    first_frame(&mut video).await;
     window.phone.show(Front::App(bank()));
     window.until(|now| now["hidden"] == "protected").await;
     // What was sent before that may still be on its way.
@@ -3741,10 +3754,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
 async fn the_picture_comes_as_video_and_as_an_image() {
     let window = window().await;
     let mut video = window.get("/video").send().await.unwrap();
-    let mut data = Vec::new();
-    while data.len() < 5 {
-        data.extend(video.chunk().await.unwrap().unwrap());
-    }
+    let mut data = first_frame(&mut video).await;
     assert_eq!(data[0], 1, "it starts with a key frame");
     let length = u32::from_be_bytes(data[1..5].try_into().unwrap()) as usize;
     while data.len() < 5 + length {
