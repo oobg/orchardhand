@@ -695,7 +695,7 @@ impl<C: Connect> Worker<C> {
                         | Reason::Incomplete
                         | Reason::CoveredBySystem
                         // By a keyboard that is about to go, for example.
-                        | Reason::Covered
+                        | Reason::Overlapped(_)
                 )
             );
             if matches!(reason, Some(Reason::Incomplete)) && self.lacks_ids {

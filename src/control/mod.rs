@@ -494,6 +494,9 @@ pub enum Reason {
     Moved,
     #[error("something else covers the element")]
     Covered,
+    /// The iPhone does not say which of the two is on top.
+    #[error("something else is in the same place: {0}")]
+    Overlapped(tree::Overlap),
     #[error("the element is turned off")]
     Disabled,
     #[error("the element is off screen")]
@@ -1658,7 +1661,7 @@ impl Control {
     ///
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
-    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// be tapped or another one may be on top of it, or when nobody knows that the
     /// screen is upright. `pick` runs on the worker, up to three times, so it
     /// has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
