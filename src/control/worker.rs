@@ -375,6 +375,8 @@ pub(super) struct Worker<C: Connect> {
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
+    /// The field of the last text, until the next input.
+    written: Option<checking::Written>,
     /// The owner had the iPhone since the last request.
     handed_over: bool,
     /// When the connection stopped answering.
@@ -511,6 +513,7 @@ impl<C: Connect> Worker<C> {
             keys_until: None,
             letters_follow: false,
             keyboard_left: false,
+            written: None,
             text_deleted: false,
             handed_over: false,
             quiet_since: None,
@@ -827,6 +830,7 @@ impl<C: Connect> Worker<C> {
         self.checking = None;
         self.told = None;
         self.answered = None;
+        self.written = None;
     }
 
     /// False when it took too long, so that something may still be open.
@@ -929,6 +933,9 @@ impl<C: Connect> Worker<C> {
             self.distrust();
         }
         let was_unsure = self.look_after.is_some();
+        if job.ask.is_input() && !matches!(job.ask, Ask::Key(..)) {
+            self.written = None;
+        }
         if job.ask.is_input() && !self.held.is_empty() && self.unwanted().is_none() {
             // Refused later if this does not work.
             self.lift_held().await;
@@ -2851,6 +2858,7 @@ impl<C: Connect> Worker<C> {
     // --- Keys and buttons ---
 
     async fn press_key(&mut self, press: KeyPress, after: After) -> Result<Report, Reason> {
+        let written = self.written.take();
         let stroke = match press.key {
             Key::Button(Button::Home) => return self.leave(Leave::Home).await,
             Key::Button(Button::Lock) => return self.leave(Leave::Lock).await,
@@ -2872,6 +2880,9 @@ impl<C: Connect> Worker<C> {
         let expect = self.expected(press.expect)?;
         let before = self.read_screen().await.ok();
         self.uncovered(before.as_ref())?;
+        if let (Key::Return, Some(written)) = (press.key, &written) {
+            self.still_holds(written).await?;
+        }
         let result = async {
             let known = self.arm_keys(&expect).await?;
             self.press_all(&expect, &[stroke], Some(known)).await
@@ -3272,6 +3283,11 @@ impl<C: Connect> Worker<C> {
             _ => keys::judge(before.as_deref(), after.as_deref(), &request.text),
         };
         report.reason = match &verdict {
+            Verdict::Exact | Verdict::Restyled
+                if vouched && self.written.as_ref().is_some_and(|w| w.is_added) =>
+            {
+                Some(Reason::TextAdded)
+            }
             Verdict::Exact => None,
             // Here the caller gets to see what the field holds.
             Verdict::Different | Verdict::Restyled if !vouched => None,

@@ -209,6 +209,12 @@ codes! {
     Restyled "restyled"
         "All of the text is there, but the iPhone or the app changed quotes, dots or dashes, or how a sentence starts."
         "Nothing, if that is fine for this text.";
+    TextAdded "text_added"
+        "All of the text is there, but the field already held something, and both are in it now."
+        "Nothing, if the text belongs there. Otherwise empty the field first, for example with the small x in it, and type the text again.";
+    ChangedSince "changed_since"
+        "The field holds something else than when the text was checked, for example an address that the app completed. Return was not pressed."
+        "Look at a picture: `ohand screen --image now.png`. If the field is right, repeat the command. Otherwise correct it first.";
     WordsChanged "words_changed"
         "The iPhone or the app wrote some words in another way, such as Greg for grep. The message counts them from 1."
         "Look at a picture and correct them before you send or save the text. Do not type all of it again.";
