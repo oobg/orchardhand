@@ -248,6 +248,10 @@ impl Session {
         self.control.asking_first(may_begin)
     }
 
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
+    }
+
     /// For what may happen while a request is running.
     pub(super) fn control(&self) -> Control {
         self.control.clone()
@@ -661,6 +665,7 @@ impl Session {
             ..Read::default()
         };
         let control = self.control.clone();
+        let asked = self.switcher.asks();
         let reading = self.watched(control.read_tree(how));
         let (tree, stopped) = timer.time("read", reading).await;
         if let Some(why) = stopped {
@@ -685,6 +690,7 @@ impl Session {
         self.still_permitted()?;
         let front = tree.front.clone().ok_or_else(changed)?;
         self.allowed(&front)?;
+        self.switcher.was_told(&tree, asked);
         Ok((front, tree))
     }
 

@@ -9,6 +9,7 @@
 
 use std::{
     collections::HashMap,
+    io::IsTerminal,
     net::IpAddr,
     sync::{Mutex, MutexGuard},
     time::Duration,
@@ -44,7 +45,10 @@ use super::{
 };
 use crate::{
     aloud::warn,
-    cli::setup::words::{Line, Words},
+    cli::{
+        setup::words::{Line, Words},
+        way,
+    },
     notices::{Feed, Kind as Notable},
 };
 
@@ -610,13 +614,25 @@ impl Login {
                 welcome.is_some_and(|w| w.invitation.as_deref() == Some(invitation))
             });
         if !is_followed {
-            let words = Words::with(Line::InvitationUsed, device.to_string());
-            warn(words, || {
-                say!(
-                    "The invitation for {name:?} was used from {device}. If that was not your \
-                     agent, run `ohand connections` and `ohand disconnect <ID>`."
-                );
-            });
+            let name = name.to_owned();
+            let tell = move |from: String| {
+                warn(Words::with(Line::InvitationUsed, &from), || {
+                    say!(
+                        "The invitation for {name:?} was used from {from}. If that was not your \
+                         agent, run `ohand connections` and `ohand disconnect <ID>`."
+                    );
+                });
+            };
+            // Names of devices and people stay out of the log of a server without a
+            // terminal. The agent does not wait for the name.
+            if crate::aloud::is_quiet() || std::io::stdout().is_terminal() {
+                tokio::spawn(async move {
+                    let from = way::devices(&[device]).await.remove(0);
+                    tell(from.to_string());
+                });
+            } else {
+                tell(device.to_string());
+            }
         }
         self.feed.tell(Notable::Invited);
     }
