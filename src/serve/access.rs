@@ -53,6 +53,16 @@ pub trait Access: Send + Sync + 'static {
     /// How often the owner took control, and whether the owner has it now.
     fn takes(&self) -> Result<(u64, bool), String>;
 
+    /// Whether the owner gave this connection that permission, whoever has control now.
+    fn may(&self, _caller: &Caller, _need: Need) -> bool {
+        false
+    }
+
+    /// When this connection was made, in seconds since 1970. `None` when there is none.
+    fn since(&self, _connection: &str) -> Option<u64> {
+        None
+    }
+
     /// Which of these connections have ended for good.
     fn ended(&self, _connections: &HashSet<String>) -> Vec<String> {
         Vec::new()
@@ -96,6 +106,22 @@ impl Access for Store {
             permits(&state, now, caller, *need)?;
         }
         check_kept_out(&state.protected, kept_out)
+    }
+
+    fn may(&self, caller: &Caller, need: Need) -> bool {
+        let rights = self.read().ok().and_then(|state| {
+            let connection = state.connections.get(&caller.connection)?;
+            connection.is_live(self.now()).then_some(connection.rights)
+        });
+        rights.is_some_and(|rights| match need {
+            Need::Look => rights.read,
+            Need::Act => rights.control,
+        })
+    }
+
+    fn since(&self, connection: &str) -> Option<u64> {
+        let state = self.read().ok()?;
+        state.connections.get(connection).map(|c| c.created)
     }
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {

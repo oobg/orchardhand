@@ -494,14 +494,17 @@ time that the command takes also says roughly how long it is, and so does the ti
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- What you allow like this is for commands on this computer. An agent on the MCP server needs
+  [an entry of its own](serve.md#logins), with `--agent`.
+- **Allow it only for an app that always logs in to the same service.** `ohand` does not know where the app sends the
+  password. If the server can be chosen in the app, it can go to another one.
 - **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
   you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
   2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.
 - **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
   If you agree there afterwards, nothing is typed.
 - **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
-  `ohand vault allow`, and not the window of 1Password.
+  `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
 - `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
   in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
   `ohand stop` first, or start the server with it.

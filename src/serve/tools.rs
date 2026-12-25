@@ -9,10 +9,17 @@ use std::{
 use axum::http::request::Parts;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::{
-    ServerHandler,
-    handler::server::{common::Extension, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    ErrorData, RoleServer, ServerHandler,
+    handler::server::{
+        common::{Extension, reject_cursor},
+        wrapper::Parameters,
+    },
+    model::{
+        CacheScope, CallToolResult, ContentBlock, Implementation, ListToolsResult,
+        PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    },
     schemars::{self, JsonSchema},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -34,6 +41,7 @@ use crate::{
     aloud::warn_once,
     cli::{
         alias::check_name,
+        answer::Ending,
         own::By,
         runs::{Agent, Kept, Run},
         screen_state::ScreenState,
@@ -100,6 +108,24 @@ struct Status {
     iphone: Health,
     /// Only a hint, `age_ms` old. It does not count as a look for your next input.
     screen: ScreenState,
+}
+
+/// Nothing about the screen, and no times.
+#[derive(Debug, Serialize, JsonSchema)]
+struct LoggedIn {
+    outcome: Outcome,
+    /// Why not, or what you still have to check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LogIn {
+    /// The name that the user gave you. There is no list of names.
+    entry: String,
+    /// Press Return afterwards.
+    #[serde(default)]
+    submit: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -755,6 +781,7 @@ struct StoppedStep {
 const LONGEST_WAIT: u32 = 45;
 /// The name of the tool.
 const WAIT: &str = "iphone_wait_event";
+const LOGIN: &str = "iphone_login";
 /// Of all agents together. Each holds a connection, and one device has 48 of them.
 const MOST_WAITING: usize = 24;
 /// How often it looks whether the user disconnected the agent that waits.
@@ -1030,6 +1057,56 @@ impl Tools {
             then: then(answer, goal, true),
         };
         self.submit(&parts, left, order, small).await
+    }
+
+    #[tool(
+        description = "Type the password of an entry that the user allowed you, for the one app \
+                       that it is for. You name the entry and never get the password. Open that \
+                       app and tap its password field first: it has to be empty and the only one. \
+                       The user may have to agree in the password vault. \"sent\" only means that \
+                       the keys went out, so look afterwards whether the app took it. It is typed \
+                       once: do not repeat it, and ask the user when it is refused. Do not try to \
+                       find the password out.",
+        annotations(title = "Log in", read_only_hint = false, idempotent_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<LoggedIn>()
+    )]
+    async fn iphone_login(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+        Parameters(LogIn { entry, submit }): Parameters<LogIn>,
+    ) -> CallToolResult {
+        let Some(caller) = parts.extensions.get::<Caller>().cloned() else {
+            return refused(UNCHECKED.into());
+        };
+        // It lets go of the iPhone and notes how it ended, also when nobody waits any more.
+        let (desk, gone) = (self.desk.clone(), CancellationToken::new());
+        let _gone = gone.clone().drop_guard();
+        let work = tokio::spawn(async move { desk.log_in(caller, entry, submit, gone).await });
+        let answer = tokio::select! {
+            biased;
+            () = left.cancelled() => return refused("the agent left".into()),
+            answer = work => answer,
+        };
+        let (outcome, detail) = match answer {
+            Ok(answer) => (
+                match answer.outcome {
+                    Ending::Sent => control::Outcome::Sent,
+                    Ending::NotSent => control::Outcome::NotSent,
+                    _ => control::Outcome::Unknown,
+                },
+                answer.reason.map(|why| why.message),
+            ),
+            Err(_) => (control::Outcome::Unknown, None),
+        };
+        let told = serde_json::json!(LoggedIn {
+            outcome: outcome.into(),
+            detail,
+        });
+        match outcome {
+            control::Outcome::Sent => CallToolResult::structured(told),
+            _ => CallToolResult::structured_error(told),
+        }
     }
 
     #[tool(
@@ -1498,5 +1575,29 @@ impl ServerHandler for Tools {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("ohand", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    /// Only who has an entry sees the tool for it.
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        reject_cursor(request.as_ref())?;
+        let parts = context.extensions.get::<Parts>();
+        let caller = parts.and_then(|parts| parts.extensions.get::<Caller>());
+        let may_log_in = caller.is_some_and(|caller| self.desk.may_log_in(caller));
+        let mut tools = Self::tool_router().list_all();
+        tools.retain(|tool| tool.name != LOGIN || may_log_in);
+        let version = context.protocol_version();
+        let has_hints = version.is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: has_hints.then_some(0),
+            cache_scope: has_hints.then_some(CacheScope::Private),
+        })
     }
 }

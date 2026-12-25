@@ -89,6 +89,16 @@ struct Seen {
     is_used: bool,
 }
 
+/// The agent that a login is for. Without one, it is for a command of this computer.
+#[derive(Clone)]
+pub(crate) struct For {
+    pub agent: logins::Agent,
+    /// Whether this agent may still see and control the iPhone. Asked before every few keys.
+    pub may_go_on: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// Cancelled right before the first key.
+    pub typing: CancellationToken,
+}
+
 pub struct Session {
     control: Control,
     calls: Calls,
@@ -119,6 +129,7 @@ pub struct Session {
     /// which only ends what the iPhone does at that moment. From then on, a login asks the
     /// vault nothing and types nothing.
     ending: CancellationToken,
+    login_for: Option<For>,
 }
 
 /// An app that was looked up by name.
@@ -232,6 +243,7 @@ impl Session {
             vault: Arc::new(OnePassword),
             agreeing: vault::PATIENCE,
             ending: CancellationToken::new(),
+            login_for: None,
         }
     }
 
@@ -244,6 +256,11 @@ impl Session {
     pub(crate) fn stop_with(&mut self, halt: Halt, ending: CancellationToken) {
         self.halt = halt;
         self.ending = ending;
+    }
+
+    /// For the next request.
+    pub(crate) fn log_in_for(&mut self, agent: Option<For>) {
+        self.login_for = agent;
     }
 
     /// Someone else has used the iPhone. After an input the last picture is worth
@@ -1801,7 +1818,7 @@ impl Session {
     ) -> Result<Answer, Why> {
         let program = self.vault.clone();
         let dir = self.rules.folder().to_owned();
-        let allowed = logins::find(&dir, entry)?;
+        let allowed = logins::find(&dir, entry, self.login_for.as_ref().map(|by| &by.agent))?;
         self.recheck_switcher(timer).await;
         let front = self.front().await?;
         if front != Front::App(allowed.app.clone()) {
@@ -1817,10 +1834,12 @@ impl Session {
         // Asked again before the first key of every group.
         let (rules, before) = (self.rules.clone(), self.policy.clone());
         let (ending, folder, entry) = (self.ending.clone(), dir.clone(), allowed.clone());
+        let may_go_on = self.login_for.as_ref().map(|by| by.may_go_on.clone());
         let control = self.control.asking_first(move || {
             if ending.is_cancelled() {
                 return Err(ENDED.into());
             }
+            may_go_on.as_ref().map_or(Ok(()), |ask| ask())?;
             let still = still_permitted(&rules, before.as_ref());
             still.map_err(|why| why.message)?;
             logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
@@ -1853,6 +1872,9 @@ impl Session {
         }
         // The owner may have taken it back meanwhile.
         logins::begin(&dir, &allowed)?;
+        if let Some(by) = &self.login_for {
+            by.typing.cancel();
+        }
         self.seen = None;
         let typing = control.type_password(expect, secret, submit);
         let (report, stopped) = self.watched(typing).await;

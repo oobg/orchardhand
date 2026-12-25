@@ -598,6 +598,9 @@ pub enum VaultAction {
         /// The bundle ID of the app that it is for
         #[arg(long, value_name = "ID")]
         app: String,
+        /// Only for this agent on the MCP server, by its ID from `ohand connections`
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
     /// List the entries that are allowed
     List,
@@ -1112,7 +1115,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             // An agent or a script gets English.
             let language = terminal::Terminal::of_a_command().language();
             let said = match action {
-                VaultAction::Allow { entry, app } => {
+                VaultAction::Allow { entry, app, agent } => {
                     let person = own::person();
                     logins::allow(
                         &dir,
@@ -1120,6 +1123,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                         person.as_deref(),
                         &entry,
                         &app,
+                        agent.as_deref(),
                         language,
                     )
                     .await?

@@ -1013,9 +1013,14 @@ pub const MORE: &[More] = &[
         notes: &[
             "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
             "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one, or lets another name of the same item be typed again at once.",
-            "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
+            "From then on, everyone who can run ohand here can have it typed into that app. With --agent it is only for that agent on the MCP server, as long as it stays connected, and not for commands.",
+            "It can show on the iPhone afterwards, and then every agent that may see the screen can see it.",
+            "Only for apps that always log in to the same service. If the server can be chosen in the app, the password could go to another one.",
         ],
-        examples: &["ohand vault allow Shop --app com.example.shop"],
+        examples: &[
+            "ohand vault allow Shop --app com.example.shop",
+            "ohand vault allow Shop --app com.example.shop --agent a1b2c3d4",
+        ],
         ..NONE
     },
     More {

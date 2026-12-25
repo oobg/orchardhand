@@ -766,6 +766,8 @@ pub struct Desk {
     /// What the commands did.
     steps: Steps,
     logins: Logins,
+    /// Where the owner's rules and the entries for logins are.
+    folder: Option<PathBuf>,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -823,6 +825,7 @@ impl Desk {
         let shared = switcher.clone();
         let steps = Steps::default();
         let noted = steps.clone();
+        let folder = home.as_ref().map(|(folder, _)| folder.clone());
         let logins = Logins::default();
         let typing = logins.clone();
         std::thread::Builder::new()
@@ -912,6 +915,7 @@ impl Desk {
             switcher,
             steps,
             logins,
+            folder,
             closing,
             released,
             stopped,

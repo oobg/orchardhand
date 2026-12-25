@@ -73,7 +73,7 @@ impl News {
             "iphone_tap" => Act::Tap,
             "iphone_scroll" => Act::Scroll,
             "iphone_open_app" => Act::Open,
-            "iphone_enter_text" => Act::Type,
+            "iphone_enter_text" | "iphone_login" => Act::Type,
             _ => Act::Other,
         };
         Some(Self::Agent(act, ended))
