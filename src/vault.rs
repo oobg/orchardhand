@@ -512,6 +512,11 @@ fn is_about_money(text: &str) -> bool {
         })
 }
 
+pub(crate) fn is_browser(id: &str) -> bool {
+    let is = |known: &&str| known.eq_ignore_ascii_case(id);
+    BROWSERS.iter().chain(&["com.apple.mobilesafari"]).any(is)
+}
+
 /// Why no password goes into this app, whatever the owner allows. By its bundle ID.
 pub fn refuses_app(id: &str) -> Option<&'static str> {
     let is = |known: &&str| known.eq_ignore_ascii_case(id);
@@ -520,7 +525,7 @@ pub fn refuses_app(id: &str) -> Option<&'static str> {
         // Apple account.
         return Some("`ohand login` never types into an app from Apple");
     }
-    if BROWSERS.iter().any(is) {
+    if is_browser(id) {
         return Some(
             "`ohand login` never types into a browser, because nobody can tell for certain which site asks",
         );

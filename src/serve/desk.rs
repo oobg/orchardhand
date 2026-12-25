@@ -39,11 +39,12 @@ use super::{
 };
 use crate::{
     aloud::warn,
+    app_link::{self, Checked, Given},
     cli::{
         calls::{Calls, Measured},
         cause::Cause,
         picture,
-        rules::Rules,
+        rules::{NO_LINK, Rules},
         runs,
         saved::Address,
         screen_state::ScreenState,
@@ -167,6 +168,8 @@ pub enum Order {
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
+        /// Only with a bundle ID.
+        link: Option<Given>,
         then: Then,
     },
     Type {
@@ -1894,6 +1897,16 @@ impl Reach {
     }
 }
 
+/// Whether an agent may have this link opened in this app now. `app` has to be the bundle ID.
+fn check_link(access: &dyn Access, app: &str, link: &str) -> Result<Checked, String> {
+    if access.is_protected(app)? {
+        return Err(NO_LINK.into());
+    }
+    let allowed = access.links();
+    let checked = allowed.and_then(|allowed| app_link::check(app, link, &allowed));
+    checked.map_err(|why| why.to_string())
+}
+
 impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &Reply) -> Answer {
         let result = match run.order {
@@ -2288,8 +2301,15 @@ impl Hands<'_> {
         };
         let kept_out = run.keep_out.borrow().clone();
         let guided = run.guided.borrow().clone();
+        let link = match &run.order {
+            Order::Open { app, link, .. } => link.clone().map(|link| (app.clone(), link)),
+            _ => None,
+        };
         control.asking_first(move || {
             check_guided(&*access, guided.as_deref())?;
+            if let Some((app, link)) = &link {
+                check_link(&*access, app, &link.0)?;
+            }
             access.may_begin(&caller, needs, takes, kept_out.as_deref())
         })
     }
@@ -2459,9 +2479,12 @@ impl Hands<'_> {
             _ => None,
         };
         // Before asking what is in front, so that the answer is new when it is used.
-        let mut opened = match run.order {
-            Order::Open { app, .. } => Some(self.app_called(app).await?),
-            _ => None,
+        let (mut opened, link) = match run.order {
+            Order::Open { app, link, .. } => {
+                let link = link.as_ref().map(|link| self.link_for(app, link));
+                (Some(self.app_called(app).await?), link.transpose()?)
+            }
+            _ => (None, None),
         };
         // Agents may open it, and then only show the way in it.
         let mut guided = match &opened {
@@ -2690,13 +2713,19 @@ impl Hands<'_> {
                 let mut launch = Launch {
                     app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
+                    link,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
                     self.switcher.begins();
                 }
                 let report = control.open(launch.clone()).await;
-                match control.app_meant(&launch.app, &report).await {
+                // A link is only for the app that was named by its bundle ID.
+                let meant = match launch.link {
+                    None => control.app_meant(&launch.app, &report).await,
+                    Some(_) => None,
+                };
+                match meant {
                     None => report,
                     Some(id) => {
                         if self.access.is_protected(&id).unwrap_or(true) {
@@ -2802,6 +2831,11 @@ impl Hands<'_> {
         }
         run.apps.borrow_mut().push(id.clone());
         Ok(id)
+    }
+
+    /// The link itself, if an agent may have it opened in this app.
+    fn link_for(&self, app: &str, link: &Given) -> Result<String, String> {
+        check_link(&**self.access, app, &link.0).map(Checked::into_link)
     }
 
     /// Like the function, but says when the other app in front is a protected one or

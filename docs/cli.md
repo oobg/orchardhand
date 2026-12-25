@@ -904,10 +904,28 @@ ohand do weather
   its history, and Safari keeps its own.
 - Agents cannot use them through `ohand serve`.
 
-**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
-same way [did work](observations.md#opening-a-web-page).
+On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
 
 There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
+
+## Links
+
+`--link` has an app open a link. You name the app, so iOS never chooses one:
+
+```sh
+ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.png
+```
+
+- It needs the bundle ID or an alias, not the app's name. In `ohand run` it is the same: `open com.apple.Maps --link ...`
+- **From the start only a search in Maps is allowed**, with nothing in the link but `q`. The owner allows other links, one
+  kind in one app at a time, at a terminal: `ohand links allow com.example.notes notes-example`. See [Links](access.md#links).
+- Without that the reason is `link_not_allowed`. Protected apps get no link at all.
+- **`sent` means that the app got the link and is in front, not that the link worked.** The iPhone reports no error for a
+  link that the app does not know, so look at the screen.
+- If something else is in front afterwards, the reason is `not_in_front`. A link is sent only once, also when it is unclear
+  what came of it.
+- The link is not in the history, in events or in errors. Your shell may keep it in its history.
 
 ## History
 

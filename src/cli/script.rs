@@ -166,7 +166,12 @@ enum StepCommand {
         kind: Option<ElementKind>,
     },
     /// Bring an app to the front
-    Open { app: String },
+    Open {
+        app: String,
+        /// A link for this app to open. It needs the bundle ID
+        #[arg(long)]
+        link: Option<String>,
+    },
     /// Go to the Home Screen
     Home,
     /// Go back to the app that was in front before
@@ -264,7 +269,7 @@ pub fn steps(
                     _ => Some(chosen(name, kind)?),
                 },
             },
-            StepCommand::Open { app } => Move::Open { app },
+            StepCommand::Open { app, link } => Move::Open { app, link },
             StepCommand::Home => Move::Go { to: Go::Home },
             StepCommand::Back => Move::Go { to: Go::Back },
             StepCommand::Recents => Move::Go { to: Go::Recents },

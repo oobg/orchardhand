@@ -10,8 +10,9 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    app_link::{self, Allowed},
     cli::{
-        saved,
+        own, saved,
         setup::words::{Language, Line, Words},
         terminal::Terminal,
         way::{self, Device},
@@ -104,6 +105,9 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Links that agents may have an app open, such as notes-example://open
+    #[command(subcommand)]
+    Links(Links),
     /// Programs that run when something happens
     #[command(subcommand)]
     Hook(Hook),
@@ -162,6 +166,26 @@ pub enum Protected {
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Links {
+    /// List the links that you allow, by app and scheme
+    List,
+    /// Let agents open links of one kind in one app
+    Allow {
+        /// The app's bundle ID, from `ohand apps`
+        bundle_id: String,
+        /// What is before the colon in the link
+        scheme: String,
+    },
+    /// No longer allow them
+    Remove {
+        /// From `ohand links list`
+        bundle_id: String,
+        /// From `ohand links list`
+        scheme: String,
     },
 }
 
@@ -307,6 +331,7 @@ pub async fn run(command: Manage) -> Result<()> {
             println!("{address}");
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::Links(command) => links(store.dir(), command).await?,
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
@@ -556,6 +581,42 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
                 return Err(why::NOT_PROTECTED.error(&[]));
             }
             terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
+        }
+    }
+    Ok(())
+}
+
+async fn links(dir: &std::path::Path, command: Links) -> Result<()> {
+    let terminal = Terminal::of_a_command();
+    let named = |app: &str, scheme: &str| {
+        Allowed::new(app, scheme).map_err(|refused| match refused {
+            app_link::Refused::App => why::NEEDS_BUNDLE_ID.error(&[]),
+            app_link::Refused::Never(scheme) => why::LINK_NEVER.error(&[&scheme]),
+            app_link::Refused::Web => why::LINK_WEB.error(&[]),
+            _ => why::LINK_SCHEME.error(&[]),
+        })
+    };
+    match command {
+        Links::List => {
+            let allowed = app_link::saved::list(dir)?;
+            for one in &allowed {
+                println!("{}  {}", one.app, one.scheme);
+            }
+            if allowed.is_empty() {
+                terminal.say(&Line::NoLinks.into());
+            }
+        }
+        Links::Allow { bundle_id, scheme } => {
+            let one = named(&bundle_id, &scheme)?;
+            app_link::saved::allow(dir, one, own::person().as_ref()).await?;
+            println!("{}", heard::link_allowed(terminal.language()));
+        }
+        Links::Remove { bundle_id, scheme } => {
+            let one = named(&bundle_id, &scheme)?;
+            if !app_link::saved::remove(dir, &one)? {
+                return Err(why::LINK_NOT_ALLOWED.error(&[]));
+            }
+            terminal.say(&Words::with(Line::LinkTakenBack, one.app));
         }
     }
     Ok(())

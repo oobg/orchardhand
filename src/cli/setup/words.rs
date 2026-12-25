@@ -684,6 +684,12 @@ lines! {
     NothingProtected
         "No app is protected."
         "보호하는 앱이 없습니다.";
+    NoLinks
+        "You allow no links. Agents can still open a search in Maps."
+        "허락한 링크가 없습니다. 지도 검색 링크는 에이전트가 그래도 열 수 있습니다.";
+    LinkTakenBack
+        "Agents can no longer open these links in {detail}."
+        "이제 에이전트가 {detail} 앱에서 이 링크를 열 수 없습니다.";
     SettingsGuided
         "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
         "이제 에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 바꿀 수는 없습니다.";

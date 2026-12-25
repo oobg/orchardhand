@@ -74,6 +74,27 @@ whys! { ALL:
     NEEDS_BUNDLE_ID
         "give the app's bundle ID, e.g. com.example.bank"
         "com.example.bank처럼 앱의 번들 ID를 넣으세요. `ohand apps` 명령으로 볼 수 있습니다.";
+    LINK_SCHEME
+        "give the scheme of the link, which is what is before the colon, e.g. notes-example"
+        "notes-example처럼 링크의 스킴을 넣으세요. 스킴은 링크에서 콜론 앞에 있는 부분입니다.";
+    LINK_WEB
+        "web addresses cannot be allowed, and browsers get no link"
+        "웹 주소는 허용할 수 없고, 브라우저에서는 어떤 링크도 열지 않습니다.";
+    LINK_NEEDS_PERSON
+        "only the owner allows links, at a terminal, because this asks a question"
+        "링크는 폰 주인이 터미널에서만 허용할 수 있습니다. 답해야 하는 질문이 있기 때문입니다.";
+    LINK_DECLINED
+        "nothing was allowed, because the answer was not yes"
+        "yes라고 답하지 않아서 아무것도 허용하지 않았습니다.";
+    LINKS_DAMAGED
+        "{0} is damaged or from another version, so agents can open no links. Repair or delete it"
+        "{0} 파일이 망가졌거나 다른 버전의 것이라서 에이전트가 링크를 열 수 없습니다. 파일을 고치거나 지우세요.";
+    LINK_NEVER
+        "links with {0} cannot be allowed in this app, because they can start something by themselves"
+        "이 앱에서 {0} 링크는 허용할 수 없습니다. 이런 링크는 저절로 무언가를 시작할 수 있습니다.";
+    LINK_NOT_ALLOWED
+        "this app and scheme are not on the list. See `ohand links list`"
+        "이 앱과 스킴은 목록에 없습니다. `ohand links list` 명령으로 확인하세요.";
     SHORTCUT_ON
         "agents could change the shortcut that takes control. Turn it off first: ohand shortcut off"
         "보호를 풀면 에이전트가 아이폰을 되찾는 단축어를 바꿀 수 있습니다. 먼저 `ohand shortcut off` 명령으로 단축어를 끄세요.";

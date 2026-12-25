@@ -32,6 +32,7 @@ use super::{
 };
 use crate::{
     aloud::warn_once,
+    app_link::Given,
     cli::{
         alias::check_name,
         answer::Why,
@@ -350,6 +351,12 @@ struct Open {
     /// The app's bundle ID, such as com.apple.calculator, its exact name or a name
     /// from iphone_names.
     app: String,
+    /// A link for the app to open, with its bundle ID in `app`. Only a search in Maps
+    /// works, https://maps.apple.com/?q=coffee, and what the user allowed. Look whether it
+    /// did.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    link: Option<String>,
     /// What to show afterwards. The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
@@ -446,6 +453,9 @@ enum Step {
     OpenApp {
         /// Its bundle ID, its exact name or a name from iphone_names.
         app: String,
+        /// A link for this app to open, as in iphone_open_app.
+        #[serde(default)]
+        link: Option<String>,
     },
     /// Go to the Home Screen.
     Home,
@@ -595,6 +605,11 @@ impl Repeat {
             if matches!(step, Move::Tap { .. } | Move::Picture) {
                 return Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into());
             }
+            if matches!(step, Move::Follow(..)) {
+                return Err(
+                    "open no link in steps that are repeated. A link is sent only once".into(),
+                );
+            }
             moves.push(step);
         }
         Ok(())
@@ -672,7 +687,10 @@ impl Step {
                 };
                 Move::Type { text, into }
             }
-            Self::OpenApp { app } => Move::Open(app),
+            Self::OpenApp { app, link } => match link {
+                Some(link) => Move::Follow(app, Given(link)),
+                None => Move::Open(app),
+            },
             Self::Home => Move::Home,
             Self::Back => Move::Back,
             Self::WaitForApp { app, seconds } => Move::WaitFor {
@@ -1055,7 +1073,8 @@ impl Tools {
     ) -> CallToolResult {
         let then = then(open.answer, open.goal, open.show);
         let app = names::app(&self.store, open.app);
-        let order = Order::Open { app, then };
+        let link = open.link.map(Given);
+        let order = Order::Open { app, link, then };
         self.submit(&parts, left, order, open.small).await
     }
 
@@ -1332,6 +1351,7 @@ impl Tools {
     fn named(&self, step: Move) -> Move {
         match step {
             Move::Open(app) => Move::Open(names::app(&self.store, app)),
+            Move::Follow(app, link) => Move::Follow(names::app(&self.store, app), link),
             Move::WaitFor { app, at_most } => Move::WaitFor {
                 app: names::app(&self.store, app),
                 at_most,

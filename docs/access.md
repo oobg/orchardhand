@@ -129,6 +129,9 @@ ohand protected list
 ohand protected add com.example.bank
 ohand protected remove com.example.bank
 ohand protected guide com.apple.Preferences  # agents may open Settings, see below
+ohand links list                     # links that agents may have an app open, see below
+ohand links allow com.example.notes notes-example
+ohand links remove com.example.notes notes-example
 ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did, and commands while the server runs
 ```
@@ -268,6 +271,25 @@ You change the setting yourself. No other protected app can be opened like this.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
   read the rules while this is on, and refuses everything.
+
+### Links
+
+An agent can have an app open a link, such as `notes-example://open`. This is the same for the commands and over MCP.
+
+- From the start only a search in Maps is allowed. For everything else you allow one kind of link in one app:
+  `ohand links allow com.example.notes notes-example`. The kind is what is before the colon.
+- **That allows every link of this kind in this app.** Some do something at once, and the iPhone does not ask first.
+- `allow` asks you a question at a terminal, and only a typed `yes` counts. It counts for all connected agents, and for the
+  commands here. Taking it back needs no question, and stops a batch that has begun before its link goes out.
+- Links that call, write, pay, install, run a shortcut or change a setting cannot be allowed, as far as `ohand` knows them.
+  Web addresses cannot either, and browsers get no link.
+- Known links that sign in are refused. `ohand` cannot know all of them, so think of what the app does with its links.
+- A protected app gets no link, also not Settings after `ohand protected guide`.
+- When a link is refused, the agent hears that you can allow it and with which command. It does not hear what else you allow.
+- The list is in a file of its own, `app-links.json`. If it is damaged, no link is opened, `ohand links list` says so, and
+  everything else goes on. An older version of `ohand` does not know the file and opens no links.
+
+### When the app in front is not known
 
 - **If `ohand` cannot tell which app is in front, it blocks.** This happens when Developer Mode is off, so
   agents cannot control the iPhone then.
