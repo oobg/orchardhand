@@ -184,12 +184,21 @@ fn lists_and_ends_connections() {
 fn changes_the_protected_apps() {
     let owner = Owner::new();
     assert!(owner.ok("protected list").contains("com.apple.Passwords"));
-    owner.ok("protected add com.example.bank");
-    owner.ok("protected remove com.apple.passwords");
+    let said = owner.ok("protected add com.example.bank");
+    assert!(
+        said.contains("com.example.bank is protected now."),
+        "{said}"
+    );
+    let said = owner.ok("protected remove com.apple.passwords");
+    assert!(said.contains("is not protected any more."), "{said}");
     let list = owner.ok("protected list");
     assert!(list.contains("com.example.bank") && !list.contains("com.apple.Passwords"));
     owner.refused("protected remove com.apple.Passwords");
     owner.refused("protected add bank");
+    for app in owner.ok("protected list").lines() {
+        owner.ok(&format!("protected remove {app}"));
+    }
+    assert_eq!(owner.ok("protected list"), "No app is protected.\n");
 }
 
 #[test]

@@ -14,7 +14,7 @@ use super::{
     alias::check_name,
     own::{self, By, Own, Person, Step},
     preset, revealed, saved,
-    setup::words::{Language, Line, Words},
+    setup::words::{Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
     terminal::letter,
 };
@@ -150,7 +150,6 @@ fn has(lines: &[String], at: usize) -> bool {
 /// Asks the owner one thing at a time.
 struct Asking<'a> {
     person: &'a Person,
-    language: Language,
     /// What was said since the last question.
     said: String,
 }
@@ -158,7 +157,7 @@ struct Asking<'a> {
 impl Asking<'_> {
     fn say(&mut self, line: Line, detail: &str) {
         let words = Words::with(line, detail);
-        self.said += &words.told_in(self.language, "ohand");
+        self.said += &words.told_in(self.person.language(), "ohand");
         self.said.push('\n');
     }
 
@@ -166,7 +165,7 @@ impl Asking<'_> {
     async fn ask(&mut self, line: Line, detail: &str) -> Option<String> {
         self.say(line, detail);
         let said = std::mem::take(&mut self.said);
-        let answer = (self.person)(said).await?;
+        let answer = self.person.ask(said).await?;
         Some(answer.trim().to_owned())
     }
 
@@ -183,7 +182,6 @@ pub async fn accept(
     name: &str,
     kept: Option<Kept>,
     person: Option<&Person>,
-    language: Language,
 ) -> Result<bool> {
     let person = own::by_owner(person)?;
     check_name(name)?;
@@ -202,7 +200,6 @@ pub async fn accept(
     own::check_room(dir, name, &own)?;
     let mut asking = Asking {
         person,
-        language,
         said: String::new(),
     };
     let names = kept.filter(|kept| kept.draft.app == own.app() && kept.draft.lines == own.lines());
@@ -252,7 +249,9 @@ pub async fn accept(
             }
             Step::Tap { .. } => match asking.agrees(Line::DraftTaps, &shown).await {
                 None => return Ok(false),
-                Some(true) => own.ask_before(&(at + 1).to_string())?,
+                Some(true) => own
+                    .ask_before(&(at + 1).to_string())
+                    .map_err(|why| Error::Invalid(why.told_in(person.language())))?,
                 Some(false) => {}
             },
         }
@@ -356,7 +355,7 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serve::state::temporary;
+    use crate::{cli::setup::words::Language, serve::state::temporary};
 
     /// The lines of a preset are one text on the way, so a name must not begin a new one.
     #[tokio::test]
@@ -368,7 +367,7 @@ mod tests {
             app: "com.example.notes".into(),
             lines: vec![line],
         };
-        let person: Box<Person> = Box::new(|question| {
+        let person = Person::new(Language::English, |question| {
             let says = if question.contains("Save") { "y" } else { "" };
             Box::pin(async move { Some(says.to_owned()) })
         });
@@ -385,7 +384,7 @@ mod tests {
                 draft: draft.clone(),
                 names: vec![planted.to_owned()],
             };
-            let accepted = accept(dir, "note", Some(kept), Some(&*person), Language::English).await;
+            let accepted = accept(dir, "note", Some(kept), Some(&person)).await;
             // A line break ends the line inside the quotes, so the whole draft is refused.
             if planted.contains('\n') {
                 assert!(

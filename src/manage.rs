@@ -527,33 +527,34 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
 }
 
 fn protected(store: &Store, command: Protected) -> Result<()> {
+    let terminal = Terminal::of_a_command();
     match command {
         Protected::List => {
             let state = store.read()?;
             for id in &state.protected {
                 let note = match state.may_open(id) {
-                    true => "  (agents may open it)",
+                    true => heard::may_open(terminal.language()),
                     false => "",
                 };
                 println!("{id}{note}");
+            }
+            if state.protected.is_empty() {
+                terminal.say(&Line::NothingProtected.into());
             }
         }
         Protected::Add { bundle_id } => {
             if !is_bundle_id(&bundle_id) {
                 return Err(why::NEEDS_BUNDLE_ID.error(&[]));
             }
-            store.update(|s| s.protect(bundle_id))?;
+            store.update(|s| s.protect(bundle_id.clone()))?;
+            terminal.say(&Words::with(Line::ProtectedNow, bundle_id));
         }
         Protected::Guide { bundle_id } => {
             if !bundle_id.eq_ignore_ascii_case(SETTINGS) {
-                return Err(Error::Invalid(format!(
-                    "only the Settings app can be opened this way: {SETTINGS}"
-                )));
+                return Err(why::ONLY_SETTINGS.error(&[SETTINGS]));
             }
             store.update(|s| s.guide(SETTINGS))?;
-            println!(
-                "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
-            );
+            terminal.say(&Line::SettingsGuided.into());
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
@@ -565,6 +566,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             if !removed {
                 return Err(why::NOT_PROTECTED.error(&[]));
             }
+            terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
         }
     }
     Ok(())

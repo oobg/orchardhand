@@ -905,6 +905,36 @@ mod tests {
     }
 
     #[test]
+    fn the_list_in_the_docs_has_every_command() {
+        // Git can give Windows other ends of lines.
+        let page = include_str!("../docs/reference/commands.md").replace("\r\n", "\n");
+        let from = page.find("\n## Commands\n").unwrap();
+        let list = &page[from..from + page[from..].find("\n\n`start` has").unwrap()];
+        // What stands between backticks, such as `skill draft\|list`.
+        let named: Vec<Vec<&str>> = list
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|code| {
+                let words = code.split(|c: char| !c.is_ascii_lowercase() && c != '-');
+                words.filter(|word| !word.is_empty()).collect()
+            })
+            .collect();
+        for (name, _) in help::commands(&root()) {
+            let (command, below) = name.split_once(' ').unwrap_or((&name, ""));
+            let mut spans = named
+                .iter()
+                .filter(|words| words.first() == Some(&command))
+                .peekable();
+            assert!(spans.peek().is_some(), "{name} is not in commands.md");
+            // Where some of those below it are named, all are.
+            let mut spans = spans.filter(|words| words.len() > 1).peekable();
+            let is_there = spans.peek().is_none() || spans.any(|words| words.contains(&below));
+            assert!(below.is_empty() || is_there, "{name} is not in commands.md");
+        }
+    }
+
+    #[test]
     fn every_example_is_a_command_that_exists() {
         let dir = std::env::temp_dir().join("ohand-no-such-folder");
         let (root, mut found) = (root(), 0);
