@@ -129,7 +129,8 @@ async fn an_answer_says_where_the_time_went_and_nothing_else() {
         "{line}"
     );
     let status = result(server.call("iphone_status", json!({}))).await;
-    let line = status["content"][1]["text"].as_str().unwrap();
+    let line = status["content"].as_array().unwrap().last().unwrap();
+    let line = line["text"].as_str().unwrap();
     assert!(
         line.starts_with("Time: ") && line.contains("front "),
         "{line}"

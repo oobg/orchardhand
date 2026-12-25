@@ -248,7 +248,8 @@ impl Order {
 
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    Status(String),
+    /// Whether it can be controlled, and what is known about the screen.
+    Status(String, Box<ScreenState>),
     View(View),
     /// The elements on the screen as text. No capture, so an input at a point still
     /// needs a picture.
@@ -279,7 +280,7 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(_) | Self::Text(_) | Self::Failed(_) => Vec::new(),
+            Self::Status(..) | Self::Text(_) | Self::Failed(_) => Vec::new(),
         }
     }
 
@@ -295,7 +296,7 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(_) | Self::View(_) | Self::Text(_) => true,
+            Self::Status(..) | Self::View(_) | Self::Text(_) => true,
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
@@ -307,6 +308,7 @@ impl Answer {
         self.shows()
             || self.shows_text()
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+            || matches!(self, Self::Status(_, screen) if screen.says_something())
     }
 
     fn text(&self) -> Option<&Text> {
@@ -321,7 +323,7 @@ impl Answer {
     fn hide(&mut self, why: &str) {
         let has_picture;
         let (view, detail) = match self {
-            Self::View(_) | Self::Text(_) => {
+            Self::View(_) | Self::Text(_) | Self::Status(..) => {
                 *self = Self::Failed(why.into());
                 return;
             }
@@ -335,7 +337,7 @@ impl Answer {
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
-            Self::Status(_) | Self::Failed(_) => return,
+            Self::Failed(_) => return,
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
@@ -1464,7 +1466,13 @@ struct Hands<'a> {
 impl Hands<'_> {
     async fn work(&mut self, run: &Run<'_>, reply: &Reply) -> Answer {
         let result = match run.order {
-            Order::Status => Ok(Answer::Status(self.status(run).await)),
+            Order::Status => {
+                let status = self.status(run).await;
+                let screen = self.switcher.memory.known();
+                // Asked for once more before the answer goes out.
+                run.apps.borrow_mut().extend(screen.names().map(Into::into));
+                Ok(Answer::Status(status, Box::new(screen)))
+            }
             Order::Screenshot => self.screenshot(run).await.map(Answer::View),
             Order::Read { ids, part } => self.read(run, *ids, part).await,
             Order::Choices { goal } => self.choices(run, goal).await.map(Answer::Text),
@@ -1480,7 +1488,6 @@ impl Hands<'_> {
         result.unwrap_or_else(|why| run.order.failed(false, why))
     }
 
-    /// Says nothing about what is on the screen.
     async fn status(&mut self, run: &Run<'_>) -> String {
         let not_yet = match self.phone.link() {
             Link::Up | Link::Quiet => None,
@@ -2296,7 +2303,7 @@ pub fn for_owner(why: &str) -> String {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(_) | Answer::View(_) | Answer::Text(_) => "ok",
+        Answer::Status(..) | Answer::View(_) | Answer::Text(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
             Outcome::Sent if acted.is_partial => "sent in part",
