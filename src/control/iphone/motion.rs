@@ -120,6 +120,7 @@ impl Motion {
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
+                ..self.scene
             };
         }
         (self.scene != before).then_some(self.scene)
