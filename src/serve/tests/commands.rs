@@ -573,10 +573,14 @@ async fn an_agent_drafts_only_what_it_did_itself() {
     both.does(two, "Mina Park").await;
     let (said, is_made) = both.drafts(one, "other").await;
     assert!(!is_made && said.contains(none), "{said}");
-    both.does(one, "Mina Park").await;
-    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
-    let (said, is_made) = both.drafts(one, "other").await;
-    assert!(!is_made && said.contains(none), "{said}");
+    let page = links::find("web").unwrap();
+    let page = page.request(&["example.com".into()], false).unwrap();
+    for command in [home(), page] {
+        both.does(one, "Mina Park").await;
+        assert_eq!(both.ask(command).await.outcome, Ending::Sent);
+        let (said, is_made) = both.drafts(one, "other").await;
+        assert!(!is_made && said.contains(none), "{said}");
+    }
     both.does(one, "Mina Park").await;
     handover::take(store).unwrap();
     handover::give(store).unwrap();
