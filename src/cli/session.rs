@@ -607,6 +607,7 @@ impl Session {
             keep_out: self.still_permitted()?.protected(),
             quick: !ids,
             is_part,
+            is_result: false,
         };
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));

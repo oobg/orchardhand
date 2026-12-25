@@ -88,7 +88,16 @@ enum After {
     /// Only at the app in front. The next step of a batch looks for itself.
     Front,
     Once,
+    /// Until it is still, but without a picture.
+    Drawn,
     Settled,
+}
+
+impl After {
+    /// Whoever asked looks at the screen next, or gets to see it.
+    fn is_shown(self) -> bool {
+        matches!(self, Self::Drawn | Self::Settled)
+    }
 }
 
 /// Runs one call with a time limit and keeps track of the connection's health.
@@ -738,7 +747,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Tree(how, tx) => {
                 let is_part = how.is_part;
-                let tree = self.read_tree(how).await.map_err(|unread| match unread {
+                let tree = self.read(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
@@ -799,7 +808,7 @@ impl<C: Connect> Worker<C> {
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait))).await;
                 let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
-                if wait == Wait::Settled || !is_done {
+                if after_keys(wait).is_shown() || !is_done {
                     // The on-screen keyboard is hidden until then, and whoever looks
                     // next would see everything in another place.
                     self.release().await;
@@ -943,6 +952,26 @@ impl<C: Connect> Worker<C> {
     }
 
     // --- Reading ---
+
+    /// Like [`Self::read_tree`]. What an input did may still change on its way, so this
+    /// watches as long as [`Self::picture_of_result`], and also reads again only once.
+    async fn read(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
+        if !how.is_result {
+            return self.read_tree(how).await;
+        }
+        let begun = Instant::now();
+        let first = self.read_tree(how.clone()).await;
+        let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
+        let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
+        let _ = self.hold(left.unwrap_or_default()).await;
+        let changed = self.scene().and_then(|scene| scene.changed);
+        if changed < Some(begun) {
+            return first;
+        }
+        let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
+        drawn.map_err(Unread::Refused)?;
+        self.read_tree(how).await
+    }
 
     /// Also what was in front both before and after the reading, if that is known.
     async fn read_tree(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
@@ -1741,7 +1770,7 @@ impl<C: Connect> Worker<C> {
         before: Option<&Screen>,
         after: After,
     ) -> Result<Report, Reason> {
-        let settle = after == After::Settled;
+        let settle = after.is_shown();
         let sent = Instant::now();
         let front = self.confirm().await?;
         let mut report = Report::new(Outcome::Sent, None);
@@ -1767,7 +1796,9 @@ impl<C: Connect> Worker<C> {
         if settle && report.checked.is_none() {
             let latest = sent + BEFORE_CAPTURE;
             // It only informs, so without it the input still counts as sent.
-            if let Ok((shot, front)) = self.picture_of_result(latest, front.clone()).await {
+            if after == After::Drawn {
+                let _ = self.until_drawn(latest).await;
+            } else if let Ok((shot, front)) = self.picture_of_result(latest, front.clone()).await {
                 report.capture = Some(shot);
                 report.checked = Some(Basis::Capture);
                 pictured = front;
@@ -2244,7 +2275,7 @@ impl<C: Connect> Worker<C> {
             self.press_all(&expect, &[stroke], Some(known)).await
         }
         .await;
-        if after == After::Settled {
+        if after.is_shown() {
             // The on-screen keyboard is hidden until then.
             self.release().await;
         }
@@ -2582,7 +2613,7 @@ impl<C: Connect> Worker<C> {
             } else {
                 After::Settled
             };
-            if after == After::Settled && !request.submit {
+            if after.is_shown() && !request.submit {
                 self.release().await;
             }
             self.aftermath(&expect, None, after).await?
@@ -2743,6 +2774,7 @@ impl<C: Connect> Worker<C> {
 fn after_keys(wait: Wait) -> After {
     match wait {
         Wait::Settled => After::Settled,
+        Wait::Drawn => After::Drawn,
         Wait::Sent | Wait::Seen | Wait::Checked => After::Front,
     }
 }
@@ -2775,6 +2807,7 @@ fn after_tap(wait: Wait) -> After {
         Wait::Sent => After::Nothing,
         Wait::Seen => After::Change,
         Wait::Checked => After::Once,
+        Wait::Drawn => After::Drawn,
         Wait::Settled => After::Settled,
     }
 }

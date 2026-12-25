@@ -844,13 +844,14 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
             text: "long text ".repeat(20),
             keyboard: Layout::English,
             capture,
+            then: crate::serve::desk::Then::Picture,
         }
     } else {
         Order::Tap {
             at: Point::new(0.5, 0.5).unwrap(),
             press: Press::Long(Duration::from_secs(8)),
             capture,
-            show: true,
+            then: crate::serve::desk::Then::Picture,
         }
     }
 }
@@ -1925,7 +1926,7 @@ async fn an_agent_taps_something_by_its_name_without_a_picture() {
                 screen: None,
             },
             press: Press::Once,
-            show: false,
+            then: crate::serve::desk::Then::Nothing,
         };
         desk.submit(caller(), named).await;
     }
@@ -2182,6 +2183,93 @@ async fn an_app_can_be_opened_and_read_at_once() {
     let opened = result(call).await;
     assert_eq!(opened["structuredContent"]["outcome"], "sent");
     assert_eq!(text(&opened), None);
+}
+
+/// The text after the JSON of an answer, as from reading the screen.
+fn read_after(answer: &Value) -> Option<&str> {
+    let blocks = answer["content"].as_array().unwrap();
+    let mut texts = blocks.iter().filter_map(|b| b["text"].as_str());
+    texts.find(|t| t.starts_with(crate::elements::NOTE))
+}
+
+/// Tapping or typing and reading the result in one request, by the rules for reading.
+#[tokio::test]
+async fn a_tap_and_text_can_answer_with_what_the_screen_says() {
+    let server = start(keypad()).await;
+    let mut screen = read_now(&server).await;
+    // Each answer has the number for the next tap by name.
+    for name in ["Secret plan", "Secret plan"] {
+        let tap = json!({ "name": name, "screen": screen, "answer": "text" });
+        let tapped = result(server.call("iphone_tap", tap)).await;
+        assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+        assert!(!tapped["structuredContent"].to_string().contains("Secret"));
+        let text = read_after(&tapped).unwrap();
+        let next = text.split("screen ").nth(1).unwrap();
+        screen = next.split(' ').next().unwrap().into();
+    }
+    assert_eq!(server.phone.looks(), 0);
+    for (tool, mut order) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "ab", "keyboard": "english" }),
+        ),
+    ] {
+        for (answer, pictures) in [("text", 0), ("nothing", 0), ("picture", 1)] {
+            order["capture"] = server.look().await.into();
+            order["answer"] = answer.into();
+            let looks = server.phone.looks();
+            let done = result(server.call(tool, order.clone())).await;
+            assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+            assert_eq!(images(&done), pictures, "{tool} {answer}");
+            assert_eq!(read_after(&done).is_some(), answer == "text", "{done}");
+            assert_eq!(server.phone.looks() - looks, pictures);
+            assert!(!server.phone.is_ready() || tool == "iphone_tap");
+        }
+    }
+
+    let blind = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, blind, &server.site.resource());
+    let open = server.call_as(Some(&blind.access), "iphone_open_app", open_app());
+    result(open).await;
+    let text = json!({ "x": 0.5, "y": 0.5, "capture": 1, "answer": "text" });
+    let tapped = result(server.call_as(Some(&blind.access), "iphone_tap", text)).await;
+    assert_eq!(read_after(&tapped), None);
+}
+
+#[tokio::test]
+async fn text_of_another_app_does_not_come_with_a_tap() {
+    for app in [VAULT, "com.example.other"] {
+        for before in [true, false] {
+            let server = start(keypad()).await;
+            let screen = read_now(&server).await;
+            let phone = server.phone.clone();
+            if before {
+                // The tap itself leads there.
+                server
+                    .phone
+                    .during_input(move || phone.show(app_in_front(app)));
+            }
+            let tap = json!({ "name": "Secret plan", "screen": screen, "answer": "text" });
+            let call = result(server.call("iphone_tap", tap));
+            let (tapped, ()) = tokio::join!(call, async {
+                while !before && !server.phone.actions().iter().any(|a| a.starts_with("up")) {
+                    sleep(Duration::from_millis(2)).await;
+                }
+                if !before {
+                    server.phone.show_during_look(app_in_front(app));
+                }
+            });
+            assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+            assert_eq!(read_after(&tapped), None, "{tapped}");
+            assert!(tapped.to_string().contains("No text: "), "{tapped}");
+            assert!(!tapped.to_string().contains("Try again"), "{tapped}");
+            assert!(!tapped.to_string().contains(VAULT), "{tapped}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -2871,6 +2959,7 @@ async fn the_page_takes_control_and_returns_it() {
         text: "geheim ".repeat(30),
         keyboard: Layout::English,
         capture: seen.capture,
+        then: crate::serve::desk::Then::Picture,
     };
     let submit = |order| {
         let (desk, caller) = (window.desk.clone(), caller.clone());
@@ -2947,6 +3036,7 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
         text: "a".into(),
         keyboard: Layout::English,
         capture: 99,
+        then: crate::serve::desk::Then::Picture,
     };
     let Answer::Acted(told) = window.desk.submit(caller, text).await else {
         panic!("not an action");
@@ -2971,7 +3061,7 @@ async fn refused_requests_push_nothing_out_of_the_list() {
         at: Point::new(0.5, 0.5).unwrap(),
         press: Press::Once,
         capture: 99,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     for _ in 0..70 {
         window.desk.submit(caller(), tap()).await;
@@ -3174,7 +3264,7 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         at: Point::new(0.25, 0.5).unwrap(),
         press: Press::Once,
         capture: seen.capture,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     let (tapped, now) = tokio::join!(window.desk.submit(caller, tap), async {
         in_use(&window.phone).await;
@@ -3553,7 +3643,7 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
             screen: None,
         },
         press: Press::Once,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     match desk.submit(me(), named).await {
         Answer::Acted(acted) => {
@@ -3945,7 +4035,7 @@ async fn a_server_that_is_killed_during_an_input_leaves_a_doubt() {
         at: Point::new(0.5, 0.5).unwrap(),
         press: Press::Once,
         capture: seen.capture,
-        show: false,
+        then: crate::serve::desk::Then::Nothing,
     };
     desk.submit(me(), tap).await;
     assert_eq!(after_a_kill(&store), LetGo::NotConfirmed);
