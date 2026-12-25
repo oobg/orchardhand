@@ -38,6 +38,7 @@ pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
 pub mod update;
+mod uses;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -1583,12 +1584,12 @@ async fn use_preset(
             for link in &links::ALL {
                 println!("{}  {}", link.name, link.about);
             }
-            for (name, about) in own::list(dir) {
+            for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
-            println!("{}", own::Own::load(dir, &name)?.describe());
+            println!("{}", own::show(dir, &name)?);
         }
         PresetAction::Show { name } => println!(
             "{}",
@@ -1719,8 +1720,7 @@ async fn run_preset(
     show: bool,
 ) -> Result<Answer> {
     if !preset::is_built_in(name) {
-        let own = own::Own::load(dir, name)?;
-        return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+        return own::run_saved(dir, address, name, values, show, own::person().as_deref()).await;
     }
     if let Some(link) = links::find(name) {
         return ask(dir, address, &link.request(values, show)?).await;

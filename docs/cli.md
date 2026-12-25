@@ -544,6 +544,10 @@ ohand do family "I am on my way"
   step up to the first tap or text whether it fits, and which ones would ask you. The later steps are on pages that it has not
   seen, so it says that they cannot be told from this screen. That the first steps fit does not mean that the preset works.
 - When some steps are done already, the result is `partial`, with their number in `done`.
+- **`ohand preset list` shows how each of your presets went:** how often it worked and when it was last used. A `!` marks one
+  that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
+  says what to do. Nothing is changed or removed by itself, and a mark or a count does not change what a preset may do or when
+  it asks. A step only counts as not fitting while the right app is in front and the whole screen was read.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
 
@@ -656,6 +660,8 @@ There is no preset for a timer yet, because that needs the names of the buttons 
   typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
   only your user can read, and it has no log of the libraries that `ohand` uses.
 - `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
+- The same goes for [how your presets went](#your-own-presets). That is kept until then, or until you remove the preset: how
+  often it worked, when it was last used, and the number of the step that did not fit.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.

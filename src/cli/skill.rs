@@ -99,13 +99,13 @@ pub fn list(dir: &Path) -> Vec<(String, String)> {
         };
         (name, format!("draft, not accepted: {about}"))
     });
-    drafts.chain(own::list(dir)).collect()
+    drafts.chain(own::list_with_uses(dir)).collect()
 }
 
 pub fn show(dir: &Path, name: &str) -> Result<String> {
     check_name(name)?;
     if !own::exists(&folder(dir), name) {
-        return Ok(Own::load(dir, name)?.describe());
+        return own::show(dir, name);
     }
     let draft = Own::load(&folder(dir), name)?;
     let by = draft.by().map_or(String::new(), |by| {

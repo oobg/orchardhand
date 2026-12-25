@@ -824,6 +824,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "preset list",
+        notes: &[
+            "For your own ones it says how often they worked and when they were used last. A ! marks one that did not fit the screen the last time, or that was not used for 30 days.",
+        ],
         examples: &["ohand preset list"],
         ..NONE
     },
@@ -964,6 +967,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "history clear",
+        notes: &["It also forgets how your own presets went."],
         examples: &["ohand history clear"],
         ..NONE
     },
