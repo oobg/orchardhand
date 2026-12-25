@@ -195,7 +195,7 @@ for people who cannot.
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
-  right before the tap. The last 8 screens are known
+  right before the tap. The last 8 screens are known, or fewer when many use the iPhone
   (`old_screen`). The same app has to be in front (`wrong_app`).
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.

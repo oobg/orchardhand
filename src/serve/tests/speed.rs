@@ -223,6 +223,8 @@ async fn text_after_a_tap_is_read_when_the_screen_is_still() {
     );
     let text = read_after(&tap).unwrap_or_else(|| panic!("{tap}"));
     assert!(text.contains("Later"), "{text}");
+    // Also when it was read a second time.
+    assert_belongs_to_who_asked(&server, &tap, "Later").await;
 }
 
 /// Getting ready shows on the iPhone, so it only happens for something.

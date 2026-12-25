@@ -6341,6 +6341,100 @@ async fn after_an_unknown_input_a_look_of_someone_else_is_not_enough() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn each_reader_has_screens_of_their_own() {
+    let phone = phone();
+    let control = start(&phone);
+    let by = |reader: &str| Read {
+        reader: reader.into(),
+        ..Read::default()
+    };
+    let read = async |reader: &str| {
+        let tree = control.read_tree(by(reader)).await.unwrap();
+        tree.told.set();
+        tree.screen_id
+    };
+    // `None` when it can be tapped.
+    let tap = async |reader: &str, screen: &str| {
+        let tap = TapRead {
+            how: by(reader),
+            seen: Some(screen.into()),
+            ..reading()
+        };
+        control.tap_read(tap, first).await.reason
+    };
+    let quiet = read("quiet").await;
+    let mut busy = Vec::new();
+    for _ in 0..9 {
+        busy.push(read("busy").await);
+    }
+    assert_eq!(tap("quiet", &quiet).await, None);
+    assert_eq!(tap("busy", &busy[1]).await, None);
+    assert_eq!(tap("busy", &busy[0]).await, Some(Reason::OldMark));
+    assert_eq!(tap("busy", &quiet).await, Some(Reason::OldMark));
+    assert_eq!(tap("quiet", &busy[8]).await, Some(Reason::OldMark));
+    // There is an end to it. Then those with the most have fewer.
+    for reader in 0..20 {
+        for _ in 0..8 {
+            read(&reader.to_string()).await;
+        }
+    }
+    assert_eq!(tap("quiet", &quiet).await, None);
+    assert_eq!(tap("busy", &busy[1]).await, Some(Reason::OldMark));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_can_be_named_once_its_reader_got_it() {
+    let phone = phone();
+    let control = start(&phone);
+    let how = Read {
+        reader: "agent".into(),
+        ..Read::default()
+    };
+    for is_told in [true, false] {
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        if is_told {
+            tree.told.set();
+        }
+        let tap = TapRead {
+            how: how.clone(),
+            seen: Some(tree.screen_id),
+            ..reading()
+        };
+        let reason = control.tap_read(tap, first).await.reason;
+        assert_eq!(reason, (!is_told).then_some(Reason::OldMark));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn readers_that_have_left_take_no_place_from_others() {
+    let phone = phone();
+    let control = start(&phone);
+    let others: Vec<String> = (0..63).map(|reader| reader.to_string()).collect();
+    for reader in &others {
+        let how = Read {
+            reader: reader.clone(),
+            ..Read::default()
+        };
+        control.read_tree(how).await.unwrap().told.set();
+    }
+    for (gone, reason) in [(others, None), (Vec::new(), Some(Reason::OldMark))] {
+        let how = Read {
+            gone,
+            ..Read::default()
+        };
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        for _ in 0..7 + usize::from(reason.is_some()) {
+            control.read_tree(how.clone()).await.unwrap();
+        }
+        let tap = TapRead {
+            seen: Some(tree.screen_id),
+            ..reading()
+        };
+        assert_eq!(control.tap_read(tap, first).await.reason, reason);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_screen_of_another_app_is_another_screen() {
     let app = |id: &str| Front::App(id.into());
     // With the app in the request, and without.

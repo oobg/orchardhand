@@ -790,6 +790,17 @@ async fn looking_does_not_make_the_picture_of_the_other_old() {
     assert_eq!(tapped, ("sent".into(), false));
 }
 
+#[tokio::test]
+async fn a_refused_tap_of_an_agent_leaves_the_picture_of_the_commands_alone() {
+    let both = both(Fake::default()).await;
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let unknown = json!({ "name": "Pick", "screen": "unknown-1" });
+    let refused = both.server.outcome("iphone_tap", unknown).await;
+    assert_eq!(refused.0, "not_sent");
+    let tapped = both.ask(tap()).await;
+    assert_eq!(tapped.outcome, Ending::Sent, "{tapped:?}");
+}
+
 /// Agents on the same computer could open the owner's page.
 #[tokio::test]
 async fn the_page_does_not_quote_what_a_command_was_given() {

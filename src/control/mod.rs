@@ -41,8 +41,10 @@ use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
 
-/// How many screens a caller can still name, because somebody read them.
-pub(crate) const SCREENS_KEPT: usize = 8;
+/// How many screens each reader can still name.
+const SCREENS_KEPT: usize = 8;
+/// And all of them together.
+const MOST_SCREENS: usize = 64;
 
 /// What is in front on the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]

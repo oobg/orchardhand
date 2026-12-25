@@ -1836,6 +1836,109 @@ async fn read_now(server: &Server) -> String {
     screen.split(' ').next().unwrap().into()
 }
 
+#[tokio::test]
+async fn agents_that_were_disconnected_take_no_screens_from_others() {
+    let server = start(keypad()).await;
+    let mut others = Vec::new();
+    for _ in 0..63 {
+        let (id, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+        let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+        assert_ne!(result(read).await["isError"], true);
+        others.push(id);
+    }
+    let disconnect = |s: &mut state::State| s.connections.retain(|id, _| !others.contains(id));
+    server.store.update(disconnect).unwrap();
+    // One that fails does not count.
+    server.phone.show(Front::Locked);
+    let locked = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(locked["isError"], true);
+    server.phone.show(app_in_front(APP));
+    let screen = read_now(&server).await;
+    for _ in 0..7 {
+        read_now(&server).await;
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_failed_reading_takes_no_place() {
+    let server = start(keypad()).await;
+    let screen = read_now(&server).await;
+    for _ in 0..9 {
+        let failed = json!({ "section": "not there" });
+        let failed = result(server.call("iphone_read_screen", failed)).await;
+        assert_eq!(failed["isError"], true);
+    }
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_text_of_an_opened_app_belongs_to_who_opened_it() {
+    let server = start(keypad()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let open = json!({ "app": APP, "answer": "text" });
+    let opened = result(server.call("iphone_open_app", open)).await;
+    let mut texts = opened["content"].as_array().unwrap().iter();
+    let screen = texts
+        .find_map(|c| c["text"].as_str()?.split("\nscreen ").nth(1))
+        .unwrap_or_else(|| panic!("{opened}"));
+    let screen = screen.split(' ').next().unwrap();
+    // So that the other one has read something too.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let tap = json!({ "name": "Secret plan", "screen": screen, "show": false });
+    let theirs = server.call_as(Some(&other.access), "iphone_tap", tap.clone());
+    let theirs = result(theirs).await;
+    assert_eq!(theirs["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+/// The number of the screen in an answer with text.
+fn screen_in(answer: &Value) -> String {
+    let text = read_after(answer).unwrap_or_else(|| panic!("{answer}"));
+    let screen = text.split("\nscreen ").nth(1).unwrap();
+    screen.split(' ').next().unwrap().into()
+}
+
+/// Nobody but who asked can name the screen that came with this answer.
+async fn assert_belongs_to_who_asked(server: &Server, answer: &Value, name: &str) {
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    // So that the other one has read something too.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let tap = json!({ "name": name, "screen": screen_in(answer), "answer": "nothing" });
+    let before = server.phone.actions().len();
+    let theirs = server.call_as(Some(&other.access), "iphone_tap", tap.clone());
+    let theirs = result(theirs).await;
+    assert_eq!(theirs["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.phone.actions().len(), before);
+    assert_eq!(server.outcome("iphone_tap", tap).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
+    for (tool, mut order) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_tap", json!({ "name": "Secret plan" })),
+        (
+            "iphone_enter_text",
+            json!({ "text": "ab", "keyboard": "english" }),
+        ),
+    ] {
+        let server = start(keypad()).await;
+        if order["name"].is_null() {
+            order["capture"] = server.look().await.into();
+        } else {
+            order["screen"] = read_now(&server).await.into();
+        }
+        order["answer"] = "text".into();
+        let done = result(server.call(tool, order)).await;
+        assert_belongs_to_who_asked(&server, &done, "Secret plan").await;
+    }
+}
+
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> Fake {
     let phone = Fake::default();
