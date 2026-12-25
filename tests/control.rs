@@ -8212,7 +8212,7 @@ async fn a_swipe_goes_out_once_for_each_reading() {
 async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
     let same: Then = |_| {};
     // The caller did not get this value.
-    let withheld: Then = |p| tree_of(p).elements[0].value = Some("other".into());
+    let withheld: Then = |p| tree_of(p).elements[0].value = Some("hunter33".into());
     for (name, wait, change, readings) in [
         ("recent", 5, same, 1),
         ("old", 11, same, 2),
@@ -8235,6 +8235,8 @@ async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
         let report = swiped(&control, &seen.screen_id).await;
         assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
         assert_eq!(at(&phone).trees_read - before, readings, "{name}");
+        let now = control.read_tree(Read::default()).await.unwrap();
+        assert!(!format!("{now:?}").contains("hunter"), "{name}");
     }
     // The new reading is not good enough when the screen moved after it, or when nobody
     // watched it any more.
