@@ -258,10 +258,7 @@ pub async fn run_until<C: Connect>(
     let stop = CancellationToken::new();
     let _stop_on_return = stop.clone().drop_guard();
     // Apart from what stops an input. Ends when this returns.
-    let mut hooks = JoinSet::new();
-    let feed = Feed::new(store.dir(), stop.clone());
-    hooks.spawn(hooks::run(store.dir().to_owned(), feed.listen()));
-    hooks.spawn(feed.clone().follow());
+    let (feed, _telling) = hooks::open_feed(store.dir(), stop.clone());
     let mut commands = JoinSet::new();
     if let Some(address) = options.commands {
         match Listener::open(store.dir()) {
