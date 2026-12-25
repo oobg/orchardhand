@@ -37,6 +37,10 @@ use crate::{
     serve::state::is_bundle_id,
 };
 
+mod look;
+
+pub use look::look;
+
 const VERSION: u32 = 1;
 const FOLDER: &str = "presets";
 const MOST_STEPS: usize = 30;
@@ -369,17 +373,20 @@ impl Own {
         }
         text += "steps:\n";
         for (at, step) in self.steps.iter().enumerate() {
-            let asks = match self.asks_at(at) {
-                true => "   ! asks a person each time",
-                false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
-                false if step.asks_near_end() => {
-                    "   ? asks if the screen asks about ending something"
-                }
-                false => "",
-            };
+            let asks = self.when_it_asks(at, step);
             text += &format!("  {}. {step}{asks}\n", at + 1);
         }
         text.trim_end().into()
+    }
+
+    /// Without looking at the screen.
+    fn when_it_asks(&self, at: usize, step: &Step) -> &'static str {
+        match self.asks_at(at) {
+            true => "   ! asks a person each time",
+            false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
+            false if step.asks_near_end() => "   ? asks if the screen asks about ending something",
+            false => "",
+        }
     }
 }
 

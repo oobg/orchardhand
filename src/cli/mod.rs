@@ -123,15 +123,16 @@ pub enum Command {
     /// something by its name
     Tap {
         /// How far from the left, from 0 to 1, or a place such as @calc.7
-        #[arg(required_unless_present = "name", value_name = "X")]
+        #[arg(required_unless_present_any = ["name", "kind"], value_name = "X")]
         at: Option<Target>,
         /// How far from the top, from 0 to 1
         y: Option<f64>,
         /// Tap what has exactly this name in `ohand screen`. Needs no picture
         #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "y", "capture"])]
         name: Option<String>,
-        /// Only something of this type, like in `ohand screen`
-        #[arg(long = "type", value_name = "TYPE", requires = "name", conflicts_with_all = ["at", "y"])]
+        /// Only something of this type, like in `ohand screen`. Without a name, the only
+        /// search_field or text_field there
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["at", "y", "capture"])]
         kind: Option<ElementKind>,
         /// Which one, if several have that name: 1 is the first
         #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["at", "y"], value_parser = clap::value_parser!(u16).range(1..))]
@@ -139,7 +140,7 @@ pub enum Command {
         /// The number after "screen" in what `ohand screen` printed. Taps only if the
         /// screen still says the same. Without it, the same name in another dialog that
         /// opened since is tapped
-        #[arg(long, value_name = "SCREEN", requires = "name", conflicts_with_all = ["at", "y"])]
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
@@ -1437,6 +1438,16 @@ async fn use_preset(
                 number = measured.number()
             );
         }
+        PresetAction::Check { name } if !preset::is_built_in(&name) => {
+            let began = Instant::now();
+            let preset = own::Own::load(dir, &name)?;
+            let looked = own::look(dir, &saved_or(find()?)?, &preset).await;
+            let answer = looked.map(|(answer, steps)| {
+                print!("{}", steps.unwrap_or_default());
+                answer
+            });
+            return finish(dir, "preset", answer, None, Out::default(), began);
+        }
         PresetAction::Check { name } => {
             let began = Instant::now();
             let preset = preset::load(&name)?;
@@ -1769,18 +1780,17 @@ fn request(command: Command) -> Result<Asked> {
             let press = Press::from_options(double, hold);
             let show = look.image.is_some();
             let request = match (at, y, name) {
-                (_, _, Some(name)) => Request::TapNamed {
+                (None, _, name) => Request::TapNamed {
                     named: Named {
-                        name,
-                        kind,
                         number: number.map(usize::from),
                         screen,
+                        ..Named::chosen(name, kind).map_err(|why| Error::Invalid(why.into()))?
                     },
                     press,
                     wait,
                     show,
                 },
-                (Some(Target::Across(x)), Some(y), None) => Request::Tap {
+                (Some(Target::Across(x)), Some(y), _) => Request::Tap {
                     x,
                     y,
                     press,
@@ -1788,7 +1798,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Center), None, None) => Request::Tap {
+                (Some(Target::Center), None, _) => Request::Tap {
                     x: 0.5,
                     y: 0.5,
                     press,
@@ -1796,7 +1806,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Place(_)), None, None) => {
+                (Some(Target::Place(_)), None, _) => {
                     return Err(Error::Invalid("a place does not work here".into()));
                 }
                 _ => {

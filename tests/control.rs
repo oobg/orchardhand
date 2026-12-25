@@ -8445,6 +8445,31 @@ async fn a_search_field_needs_no_name_but_may_not_speak_of_a_password() {
     }
 }
 
+/// Some iPhones give what an empty search field says as its value.
+#[tokio::test(start_paused = true)]
+async fn the_hint_of_a_search_field_without_a_name_goes_with_the_first_letter() {
+    for (is_search, text, is_there) in [
+        (true, "가", true),
+        (true, "가 a", true),
+        // It held that already, so nobody can tell.
+        (true, "검색", false),
+        // Only a search field does this.
+        (false, "가", false),
+    ] {
+        let page = Page {
+            name: Some(if is_search { "" } else { "메시지" }.into()),
+            is_search,
+            selected: "검색".into(),
+            ..Page::holding("")
+        };
+        let (phone, control, seen) = before_a_text(page, 0).await;
+        let batch = seen_steps(seen, [point(), enter(text, Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped.is_none(), is_there, "{text}: {report:?}");
+        assert_eq!(written(&phone), text);
+    }
+}
+
 // --- Taps by name in a batch ---
 
 fn by_name(name: &'static str) -> Picker {

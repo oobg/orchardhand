@@ -220,6 +220,14 @@ impl FocusedField {
         self
     }
 
+    /// Whether what it held at first may have been a hint: some iPhones give a search field no
+    /// name, and what it says while it is empty as its value. A hint goes with the first
+    /// letter.
+    pub(super) fn may_hold_a_hint(&self) -> bool {
+        let is_nameless = self.name.as_deref().is_none_or(str::is_empty);
+        self.kind == Kind::SearchField && is_nameless && !self.value.is_empty()
+    }
+
     /// What it holds later. `None` when it started with a hint and `text` is the same as
     /// that, so that nobody can tell whether the text is there.
     pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
