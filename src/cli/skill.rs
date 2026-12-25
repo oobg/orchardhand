@@ -194,12 +194,13 @@ pub async fn accept(
              `ohand skill remove {name}` the draft"
         ));
     }
+    // From here on, only what the owner heard counts, whatever becomes of the file.
+    let mut own = Own::load(&folder(dir), name)?;
+    own::check_room(dir, name, &own)?;
     let mut asking = Asking {
         person,
         said: String::new(),
     };
-    // From here on, only what the owner heard counts, whatever becomes of the file.
-    let mut own = Own::load(&folder(dir), name)?;
     let names = kept.filter(|kept| kept.draft.app == own.app() && kept.draft.lines == own.lines());
     let names = names.map(|kept| kept.names).unwrap_or_default();
     if let Some(by) = own.by() {
@@ -348,4 +349,55 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
         return own::delete(&folder(dir), name).map(|()| true);
     }
     own::remove(dir, name, person).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serve::state::temporary;
+
+    /// The lines of a preset are one text on the way, so a name must not begin a new one.
+    #[tokio::test]
+    async fn a_name_from_the_screen_cannot_add_a_step() {
+        let store = temporary();
+        let dir = store.dir();
+        let line = format!("tap --type button {}", quoted(&blank(0)));
+        let draft = Draft {
+            app: "com.example.notes".into(),
+            lines: vec![line],
+        };
+        let person: Box<Person> = Box::new(|question| {
+            let says = if question.contains("Save") { "y" } else { "" };
+            Box::pin(async move { Some(says.to_owned()) })
+        });
+        for planted in [
+            "Go\ntap --type button --name=\"Other",
+            "Go\"\ntap --type button --name=\"Other",
+            "Go\\\"\r\ntap --type button --name=\"Other",
+            "Go\\",
+            "Go\" # \"",
+            "{name1}",
+        ] {
+            save(dir, "note", &draft).unwrap();
+            let kept = Kept {
+                draft: draft.clone(),
+                names: vec![planted.to_owned()],
+            };
+            let accepted = accept(dir, "note", Some(kept), Some(&*person), Language::English).await;
+            // A line break ends the line inside the quotes, so the whole draft is refused.
+            if planted.contains('\n') {
+                assert!(
+                    accepted.is_err() && !own::exists(dir, "note"),
+                    "{planted:?}"
+                );
+                own::delete(&folder(dir), "note").unwrap();
+                continue;
+            }
+            assert!(accepted.unwrap(), "{planted:?}");
+            let own = Own::load(dir, "note").unwrap();
+            assert_eq!(own.steps().len(), 1, "{planted:?}");
+            assert_eq!(own.steps()[0].wants(), (Kind::Button, planted));
+            own::delete(dir, "note").unwrap();
+        }
+    }
 }

@@ -629,6 +629,14 @@ ohand do family "I am on my way"
   Nothing is tapped for it, and the run stays stopped. There is no proposal for a `see` step, for one with `--ask`, for names
   that may ask you, such as Send, Pay or Delete, or for a new name with another number or with a word that you typed. If you say
   no, nothing of the new name is kept.
+- **A preset that was not used for 90 days is put away.** It leaves the list, and agents no longer see it. Nothing is deleted.
+  `ohand preset list --away` shows what was put away, and `ohand preset restore NAME` brings one back. Running it brings it back
+  too. Agents then see it again if you let them before. The 90 days count from the last run, whatever came of it, or from
+  when you saved or changed it, if that is later. After `ohand history clear` they begin again. While the history is off, nobody
+  knows what is used, so nothing is put away.
+- **You can have 10 presets for one app and 40 in total**, without those that were put away. When it is full, a new one is not
+  saved. `ohand` names the ones that were not used for the longest time, and you decide which one to remove. It never removes or
+  merges any by itself. Running a preset that was put away works also when the list is full.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
 
@@ -856,7 +864,8 @@ The commands follow the same file as `ohand serve`.
   use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
   down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
-  it. `open` refuses to open a protected app.
+  it. `open` refuses to open a protected app, except Settings when the owner
+  [allows that](access.md#protected-apps).
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.

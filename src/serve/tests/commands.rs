@@ -973,6 +973,17 @@ async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
     let (said, is_made) = both.drafts(one, "family").await;
     assert!(!is_made && said.contains("already"), "{said}");
 
+    // One that was put away is hidden too, until the owner brings it back.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("presets/family.json"));
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(91 * 24 * 60 * 60);
+    file.unwrap().set_modified(long_ago).unwrap();
+    assert_eq!(sees().await, json!([]));
+    assert_eq!(both.drafts(one, "family").await, free);
+    assert!(own::restore(&dir, "family").unwrap());
+    assert_eq!(sees().await[0]["name"], "family");
+
     // A new one with the same name starts hidden.
     own::remove(&dir, "family", Some(&*says("y")))
         .await
