@@ -499,6 +499,12 @@ async fn a_batch_with_a_name_runs_only_once_in_its_time() {
         runs::Run::start(&folder, None, "morning", once_per).unwrap()
     };
 
+    // Then an agent has to look first.
+    let returned = || async {
+        let look = server.call_as(Some(&other.access), "iphone_screenshot", json!({}));
+        result(look).await;
+    };
+
     // What is refused does not use up the name.
     let mut blind = daily("morning");
     blind["steps"] = json!([tap(0.1)]);
@@ -508,6 +514,9 @@ async fn a_batch_with_a_name_runs_only_once_in_its_time() {
     let refused = send(&other.access, daily("morning")).await;
     assert_eq!(refused["reason"], "taken_over", "{refused}");
     server.store.update(|s| s.give()).unwrap();
+    let refused = send(&other.access, daily("morning")).await;
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
+    returned().await;
 
     let first = send(&other.access, daily("morning")).await;
     assert_eq!(first["outcome"], "sent", "{first}");
@@ -522,6 +531,7 @@ async fn a_batch_with_a_name_runs_only_once_in_its_time() {
     assert_eq!(refused["reason"], "taken_over", "{refused}");
     assert!(!why(&refused).contains("morning"), "{refused}");
     server.store.update(|s| s.give()).unwrap();
+    returned().await;
     // Every other one sees it too, but not who it was.
     let report = result(server.call("iphone_batch", daily("morning"))).await;
     let report = &report["structuredContent"];
