@@ -304,7 +304,9 @@ async fn a_name_like_cancel_needs_a_person_when_the_screen_asks_about_just_that(
     let cases = [
         ("Cancel your subscription?", "Cancel", true),
         ("구독을 취소할까요?", "취소", true),
+        ("Keep your subscription?", "No", true),
         ("Delete this chat?", "Cancel", false),
+        ("Delete this chat?", "No", false),
         ("Notes", "Cancel", false),
         // Other buttons are left to who saves the preset.
         ("Cancel your subscription?", "Family", false),
