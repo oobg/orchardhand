@@ -306,6 +306,7 @@ pub const MORE: &[More] = &[
             "version",
             "tab",
             "seconds",
+            "started",
             "ended",
             "heard",
             "requests",
