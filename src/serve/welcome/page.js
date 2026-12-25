@@ -195,6 +195,8 @@ async function put(what) {
       return true;
     } catch {}
   }
+  // It is empty after the page was in the background.
+  $("text").value = what;
   $("text").focus();
   $("text").setSelectionRange(0, what.length);
   return document.execCommand("copy");
