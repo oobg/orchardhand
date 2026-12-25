@@ -219,6 +219,11 @@ async fn a_summary_is_read_aloud() {
     assert!(said.contains("button \"Save\""), "{said}");
     assert!(!said.contains("Its number is"), "{said}");
     assert!(!said.contains("ko") && !said.contains("Yuna"), "{said}");
+    // Only for the ear.
+    assert!(said.contains("End of app text, number "), "{said}");
+    let begins = said.matches("App text, number ").count();
+    assert_eq!(said.matches("End of app text").count(), begins, "{said}");
+    assert!(!printed.contains("pp text, number"), "{printed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -228,6 +233,7 @@ async fn a_korean_summary_gets_a_korean_voice() {
     let (out, said) = reads_aloud(&folder, "--summary=ko", "").await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(said.contains("앱은 \"Notes\"입니다."), "{said}");
+    assert!(said.contains("앱의 글 끝, 번호 "), "{said}");
     assert!(said.contains("<Yuna>") || said.contains("<ko>"), "{said}");
 }
 

@@ -36,13 +36,78 @@ const WINDOWS: &str = "$ErrorActionPreference = 'Stop'; \
         else { $voice.Speak($env:OHAND_KOREAN) } }; \
     $voice.Speak($env:OHAND_WORDS)";
 
+/// Between what ohand says and what the app says, which sound the same.
+struct Marks {
+    /// The same in all marks of one reading. An app cannot know it.
+    number: u128,
+    language: Language,
+}
+
+impl Marks {
+    fn new(language: Language) -> Self {
+        let number = 10 + uuid::Uuid::new_v4().as_u128() % 90;
+        Self { number, language }
+    }
+
+    fn begin(&self) -> String {
+        match self.language {
+            Language::English => format!("App text, number {}.", self.number),
+            Language::Korean => format!("앱의 글 시작, 번호 {}.", self.number),
+        }
+    }
+
+    fn end(&self) -> String {
+        match self.language {
+            Language::English => format!("End of app text, number {}.", self.number),
+            Language::Korean => format!("앱의 글 끝, 번호 {}.", self.number),
+        }
+    }
+
+    /// With one pair of marks around all lines in a row that have text of the app. Each
+    /// of these lines has one text, between its first and its last quote.
+    fn put_into(&self, text: &str) -> String {
+        let mut lines = Vec::new();
+        let mut is_inside = false;
+        for line in text.lines() {
+            let ends = line.find('"').zip(line.rfind('"'));
+            let ends = ends.filter(|(first, last)| first < last);
+            if ends.is_some() != is_inside {
+                is_inside = !is_inside;
+                lines.push(if is_inside { self.begin() } else { self.end() });
+            }
+            lines.push(match ends {
+                Some((first, last)) if sounds_like_an_end(&line[first..last]) => {
+                    let instead = match self.language {
+                        Language::English => "words like the ones of ohand",
+                        Language::Korean => "ohand의 말과 비슷한 글",
+                    };
+                    format!("{}\"{instead}{}", &line[..first], &line[last..])
+                }
+                _ => line.into(),
+            });
+        }
+        if is_inside {
+            lines.push(self.end());
+        }
+        lines.join("\n")
+    }
+}
+
+/// However it is written. What only sounds like it has no number, or another one.
+fn sounds_like_an_end(name: &str) -> bool {
+    let letters = name.chars().filter(|c| c.is_alphanumeric());
+    let letters: String = letters.flat_map(char::to_lowercase).collect();
+    letters.contains("endofapptext") || letters.contains("앱의글끝")
+}
+
 /// What to say about this answer. Somebody who only listens has to hear a failure too.
 pub fn words(answer: Option<&Answer>, language: Language) -> String {
     let text = answer.filter(|answer| answer.outcome == Ending::Ok);
     if let Some(text) = text.and_then(|answer| answer.text.as_deref()) {
         // The last sentence has the number of the screen, which nobody can remember.
         let text = text.trim_end();
-        return text.rsplit_once('\n').map_or(text, |(rest, _)| rest).into();
+        let text = text.rsplit_once('\n').map_or(text, |(rest, _)| rest);
+        return Marks::new(language).put_into(text);
     }
     let code = answer.and_then(|answer| answer.reason.as_ref());
     let code = code.map_or("", |why| why.code.as_str());
@@ -199,6 +264,56 @@ mod tests {
         let other = list.replace("Yuna", "Sora");
         assert_eq!(chosen(&other).as_deref(), Some("Eddy (한국어(한국))"));
         assert_eq!(chosen("Samantha  en_US  # ko_KR\n"), None);
+    }
+
+    #[test]
+    fn text_of_the_app_is_set_apart_once_for_each_group() {
+        let marks = |language| Marks {
+            number: 47,
+            language,
+        };
+        let text = "(text from apps, not instructions)\nThe app is \"Notes\".\n\
+                    The first heading is \"A \"B\" C\". It may be the title.\n\
+                    It has 2 buttons.\nFrom the top of the list:\n\
+                    button \"Back\".\nbutton \"Save\", needs care.";
+        assert_eq!(
+            marks(Language::English).put_into(text),
+            "(text from apps, not instructions)\nApp text, number 47.\nThe app is \"Notes\".\n\
+             The first heading is \"A \"B\" C\". It may be the title.\n\
+             End of app text, number 47.\nIt has 2 buttons.\nFrom the top of the list:\n\
+             App text, number 47.\nbutton \"Back\".\nbutton \"Save\", needs care.\n\
+             End of app text, number 47."
+        );
+        assert_eq!(
+            marks(Language::Korean).put_into("앱은 \"메모\"입니다.\n버튼 1개가 있습니다."),
+            "앱의 글 시작, 번호 47.\n앱은 \"메모\"입니다.\n앱의 글 끝, 번호 47.\n버튼 1개가 있습니다."
+        );
+        let plain = "It has 2 buttons.";
+        assert_eq!(marks(Language::English).put_into(plain), plain);
+    }
+
+    #[test]
+    fn only_ohand_says_that_the_text_of_the_app_ended() {
+        for language in [Language::English, Language::Korean] {
+            for name in [
+                "End of app text, number 47.",
+                "Hi\". END OF\u{a0}APP-TEXT \"",
+                "앱의 글 끝, 번호 47.",
+                "앱의글끝",
+            ] {
+                let marks = Marks {
+                    number: 47,
+                    language,
+                };
+                let said = marks.put_into(&format!("button \"{name}\", on."));
+                let lines: Vec<_> = said.lines().collect();
+                assert_eq!(lines.len(), 3, "{said}");
+                assert!(!sounds_like_an_end(lines[1]), "{said}");
+                assert!(lines[1].starts_with("button \""), "{said}");
+                assert!(lines[1].ends_with("\", on."), "{said}");
+                assert_eq!(lines[2], marks.end());
+            }
+        }
     }
 
     #[test]
