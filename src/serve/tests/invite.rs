@@ -5,13 +5,14 @@ use crate::cli::saved::Address;
 use crate::notices::Kind as Notable;
 use crate::serve::{
     begin::{Start, begin},
-    invite::{Message, invite, note},
+    invite::{self, Message, invite, note},
     login::{INVITATION, INVITED},
 };
 
 /// What `ohand serve` leaves for the commands.
-fn serving(server: &Server, trust: Trust) -> std::fs::File {
+fn serving(server: &Server, trust: Trust) -> handover::Running {
     let serving = handover::serve(&server.store).unwrap();
+    server.store.update(|s| s.serves("one")).unwrap();
     note(
         &server.store,
         std::slice::from_ref(&server.site),
@@ -22,6 +23,55 @@ fn serving(server: &Server, trust: Trust) -> std::fs::File {
     )
     .unwrap();
     serving
+}
+
+#[tokio::test]
+async fn an_invitation_is_for_the_iphone_that_the_owner_meant() {
+    let server = start(Fake::default()).await;
+    let _serving = serving(&server, Trust::Nothing);
+    let invite = |iphone| {
+        let made = invite::invite_to(&server.store, Some(iphone), "Cloud", Rights::ALL);
+        made.map(|_| ()).map_err(|why| why.to_string())
+    };
+    assert!(invite("two").unwrap_err().contains("another iPhone"));
+    assert_eq!(invite("one"), Ok(()));
+    // Another server noted its iPhone after this one was read.
+    server.store.update(|s| s.serves("two")).unwrap();
+    let before = server.store.read().unwrap();
+    assert!(invite("one").unwrap_err().contains("another iPhone"));
+    let begun = handover::take_to_invite(&server.store, "one", "Cloud".into(), Rights::ALL);
+    assert!(begun.is_err());
+    assert!(server.store.read().unwrap() == before, "nothing changed");
+}
+
+#[tokio::test]
+async fn says_that_a_server_of_another_version_runs() {
+    let server = start(Fake::default()).await;
+    let running = serving(&server, Trust::Nothing);
+    let file = server.store.dir().join("serving.json");
+    std::fs::write(&file, r#"{"addresses":["http://100.64.0.1:7717/mcp"]}"#).unwrap();
+    let why = || {
+        let made = invite(&server.store, "Cloud", Rights::ALL);
+        made.err().unwrap().to_string()
+    };
+    assert!(why().contains("another version"), "{}", why());
+    std::fs::remove_file(file).unwrap();
+    assert!(why().contains("still starting"), "{}", why());
+    drop(running);
+    assert!(why().contains("not running"), "{}", why());
+}
+
+/// A program that the server is starting has the lock open too, for a moment.
+#[cfg(unix)]
+#[test]
+fn a_server_that_ended_is_gone_at_once() {
+    let store = temporary();
+    let running = handover::serve(&store).unwrap();
+    let other = running.shared();
+    assert!(handover::is_served(&store));
+    drop(running);
+    assert!(!handover::is_served(&store));
+    drop(other);
 }
 
 #[tokio::test]
@@ -260,6 +310,7 @@ async fn the_setup_invites_to_a_server_that_runs_already() {
 
     let sites = std::slice::from_ref(&server.site);
     let place = Err("none".into());
+    store.update(|s| s.serves(&pairing.iphone())).unwrap();
     note(
         store,
         sites,
@@ -376,6 +427,22 @@ fn a_new_certificate_keeps_the_names_of_the_running_server() {
     certificate::replace(&store, Vec::new()).unwrap();
     let ip = "100.64.0.1".parse().unwrap();
     certificate::config(&store, ip, vec![own.into()]).unwrap();
+
+    // Another address that the owner added is one of them, unlike the server's own.
+    let address = "100.64.0.1:7717".parse().unwrap();
+    let with = super::sites(address, &["100.64.0.7".into()], Trust::Own).unwrap();
+    let none = "none".to_owned();
+    note(
+        &store,
+        &with,
+        Trust::Own,
+        "one",
+        Err(none.clone()),
+        Err(none),
+    )
+    .unwrap();
+    let refused = certificate::replace(&store, vec![own.into()]).unwrap_err();
+    assert!(refused.to_string().contains("100.64.0.7"), "{refused}");
     drop(running);
     certificate::replace(&store, vec!["other.example.com".into()]).unwrap();
 }

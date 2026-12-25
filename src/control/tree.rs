@@ -196,6 +196,9 @@ impl RawTree {
     /// Where letters go, and the keyboard that is up, when no caller has looked. So
     /// everything has to be certain that a caller would see in a picture.
     pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }

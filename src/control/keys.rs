@@ -601,8 +601,18 @@ pub(super) fn did_switch(
     };
     let changed = |until: usize| play(&strokes[..until], start);
     let steps = || (first + 1..=strokes.len()).rev();
-    let ways: [Vec<String>; 3] = [
+    // iOS starts a sentence with a capital on its own.
+    let begun = |all: String| match all.strip_prefix(&*right) {
+        Some(rest) => {
+            let mut rest = rest.chars();
+            let first = rest.next().map(|c| c.to_ascii_uppercase());
+            right.chars().chain(first).chain(rest).collect()
+        }
+        None => all,
+    };
+    let ways: [Vec<String>; 4] = [
         steps().map(lost).collect(),
+        steps().map(|until| begun(lost(until))).collect(),
         steps().map(|until| locked(&lost(until))).collect(),
         steps().map(|until| locked(&changed(until))).collect(),
     ];
@@ -775,6 +785,9 @@ mod tests {
             "only a space is missing"
         );
         assert_eq!(see("앞 뒤", "앞 가 뮤뒤"), no(&["가 뮤", "가 ㅁ", "가 "]));
+        let korean = plan("오늘", Some(Layout::English)).unwrap().strokes;
+        let seen = did_switch("", "Dhsmf", &korean, 0, Layout::English);
+        assert_eq!(seen, no(&["Dhsmf", "Dhsm", "Dhs", "Dh", "D", ""]));
         assert_eq!(see("앞", "앞가 AB"), no(&["가 AB", "가 A", "가 "]));
     }
 

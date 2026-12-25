@@ -315,6 +315,8 @@ struct Page {
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
+    /// So many of the next readings are empty.
+    unread: usize,
     /// What is behind the cursor.
     behind: String,
     /// The app replaces this in what was written.
@@ -462,6 +464,10 @@ impl Device for Line {
             let read = p.trees_read;
             if let Some((_, change)) = p.during_later_tree.take_if(|(at, _)| *at == read) {
                 change(&mut p);
+            }
+            if let Some(page) = p.page.as_mut().filter(|page| page.unread > 0) {
+                page.unread -= 1;
+                return Ok(RawTree::default());
             }
             let mut tree = p.tree.clone();
             if let Ok(tree) = &mut tree {
@@ -1816,6 +1822,27 @@ async fn a_field_that_shows_only_dots_gets_no_key_whatever_its_name() {
     let report = control.type_text(vouched("a", Layout::English, seen)).await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::SecureField));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_screen_for_a_moment_does_not_stop_typing() {
+    let hide: Then = |p| p.page.as_mut().unwrap().unread = 4;
+    // Before the first key, after the first letters and at the end.
+    for reading in 0..=2 {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        at(&phone).read_delay = Duration::from_millis(200);
+        match reading {
+            0 => hide(&mut at(&phone)),
+            reading => at(&phone).during_later_tree = Some((reading + 1, hide)),
+        }
+        let report = control
+            .type_text(vouched("가 a 나", Layout::Korean, seen))
+            .await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        assert_eq!(written(&phone), "가 a 나");
+        assert_eq!(at(&phone).page.as_ref().unwrap().unread, 0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -6285,8 +6312,12 @@ fn assert_no_key(phone: &Shared, report: &BatchReport, step: usize, reason: &Rea
 
 #[tokio::test(start_paused = true)]
 async fn a_text_follows_a_tap_as_soon_as_its_field_has_the_keyboard() {
-    for readings in [0, 1, 4] {
-        let (phone, control, seen) = before_a_text(message("앞 "), readings).await;
+    for (readings, unread) in [(0, 0), (1, 0), (4, 0), (0, 4)] {
+        let page = Page {
+            unread,
+            ..message("앞 ")
+        };
+        let (phone, control, seen) = before_a_text(page, readings).await;
         let batch = seen_steps(seen, [point(), enter("가 a 나", Field::Focused)]);
         let report = control.batch(batch).await;
         assert_eq!(report.stopped, None);
@@ -6369,10 +6400,17 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
 #[tokio::test(start_paused = true)]
 async fn a_tap_that_leaves_the_keyboard_in_another_field_gets_no_text() {
     // The page has its field at the top, and the tap goes to the middle.
-    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
-    let batch = seen_steps(Some(seen), [point(), enter("가", Field::Focused)]);
-    let report = control.batch(batch).await;
-    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    // Also when the phone gives an empty screen for a moment before the tap.
+    for unread in [0, 4] {
+        let page = Page {
+            unread,
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::Korean).await;
+        let batch = seen_steps(Some(seen), [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    }
 
     // On the field itself, it may have had the keyboard before.
     let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
