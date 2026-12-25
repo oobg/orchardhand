@@ -20,7 +20,7 @@ mod outline;
 mod slider;
 mod summary;
 
-pub use outline::{NoSection, Part, part};
+pub use outline::{NoSection, Part, part, part_for_agent, text_for_agent};
 pub use slider::{Slider, Unfit, slider};
 pub use summary::Language;
 

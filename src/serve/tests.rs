@@ -272,7 +272,7 @@ fn names(list: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     /// In characters. There is a little room for one or two more tools.
-    const TOOLS_AT_MOST: usize = 22_500;
+    const TOOLS_AT_MOST: usize = 21_300;
     const INSTRUCTIONS_AT_MOST: usize = 2_200;
     let server = start(Fake::default()).await;
     let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
@@ -2405,12 +2405,12 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert_ne!(read["isError"], true, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(crate::elements::NOTE), "{text}");
-    assert!(text.contains("[e1] button \"Pick\" @195,120\n"), "{text}");
+    assert!(text.contains("\nbutton \"Pick\" @195,120\n"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     let sizes = result(server.call("iphone_read_screen", json!({ "sizes": true }))).await;
     let sizes = sizes["content"][0]["text"].as_str().unwrap();
     assert!(
-        sizes.contains("[e1] button \"Pick\" @195,120 350x40\n"),
+        sizes.contains("\nbutton \"Pick\" @195,120 350x40\n"),
         "{sizes}"
     );
     assert!(!read.to_string().contains("hunter2"));
@@ -2430,7 +2430,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
         "{summary}"
     );
     assert!(
-        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        !summary.contains("@195,120") && !summary.contains("hunter2"),
         "{summary}"
     );
     for mixed in [

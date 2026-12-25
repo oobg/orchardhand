@@ -50,16 +50,38 @@ pub enum NoSection {
     Incomplete,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Form {
+    /// Also how large each element is, after its place.
+    sizes: bool,
+    /// The number of each element, such as `[e5]`. No tool of an agent takes one.
+    numbers: bool,
+}
+
 /// `sizes`: also say how large each element is, after its place.
 pub fn part(tree: &Tree, part: &Part, sizes: bool) -> Result<String, NoSection> {
-    let whole = || match sizes {
-        true => Page::of(tree, true).whole(),
-        false => super::text(tree),
-    };
+    let numbers = true;
+    write_part(tree, part, Form { sizes, numbers })
+}
+
+/// The same without the numbers of the elements.
+pub fn part_for_agent(tree: &Tree, part: &Part, sizes: bool) -> Result<String, NoSection> {
+    let numbers = false;
+    write_part(tree, part, Form { sizes, numbers })
+}
+
+/// Like [`super::text`], without the numbers of the elements.
+pub fn text_for_agent(tree: &Tree) -> String {
+    let (sizes, numbers) = (false, false);
+    Page::of(tree, Form { sizes, numbers }).whole()
+}
+
+fn write_part(tree: &Tree, part: &Part, form: Form) -> Result<String, NoSection> {
+    let whole = || Page::of(tree, form).whole();
     Ok(match part {
         Part::All => whole(),
         Part::Summary(language) => summary(tree, *language),
-        Part::Outline => outline(tree).unwrap_or_else(|| whole() + WHOLE),
+        Part::Outline => outline(tree, form).unwrap_or_else(|| whole() + WHOLE),
         Part::Section(name) => {
             let sections = sections(&tree.elements);
             let found: Vec<_> = sections.iter().filter(|s| s.is_called(name)).collect();
@@ -70,20 +92,26 @@ pub fn part(tree: &Tree, part: &Part, sizes: bool) -> Result<String, NoSection> 
                     NoSection::Unknown
                 });
             }
-            Page::of(tree, sizes).with(&found)
+            Page::of(tree, form).with(&found)
         }
     })
 }
 
 /// `None` when even the shortest section after it would make it as long as the whole
 /// screen, so that it could save nothing.
-fn outline(tree: &Tree) -> Option<String> {
-    let page = Page::of(tree, false);
+fn outline(tree: &Tree, form: Form) -> Option<String> {
+    let page = Page::of(
+        tree,
+        Form {
+            sizes: false,
+            ..form
+        },
+    );
     let sections = sections(&tree.elements);
     let outline = page.outline(&sections);
     let count = |text: &str| text.chars().count();
     let shortest = sections.iter().map(|s| count(&page.with(&[s]))).min()?;
-    (count(&outline) + shortest < count(&super::text(tree))).then_some(outline)
+    (count(&outline) + shortest < count(&page.whole())).then_some(outline)
 }
 
 /// The lines of the whole screen.
@@ -92,29 +120,37 @@ struct Page<'a> {
     above: String,
     /// Every element is one line, whatever its name.
     elements: Vec<String>,
+    form: Form,
 }
 
 impl<'a> Page<'a> {
-    fn of(tree: &'a Tree, sizes: bool) -> Self {
+    fn of(tree: &'a Tree, form: Form) -> Self {
         let short = tree.short();
         let mut above: Vec<String> = short.lines().map(Into::into).collect();
         let mut elements = above.split_off(above.len() - tree.elements.len());
-        if sizes {
-            for (line, element) in elements.iter_mut().zip(&tree.elements) {
-                if let Some(frame) = element.frame {
-                    let _ = write!(line, " {:.0}x{:.0}", frame.width, frame.height);
-                }
+        for (line, element) in elements.iter_mut().zip(&tree.elements) {
+            if let Some(frame) = element.frame.filter(|_| form.sizes) {
+                let _ = write!(line, " {:.0}x{:.0}", frame.width, frame.height);
+            }
+            let number = format!("[{}] ", element.id);
+            if !form.numbers && line.starts_with(&number) {
+                line.drain(..number.len());
             }
         }
         Self {
             tree,
             above: above.join("\n") + "\n",
             elements,
+            form,
         }
     }
 
     fn whole(&self) -> String {
-        let text = format!("{}{}\n", self.above, self.elements.join("\n"));
+        let mut text = self.above.clone();
+        for line in &self.elements {
+            text += line;
+            text.push('\n');
+        }
         format!("{NOTE}\n{}", visible(&text))
     }
 
@@ -122,7 +158,7 @@ impl<'a> Page<'a> {
         let mut out = self.above.clone();
         let _ = writeln!(out, "sections: {}", sections.len());
         for section in sections {
-            let _ = writeln!(out, "{}", section.line(self.tree));
+            let _ = writeln!(out, "{}", section.line(self.tree, self.form));
         }
         format!("{NOTE}\n{}", visible(&out))
     }
@@ -130,7 +166,7 @@ impl<'a> Page<'a> {
     fn with(&self, sections: &[&Section<'_>]) -> String {
         let mut out = self.above.clone();
         for section in sections {
-            let _ = writeln!(out, "section {}", section.line(self.tree));
+            let _ = writeln!(out, "section {}", section.line(self.tree, self.form));
             for line in &self.elements[section.elements.clone()] {
                 out += line;
                 out.push('\n');
@@ -200,7 +236,7 @@ impl Section<'_> {
     }
 
     /// Its name, and how many elements of which kind it has.
-    fn line(&self, tree: &Tree) -> String {
+    fn line(&self, tree: &Tree, form: Form) -> String {
         let elements = &tree.elements[self.elements.clone()];
         let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
         for element in elements {
@@ -223,14 +259,14 @@ impl Section<'_> {
         } else {
             self.name.into()
         };
-        format!(
-            "{name}: {} of {} elements ({}), from {} to {}",
-            elements.len(),
-            tree.elements.len(),
-            kinds.join(", "),
-            elements.first().map_or("", |e| &e.id),
-            elements.last().map_or("", |e| &e.id),
-        )
+        let (count, all, kinds) = (elements.len(), tree.elements.len(), kinds.join(", "));
+        let mut line = format!("{name}: {count} of {all} elements ({kinds})");
+        if form.numbers {
+            let id = |element: Option<&Element>| element.map_or(String::new(), |e| e.id.clone());
+            let (first, last) = (id(elements.first()), id(elements.last()));
+            let _ = write!(line, ", from {first} to {last}");
+        }
+        line
     }
 }
 
@@ -263,6 +299,40 @@ mod tests {
         });
         let control = Control::start(phone, Limits::default());
         control.read_tree(Read::default()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_gets_the_same_without_the_numbers() {
+        let many = [
+            ("Wi-Fi", HEADING),
+            ("[e1] a, from e1 to e2", BUTTON),
+            ("b", BUTTON),
+        ];
+        let mut all = many.to_vec();
+        all.extend([("c", BUTTON); 30]);
+        all.push(("Other", HEADING));
+        all.extend([("d", BUTTON); 30]);
+        let tree = tree(&all).await;
+        for sizes in [false, true] {
+            for which in [Part::All, Part::Outline, Part::Section("Wi-Fi".into())] {
+                let person = part(&tree, &which, sizes).unwrap();
+                let agent = part_for_agent(&tree, &which, sizes).unwrap();
+                assert_eq!(without_numbers(&person), agent, "{which:?}");
+                assert!(agent.len() < person.len());
+            }
+        }
+        // What an app wrote stays.
+        assert!(text_for_agent(&tree).contains("\nbutton \"[e1] a, from e1 to e2\""));
+        assert_eq!(
+            part(&tree, &Part::All, false).unwrap(),
+            crate::elements::text(&tree)
+        );
+    }
+
+    /// The text without what begins a line with a number, or ends it with two.
+    fn without_numbers(text: &str) -> String {
+        let number = regex::Regex::new(r"(?m)^\[e\d+\] |, from e\d+ to e\d+$").unwrap();
+        number.replace_all(text, "").into_owned()
     }
 
     fn lines(text: &str) -> Vec<&str> {
