@@ -1,6 +1,6 @@
 # Screen tree format
 
-**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand tree --json` prints this JSON, and `ohand tree` prints the short text in section 6.
+**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand screen --json` prints this JSON, and `ohand screen` prints the short text in section 6.
 
 An implementation has to keep to four things.
 
@@ -148,7 +148,7 @@ This applies to pressing one at a time and to batches.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
 - `complete` is false. The reason is `incomplete`.
 - `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
-- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead. A plain text that lies completely in a field for a few lines (at most 120 points high) does not count.
 
 All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
 

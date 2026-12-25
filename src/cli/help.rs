@@ -1306,7 +1306,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. So far they run for `control.taken` and `control.returned`.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` and `control.lost` yet.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE

@@ -369,6 +369,8 @@ scripts/install.sh --remove-autostart
 scripts/install.sh --uninstall
 ```
 
+On Windows, write `powershell -ExecutionPolicy Bypass -File` before each of these when it refuses to run scripts:
+
 ```powershell
 scripts\install.ps1
 scripts\install.ps1 -From .\ohand.exe -Autostart

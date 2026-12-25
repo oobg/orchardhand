@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::{
     invite, journal, private,
     state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
+    view,
 };
 use crate::{
     aloud::warn,
@@ -115,7 +116,7 @@ pub fn serve(store: &Store) -> Result<Running> {
         let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                for old in [FILE, invite::FILE] {
+                for old in [FILE, invite::FILE, view::FILE] {
                     forget(store, old)?;
                 }
                 return Ok(Running(file));

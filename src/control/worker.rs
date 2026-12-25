@@ -3037,11 +3037,17 @@ impl<C: Connect> Worker<C> {
 
     async fn recents(&mut self) -> Result<Report, Reason> {
         let watched = self.watch();
+        let before = (self.switcher.clone(), self.hides_switcher);
         // Opened again, it is the same one.
         self.hides_switcher =
             !self.keep_out.is_empty() || self.switcher.is_some() && self.hides_switcher;
         self.switcher = self.front.as_ref().map(|(front, _)| front.clone());
-        self.push_home(DOUBLE_PRESS_HOLD).await?;
+        let first = self.push_home(DOUBLE_PRESS_HOLD).await;
+        // Once anything may have gone out, it counts as open.
+        if first.is_err() && !self.touched {
+            (self.switcher, self.hides_switcher) = before;
+        }
+        first?;
         self.hold(DOUBLE_PRESS_GAP).await?;
         self.push(Button::Home, DOUBLE_PRESS_HOLD).await?;
         self.last_app = None;

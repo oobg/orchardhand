@@ -66,7 +66,7 @@
 
 ## 5. For the command line
 
-- `ohand tree` and `ohand logs` run without checking the image. They must not wait for the image to be restored.
+- `ohand screen` and `ohand logs` run without checking the image. They must not wait for the image to be restored.
 - `ohand apps` tries `installation_proxy` first. If that works, it can be used without the image.
 - `ohand devices` shows Developer Mode and the image separately, because each allows different things.
 - The restart command says that the image will be gone and asks for confirmation.
