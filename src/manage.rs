@@ -2,6 +2,7 @@
 //! they need no running server and nothing on the network can use them.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, IsTerminal, Write},
     path::PathBuf,
@@ -24,7 +25,7 @@ use orchardhand::{
         approval_warnings, certificate,
         handover::{self, LetGo},
         invite::{self, Trust},
-        journal, shortcut,
+        journal, numbers, shortcut,
         state::{Asking, Connection, Rights, SETTINGS, Store, is_bundle_id},
         view, welcome,
     },
@@ -67,8 +68,8 @@ pub enum Manage {
     /// Disconnect one agent, or all of them
     #[command(group = clap::ArgGroup::new("which").required(true))]
     Disconnect {
-        /// From `ohand connections`
-        #[arg(group = "which")]
+        /// Its number or ID from `ohand connections`
+        #[arg(group = "which", value_name = "NUMBER")]
         id: Option<String>,
         /// All agents
         #[arg(long, group = "which")]
@@ -219,7 +220,12 @@ pub async fn run(command: Manage) -> Result<()> {
             }
             let elsewhere = state.elsewhere.values().flatten();
             let all = state.connections.iter().map(|c| (c, false));
-            let all: Vec<_> = all.chain(elsewhere.map(|c| (c, true))).collect();
+            let mut all: Vec<_> = all.chain(elsewhere.map(|c| (c, true))).collect();
+            let numbers = numbers::all(&store).unwrap_or_else(|e| {
+                eprintln!("warning: {e}");
+                BTreeMap::new()
+            });
+            all.sort_by_key(|((id, _), _)| numbers.get(*id));
             let from: Vec<_> = all.iter().filter_map(|((_, c), _)| c.device).collect();
             let mut from = way::devices(&from).await.into_iter();
             for ((id, connection), is_elsewhere) in &all {
@@ -227,6 +233,7 @@ pub async fn run(command: Manage) -> Result<()> {
                 if std::io::stdout().is_terminal() {
                     let about = About {
                         id,
+                        number: numbers.get(*id).copied(),
                         connection,
                         device: device.as_ref(),
                         is_elsewhere: *is_elsewhere,
@@ -240,8 +247,10 @@ pub async fn run(command: Manage) -> Result<()> {
                 let from = device.map_or(String::new(), |device| format!("  from {device}"));
                 let invited = connection.invitation.as_ref().map_or("", |_| "  invited");
                 let of = if *is_elsewhere { "  other iPhone" } else { "" };
+                let number = numbers.get(*id);
+                let number = number.map_or(String::new(), |number| format!("  number {number}"));
                 println!(
-                    "{id}  {}  {}  since {}{from}{invited}{of}",
+                    "{id}  {}  {}  since {}{from}{invited}{of}{number}",
                     rights(connection.rights),
                     connection.name,
                     date(connection.created)
@@ -255,14 +264,11 @@ pub async fn run(command: Manage) -> Result<()> {
             }
         }
         Manage::Disconnect { id, .. } => {
-            let gone = store.update(|s| match &id {
-                Some(id) => usize::from(s.disconnect(id)),
-                None => s.disconnect_all(),
-            })?;
-            if gone == 0 && id.is_some() {
-                return Err(why::NO_CONNECTION.error(&[]));
-            }
             let terminal = Terminal::of_a_command();
+            let gone = match id {
+                Some(which) => usize::from(disconnect(&store, &which, &terminal)?),
+                None => store.update(|s| s.disconnect_all())?,
+            };
             if std::io::stdout().is_terminal() {
                 terminal.say(&Words::with(Line::AgentsGone, gone.to_string()));
             } else {
@@ -578,9 +584,45 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
     Ok(())
 }
 
+/// Says who it is first, because a number is quickly mistaken.
+fn disconnect(store: &Store, which: &str, terminal: &Terminal) -> Result<bool> {
+    let state = store.read()?;
+    let found = numbers::find(store, which)?;
+    let mut all = state.all_connections();
+    let Some((id, agent)) = found.and_then(|found| all.find(|(id, _)| **id == found)) else {
+        return Err(why::NO_CONNECTION.error(&[]));
+    };
+    let number = numbers::known(store)
+        .ok()
+        .and_then(|all| all.get(id).copied());
+    let words = Words::of(Line::Disconnecting, |language| {
+        called(number, &agent.name, language)
+    });
+    if std::io::stdout().is_terminal() {
+        terminal.say(&words);
+    } else {
+        eprintln!("{}", terminal.text(&words));
+    }
+    if !store.update(|s| s.disconnect(id))? {
+        return Err(why::NO_CONNECTION.error(&[]));
+    }
+    Ok(true)
+}
+
+fn called(number: Option<u64>, name: &str, language: Language) -> String {
+    match (language, number) {
+        (Language::English, Some(number)) => format!("agent {number}, called {name}"),
+        (Language::English, None) => format!("the agent called {name}"),
+        (Language::Korean, Some(number)) => format!("{number}번 에이전트 {name}"),
+        (Language::Korean, None) => format!("에이전트 {name}"),
+    }
+}
+
 /// One agent, for whoever hears the list.
 struct About<'a> {
     id: &'a str,
+    /// `None` when the numbers cannot be read.
+    number: Option<u64>,
     connection: &'a Connection,
     device: Option<&'a Device>,
     is_elsewhere: bool,
@@ -588,9 +630,14 @@ struct About<'a> {
 }
 
 impl About<'_> {
-    /// Goes on after its name was announced, and ends with the ID.
+    /// Goes on after "This is" or "에이전트", and ends with the ID.
     fn told_in(&self, language: Language) -> String {
         let (name, id) = (&self.connection.name, self.id);
+        let who = match (language, self.number) {
+            (Language::English, number) => called(number, name, language),
+            (Language::Korean, Some(number)) => format!("{number}번의 이름은 {name}"),
+            (Language::Korean, None) => format!("하나의 이름은 {name}"),
+        };
         let Rights { read, control } = self.connection.rights;
         let when = saved::ago_in(self.age, language);
         let device = self.device.map(|device| device.told_in(language));
@@ -608,7 +655,7 @@ impl About<'_> {
                     None => "approved",
                 };
                 format!(
-                    "{name}. It may {may} {which} iPhone. It was {how} {when}{from}. Its ID is {id}"
+                    "{who}. It may {may} {which} iPhone. It was {how} {when}{from}. Its ID is {id}"
                 )
             }
             Language::Korean => {
@@ -627,7 +674,7 @@ impl About<'_> {
                     Some(_) => "초대로 연결했습니다",
                     None => "허락을 받아 연결했습니다",
                 };
-                format!("{name}입니다. {which}을 {may}. {when} {from}{how}. ID는 {id}")
+                format!("{who}입니다. {which}을 {may}. {when} {from}{how}. ID는 {id}")
             }
         }
     }
@@ -662,9 +709,10 @@ mod tests {
         let (id, _) = state.connect(100, name, "client".into(), Rights::ALL, "here".into());
         let device = Device::Own("laptop".into());
         let mut connection = state.connections[&id].clone();
-        let told = |connection: &Connection, is_elsewhere, language| {
+        let told = |connection: &Connection, number, is_elsewhere, language| {
             let about = About {
                 id: "ab12",
+                number,
                 connection,
                 device: Some(&device),
                 is_elsewhere,
@@ -674,17 +722,25 @@ mod tests {
             words.told_in(language, "ohand")
         };
         assert_eq!(
-            told(&connection, false, Language::English),
-            "This agent is called Helper. It may see and control this iPhone. It was approved 2 \
+            told(&connection, Some(3), false, Language::English),
+            "This is agent 3, called Helper. It may see and control this iPhone. It was approved 2 \
              hours ago, from laptop. Its ID is ab12."
         );
         connection.invitation = Some("text".into());
         connection.rights.control = false;
         assert_eq!(
-            told(&connection, true, Language::Korean),
-            "에이전트의 이름은 Helper입니다. 다른 아이폰을 볼 수만 있습니다. 2시간 전에 \
+            told(&connection, Some(3), true, Language::Korean),
+            "에이전트 3번의 이름은 Helper입니다. 다른 아이폰을 볼 수만 있습니다. 2시간 전에 \
              laptop에서 초대로 연결했습니다. ID는 ab12입니다."
         );
+        // The file with the numbers is damaged.
+        for (language, begin) in [
+            (Language::English, "This is the agent called Helper. "),
+            (Language::Korean, "에이전트 하나의 이름은 Helper입니다. "),
+        ] {
+            let said = told(&connection, None, false, language);
+            assert!(said.starts_with(begin), "{said}");
+        }
     }
 
     #[test]

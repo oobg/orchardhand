@@ -181,6 +181,34 @@ fn lists_and_ends_connections() {
 }
 
 #[test]
+fn ends_a_connection_by_its_short_number_and_says_whose_it_is() {
+    let owner = Owner::new();
+    let ids = ["One", "Two"].map(|name| owner.connect(name));
+    let number_of = |id: &str| {
+        let list = owner.ok("connections");
+        let line = list.lines().find(|line| line.starts_with(id)).unwrap();
+        line.rsplit("  number ").next().unwrap().to_owned()
+    };
+    let numbers = ids.each_ref().map(|id| number_of(id));
+    assert!(numbers.contains(&"1".into()) && numbers.contains(&"2".into()));
+    let output = owner
+        .command(&format!("disconnect {}", numbers[1]))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("Two") && !said.contains("One"), "{said}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.trim(), "Disconnected: 1");
+    owner.refused(&format!("disconnect {}", numbers[1]));
+    // Whoever comes next gets another one.
+    let third = owner.connect("Three");
+    assert_eq!(number_of(&third), "3");
+    assert_eq!(number_of(&ids[0]), numbers[0]);
+    owner.refused("disconnect 2x");
+}
+
+#[test]
 fn changes_the_protected_apps() {
     let owner = Owner::new();
     assert!(owner.ok("protected list").contains("com.apple.Passwords"));

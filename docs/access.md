@@ -40,6 +40,8 @@ approve anything. The invitation lets in **one agent, once, within 10 minutes**.
   address, so that no names are in the log.
 - `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
 - `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
+- Each agent has a short number for `ohand disconnect`. It keeps that number, and no other agent ever gets it. The ID
+  works too. `ohand` says the name of the agent before it disconnects it.
 - `ohand disconnect --all` also ends invitations that nobody has used.
 - An app that opens a login page by itself can use the invitation there: choose **I have an invitation**. The browser and
   the app both need the certificate for that. The page shows which app asks, where the login goes and what it allows.
@@ -117,8 +119,8 @@ They work on local files, so nothing on the network, including MCP, can use them
 ohand invite                         # let one agent in; --text only prints the text for it
 ohand certificate                    # show the address and the certificate's fingerprint
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
-ohand connections                    # list agents and their IDs
-ohand disconnect <ID>                # or --all, which also ends logins that are going on
+ohand connections                    # list agents with their numbers and IDs
+ohand disconnect 1                   # by the number or the ID, or --all, which also ends logins that are going on
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default

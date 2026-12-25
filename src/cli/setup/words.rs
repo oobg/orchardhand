@@ -411,8 +411,8 @@ lines! {
         "Agents have control again, but it is not known whether the one that used the iPhone stopped before. Look at the iPhone."
         "에이전트가 다시 아이폰을 쓸 수 있습니다. 다만 전에 아이폰을 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 아이폰을 확인하세요.";
     AgentStays
-        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
-        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the number from there."
+        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
@@ -549,8 +549,8 @@ lines! {
         "The invitation for {detail} came a second time, so its agent was disconnected. If the agent did not do that itself, someone else has the text."
         "{detail}에게 준 초대가 두 번 들어와서 그 에이전트의 연결을 끊었습니다. 에이전트가 직접 한 일이 아니라면 다른 사람이 초대 글을 가지고 있습니다.";
     InvitationUsed
-        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
-        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the number from there."
+        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     MayBeHeld
         "The iPhone did not confirm that the finger or key was lifted. Look at its screen."
         "아이폰에서 손가락이나 키를 뗐는지 확인되지 않았습니다. 아이폰 화면을 확인하세요.";
@@ -662,14 +662,17 @@ lines! {
         "You have control. To return it to the agents, run `{ohand} give`."
         "지금은 에이전트가 아이폰을 쓸 수 없습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
     OneAgent
-        "This agent is called {detail}."
-        "에이전트의 이름은 {detail}입니다.";
+        "This is {detail}."
+        "에이전트 {detail}입니다.";
     NoAgent
         "No agent is connected to this iPhone."
         "이 아이폰에 연결된 에이전트가 없습니다.";
     ToDisconnect
-        "To disconnect one, run `{ohand} disconnect` with its ID."
-        "연결을 끊으려면 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "To disconnect one, run `{ohand} disconnect` with its number."
+        "연결을 끊으려면 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    Disconnecting
+        "Disconnecting {detail}."
+        "{detail}의 연결을 끊습니다.";
     AgentsGone
         "Number of agents disconnected: {detail}."
         "연결을 끊은 에이전트는 {detail}개입니다.";
