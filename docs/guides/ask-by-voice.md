@@ -54,8 +54,8 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
    Then tell the agent: "Wait for request.waiting, and do what I ask for by voice."
 
-An agent that you invite again is a new one, so allow it again. `ohand ask on` again makes a new address, and the old one stops working. `ohand ask off` ends it, and `ohand ask deny <ID>` takes
-the requests from an agent.
+An agent that you invite again is a new one, so allow it again. `ohand ask on` again makes a new address, and the old one
+stops working. `ohand ask off` ends it, and `ohand ask deny <ID>` takes the requests from an agent.
 
 ## On the iPhone, with VoiceOver
 
