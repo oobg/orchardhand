@@ -327,13 +327,22 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             self.hold(NOTICE).await?;
         }
-        let asked = Instant::now();
+        let give_up = Instant::now() + self.limits.call;
         let mut question = self.question()?;
-        while asked.elapsed() <= self.limits.fresh {
+        let sent = self.question_sent.clone();
+        while Instant::now() < give_up {
             self.go_on()?;
             match self.answer(&mut question, NOTICE).await? {
                 None => {}
-                Some(Ok(front)) => return self.hear(batch, watch, asked, front, report),
+                Some(Ok(front)) => {
+                    // It may have waited for the one before, and says nothing about then.
+                    let asked = *sent.get().ok_or(Reason::TooSlow)?;
+                    self.hear(batch, watch, asked, front, report)?;
+                    if asked.elapsed() > self.limits.fresh {
+                        break;
+                    }
+                    return Ok(());
+                }
                 Some(Err(Fault::Slow)) => break,
                 Some(Err(fault)) => return Err(Reason::Phone(fault)),
             }

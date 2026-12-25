@@ -69,6 +69,13 @@ fn package() -> Option<&'static str> {
 }
 
 const PROGRAM: &str = if cfg!(windows) { "ohand.exe" } else { "ohand" };
+/// The version before, in the folder [`UPDATE`] while the new one is tried.
+const OLD: &str = if cfg!(windows) {
+    "old-ohand.exe"
+} else {
+    "old-ohand"
+};
+const UPDATE: &str = "update";
 
 /// Only the owner can answer, so there is no option for it. It is a rule for agents and
 /// no lock: one that can type in a terminal could type this too.
@@ -177,7 +184,7 @@ impl Here {
         // Two at once would each keep the program of the other as the old one.
         let _one = saved::lock(&self.dir, "update")?;
         self.wait_for_task(terminal).await?;
-        let had_iphone = self.has_iphone().await?;
+        let had_iphone = self.works().await.map_err(|why| self.with_old(&why))?;
         terminal.show("Getting it and checking who built it.");
         let work = Work::new(&self.dir)?;
         let next = fetch(DOWNLOADS, new, &Signer::of_release(new), &work.0).await?;
@@ -202,6 +209,37 @@ impl Here {
              whether the new version works: {}",
             why.as_deref().unwrap_or("`ohand status` did not answer")
         )))
+    }
+
+    /// What [`Self::has_iphone`] says, when this version works. Only then does nobody need
+    /// the old one any more that an update left behind.
+    async fn works(&self) -> Result<bool> {
+        if !self.says(self.this).await {
+            return Err(Error::Invalid(format!(
+                "nothing was changed, because the installed ohand does not say that it is {}",
+                self.this
+            )));
+        }
+        self.has_iphone().await
+    }
+
+    /// Adds where the version before this one is, if an update was cut off.
+    fn with_old(&self, why: &Error) -> Error {
+        let old = self.dir.join(UPDATE).join(OLD);
+        if !old.exists() {
+            return Error::Invalid(why.to_string());
+        }
+        Error::Invalid(format!(
+            "{why}. An earlier update was cut off. The version before it is in {}",
+            old.display()
+        ))
+    }
+
+    async fn says(&self, version: Version) -> bool {
+        let said = self.ask(&["--version"]).await;
+        said.is_some_and(|said| {
+            String::from_utf8_lossy(&said.stdout).trim() == format!("ohand {version}")
+        })
     }
 
     async fn wait_for_task(&self, terminal: &Terminal) -> Result<()> {
@@ -274,7 +312,7 @@ impl Here {
                     .into(),
             ));
         }
-        let old = work.0.join(format!("old-{PROGRAM}"));
+        let old = work.0.join(OLD);
         fs::copy(&self.program, &old).map_err(|e| failed("cannot copy ohand", e))?;
 
         let _patient = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
@@ -303,7 +341,9 @@ impl Here {
             Err(why) => {
                 terminal.show("The new version does not work here. Putting the old one back.");
                 // Without it, the old one comes back all the same.
-                let _ = control.take(&store);
+                if let Some(warning) = control.take_again(&store) {
+                    terminal.show(warning);
+                }
                 let back = self
                     .replace(&old, None, had_iphone, is_served, &store, &mut control)
                     .await;
@@ -351,12 +391,10 @@ impl Here {
         keeper::stop_unless_served(&self.dir).await?;
         let server = is_served.then(|| Before::of(store));
         self.put(program).await?;
-        if let Some(version) = version {
-            let said = self.ask(&["--version"]).await;
-            let said = said.map(|said| String::from_utf8_lossy(&said.stdout).trim().to_owned());
-            if said != Some(format!("ohand {version}")) {
-                return Err(Error::Invalid("it does not say its version".into()));
-            }
+        if let Some(version) = version
+            && !self.says(version).await
+        {
+            return Err(Error::Invalid("it does not say its version".into()));
         }
         let until = Instant::now() + self.working;
         while server.as_ref().is_some_and(|before| !before.serves_again()) {
@@ -456,9 +494,9 @@ impl Control {
         if store.read()?.is_taken() {
             return Ok(());
         }
-        let take = handover::take(store)?;
+        let mut take = handover::take(store)?;
         self.was_taken = true;
-        let returns = handover::returns(store)?;
+        let returns = take.returns.take();
         let let_go = match &take.trouble {
             None => handover::wait(store, &take, LETTING_GO),
             Some(_) => LetGo::Unknown,
@@ -470,8 +508,20 @@ impl Control {
                     .into(),
             ));
         }
-        self.returns = Some(returns);
+        self.returns = returns;
         Ok(())
+    }
+
+    /// For putting the old version back, which goes on without it. Says what the owner has
+    /// to know then.
+    fn take_again(&mut self, store: &Store) -> Option<&'static str> {
+        self.take(store).err()?;
+        Some(if store.read().is_ok_and(|state| state.is_taken()) {
+            "You have control, but this cannot tell whether everything stopped. Something may \
+             still move on the iPhone."
+        } else {
+            "This could not take control, so agents may use the iPhone meanwhile."
+        })
     }
 
     /// Only what was taken here. It stays with the owner when they took it meanwhile, or
@@ -492,7 +542,7 @@ struct Work(PathBuf);
 
 impl Work {
     fn new(dir: &Path) -> Result<Self> {
-        let work = dir.join("update");
+        let work = dir.join(UPDATE);
         let failed = |e| failed("cannot make a folder for the update", e);
         // From an update that was cut off. Only one runs at a time.
         match fs::remove_dir_all(&work) {
@@ -506,7 +556,7 @@ impl Work {
 
     /// Out of the way of the next update.
     fn keep(&self, old: &Path) -> PathBuf {
-        let kept = self.0.with_file_name(format!("old-{PROGRAM}"));
+        let kept = self.0.with_file_name(OLD);
         match fs::rename(old, &kept) {
             Ok(()) => kept,
             Err(_) => old.to_owned(),
@@ -783,6 +833,19 @@ mod tests {
                 done
             }
 
+            fn save_iphone(&self) {
+                let pairing = self.store.dir().join("pairing.plist");
+                saved::write_new(&pairing, b"").unwrap();
+                Address {
+                    host: "100.64.0.1".parse().unwrap(),
+                    port: 1,
+                    pairing_file: pairing,
+                    proxy: None,
+                }
+                .save(self.store.dir())
+                .unwrap();
+            }
+
             fn installed(&self) -> String {
                 fs::read_to_string(&self.here.program).unwrap()
             }
@@ -900,6 +963,68 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_owner_hears_when_agents_may_go_on() {
+            let store = temporary();
+            let mut control = Control::default();
+            assert_eq!(control.take_again(&store), None);
+            control.give(&store);
+            assert!(!control.is_left(&store));
+            // Something was down, and nobody says that it was lifted.
+            handover::mark_held(store.dir(), store.holder);
+            let said = control.take_again(&store).unwrap();
+            assert!(said.contains("You have control"), "{said}");
+            handover::give(&store).unwrap();
+            fs::write(store.dir().join("state.json"), "{").unwrap();
+            let said = control.take_again(&store).unwrap();
+            assert!(said.contains("agents may use"), "{said}");
+        }
+
+        #[tokio::test]
+        async fn an_old_version_stays_while_this_one_does_not_work() {
+            let home = Home::with(&says("1.0.0", FAILS)).await;
+            let folder = home.here.dir.join(UPDATE);
+            fs::create_dir(&folder).unwrap();
+            let old = folder.join(OLD);
+            fs::write(&old, "old").unwrap();
+            home.save_iphone();
+            for (installed, why) in [
+                (says("1.0.0", FAILS), "no way"),
+                (says("1.5.0", CONNECTS), "does not say that it is 1.0.0"),
+                ("nothing".into(), "does not say that it is 1.0.0"),
+            ] {
+                fs::write(&home.here.program, installed).unwrap();
+                let new = version("2.0.0");
+                let done = home.here.install(new, &Terminal::new()).await;
+                let said = done.unwrap_err().to_string();
+                assert!(said.contains(why), "{said}");
+                assert!(said.contains(&old.display().to_string()), "{said}");
+                assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+            }
+        }
+
+        /// As on a full disk. The script then leaves or puts back what was there.
+        #[tokio::test]
+        async fn without_a_record_the_old_version_stays() {
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with(&old).await;
+            let tools = home.store.dir().join("tools");
+            fs::create_dir(&tools).unwrap();
+            // Fails only for the record, after the program was moved.
+            home.program(
+                "tools/mv",
+                "#!/bin/sh\ncase \"$3\" in */installed) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+            );
+            let path = &mut home.here.env.last_mut().unwrap().1;
+            let mut with_tools = tools.into_os_string();
+            with_tools.push(":");
+            with_tools.push(&path);
+            *path = with_tools;
+            let said = home.swap(&says("2.0.0", CONNECTS)).await.unwrap_err();
+            assert!(said.to_string().contains("still there"), "{said}");
+            assert_eq!(home.installed(), old);
+        }
+
+        #[tokio::test]
         async fn replaces_only_what_the_script_installed() {
             let mut home = Home::with(&says("1.0.0", CONNECTS)).await;
             // Changed since.
@@ -915,16 +1040,7 @@ mod tests {
             let home = Home::with(&says("1.0.0", FAILS)).await;
             // Without a saved one there is nothing to try.
             assert!(!home.here.has_iphone().await.unwrap());
-            let pairing = home.store.dir().join("pairing.plist");
-            saved::write_new(&pairing, b"").unwrap();
-            Address {
-                host: "100.64.0.1".parse().unwrap(),
-                port: 1,
-                pairing_file: pairing,
-                proxy: None,
-            }
-            .save(home.store.dir())
-            .unwrap();
+            home.save_iphone();
             let why = home.here.has_iphone().await.unwrap_err().to_string();
             assert!(
                 why.contains("nothing was changed") && why.contains("no way"),

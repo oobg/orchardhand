@@ -1,4 +1,4 @@
-//! Opens a web page on the iPhone, for the owner. No agent can ask for this.
+//! Opens a web page on the iPhone, for the owner. No agent can ask the server for this.
 
 use std::time::Duration;
 
@@ -9,13 +9,14 @@ use plist::{Dictionary, Value};
 use tokio::time::timeout;
 
 use crate::{
+    cli::links::is_web,
     native::Native,
     phone::{Error, Result},
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
 
-struct Apps(CoreDeviceServiceClient<Box<dyn ReadWrite>>);
+pub(crate) struct Apps(CoreDeviceServiceClient<Box<dyn ReadWrite>>);
 
 impl RsdService for Apps {
     fn rsd_service_name() -> std::borrow::Cow<'static, str> {
@@ -27,6 +28,14 @@ impl RsdService for Apps {
     }
 }
 
+impl Apps {
+    pub async fn open(&mut self, app: &str, url: &str) -> std::result::Result<(), IdeviceError> {
+        let request: XPCObject = Value::Dictionary(request(app, url)).into();
+        let what = "com.apple.coredevice.feature.launchapplication";
+        self.0.invoke(what, request.to_dictionary()).await.map(drop)
+    }
+}
+
 fn dictionary<const N: usize>(all: [(&str, Value); N]) -> Dictionary {
     all.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
@@ -35,22 +44,18 @@ impl Native {
     /// Tells this app to open an address. That it was told does not mean that the
     /// page is there.
     pub async fn open_page(&mut self, app: &str, url: &str) -> Result<()> {
-        let is_web = url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
-        if !is_web {
+        if !url::Url::parse(url).is_ok_and(|url| is_web(&url)) {
             return Err(Error::Invalid("only http and https addresses".into()));
         }
-        let request: XPCObject = Value::Dictionary(request(app, url)).into();
         let failed =
             |e: IdeviceError| Error::Invalid(format!("the iPhone did not accept the address: {e}"));
         let work = async {
             let mut apps = Apps::connect_rsd(&mut self.adapter, &mut self.rsd).await?;
-            let what = "com.apple.coredevice.feature.launchapplication";
-            apps.0.invoke(what, request.to_dictionary()).await
+            apps.open(app, url).await
         };
         timeout(LIMIT, work)
             .await
             .map_err(|_| Error::Invalid("the iPhone did not answer in time".into()))?
-            .map(drop)
             .map_err(failed)
     }
 }
