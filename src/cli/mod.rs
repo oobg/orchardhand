@@ -70,6 +70,7 @@ use reason::Code;
 use rules::Rules;
 use runs::Run;
 use saved::Address;
+use screen_state::ScreenState;
 use speak::{News, Speaker};
 use versions::Version;
 
@@ -364,6 +365,9 @@ pub enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+        /// Go on, with one line whenever something else is known. Ends with Ctrl-C
+        #[arg(long)]
+        watch: bool,
     },
     /// Wait until something happens
     Wait {
@@ -891,7 +895,26 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             timeout,
             json,
         } => return wait(&dir, event, timeout, json).await,
-        Command::State { json: as_json } => {
+        Command::State {
+            json: as_json,
+            watch: true,
+        } => {
+            let each = |state: &ScreenState| {
+                let line = match as_json {
+                    true => json(state)?,
+                    false => state.line(),
+                };
+                writeln!(std::io::stdout(), "{line}")
+                    .map_err(|e| Error::Invalid(format!("cannot print: {e}")))
+            };
+            let address = saved_or(find(given)?)?;
+            tokio::select! {
+                ended = keeper::follow_state(&dir, &address, each) => ended?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::State { json: as_json, .. } => {
             let state = keeper::state(&dir, &saved_or(find(given)?)?).await?;
             match &state.reason {
                 _ if as_json => println!("{}", json(&state)?),

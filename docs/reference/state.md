@@ -17,6 +17,17 @@ again right before each one.
 What it knows comes from other commands and from agents, when they read the screen or check the app in front. Without a
 connection, or before the first of them, nothing is known. `ohand state` does not connect.
 
+## Watch
+
+`ohand state --watch` goes on until Ctrl-C and prints a line whenever something else is known. `--json` prints one object
+per line. It does not ask the iPhone either, so **it only tells what other commands and agents find out**. An app that you
+open by hand shows up with their next look. `at`, `age_ms` and `sure` alone make no new line.
+
+It starts no connection. Without one, it says that nothing is known and goes on when there is one.
+
+To run a program or to wait for a change, use the event [`screen.state`](events.md#wait-and-hooks). It says only that
+something else is known, not what.
+
 ## JSON
 
 ```json
@@ -57,5 +68,5 @@ can be controlled, it asks for the app in front anyway. So `app` is new then, an
 
 It does not count as a look. A tap, a scroll or a text still needs a new picture or a new reading.
 
-**How it was tested:** `ohand state` itself only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
+**How it was tested:** `ohand state` and `--watch` only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
 `system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.

@@ -757,6 +757,10 @@ impl Desk {
         self.switcher.state(rules)
     }
 
+    pub(super) fn screen_memory(&self) -> Memory {
+        self.switcher.clone()
+    }
+
     /// Whether the screen may be shown right now. It waits for its turn behind an
     /// input that is running.
     pub async fn may_show(&self) -> Result<(), Hidden> {
