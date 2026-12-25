@@ -738,7 +738,8 @@ mod tests {
         assert_eq!(s.listener.front().await, None);
         assert!(last.elapsed() <= SILENT + BEAT * 2);
         assert!(s.listener.heard().is_none() && heard.has_changed().is_err());
-        sleep(Duration::from_millis(1)).await;
+        // It still tries to switch the notifications off, but not for long.
+        sleep(END + Duration::from_millis(1)).await;
         assert!(!s.listener.is_live());
     }
 
