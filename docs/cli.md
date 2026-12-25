@@ -106,11 +106,14 @@ looks at the keyboard on the screen, which takes about 7 seconds. This was teste
 With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
 
 At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
+holds the text so far, and otherwise stops with `field_changed`.
 
 | Result | Meaning |
 | --- | --- |
 | `sent`, no reason | The field holds the text |
-| `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
+| `sent`, `restyled` | The iPhone or the app changed quotes, dots or dashes, or how a sentence starts |
+| `partial`, `words_changed` | Auto-correction or the app changed some words, such as `Greg` for `grep`. The message says which ones, counted from 1, but not what is there now. Correct them before you send the text |
 | `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
 | `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
 
@@ -136,8 +139,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the second line: `ohand
   tap 0.5 0.142`.
-- `value=withheld` may be a password, so `ohand` never prints what is in there. `name=withheld` is
-  a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
+- `value=withheld` may be a password, so `ohand` never prints what is in there. That is so for every text field in an
+  app, because the iPhone does not say which of them takes a password. `name=withheld` is a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
@@ -215,7 +218,9 @@ for people who cannot.
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
-  (`overlapped`).
+  (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
+  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
+  bars of Safari over a web page.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
@@ -223,6 +228,29 @@ for people who cannot.
 
 On a real iPhone, only the part that reads and taps was tried, with the keys of Calculator. This command was tried with a
 pretend one.
+
+## Move a slider
+
+```sh
+ohand slide --name Size --to 40
+```
+
+`ohand` finds the slider by its name, moves it to 40 percent and reads its value again. It corrects the value at most
+twice. The names are in `ohand screen`, and this needs no picture either.
+
+- **It counts as done only when the slider says the value.** When it says another one, the result is `partial` with
+  `other_value` and the `value` that it has. When it cannot be read again, the result is `unknown`.
+- When the slider says the value already, nothing is moved and the result is `ok`.
+- Only sliders with this name count. If several have it, choose one with `--number`.
+- The slider has to lie flat and say its value in percent (`no_slider`), with nothing else in its way (`overlapped`).
+- **Some sliders are left to you** (`owners_slider`): those in the Settings app, those whose name says something that cannot
+  be undone, every one while the screen asks about something like that, and every one on a screen with a text such as "Slide
+  to unlock", which says what sliding does. When something like Control Center covers the app, nothing is moved either
+  (`covered`).
+- Before every move, `ohand` asks for your rules again and checks the app in front.
+- It does not work with `--runner`, nor as a step of `run`.
+
+This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
 
 ## Short choices
 
@@ -312,6 +340,42 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
 
+### Zones
+
+A zone is a part of an app with a name, such as the list in the middle. A swipe inside of it does not move what is around
+it.
+
+```sh
+ohand grid screen --image now.png     # with the app in front
+ohand zone set feed B6:O30            # from the first cell to the last, both included
+ohand swipe up --in feed
+ohand zone list                       # the zones on this iPhone, in percent of the screen
+ohand zone remove feed
+```
+
+- A zone belongs to the app of the picture and to this iPhone. Several apps can have one with the same name, and
+  `--in feed` takes that of the app in front. If it has none, nothing is sent (`wrong_app`).
+- The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
+  `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
+- It is saved as a part of the screen. When the app moves its list, set the zone again.
+- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- `ohand run` and agents of `ohand serve` do not know zones yet, except those that are off limits. This was tried with a
+  pretend iPhone only.
+
+`ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
+
+- It counts for every finger that `ohand` puts on the iPhone while that app is in front: taps at a point, by name and by a
+  saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
+  the reason is `off_limits`.
+- **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
+  else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return
+  still work.
+- A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
+  terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
+- Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
+- It does not count with `--runner` or `--fake`.
+
 ## Several steps
 
 `ohand shell` reads one command per line, without the word `ohand`. It is not a shell on the iPhone, and it runs no
@@ -333,7 +397,7 @@ swipe up
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
-  the first step is a `tap --name` and no step has a point, a swipe or `--keyboard`.
+  the first step is a `tap --name` or a [saved place](#named-places) and no step has a point, a swipe or `--keyboard`.
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
@@ -436,7 +500,14 @@ the places on this iPhone, and `ohand point remove calc.7` removes one.
 - **Outside of Calculator, a key with one digit cannot be saved**, because it may belong to a passcode or a payment.
 - A name has a group, a dot and a place. The place can be one sign, such as `calc.+`. It belongs to one app.
 - `@screen.center` is always there. It is a point, so it needs a picture like any other.
-- It does not work in `run` or in presets yet. Nothing is measured, so there is no `ohand calibrate`.
+- `ohand tap "@calc.7 + (0, 0.05)"` taps beside a place: this far to the right and down, as fractions of the screen, and
+  with a minus to the left and up. It is for something without a name of its own. The place is looked for by its name
+  first, but what is beside it is not known. So this is a point as well: it needs a picture from just before it, and
+  everything that refuses a tap at a point refuses this one too. It does not work in `run` yet.
+- [`run`](#several-steps) takes places too: `tap @calc.7`. Each one is found by its name right before its tap, and the
+  names that stop a run also stop it here (`risky`). When the steps before it open another app than the one of the place,
+  the run is refused before the first step (`wrong_app`).
+- It does not work in presets or for agents yet. Nothing is measured, so there is no `ohand calibrate`.
 
 Tried with a pretend iPhone only.
 
@@ -531,7 +602,20 @@ ohand do family "On my way"
   text of the screen. Write that preset yourself.
 - `ohand` cannot tell whether the task did what you wanted.
 - `ohand skill list`, `show` and `remove` work with drafts and with your presets. Removing a draft asks nobody.
-- What agents do through `ohand serve` makes no drafts yet.
+
+#### Drafts of an agent
+
+An agent that uses `ohand serve` can make a draft of its own task with `iphone_draft_skill`. The same rules hold, and:
+
+- **It only gets what it did itself.** Its steps are forgotten when another agent or one of your commands sends an input, and
+  when you take control.
+- It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
+- It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
+  When it chooses a name that is taken, it hears that.
+- `ohand skill list` and `show` say which drafts an agent made. **What the agent calls itself and the draft is its own text**,
+  so do not take it for a fact.
+- At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
+- Each tap has to be a request of its own. Steps in `iphone_batch` are not kept.
 
 **Only tried with a pretend iPhone.**
 
@@ -552,6 +636,28 @@ ohand do calc "12+3" --image result.png
   old number is refused.
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+### Pages, maps and weather
+
+These are built in too. They open an app and press nothing, so there is nothing to measure:
+
+```sh
+ohand do web example.com --image page.png
+ohand do maps "coffee near me"
+ohand do weather
+```
+
+- **`sent` means that the app is in front.** The iPhone does not say whether the page has loaded, so look.
+- `web` only opens `http` and `https`. Without either it takes `https`. An address with a password in it is refused.
+- `maps` searches in Apple Maps. `weather` shows what the app shows by itself.
+- If you protect the app, nothing is opened. The address is not saved or logged by `ohand`, but your shell may keep it in
+  its history, and Safari keeps its own.
+- Agents cannot use them through `ohand serve`.
+
+**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
+same way [did work](observations.md#opening-a-web-page).
+
+There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
 
 ## History
 
@@ -575,10 +681,10 @@ ohand do calc "12+3" --image result.png
 ## New versions
 
 `ohand` asks GitHub at most once a day what the newest release is. When there is a newer one, it says so once at the end
-of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed.
+of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed by itself.
 
-- `ohand update` asks right now. It says what is new and how to install it. Only the owner decides that, and an agent
-  just tells them.
+- `ohand update` asks right now, says what is new and [can install it](#install-a-new-version). Only the owner decides
+  that, and an agent just tells them.
 - `ohand update off` ends the daily question and hides new versions in `ohand status`. `ohand update on` begins it again. `ohand setup` mentions this the first time.
 - **The request does not contain your version, or anything about you, the computer or the iPhone.** GitHub sees the
   address it comes from, as with any download.
@@ -586,8 +692,34 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
-**How it was tested:** with a pretend release server. The real GitHub was asked with `ohand update`, but there is no
-release yet, so a new one was never found there.
+### Install a new version
+
+In a terminal, `ohand update` asks what to do: install it, later, skip this version, or do not look any more. There is no
+option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
+otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
+`OHAND_HOST` names another one, because that may be the computer of an agent.
+
+1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
+   tell otherwise whether the new version works.
+2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
+   exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
+   of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first. When the old version comes back
+   and this cannot take control again, it goes on and tells you that agents may use the iPhone meanwhile.
+4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
+   ended by you before.
+5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
+   reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+If an update was cut off, for example because the computer lost its power, the next one keeps the old version until the
+installed one works, and says where it is.
+
+The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
+the install script.
+
+**How it was tested:** with a pretend release server, and programs that only say what a test tells them. The check of the
+attestation was tried with a public release of another project, because there is no release of `ohand` yet. No new version
+was ever installed this way, and not with a real iPhone.
 
 ## The connection
 

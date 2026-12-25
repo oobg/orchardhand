@@ -68,6 +68,7 @@ with a pretend one. On a real iPhone, the MCP server can see and control every a
 | The developer image is missing on the iPhone and has no copy on the computer | A download from GitHub. A file with another SHA-256 is not used |
 | The iPhone has no saved signature for the image | A request to Apple with the iPhone's chip identifier. **It is not encrypted**, so your network can see the identifier |
 | Once a day while `ohand` is in use, until `ohand update off` | A question to GitHub for the [newest version](cli.md#new-versions). It does not say which one you have |
+| You install a new version with `ohand update` | Downloads from GitHub |
 | Pairing without a cable | The name `orchardhand` and this computer's address, to every device on the same Wi-Fi |
 | `ohand pair --for-agent` | The iPhone's Tailscale address and the messages of the pairing, encrypted, to the one agent that has your text. Use a computer that you trust, because the pairing goes through it |
 | An app without an invitation asks the MCP server for a login, and its ID is a web address | A request to that address, before you approve the app. Only to public addresses |

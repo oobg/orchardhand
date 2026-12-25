@@ -115,7 +115,7 @@ impl Named {
         self.name.is_empty() && is_field && self.number.is_none()
     }
 
-    fn fits(&self, element: &Element) -> bool {
+    pub(super) fn fits(&self, element: &Element) -> bool {
         if self.is_by_type() {
             return self.kind == Some(element.kind.into());
         }
@@ -150,6 +150,16 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// The point this far to the right of its middle and below it, all as fractions of the
+    /// screen. It can be outside of the screen.
+    pub fn beside(&self, tree: &Tree, by: (f64, f64)) -> Result<(f64, f64), Unclear> {
+        let at = self.find(tree)?.tap;
+        let (Some(at), Some((width, height))) = (at, size_of(tree)) else {
+            return Err(Unclear::NotTappable);
+        };
+        Ok((at.x / width + by.0, at.y / height + by.1))
+    }
+
     /// Its name and type have to be there. Only when several have them, the one that is
     /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
@@ -257,6 +267,8 @@ pub enum Unclear {
     NotTappable,
     /// Only in a batch, where nobody looks before it.
     Risky,
+    /// Only for a [`Spot`]: this is another app.
+    OtherApp,
 }
 
 impl Unclear {
@@ -289,6 +301,10 @@ impl fmt::Display for Unclear {
             ),
             Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
+            Self::OtherApp => write!(
+                f,
+                "the app in front is not the one that this place was saved for"
+            ),
             Self::Risky => write!(
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
@@ -354,13 +370,19 @@ impl WhyNot {
 
 /// The same for a step of a batch. Nobody looks at the screen before that, so it
 /// refuses what a person would have to agree to in a preset.
-pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
+pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
     let why = WhyNot::default();
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
-        let found = find(tree, &wanted).and_then(|element| {
+        let is_other = |spot: &Spot| tree.app.bundle_id.as_ref() != Some(&spot.app);
+        let (name, found) = match &wanted {
+            Wanted::Named(named) => (&named.name, find(tree, named)),
+            Wanted::Spot(spot) if is_other(spot) => (&spot.name, Err(Unclear::OtherApp)),
+            Wanted::Spot(spot) => (&spot.name, spot.find(tree)),
+        };
+        let found = found.and_then(|element| {
             // It can be written in another way on the screen.
-            let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
+            let mut names = std::iter::once(&**name).chain(choices::labels_of(element));
             // A field that was chosen by its type may have a name that is not told.
             let is_withheld = element.withheld.contains(&"name");
             match is_withheld || names.any(|name| is_risky(tree, element, name)) {
@@ -369,7 +391,10 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
             }
         });
         found.map_err(|unclear| {
-            let is_final = matches!(unclear, Unclear::Risky | Unclear::NoName);
+            let is_final = matches!(
+                unclear,
+                Unclear::Risky | Unclear::NoName | Unclear::OtherApp
+            );
             *kept.lock() = Some(unclear);
             match is_final {
                 true => Unpicked::Never,
@@ -422,12 +447,22 @@ pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
 
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    find_among(tree, wanted, |_| true)
+}
+
+/// Like [`find`], but only what `counts` has this name.
+pub(super) fn find_among<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
     let by_type = wanted.is_by_type();
     if wanted.name.trim().is_empty() && !by_type {
         return Err(Unclear::NoName);
     }
     check(tree)?;
-    let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
+    let fits = |e: &&Element| wanted.fits(e) && counts(e);
+    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
     let element = match (found.as_slice(), wanted.number) {
         ([], _) if by_type => return Err(Unclear::NoField),
         ([], _) => return Err(Unclear::NotFound),

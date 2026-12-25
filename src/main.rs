@@ -730,14 +730,8 @@ async fn set_up(
     at_login: bool,
 ) -> Result<ExitCode> {
     let given = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let elsewhere = [
-        "OHAND_HOST",
-        "OHAND_PAIRING_FILE",
-        "OHAND_RUNNER",
-        "OHAND_PROXY",
-    ];
     // Later commands would use that and not what is saved here.
-    if let Some(name) = elsewhere.into_iter().find(|name| given(name)) {
+    if let Some(name) = cli::update::ELSEWHERE.into_iter().find(|name| given(name)) {
         return Err(Error::Invalid(format!(
             "`ohand setup` finds the iPhone itself, and {name} names another way. Unset it, or save \
              the iPhone with `ohand use`"

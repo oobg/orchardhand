@@ -189,6 +189,13 @@ impl<C: Connect> Worker<C> {
             Some(watch) => {
                 self.uncovered(before.as_ref())?;
                 self.keep_watch(batch, watch, end - i, report).await?;
+                let certain_from = self.last_up.map(|up| up + APP_KNOWN);
+                if certain_from.is_some_and(|from| watch.known < from) {
+                    match self.may_touch(None, &[point]) {
+                        Err(Reason::OffLimits) => self.be_certain(batch, watch, report).await?,
+                        other => other?,
+                    }
+                }
                 watch
             }
             None => {
@@ -220,7 +227,10 @@ impl<C: Connect> Worker<C> {
             track.begin(Some(&watch.expect), Some(point));
         }
         let watched = self.watch();
-        if let Err(reason) = self.gesture(&[(point, self.limits.tap_hold)]).await {
+        if let Err(reason) = self
+            .gesture(&watch.expect, &[(point, self.limits.tap_hold)])
+            .await
+        {
             // It may also have been refused before the finger went down.
             watch.cut = self.touched.then_some(i);
             return Err(reason);
@@ -302,6 +312,42 @@ impl<C: Connect> Worker<C> {
                 Some(Err(fault)) => return Err(Reason::Phone(fault)),
             }
         }
+    }
+
+    /// Wait for an answer that also counts for the last tap.
+    async fn be_certain(
+        &mut self,
+        batch: &Batch,
+        watch: &mut Watch,
+        report: &mut BatchReport,
+    ) -> Result<(), Reason> {
+        // Its answer would be too old.
+        watch.question = None;
+        while self.last_up.is_some_and(|up| up.elapsed() < APP_KNOWN) {
+            self.go_on()?;
+            self.hold(NOTICE).await?;
+        }
+        let give_up = Instant::now() + self.limits.call;
+        let mut question = self.question()?;
+        let sent = self.question_sent.clone();
+        while Instant::now() < give_up {
+            self.go_on()?;
+            match self.answer(&mut question, NOTICE).await? {
+                None => {}
+                Some(Ok(front)) => {
+                    // It may have waited for the one before, and says nothing about then.
+                    let asked = *sent.get().ok_or(Reason::TooSlow)?;
+                    self.hear(batch, watch, asked, front, report)?;
+                    if asked.elapsed() > self.limits.fresh {
+                        break;
+                    }
+                    return Ok(());
+                }
+                Some(Err(Fault::Slow)) => break,
+                Some(Err(fault)) => return Err(Reason::Phone(fault)),
+            }
+        }
+        Err(Reason::TooSlow)
     }
 
     /// Draw the conclusions from an answer.
@@ -388,7 +434,8 @@ impl<C: Connect> Worker<C> {
                 track.begin(Some(&expect), Some(point));
             }
             let watched = self.watch();
-            self.gesture(&[(point, self.limits.tap_hold)]).await?;
+            self.gesture(&expect, &[(point, self.limits.tap_hold)])
+                .await?;
             self.follow(watched, None);
             self.aftermath(&expect, before, after).await
         }

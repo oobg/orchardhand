@@ -8,6 +8,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer},
 };
+use tokio::time::Instant;
 
 use super::{
     hide::{Hider, clean, site},
@@ -204,6 +205,8 @@ pub(super) struct Log {
     pub counts: Counts,
     /// Whether anything about the network arrived at all.
     pub heard: bool,
+    /// When listening began. What came earlier counts as if it came then.
+    pub began: Option<Instant>,
     going: HashMap<Key, Going>,
 }
 
@@ -240,9 +243,11 @@ impl Log {
             "requestWillBeSent" => {
                 let event: WillBeSent = params(message)?;
                 let key = key(event.request_id);
+                let mut cause = None;
                 if let Some(before) = self.going.remove(&key) {
                     let request = &mut self.requests[before.at];
                     if let Some(response) = event.redirect_response {
+                        cause = request.cause_ms;
                         request.answered(response, hider);
                         request.state = State::Redirected;
                         request.ended(&before, event.timestamp);
@@ -254,7 +259,9 @@ impl Log {
                         address: event.page,
                         load: event.loader_id,
                     };
-                    self.requests[at].sent(&page, event.request, hider);
+                    let request = &mut self.requests[at];
+                    request.cause_ms = cause.or(request.cause_ms);
+                    request.sent(&page, event.request, hider);
                     let (encoded, decoded) = (0.0, 0.0);
                     self.going.insert(
                         key,
@@ -358,6 +365,9 @@ impl Log {
         }
         let mut request = Request::new(at + 1);
         request.kind = kind.and_then(word);
+        let since = self.began.map(|began| began.elapsed());
+        request.at_ms = Some(since.unwrap_or_default().as_millis() as u64);
+        request.cause_ms = request.at_ms;
         self.requests.push(request);
         Some(at)
     }

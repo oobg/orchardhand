@@ -80,6 +80,9 @@ codes! {
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";
+    OffLimits "off_limits"
+        "The finger would touch a part of this app that the owner keeps out of. Nothing touched it."
+        "Do not look for a way around it. Tell the owner, who sees these parts with `ohand zone list`.";
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it. ohand never does.";
@@ -189,8 +192,11 @@ codes! {
         "The text is in the field, but without some of its spaces."
         "Look at a picture and add the spaces. Do not type all of it again.";
     Restyled "restyled"
-        "All of the text is there, but the iPhone or the app changed quotes, dots, dashes or capitals."
+        "All of the text is there, but the iPhone or the app changed quotes, dots or dashes, or how a sentence starts."
         "Nothing, if that is fine for this text.";
+    WordsChanged "words_changed"
+        "The iPhone or the app wrote some words in another way, such as Greg for grep. The message counts them from 1."
+        "Look at a picture and correct them before you send or save the text. Do not type all of it again.";
     FieldChanged "field_changed"
         "The keyboard went to another field while ohand typed, so it stopped."
         "Look at a picture and see where the letters went.";
@@ -218,6 +224,24 @@ codes! {
     NoSuchRequest "no_such_request"
         "The last recording has no request with this number."
         "Run `ohand net show` and use a number from there.";
+    NoSuchTap "no_such_tap"
+        "The last recording has no tap with this number or name. Only taps by `ohand` in Safari are known."
+        "Run `ohand net show`, which lists the taps, and use a number from there.";
+    CannotCompare "cannot_compare"
+        "A file is no recording from `ohand net save`, or one of the recordings heard nothing."
+        "Read the message. Save a recording with `ohand net save before.json`, then compare with that file.";
+    NoSlider "no_slider"
+        "What has this name does not lie flat like a slider, or does not say its value in percent."
+        "Look at a picture, then drag it: `ohand swipe X1 Y1 X2 Y2 --time 1`.";
+    OwnersSlider "owners_slider"
+        "It belongs to the Settings app, may do something that cannot be undone, or the screen asks about something like that."
+        "Leave it to the owner. Do not move it in another way.";
+    OtherValue "other_value"
+        "The slider was moved, but it says another value than the wanted one."
+        "Look at its value in the answer. The app may only take some values.";
+    ValueUnknown "value_unknown"
+        "The slider was moved, but its value could not be read again."
+        "Look with `ohand screen --image now.png`.";
     Refused "refused"
         "Something else is in the way."
         "Read the message, then look with `ohand screen --image now.png`.";
@@ -235,7 +259,7 @@ pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
         Ending::Unknown => Some(
             "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
         ),
-        Ending::Partial => Some(
+        Ending::Partial if code != Code::OtherValue.as_str() => Some(
             "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
         ),
         _ => {

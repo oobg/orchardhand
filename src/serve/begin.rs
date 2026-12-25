@@ -2,6 +2,7 @@
 //! or run by the system from now on.
 
 use std::{
+    ffi::OsString,
     future::Future,
     io,
     path::{Path, PathBuf},
@@ -21,7 +22,7 @@ use super::{
 use crate::{
     aloud,
     cli::{keeper, saved::Address, setup::words::Words, versions},
-    control::{Connect, Fault, Say, Services, iphone::Tailscale},
+    control::{Connect, Fault, Say, Services, iphone::Tailscale, watching::Film},
     ending::asked_to_end,
     identity::Pairing,
     phone::{Error, Result},
@@ -116,18 +117,18 @@ pub async fn is_ready(store: &Store) -> Result<()> {
 
 /// The system runs the server from now on and after every login.
 pub async fn at_login(store: &Store) -> Result<()> {
-    set_at_login(AtLogin::On).await?;
+    at_login_is(Change::AtLogin(&this_program()?)).await?;
     is_ready(store).await
 }
 
 /// Why [`at_login`] would not work. Changes nothing.
 pub async fn try_at_login() -> Result<()> {
-    set_at_login(AtLogin::Try).await
+    at_login_is(Change::TryAtLogin(&this_program()?)).await
 }
 
 /// Ends that. A server that it started ends too, and nothing is installed.
 pub async fn not_at_login() -> Result<()> {
-    set_at_login(AtLogin::Off).await
+    at_login_is(Change::NotAtLogin).await
 }
 
 /// Serves an iPhone on Tailscale until Ctrl-C, and keeps the commands away from it.
@@ -192,6 +193,10 @@ impl<C: Connect> Connect for Same<C> {
     fn services(&self) -> Option<Services> {
         self.phone.services()
     }
+
+    fn film(&self) -> Option<Film> {
+        self.phone.film()
+    }
 }
 
 pub(super) fn tailscale(iphone: Address) -> Tailscale {
@@ -207,11 +212,23 @@ pub fn can_be_at_login() -> bool {
     std::env::var_os("OHAND_STATE_DIR").is_none()
 }
 
+/// What the script that installs ohand is asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AtLogin {
-    Try,
-    On,
-    Off,
+pub enum Change<'a> {
+    /// Only whether [`Change::AtLogin`] would work.
+    TryAtLogin(&'a Path),
+    /// Installs this program, and starts it at login.
+    AtLogin(&'a Path),
+    NotAtLogin,
+    /// Fails unless it does.
+    IsAtLogin,
+    /// Only whether the script installed this program, and nobody changed it.
+    Look(&'a Path),
+    /// Puts a program in place of the installed one. What starts at login starts again.
+    Replace {
+        replaced: &'a Path,
+        program: &'a Path,
+    },
 }
 
 /// The scripts say this about a program that they did not install.
@@ -219,7 +236,15 @@ pub const OTHER_PROGRAM: &str = "was not installed by this script";
 
 /// The script that installs ohand also knows how to start it at login, and how to
 /// remove all of that again.
-async fn set_at_login(at_login: AtLogin) -> Result<()> {
+fn cannot_install(e: io::Error) -> Error {
+    Error::Invalid(format!("cannot install ohand: {e}"))
+}
+
+fn this_program() -> Result<PathBuf> {
+    std::env::current_exe().map_err(cannot_install)
+}
+
+async fn at_login_is(wanted: Change<'_>) -> Result<()> {
     if !can_be_at_login() {
         return Err(Error::Invalid(
             "a server that starts at login uses the usual settings folder. Leave OHAND_STATE_DIR \
@@ -227,34 +252,67 @@ async fn set_at_login(at_login: AtLogin) -> Result<()> {
             .into(),
         ));
     }
-    let failed = |e: io::Error| Error::Invalid(format!("cannot install ohand: {e}"));
-    let program = std::env::current_exe().map_err(failed)?;
-    let done = if cfg!(windows) {
-        with_powershell(&program, at_login).await
-    } else {
-        run_script(&mut bash(&program, at_login), SCRIPT).await
-    };
-    done.map_err(failed)?.map_err(|why| {
-        Error::Invalid(match at_login {
-            AtLogin::On => format!("ohand was not installed: {why}"),
-            AtLogin::Try | AtLogin::Off => why,
+    let done = script(wanted, &[]).await.map_err(cannot_install)?;
+    done.map_err(|why| {
+        Error::Invalid(match wanted {
+            Change::AtLogin(_) => format!("ohand was not installed: {why}"),
+            _ => why,
         })
     })
 }
 
-fn bash(program: &Path, at_login: AtLogin) -> Command {
+/// Changes what is installed. `env` is only for tests.
+pub async fn change(wanted: Change<'_>, env: &[(&'static str, OsString)]) -> Result<()> {
+    let done = script(wanted, env).await;
+    done.map_err(|e| Error::Invalid(format!("cannot run the install script: {e}")))?
+        .map_err(Error::Invalid)
+}
+
+async fn script(
+    wanted: Change<'_>,
+    env: &[(&'static str, OsString)],
+) -> io::Result<std::result::Result<(), String>> {
+    if cfg!(windows) {
+        return with_powershell(wanted, env).await;
+    }
+    let mut command = bash(wanted);
+    command.envs(env.iter().cloned());
+    run_script(&mut command, SCRIPT).await
+}
+
+/// Control-C in the terminal does not reach it.
+pub fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+}
+
+fn bash(wanted: Change<'_>) -> Command {
     let mut command = Command::new("bash");
     command.args(["-s", "--"]);
     // Setup itself may be what runs this.
-    match at_login {
-        AtLogin::Try => command
+    match wanted {
+        Change::TryAtLogin(program) => command
             .args(["--check", "--autostart", "--from"])
             .arg(program),
-        AtLogin::On => command
+        Change::AtLogin(program) => command
             .args(["--no-setup", "--autostart", "--from"])
             .arg(program),
-        AtLogin::Off => command.arg("--remove-autostart"),
+        Change::NotAtLogin => command.arg("--remove-autostart"),
+        Change::IsAtLogin => command.arg("--has-autostart"),
+        Change::Look(program) => command.args(["--check", "--replaces"]).arg(program),
+        Change::Replace { replaced, program } => command
+            .args(["--no-setup", "--replaces"])
+            .arg(replaced)
+            .arg("--from")
+            .arg(program),
     };
+    if matches!(wanted, Change::Look(_) | Change::Replace { .. }) {
+        // It is where it is.
+        command.env_remove("OHAND_INSTALL_DIR");
+        apart(&mut command);
+    }
     command
 }
 
@@ -293,8 +351,8 @@ fn said(ended: &std::process::Output) -> std::result::Result<(), String> {
 }
 
 async fn with_powershell(
-    program: &Path,
-    at_login: AtLogin,
+    wanted: Change<'_>,
+    env: &[(&'static str, OsString)],
 ) -> io::Result<std::result::Result<(), String>> {
     let name = format!("ohand-install-{}.ps1", uuid::Uuid::new_v4());
     let file = std::env::temp_dir().join(name);
@@ -302,14 +360,25 @@ async fn with_powershell(
     let mut command = Command::new("powershell.exe");
     command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&file);
-    match at_login {
-        AtLogin::Try => command.args(["-Check", "-Autostart", "-From"]).arg(program),
-        AtLogin::On => command
+        .arg(&file)
+        .envs(env.iter().cloned());
+    match wanted {
+        Change::TryAtLogin(program) => command.args(["-Check", "-Autostart", "-From"]).arg(program),
+        Change::AtLogin(program) => command
             .args(["-NoSetup", "-Autostart", "-From"])
             .arg(program),
-        AtLogin::Off => command.arg("-RemoveAutostart"),
+        Change::NotAtLogin => command.arg("-RemoveAutostart"),
+        Change::IsAtLogin => command.arg("-HasAutostart"),
+        Change::Look(program) => command.args(["-Check", "-Replaces"]).arg(program),
+        Change::Replace { replaced, program } => command
+            .args(["-NoSetup", "-Replaces"])
+            .arg(replaced)
+            .arg("-From")
+            .arg(program),
     };
+    if matches!(wanted, Change::Replace { .. }) {
+        apart(&mut command);
+    }
     let ended = command.stdin(Stdio::null()).output().await;
     let _ = std::fs::remove_file(&file);
     Ok(said(&ended?))
@@ -318,7 +387,57 @@ async fn with_powershell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serve::state::temporary;
+    use crate::{
+        cli::{
+            calls::{Calls, Measured},
+            switcher::{Watch, Watched},
+        },
+        control::{Control, Limits, watching::VideoFrame},
+        serve::{
+            state::temporary,
+            timing::{Clock, Timed},
+        },
+    };
+
+    /// An iPhone that has video.
+    struct Filmed(crate::fake::Fake, Film);
+
+    impl Connect for Filmed {
+        type Device = crate::fake::Fake;
+
+        async fn connect(&mut self, say: Say<'_>) -> std::result::Result<Self::Device, Fault> {
+            self.0.connect(say).await
+        }
+
+        fn film(&self) -> Option<Film> {
+            Some(self.1.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_video_comes_through_everything_around_the_connection() {
+        let film = Film::default();
+        let same = Same {
+            phone: Filmed(crate::fake::Fake::default(), film.clone()),
+            file: PathBuf::new(),
+            key: String::new(),
+        };
+        let watched = Watched::new(same, Watch::default());
+        let measured = Measured::new(watched, Calls::default());
+        let timed = Timed::new(measured, Clock::default());
+        let control = Control::start(timed, Limits::default());
+        assert!(!film.is_watched());
+        let viewers = [control.watch().unwrap(), control.watch().unwrap()];
+        film.show(VideoFrame {
+            is_key: true,
+            data: [1, 2, 3].into(),
+            made: None,
+        });
+        for mut viewer in viewers {
+            assert_eq!(*viewer.frames.try_recv().unwrap().data, [1, 2, 3]);
+        }
+        assert!(!film.is_watched());
+    }
 
     #[tokio::test]
     async fn another_pairing_needs_another_server() {
@@ -372,8 +491,8 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        let run = async |at_login| {
-            let mut command = bash(&program, at_login);
+        let run = async |wanted| {
+            let mut command = bash(wanted);
             let path = std::env::var("PATH").unwrap();
             command
                 .env("HOME", &home)
@@ -383,9 +502,9 @@ mod tests {
             run_script(&mut command, SCRIPT).await.unwrap()
         };
         // As cargo puts it there.
-        let why = run(AtLogin::Try).await.unwrap_err();
+        let why = run(Change::TryAtLogin(&program)).await.unwrap_err();
         assert!(why.contains(OTHER_PROGRAM), "{why}");
-        assert_eq!(run(AtLogin::Off).await, Ok(()));
+        assert_eq!(run(Change::NotAtLogin).await, Ok(()));
         let found = || std::fs::read_dir(&home).unwrap().count();
         assert_eq!(found(), 1, "it installed something");
     }

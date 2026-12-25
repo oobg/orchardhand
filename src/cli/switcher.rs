@@ -30,6 +30,7 @@ use crate::control::{
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
     Touch, TreeReading,
     tree::{RawTree, Tree},
+    watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -91,6 +92,12 @@ impl Memory {
             }
             Err(why) => ScreenState::nothing(Some(why)),
         }
+    }
+
+    /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
+    pub fn known(&self) -> ScreenState {
+        let rules = self.folder.clone().map(Rules::in_folder);
+        rules.map_or_else(|| ScreenState::nothing(None), |rules| self.state(&rules))
     }
 
     /// Right before a reading that goes to [`Self::was_told`].
@@ -412,6 +419,10 @@ impl<C: Connect> Connect for Watched<C> {
         });
         Ok(Watched::new(inner, self.watch.clone()))
     }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
+    }
 }
 
 impl<D: Device> Device for Watched<D> {
@@ -458,6 +469,8 @@ impl<D: Device> Device for Watched<D> {
     fn ask_front(&mut self) -> Asking {
         let (watch, pressed) = (self.watch.clone(), *self.watch.home());
         let asked = self.watch.shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
         let asking = self.inner.ask_front();
         Box::pin(async move {
             let front = asking.await;
@@ -480,6 +493,8 @@ impl<D: Device> Device for Watched<D> {
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let shown = self.watch.shown.clone();
         let asked = shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
             let tree = reading.await;
@@ -525,7 +540,11 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn is_flickering(&mut self) -> bool {
-        self.inner.is_flickering()
+        let is_flickering = self.inner.is_flickering();
+        if is_flickering {
+            self.watch.shown.flickers();
+        }
+        is_flickering
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {

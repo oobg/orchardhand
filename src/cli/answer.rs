@@ -1,13 +1,14 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::{calls::Call, reason::Code};
+use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear},
+    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -61,6 +62,15 @@ pub enum Request {
         wait: Wait,
         show: bool,
     },
+    /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
+    TapBeside {
+        spot: Spot,
+        by: (f64, f64),
+        press: Press,
+        wait: Wait,
+        capture: Option<String>,
+        show: bool,
+    },
     Tap {
         x: f64,
         y: f64,
@@ -68,6 +78,12 @@ pub enum Request {
         wait: Wait,
         capture: Option<String>,
         show: bool,
+    },
+    /// Moves a slider and reads its value again.
+    Slide {
+        named: Named,
+        /// In percent.
+        to: u8,
     },
     Swipe {
         path: Path,
@@ -88,6 +104,12 @@ pub enum Request {
     /// A bundle ID, or the name of an app.
     Open {
         app: String,
+        show: bool,
+    },
+    /// The same with a web address for the app, which has to be a bundle ID.
+    Link {
+        app: String,
+        url: String,
         show: bool,
     },
     Go {
@@ -115,6 +137,11 @@ pub enum Move {
     TapNamed {
         name: String,
         kind: Option<Kind>,
+        press: Press,
+    },
+    /// The same for a saved place.
+    TapSpot {
+        spot: Spot,
         press: Press,
     },
     Swipe {
@@ -227,11 +254,13 @@ pub enum Way {
     Down,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     /// About a third of the screen.
     Way(Way),
+    /// Inside of the zone of the app in front. These are all with the name that was given.
+    In { way: Way, zones: Vec<Zone> },
     /// Two points as fractions of the screen.
     Points {
         from: (f64, f64),
@@ -332,7 +361,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -404,9 +433,22 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
+            Unclear::OtherApp => Code::WrongApp,
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())
+    }
+}
+
+impl From<&Unfit> for Why {
+    fn from(unfit: &Unfit) -> Self {
+        let code = match unfit {
+            Unfit::Unclear(unclear) => return Self::from(unclear),
+            Unfit::NoSlider => Code::NoSlider,
+            Unfit::Settings | Unfit::Question | Unfit::Risky => Code::OwnersSlider,
+            Unfit::Another => Code::ScreenChanged,
+        };
+        Self::new(code, unfit.to_string())
     }
 }
 
@@ -465,6 +507,7 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
@@ -505,7 +548,8 @@ impl From<&Reason> for Why {
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
-            Reason::Covered => Code::Overlapped,
+            Reason::OffLimits => Code::OffLimits,
+            Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
             Reason::OldMark => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
@@ -579,6 +623,9 @@ pub struct Answer {
     /// What can be tapped now.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub list: Option<List>,
+    /// What a slider says now, in percent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub value: Option<f64>,
     /// For [`Request::Spot`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spot: Option<Spot>,
@@ -619,6 +666,7 @@ impl Answer {
             choices: Vec::new(),
             screen: None,
             list: None,
+            value: None,
             spot: None,
             timing: Vec::new(),
             calls: Vec::new(),

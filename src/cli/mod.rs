@@ -5,6 +5,7 @@
 
 pub(crate) mod alias;
 pub mod answer;
+mod attested;
 pub mod calls;
 pub mod cause;
 pub mod devices;
@@ -14,6 +15,7 @@ pub mod help;
 mod history;
 pub mod keeper;
 pub mod labs;
+pub(crate) mod links;
 pub mod named;
 mod names;
 pub mod net;
@@ -37,9 +39,11 @@ pub(crate) mod switcher;
 pub mod terminal;
 pub mod through;
 pub(crate) mod times;
+pub mod update;
 pub mod versions;
 pub mod way;
 pub mod wire;
+pub mod zones;
 
 use std::{
     io::{IsTerminal, Read, Write},
@@ -58,7 +62,7 @@ use crate::{
         Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part},
+    elements::{Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -73,7 +77,7 @@ use rules::Rules;
 use runs::Run;
 use saved::Address;
 use speak::{News, Speaker};
-use versions::Version;
+use zones::{Area, Zone, Zones};
 
 /// Slow enough that a list does not glide far.
 const SWIPE_SECONDS: f64 = 0.5;
@@ -198,8 +202,25 @@ pub enum Command {
         /// Between two points: rest the finger this long before it moves, as for an icon
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
+        /// Up or down inside of this zone from `ohand zone`
+        #[arg(long = "in", value_name = "ZONE", conflicts_with_all = ["time", "hold"])]
+        zone: Option<String>,
         #[command(flatten)]
         look: Look,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Move a slider to a value, found by its name, and read the value again
+    Slide {
+        /// What has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Where it has to go, from 0 to 100
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
+        to: u8,
+        /// Which slider, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
         #[command(flatten)]
         out: Out,
     },
@@ -303,6 +324,11 @@ pub enum Command {
     Point {
         #[command(subcommand)]
         action: PointAction,
+    },
+    /// Give names to parts of a screen, to swipe only there
+    Zone {
+        #[command(subcommand)]
+        action: ZoneAction,
     },
     /// Short names for apps and commands
     Alias {
@@ -498,6 +524,33 @@ pub enum HistoryAction {
 }
 
 #[derive(Subcommand)]
+pub enum ZoneAction {
+    /// Name a part of the app in the last picture with a grid, such as: set feed B6:O30
+    Set {
+        /// The new name
+        name: String,
+        /// Its first and last cell
+        cells: String,
+        /// Refuse it if the last grid has another number of columns
+        #[arg(long, value_name = "COLUMNS")]
+        size: Option<u16>,
+        /// No finger may touch it from now on, whatever asks for it
+        #[arg(long)]
+        off_limits: bool,
+    },
+    /// List the zones on this iPhone, in percent of the screen
+    List,
+    /// Remove a zone
+    Remove {
+        /// Its name
+        name: String,
+        /// Only the one of this app, by its bundle ID
+        #[arg(long, value_name = "APP")]
+        app: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum PointAction {
     /// Give a name to something in the app in front, such as: set calc.7 --name 7
     Set {
@@ -667,10 +720,12 @@ impl Command {
                 }
                 | Self::Tap { name: Some(_), .. }
                 | Self::Tap {
-                    at: Some(Target::Place(_)),
+                    at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
                 }
                 | Self::Point { .. }
+                | Self::Zone { .. }
+                | Self::Slide { .. }
         )
     }
 
@@ -734,6 +789,7 @@ impl Command {
                     PresetAction::Save { .. } | PresetAction::Remove { .. }
                 )
             }
+            Self::Zone { action } => matches!(action, ZoneAction::Remove { .. }),
             Self::Skill { action } => matches!(
                 action,
                 SkillAction::Accept { .. } | SkillAction::Remove { .. }
@@ -854,17 +910,19 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             json,
         } => return show_history(&dir, action, limit, json),
         Command::Update { action } => {
-            let said = match action {
+            let said: &str = match action {
                 Some(UpdateAction::Off) => {
                     versions::switch(&dir, false)?;
                     "ohand does not look for new versions any more. `ohand update` still does."
-                        .into()
                 }
                 Some(UpdateAction::On) => {
                     versions::switch(&dir, true)?;
-                    "ohand looks for a new version once a day.".into()
+                    "ohand looks for a new version once a day."
                 }
-                None => versions::answer(versions::ask(&dir).await?, Version::of_this()),
+                None => {
+                    update::run(&dir, &terminal::Terminal::new()).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
             };
             println!("{said}");
             return Ok(ExitCode::SUCCESS);
@@ -950,6 +1008,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
         Command::Skill { action } => return use_skill(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
+        Command::Zone { action } => return use_zones(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
             name,
@@ -986,6 +1045,28 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             return finish(&dir, kind, answer, None, out, began);
         }
         Command::Tap {
+            at: Some(Target::Beside(place, by)),
+            y: None,
+            name: None,
+            double,
+            hold,
+            wait,
+            look,
+            out,
+            ..
+        } => {
+            let address = saved_or(find(given.clone())?)?;
+            let request = Request::TapBeside {
+                spot: Points::load(&dir)?.get(&address, &place)?,
+                by,
+                press: Press::from_options(double, hold),
+                wait,
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Tap {
             at: Some(Target::Place(place)),
             y: None,
             name: None,
@@ -1009,6 +1090,43 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 show: look.image.is_some(),
             };
             (request, look.image, out)
+        }
+        Command::Swipe {
+            path,
+            zone: Some(zone),
+            look,
+            out,
+            ..
+        } => {
+            let answer::Path::Way(way) = swipe_path(&path, None, None)? else {
+                return Err(Error::Invalid("in a zone, swipe up or down".into()));
+            };
+            let address = saved_or(find(given.clone())?)?;
+            let zones = Zones::load(&dir)?.named(&address, &zone)?;
+            let request = Request::Swipe {
+                path: answer::Path::In { way, zones },
+                capture: look.capture,
+                show: look.image.is_some(),
+            };
+            (request, look.image, out)
+        }
+        Command::Run {
+            file, look, out, ..
+        } => {
+            let mut places = None;
+            let place = |name: &str| {
+                let (points, address) = match &mut places {
+                    Some(known) => known,
+                    none => {
+                        let address = saved_or(find(given.clone())?)?;
+                        none.insert((Points::load(&dir)?, address))
+                    }
+                };
+                points.get(address, name)
+            };
+            let (mut request, image) = batch(&file, look, place)?;
+            use_aliases(&dir, &mut request)?;
+            (request, image, out)
         }
         command => {
             let mut asked = request(command)?;
@@ -1255,6 +1373,83 @@ async fn use_points(
     Ok(ExitCode::SUCCESS)
 }
 
+async fn use_zones(
+    dir: &Path,
+    action: ZoneAction,
+    address: impl FnOnce() -> Result<Option<Address>>,
+) -> Result<ExitCode> {
+    let address = saved_or(address()?)?;
+    match action {
+        ZoneAction::Set {
+            name,
+            cells,
+            size,
+            off_limits,
+        } => {
+            let made = Grid::wanted(dir, size, None).and_then(|grid| {
+                let area = Area {
+                    is_off_limits: off_limits,
+                    ..grid.area(&cells)?
+                };
+                Ok((grid.app, area))
+            });
+            let (app, area) = made.map_err(|why| Error::Invalid(why.message))?;
+            let app = app
+                .filter(|app| crate::serve::state::is_bundle_id(app))
+                .ok_or_else(|| {
+                    Error::Invalid(
+                    "a zone belongs to an app. Open it, and take a picture with `ohand grid screen`"
+                        .into(),
+                )
+                })?;
+            let zone = Zone {
+                app: app.clone(),
+                area,
+            };
+            Zones::change(dir, |zones| zones.add(&address, &name, zone))?;
+            if off_limits {
+                println!("Saved. No finger of ohand touches this part of {app} from now on.");
+            } else {
+                println!("Saved {name} for {app}. Use it like this: ohand swipe up --in {name}");
+            }
+        }
+        ZoneAction::List => {
+            for (app, name, area) in Zones::load(dir)?.list(&address) {
+                let percent = |part: f64| (part * 100.0).round();
+                println!(
+                    "{name}  {app}  {}-{}% across, {}-{}% down{}",
+                    percent(area.left),
+                    percent(area.right),
+                    percent(area.top),
+                    percent(area.bottom),
+                    if area.is_off_limits {
+                        ", off limits"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        ZoneAction::Remove { name, app } => {
+            let asks = Zones::load(dir)?.is_off_limits(&address, &name, app.as_deref());
+            if asks {
+                let person = own::person().ok_or_else(zones::only_the_owner)?;
+                let question = format!("Let fingers touch {name} again? [y/N] ");
+                if !own::agrees(&person, question).await {
+                    println!("Nothing was removed.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            // It may have become off limits since then.
+            Zones::change(dir, |zones| {
+                zones.remove(&address, &name, app.as_deref(), asks)
+            })?;
+            println!("Removed.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn change_aliases(dir: &Path, action: AliasAction) -> Result<ExitCode> {
     match action {
         AliasAction::Add {
@@ -1420,6 +1615,9 @@ async fn use_preset(
             for (name, about) in preset::list()? {
                 println!("{name}  {about}");
             }
+            for link in &links::ALL {
+                println!("{}  {}", link.name, link.about);
+            }
             for (name, about) in own::list(dir) {
                 println!("{name}  {about}");
             }
@@ -1427,7 +1625,13 @@ async fn use_preset(
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
             println!("{}", own::Own::load(dir, &name)?.describe());
         }
-        PresetAction::Show { name } => println!("{}", preset::load(&name)?.describe()),
+        PresetAction::Show { name } => println!(
+            "{}",
+            match links::find(&name) {
+                Some(link) => link.describe(),
+                None => preset::load(&name)?.describe(),
+            }
+        ),
         PresetAction::Save { name, file, app } => {
             let made = own::Own::read(&app, &read_file(&file)?)?;
             if own::save(dir, &name, made, own::person().as_deref()).await? {
@@ -1552,6 +1756,9 @@ async fn run_preset(
     if !preset::is_built_in(name) {
         let own = own::Own::load(dir, name)?;
         return own::run(dir, address, &own, values, show, own::person().as_deref()).await;
+    }
+    if let Some(link) = links::find(name) {
+        return ask(dir, address, &link.request(values, show)?).await;
     }
     let preset = preset::load(name)?;
     let measured = Measured::load(dir, name, &preset, address)?;
@@ -1761,6 +1968,21 @@ fn permit() -> Result<()> {
         .map_err(|why| Error::Invalid(why.message))
 }
 
+/// The steps of a file. `place` finds what a saved place stands for.
+fn batch(
+    file: &Path,
+    look: Look,
+    place: impl FnMut(&str) -> Result<Spot>,
+) -> Result<(Request, Option<PathBuf>)> {
+    let steps = script::steps(&read_file(file)?, place)?;
+    let request = Request::Batch {
+        steps: steps.into_iter().map(|(_, step)| step).collect(),
+        capture: look.capture,
+        show: look.image.is_some(),
+    };
+    Ok((request, look.image))
+}
+
 type Asked = (Request, Option<PathBuf>, Out);
 
 fn request(command: Command) -> Result<Asked> {
@@ -1845,7 +2067,7 @@ fn request(command: Command) -> Result<Asked> {
                     capture: look.capture,
                     show,
                 },
-                (Some(Target::Place(_)), None, _) => {
+                (Some(Target::Place(_) | Target::Beside(..)), None, _) => {
                     return Err(Error::Invalid("a place does not work here".into()));
                 }
                 _ => {
@@ -1860,6 +2082,7 @@ fn request(command: Command) -> Result<Asked> {
             path,
             time,
             hold,
+            zone: _,
             look,
             out,
         } => {
@@ -1869,6 +2092,20 @@ fn request(command: Command) -> Result<Asked> {
                 show: look.image.is_some(),
             };
             (request, look.image, out)
+        }
+        Command::Slide {
+            name,
+            to,
+            number,
+            out,
+        } => {
+            let named = Named {
+                name,
+                kind: None,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            (Request::Slide { named, to }, None, out)
         }
         Command::Key { key, look, out } => {
             let request = Request::Key {
@@ -1920,14 +2157,9 @@ fn request(command: Command) -> Result<Asked> {
         Command::Run {
             file, look, out, ..
         } => {
-            let text = read_file(&file)?;
-            let steps = script::steps(&text)?.into_iter().map(|(_, step)| step);
-            let request = Request::Batch {
-                steps: steps.collect(),
-                capture: look.capture,
-                show: look.image.is_some(),
-            };
-            (request, look.image, out)
+            let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
+            let (request, image) = batch(&file, look, no_place)?;
+            (request, image, out)
         }
         Command::Devices { .. }
         | Command::Use { .. }
@@ -1941,6 +2173,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Update { .. }
         | Command::Alias { .. }
         | Command::Point { .. }
+        | Command::Zone { .. }
         | Command::Stats { .. }
         | Command::Forget
         | Command::Do { .. }
@@ -2151,6 +2384,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
         Some(Noticed::Seen) => text += "  the screen changed",
         Some(Noticed::NoChange) => text += "  no change was noticed",
         None => {}
+    }
+    if let Some(value) = answer.value {
+        text += &format!("  value: {value}%");
     }
     if let Some(app) = &answer.app {
         text += &format!("  app: {app}");

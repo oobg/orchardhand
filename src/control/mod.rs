@@ -13,6 +13,7 @@ pub mod iphone;
 pub mod keys;
 pub mod screen;
 pub mod tree;
+pub mod watching;
 mod worker;
 
 use std::{
@@ -21,7 +22,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, PoisonError,
+        Arc, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
@@ -40,6 +41,7 @@ use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
 use tree::{RawTree, Read, Tree, Unread};
+use watching::{Film, Viewer};
 
 /// How many screens each reader can still name.
 const SCREENS_KEPT: usize = 8;
@@ -247,6 +249,11 @@ pub trait Connect: Send + 'static {
     -> impl Future<Output = Result<Self::Device, Fault>> + Send;
     /// Opens more services over the same connection. `None` when it cannot.
     fn services(&self) -> Option<Services> {
+        None
+    }
+    /// The video of every connection it opens. `None` when it has none. One around
+    /// another has to pass this on.
+    fn film(&self) -> Option<Film> {
         None
     }
 }
@@ -494,6 +501,9 @@ pub enum Reason {
     Moved,
     #[error("something else covers the element")]
     Covered,
+    /// The iPhone does not say which of the two is on top.
+    #[error("something else is in the same place: {0}")]
+    Overlapped(tree::Overlap),
     #[error("the element is turned off")]
     Disabled,
     #[error("the element is off screen")]
@@ -533,8 +543,15 @@ pub enum Reason {
     SpacesMissing,
     #[error("the field holds something else than the text")]
     OtherText,
-    #[error("the iPhone or the app changed quotes, dots, dashes or capitals of the text")]
+    #[error(
+        "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
+    )]
     Restyled,
+    /// Counted from 1. The text has no words in it, because it may be kept.
+    #[error(
+        "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
+    )]
+    WordsChanged(Vec<usize>),
     #[error("the keyboard went to another field")]
     FieldChanged,
     #[error("Caps Lock went up late, so typing stopped there")]
@@ -561,6 +578,9 @@ pub enum Reason {
     /// A [`Gate`] or [`Control::asking_first`] refused it, for this reason.
     #[error("{0}")]
     Refused(String),
+    /// For [`Control::avoiding`].
+    #[error("this would touch a part of the screen that the owner keeps out of")]
+    OffLimits,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -678,11 +698,28 @@ pub struct Report {
     pub opened: Option<String>,
 }
 
+/// For example "words 2, 5 and 6".
+fn words_in(numbers: &[usize]) -> String {
+    const MOST: usize = 10;
+    let mut shown: Vec<_> = numbers.iter().take(MOST).map(usize::to_string).collect();
+    if numbers.len() > MOST {
+        shown.push(format!("{} more", numbers.len() - MOST));
+    }
+    let last = shown.pop().unwrap_or_default();
+    match shown.is_empty() {
+        true => format!("word {last}"),
+        false => format!("words {} and {last}", shown.join(", ")),
+    }
+}
+
 impl Report {
     /// Whether keys went out, but the field does not hold all of the text.
     pub fn is_partial(&self) -> bool {
         self.outcome == Outcome::Sent
-            && matches!(self.reason, Some(Reason::OtherText | Reason::SpacesMissing))
+            && matches!(
+                self.reason,
+                Some(Reason::OtherText | Reason::SpacesMissing | Reason::WordsChanged(_))
+            )
     }
 
     /// What typing may have left behind when it stopped, in words.
@@ -791,6 +828,15 @@ pub struct TapRead {
     pub expect: Option<Expect>,
     pub press: Press,
     pub wait: Wait,
+}
+
+/// For [`Control::slide_read`].
+#[derive(Debug, Clone)]
+pub struct SlideRead {
+    pub how: Read,
+    pub expect: Option<Expect>,
+    /// From 0 to 100.
+    pub to: f64,
 }
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
@@ -964,6 +1010,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    /// A web address for the app. That it was told does not mean that the page is there.
+    pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.
     pub ready: bool,
@@ -983,6 +1031,7 @@ impl fmt::Debug for Launch {
             .field("restarts", &self.restarts())
             .field("arguments", &self.arguments.len())
             .field("environment", &self.environment.keys())
+            .field("has_link", &self.link.is_some())
             .finish()
     }
 }
@@ -1251,6 +1300,7 @@ enum Ask {
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
+    SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
@@ -1263,7 +1313,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
@@ -1281,6 +1331,8 @@ struct Tracks {
 
 /// Says why not.
 type Permit = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// Asked with what is in front and the whole way of a finger.
+type Avoid = Box<dyn Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send + Sync>;
 
 struct Job {
     ask: Ask,
@@ -1409,6 +1461,8 @@ pub struct Control {
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
+    avoid: Arc<OnceLock<Avoid>>,
+    film: Option<Film>,
 }
 
 impl Control {
@@ -1420,9 +1474,11 @@ impl Control {
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
         let hub = Arc::new(Hub::new());
+        let film = connect.film();
         let (free, news) = (released.clone(), hub.clone());
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let apps_silent = worker.apps_silent();
+        let avoid = worker.avoid();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
@@ -1437,7 +1493,30 @@ impl Control {
             hub,
             keep_out: Vec::new(),
             permit: None,
+            avoid,
+            film,
         }
+    }
+
+    /// The video of the screen, for as long as the iPhone is ready for input. It shows
+    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// this connection has none.
+    pub fn watch(&self) -> Option<Viewer> {
+        self.film.as_ref().map(Film::watch)
+    }
+
+    /// Asks this before every finger that goes down, whoever sends it and through whichever
+    /// copy of this. Nothing goes down when it refuses. Only the first call counts.
+    ///
+    /// Without an [`Expect`] it is not certain what is in front. When it answers with
+    /// [`Reason::OffLimits`] then, because of any app, the finger waits until that is certain.
+    ///
+    /// It runs on the worker, so it has to be quick.
+    pub fn avoiding(
+        &self,
+        avoid: impl Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send + Sync + 'static,
+    ) {
+        let _ = self.avoid.set(Box::new(avoid));
     }
 
     /// What happens to every input from now on, whoever sends it.
@@ -1658,7 +1737,7 @@ impl Control {
     ///
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
-    /// be tapped or another one is in the same place, or when nobody knows that the
+    /// be tapped or another one may be on top of it, or when nobody knows that the
     /// screen is upright. `pick` runs on the worker, up to three times, so it
     /// has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
@@ -1676,6 +1755,17 @@ impl Control {
         report.input = Some(track.input);
         track.ended(&report);
         report
+    }
+
+    /// Like [`Control::tap_read`], but moves the slider that `pick` chooses, once. Where
+    /// it stands afterwards has to be read again.
+    pub async fn slide_read(
+        &self,
+        slide: SlideRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let pick = Box::new(pick);
+        self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

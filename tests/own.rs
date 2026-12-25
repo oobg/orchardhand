@@ -623,7 +623,7 @@ async fn only_a_person_makes_and_removes_them_and_anybody_can_use_them() {
     assert_eq!(on.phone.taps(), 1);
     let measure = ["preset", "measure", "note", "--accept", "1"];
     let out = run(&on.folder, &measure).await;
-    assert!(text(&out.stderr).contains("only built-in presets"));
+    assert!(text(&out.stderr).contains("no places to measure"));
 
     // Whoever changes the file does not get around the question.
     let file = dir.join("presets").join("note.json");
