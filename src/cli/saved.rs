@@ -127,15 +127,34 @@ fn open_private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<fs::Fi
     Ok(file)
 }
 
-/// Like [`write_private`], but a reader sees either the old file or the new one.
-/// Two processes can do this at once.
+/// Like [`write_private`], but a reader sees either the old file or the new one, also
+/// after the computer lost its power. Two processes can do this at once.
 pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
+    put(file, value, fs::File::sync_all)
+}
+
+/// The same without waiting for the disk, which takes some milliseconds. After a loss of
+/// power the file may be damaged, so this is only for what is written often and can be
+/// missing.
+pub fn replace_record(file: &Path, value: &impl Serialize) -> Result<()> {
+    put(file, value, |_| Ok(()))
+}
+
+fn put(
+    file: &Path,
+    value: &impl Serialize,
+    settle: impl FnOnce(&fs::File) -> io::Result<()>,
+) -> Result<()> {
     let save = || {
         file.parent().map(secure).transpose()?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let new = file.with_extension(format!("{}.new", &id[..8]));
-        let done = write_new(&new, &serde_json::to_vec_pretty(value)?)
-            .and_then(|()| fs::rename(&new, file));
+        let data = serde_json::to_vec_pretty(value)?;
+        let fill = |new: &mut fs::File| {
+            io::Write::write_all(new, &data)?;
+            settle(new)
+        };
+        let done = fill_new(&new, fill).and_then(|()| fs::rename(&new, file));
         if done.is_err() {
             let _ = fs::remove_file(new);
         }

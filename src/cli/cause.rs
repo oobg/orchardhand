@@ -313,7 +313,7 @@ impl LastFailure {
     pub fn note(dir: &Path, code: Cause) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let at = now.unwrap_or_default().as_secs();
-        let _ = saved::replace(&dir.join(FILE), &Self { code, at });
+        let _ = saved::replace_record(&dir.join(FILE), &Self { code, at });
     }
 
     /// For another iPhone it would be wrong.
