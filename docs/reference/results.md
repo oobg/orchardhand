@@ -98,7 +98,9 @@ reopening an app has to wait.
 | `StillDown` | A finger or key may still be down, because the iPhone did not confirm the release |
 | `SecondTapUnsafe` | Nobody could tell in time that a second tap would go to the same screen |
 | `NoField` | No text field has the keyboard |
-| `SecureField` | The field hides its text. Its owner has to fill it in |
+| `SecureField` | The field hides its text, or it is for a password or a code. Its owner has to fill it in |
+| `FieldUnclear` | With `Field::Focused`: the name of the field does not say what it is for, no field was at the point of the tap before it, or another field has the keyboard. Nothing was typed |
+| `SameFields` | In a batch: another field has the same type, name and left edge, so nothing was tapped. Tap one on its own, look, and then type |
 | `KeyboardUnknown` | The text depends on the keyboard, which is not known |
 | `CannotType` | The text has characters without keys. Nothing was typed |
 | `NotCleared` | The field could not be emptied |
@@ -116,3 +118,4 @@ reopening an app has to wait.
 | --- | --- |
 | `Invalid` | The request itself is wrong. The message says how |
 | `AppChoice` | Not exactly one installed app has that name |
+| `AppsSilent` | Listing or opening apps got no answer in time, but the iPhone still said what is in front. After an open with `Unknown`, look at the screen first. A restart of the iPhone helped the one time that this was seen |

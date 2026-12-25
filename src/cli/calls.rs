@@ -9,8 +9,8 @@ use tokio::time::Instant;
 
 use super::times::Observer;
 use crate::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Powering, Reading,
-    Say, Touch, TreeReading,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading,
 };
 
 /// More than this in one request would only fill the screen.
@@ -168,9 +168,13 @@ impl<D: Device> Device for Measured<D> {
         self.inner.capture().await
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        let _running = self.calls.begin("apps");
-        self.inner.apps().await
+    fn apps(&mut self) -> Listing {
+        let running = self.calls.begin("apps");
+        let listing = self.inner.apps();
+        Box::pin(async move {
+            let _running = running;
+            listing.await
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {

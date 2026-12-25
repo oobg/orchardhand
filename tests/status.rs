@@ -39,11 +39,14 @@ fn iphone(online: bool, direct: &str) -> Value {
 }
 
 async fn status(folder: &Folder, args: &[&str]) -> std::process::Output {
+    with_tailscale(folder, &[&["status"], args].concat()).await
+}
+
+async fn with_tailscale(folder: &Folder, args: &[&str]) -> std::process::Output {
     let mut command = ohand(folder);
     let path = [folder.0.join("bin"), "/bin".into()];
     command
         .env("PATH", std::env::join_paths(path).unwrap())
-        .arg("status")
         .args(args);
     tokio::task::spawn_blocking(move || command.output().unwrap())
         .await
@@ -203,6 +206,35 @@ async fn a_slow_answer_is_an_answer() {
         (&true.into(), &false.into())
     );
     assert_eq!(now["reason"], Value::Null);
+}
+
+/// Only whoever waits hears of the relay, once. The owner who has to unlock the iPhone
+/// has something else to do.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_waits_says_that_a_relay_is_on_the_way() {
+    const MOUNTS: &str = "Mounting Apple's developer disk image";
+    const LOCKED: &str = "The iPhone is locked. Unlock it to continue.";
+    let long = Duration::from_secs(14);
+    let wait = async |what, time, direct: &str| {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        phone.at().waits = Some((what, time));
+        tailscale(&folder, &says(iphone(true, direct)));
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let out = with_tailscale(&folder, &["apps", "--json"]).await;
+        assert!(out.status.success());
+        assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
+        let said = text(&out.stderr);
+        assert!(said.contains(what) && !said.contains("SECRET"), "{said}");
+        said.matches("through a Tailscale relay").count()
+    };
+    let times = tokio::join!(
+        wait(MOUNTS, long, ""),
+        wait(MOUNTS, long, "192.0.2.1:41641"),
+        wait(LOCKED, long, ""),
+        wait(MOUNTS, Duration::from_secs(1), ""),
+    );
+    assert_eq!(times, (1, 0, 0, 0));
 }
 
 /// A connection alone is not enough.

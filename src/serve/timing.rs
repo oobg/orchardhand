@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Reading, Say,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
     Touch, TreeReading,
 };
 
@@ -263,9 +263,13 @@ impl<D: Device> Device for Timed<D> {
         self.inner.capture().await
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        let _running = self.clock.begin(Phase::Other);
-        self.inner.apps().await
+    fn apps(&mut self) -> Listing {
+        let running = self.clock.begin(Phase::Other);
+        let listing = self.inner.apps();
+        Box::pin(async move {
+            let _running = running;
+            listing.await
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {

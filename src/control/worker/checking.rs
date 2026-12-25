@@ -4,6 +4,9 @@
 use super::{typing::check_length, *};
 use crate::control::tree::{Focus, FocusedField};
 
+/// The field that has the keyboard, and which keyboard is up.
+pub(super) type Ready = (FocusedField, Option<Layout>);
+
 /// The most to wait until the field shows the text. After an empty screen, one reading
 /// took almost 3 seconds.
 const APPEARS: Duration = Duration::from_secs(6);
@@ -11,6 +14,8 @@ const APPEARS: Duration = Duration::from_secs(6);
 const SETTLES: Duration = Duration::from_millis(400);
 /// How often to read again before the first key when the phone gives an empty screen.
 const EMPTY: usize = 5;
+/// The most readings in a row that may fail while it looks for a field.
+const FAILURES: usize = 2;
 /// The most keys after the first change of the keyboard, before a look whether it
 /// did change.
 const FIRST_LETTERS: usize = 6;
@@ -58,6 +63,115 @@ impl Planned {
 }
 
 impl<C: Connect> Worker<C> {
+    /// Wait for a field that has the keyboard and can take the text. While another
+    /// one than `tapped` has it, the tap before has not worked.
+    pub(super) async fn find_field(
+        &mut self,
+        expect: &Expect,
+        text: &str,
+        tapped: Option<&FocusedField>,
+    ) -> Result<Ready, Reason> {
+        self.may_show()?;
+        // While keys come from a computer, the on-screen keyboard hides.
+        self.release().await;
+        let until = Instant::now() + self.limits.settle;
+        let mut failures = 0;
+        loop {
+            self.go_on()?;
+            let reading = self.start_reading()?;
+            let Some(tree) = self.wait_for_tree(reading).await? else {
+                failures += 1;
+                if failures >= FAILURES {
+                    self.check_front(expect).await?;
+                    return Err(Reason::KeyboardUnknown);
+                }
+                self.hold(NOTICE).await?;
+                continue;
+            };
+            failures = 0;
+            let found = tree.ready_field().and_then(|(field, keyboard)| {
+                if tapped.is_some_and(|tapped| !field.is_tapped(tapped)) {
+                    return Err(Reason::FieldUnclear);
+                }
+                Planned::new(text, keyboard).map(|_| (field, keyboard))
+            });
+            match found {
+                Ok(ready) => match self.with_identifier(ready).await? {
+                    Some(ready) => return Ok(ready),
+                    None if Instant::now() >= until => return Err(Reason::FieldUnclear),
+                    None => self.hold(NOTICE).await?,
+                },
+                Err(missing) if Instant::now() >= until => {
+                    // Another app says more than a missing field.
+                    self.check_front(expect).await?;
+                    return Err(missing);
+                }
+                Err(_) => self.hold(NOTICE).await?,
+            }
+        }
+    }
+
+    /// Only the identifier of some fields says that they are for a password, and it comes
+    /// late, so this reads once more. `None` when another field has the keyboard by now.
+    async fn with_identifier(&mut self, (field, keyboard): Ready) -> Result<Option<Ready>, Reason> {
+        let mut tree = self.read_with_identifiers().await?;
+        if !tree.has_ids {
+            tree = self.read_with_identifiers().await?;
+        }
+        let has_ids = tree.has_ids;
+        match tree.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(now) if now.is_same_field(&field) => match now.is_for_a_secret() {
+                Some(false) if has_ids => Ok(Some((field, keyboard))),
+                Some(true) => Err(Reason::SecureField),
+                _ => Err(Reason::FieldUnclear),
+            },
+            Focus::Field(_) | Focus::Unclear => Ok(None),
+        }
+    }
+
+    async fn read_with_identifiers(&mut self) -> Result<RawTree, Reason> {
+        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
+        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
+        let tree = self.wait_for_tree(reading).await?;
+        tree.ok_or(Reason::KeyboardUnknown)
+    }
+
+    /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
+    /// its page may still be on the way.
+    pub(super) async fn field_to_tap(
+        &mut self,
+        point: Point,
+        is_later: bool,
+    ) -> Result<FocusedField, Reason> {
+        self.may_show()?;
+        self.release().await;
+        if is_later {
+            self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        }
+        let reading = self.start_reading()?;
+        match self.wait_for_filled(reading).await? {
+            Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
+            _ => Err(Reason::KeyboardUnknown),
+        }
+    }
+
+    /// [`Self::arm_and_look`], for letters that may only go into this field.
+    pub(super) async fn arm_for(
+        &mut self,
+        expect: &Expect,
+        wanted: &FocusedField,
+    ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        let (known, field) = self.arm_and_look(expect).await?;
+        let missing = match field {
+            Some(field) if field.is_same_field(wanted) => return Ok((known, Some(field))),
+            Some(_) => Reason::FieldChanged,
+            None => Reason::NoField,
+        };
+        self.release().await;
+        Err(missing)
+    }
+
     /// Connect the keyboard and see where its letters will go, both at once. Gives a
     /// time at which the right app was in front, and the field if it can be read.
     pub(super) async fn arm_and_look(
@@ -68,15 +182,7 @@ impl<C: Connect> Worker<C> {
         self.may_show()?;
         let reading = self.start_reading()?;
         let known = self.arm_keys(expect).await?;
-        let mut tree = self.wait_for_tree(reading).await?;
-        for _ in 0..EMPTY {
-            if !tree.as_ref().is_some_and(|tree| tree.elements.is_empty()) {
-                break;
-            }
-            self.hold(NOTICE).await?;
-            let reading = self.start_reading()?;
-            tree = self.wait_for_tree(reading).await?;
-        }
+        let tree = self.wait_for_filled(reading).await?;
         match tree.map(RawTree::focus) {
             Some(Focus::Field(field)) => Ok((known, Some(field.before_typing()))),
             Some(Focus::Password) => {
@@ -275,6 +381,20 @@ impl<C: Connect> Worker<C> {
         let lost = || Reason::Phone(Fault::Lost("not connected".into()));
         // The kind and the value come early, the identifiers later.
         Ok(self.device.as_mut().ok_or_else(lost)?.read_tree(true))
+    }
+
+    /// Reads again while the phone gives an empty screen.
+    async fn wait_for_filled(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+        let mut tree = self.wait_for_tree(reading).await?;
+        for _ in 0..EMPTY {
+            if !tree.as_ref().is_some_and(|tree| tree.elements.is_empty()) {
+                break;
+            }
+            self.hold(NOTICE).await?;
+            let reading = self.start_reading()?;
+            tree = self.wait_for_tree(reading).await?;
+        }
+        Ok(tree)
     }
 
     /// `None` when the phone does not show it.

@@ -49,8 +49,8 @@ use listen::{Listener, Shown};
 use motion::Motion;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Power,
-    Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Listing,
+    Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
 };
 use crate::{
@@ -220,10 +220,11 @@ pub struct IPhone {
     last_list: LastList,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
+    /// Apart from the rest, because reading the list of apps is not cut off.
+    apps: Arc<Mutex<Option<AppServiceClient<Socket>>>>,
     turns: tree::Turns,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
-    apps: Option<AppServiceClient<Socket>>,
     images: Option<ScreenCaptureServiceClient<Socket>>,
     touches: Option<UniversalHidServiceClient<Socket>>,
     buttons: Option<IndigoHidClient<Socket>>,
@@ -294,7 +295,7 @@ impl IPhone {
             questions: Arc::new(Mutex::new(questions)),
             power: Arc::default(),
             turns,
-            apps: None,
+            apps: Arc::default(),
             images: None,
             touches: None,
             buttons: None,
@@ -507,25 +508,11 @@ impl IPhone {
         Ok(image)
     }
 
-    async fn try_apps(&mut self) -> Result<Vec<App>, IdeviceError> {
-        let mut client: AppServiceClient<Socket> = match self.apps.take() {
-            Some(client) => client,
-            None => self.connect().await?,
-        };
-        let apps = client.list_apps(false, true, false, false, true).await?;
-        self.apps = Some(client);
-        Ok(apps
-            .into_iter()
-            .map(|a| App {
-                name: a.name,
-                bundle_id: a.bundle_identifier,
-            })
-            .collect())
-    }
-
     async fn try_launch(&mut self, app: &Launch) -> Result<(), IdeviceError> {
         // A new service, so that a stale one cannot leave the result in doubt.
-        self.apps = None;
+        if let Ok(mut old) = self.apps.try_lock() {
+            *old = None;
+        }
         let mut client: AppServiceClient<Socket> = self.connect().await?;
         let arguments: Vec<&str> = app.arguments.iter().map(String::as_str).collect();
         let environment = app
@@ -544,7 +531,10 @@ impl IPhone {
                 None,
             )
             .await?;
-        self.apps = Some(client);
+        // Unless a list of apps is still arriving over another one.
+        if let Ok(mut apps) = self.apps.try_lock() {
+            *apps = Some(client);
+        }
         Ok(())
     }
 }
@@ -738,6 +728,26 @@ async fn try_locked(
     Ok(locked.as_boolean())
 }
 
+async fn try_apps(
+    adapter: &mut AdapterHandle,
+    rsd: &RsdHandshake,
+    service: &mut Option<AppServiceClient<Socket>>,
+) -> Result<Vec<App>, IdeviceError> {
+    let mut client: AppServiceClient<Socket> = match service.take() {
+        Some(client) => client,
+        None => media::open_service(adapter, rsd).await?,
+    };
+    let apps = client.list_apps(false, true, false, false, true).await?;
+    *service = Some(client);
+    Ok(apps
+        .into_iter()
+        .map(|a| App {
+            name: a.name,
+            bundle_id: a.bundle_identifier,
+        })
+        .collect())
+}
+
 /// Nothing depends on the battery, so it gives up after this.
 const POWER: Duration = Duration::from_secs(5);
 const BATTERY: &str = "com.apple.mobile.battery";
@@ -866,16 +876,13 @@ impl Device for IPhone {
         }
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        let reused = self.apps.is_some();
-        let mut apps = self.try_apps().await;
-        if apps.is_err() && reused {
-            apps = self.try_apps().await;
-        }
-        match apps {
-            Ok(apps) => Ok(apps),
-            Err(e) => Err(fault(&self.adapter, e).await),
-        }
+    fn apps(&mut self) -> Listing {
+        let (apps, adapter) = (self.apps.clone(), self.adapter.clone());
+        let rsd = self.rsd.clone();
+        Box::pin(async move {
+            let mut service = apps.lock().await;
+            retried!(try_apps, &adapter, &rsd, &mut *service)
+        })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {

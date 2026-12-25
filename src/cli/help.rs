@@ -329,6 +329,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Save",
             "ohand tap --name 7 --type key",
             "ohand tap --name Reply --number 2",
+            "ohand tap @calc.7",
         ],
     },
     More {
@@ -437,8 +438,8 @@ pub const MORE: &[More] = &[
         fields: INPUT,
         notes: &[
             "Tap the field first and look: the keyboard has to be on the screen.",
-            "--keyboard is needed in this version. Name the keyboard that is on the screen now. To change it, tap the globe key.",
-            "By naming it you also say that the field is not for a password. Never type passwords.",
+            "Without --keyboard, ohand looks for the field and its keyboard itself. If it cannot be sure, for example that the field is not for a password, nothing is typed.",
+            "Then look, and name the keyboard that is on the screen now. By naming it you also say that the field is not for a password. Never type passwords.",
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
@@ -446,7 +447,7 @@ pub const MORE: &[More] = &[
             "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text or spaces_missing look at the picture.",
         ],
         examples: &[
-            "ohand type \"hello\" --keyboard english --image now.png",
+            "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
         ],
     },
@@ -543,7 +544,8 @@ pub const MORE: &[More] = &[
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap or swipe.",
-            "type has to be the first step in this version.",
+            "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
+            "After a tap and a type, look before the next tap or swipe, because the keyboard moves the screen.",
             "Keep a step that sends, pays or deletes out of it.",
             "For a routine that something starts by the clock, give it a --name, so that it never runs twice at a time. --once-per 12h also skips it when it was sent in the last 12 hours. A run that ended in unknown or partial is not repeated in that time either.",
         ],
@@ -625,6 +627,32 @@ pub const MORE: &[More] = &[
         group: "Your own names",
         notes: &["Saving another iPhone with `ohand use` or `ohand setup` deletes them too."],
         examples: &["ohand forget"],
+        ..NONE
+    },
+    More {
+        command: "point",
+        group: "Your own names",
+        examples: &["ohand point list"],
+        ..NONE
+    },
+    More {
+        command: "point set",
+        notes: &[
+            "Reads the screen that is open now and taps nothing. Take --name from `ohand screen`. After that, `ohand tap @calc.7` taps it.",
+            "Before each tap, the same app has to be in front with a thing of this type and name. Only when several have the name, the one where it was is taken.",
+            "Outside of Calculator, a key with one digit is refused, because it may belong to a passcode.",
+        ],
+        examples: &["ohand point set calc.7 --name 7"],
+        ..NONE
+    },
+    More {
+        command: "point list",
+        examples: &["ohand point list"],
+        ..NONE
+    },
+    More {
+        command: "point remove",
+        examples: &["ohand point remove calc.7"],
         ..NONE
     },
     More {

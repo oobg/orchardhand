@@ -3,6 +3,7 @@
 use super::*;
 use crate::control::{
     Batch, BatchReport, Condition, Gate, Go, Next, Step, Stopped, event::Evidence,
+    tree::FocusedField,
 };
 
 /// What earlier steps leave for later ones.
@@ -13,6 +14,10 @@ pub(super) struct Run {
     pub show: bool,
     /// Something was sent, so the screen may still be changing.
     pub sent: bool,
+    /// The next input is a text for the field that this step gives the keyboard to.
+    pub before_text: bool,
+    /// The field that such a tap was on.
+    pub tapped: Option<FocusedField>,
 }
 
 impl Run {
@@ -44,6 +49,8 @@ impl<C: Connect> Worker<C> {
             last: false,
             show: batch.show,
             sent: false,
+            before_text: false,
+            tapped: None,
         };
         let mut report = BatchReport {
             input: self.tracks.batch.as_ref().map(|track| track.input),
@@ -76,6 +83,7 @@ impl<C: Connect> Worker<C> {
                 continue;
             }
             run.last = i + 1 == count;
+            run.before_text = leads_to_text(&batch.steps[i + 1..]);
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
@@ -188,6 +196,8 @@ impl<C: Connect> Worker<C> {
         }
         let mut sent = false;
         let mut in_switcher = false;
+        let mut last_input: Option<&Step> = None;
+        let mut has_moved = false;
         for (i, step) in steps.iter().enumerate() {
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
@@ -205,7 +215,34 @@ impl<C: Connect> Worker<C> {
             in_switcher = matches!(step, Step::Go(Go::Recents));
             self.check_step(step, sent, most_time)
                 .map_err(|reason| (i, reason))?;
-            sent |= step.is_input();
+            if leaves {
+                has_moved = false;
+            }
+            // Any step may have moved the fields. An app can also open with its keyboard up.
+            if i > 0 && is_point(step) && leads_to_text(&steps[i + 1..]) {
+                let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
+                return Err((i, Reason::Invalid(why.into())));
+            }
+            let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
+            if has_moved && is_blind {
+                let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
+                return Err((i, Reason::Invalid(why.into())));
+            }
+            if is_for_focused(step) {
+                has_moved = match last_input {
+                    None => false,
+                    Some(Step::Tap { .. }) => true,
+                    Some(_) => {
+                        let why =
+                            "tap the field right before a text, unless the text is the first input";
+                        return Err((i, Reason::Invalid(why.into())));
+                    }
+                };
+            }
+            if step.is_input() {
+                sent = true;
+                last_input = Some(step);
+            }
         }
         Ok(())
     }
@@ -237,10 +274,18 @@ impl<C: Connect> Worker<C> {
             Step::Type { field, .. } => {
                 if sent && matches!(field, Field::Vouched(_)) {
                     return Err(Reason::Invalid(
-                        "nobody can vouch for a field after another input; type first, or in a request of its own".into(),
+                        "nobody has seen the keyboard after another input; leave it out, and the field is read".into(),
                     ));
                 }
-                typing(step, None).map_or(Ok(()), |request| check_text(&request))
+                let Some(request) = typing(step, None) else {
+                    return Ok(());
+                };
+                check_text(&request)?;
+                if sent && *field == Field::Focused {
+                    let planned = Planned::new(&request.text, Some(Layout::English))?;
+                    typing::check_length(&planned.strokes, &self.limits, self.deadline)?;
+                }
+                Ok(())
             }
             Step::Scroll {
                 until, max_steps, ..
@@ -327,8 +372,20 @@ impl<C: Connect> Worker<C> {
                     Target::Element(selector) if run.sent => {
                         Some(self.wait_until_ready(selector, &expect).await?)
                     }
+                    Target::Element(selector) if run.before_text => {
+                        Some(self.locate(selector).await?)
+                    }
                     _ => None,
                 };
+                run.tapped = None;
+                if run.before_text {
+                    let point = match (&target, &found) {
+                        (Target::Point(point), _) => *point,
+                        (_, Some((screen, mark))) => target_point(screen, *mark)?,
+                        _ => return Err(Reason::FieldUnclear),
+                    };
+                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
+                }
                 let tap = Tap {
                     expect: Some(expect),
                     seen: None,
@@ -343,8 +400,16 @@ impl<C: Connect> Worker<C> {
                 if run.sent && field == Field::Read {
                     self.wait_for_keyboard(&expect).await?;
                 }
-                let request = typing(&step, Some(expect)).ok_or(Reason::NoField)?;
-                let result = self.type_text(request, After::Settled).await;
+                let tapped = run.tapped.take();
+                let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
+                let found = match field {
+                    Field::Focused => Some(
+                        self.find_field(&expect, &request.text, tapped.as_ref())
+                            .await?,
+                    ),
+                    _ => None,
+                };
+                let result = self.type_text(request, After::Settled, found).await;
                 let result = self.explain(result).await;
                 self.release().await;
                 result
@@ -696,6 +761,26 @@ pub(super) fn goes_on(step: &Report) -> bool {
             .typed
             .as_ref()
             .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
+}
+
+fn is_point(step: &Step) -> bool {
+    let Step::Tap { target, .. } = step else {
+        return false;
+    };
+    matches!(target, Target::Point(_))
+}
+
+/// Whether the next input is a text for the field that has the keyboard then.
+pub(super) fn leads_to_text(rest: &[Step]) -> bool {
+    let next = rest.iter().find(|step| step.is_input());
+    next.is_some_and(is_for_focused)
+}
+
+fn is_for_focused(step: &Step) -> bool {
+    let Step::Type { field, .. } = step else {
+        return false;
+    };
+    *field == Field::Focused
 }
 
 fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {

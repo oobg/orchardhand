@@ -22,8 +22,8 @@ use tokio::{
 
 use super::saved;
 use crate::control::{
-    App, Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts,
-    Gate, Go, Input, Launch, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
+    Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
+    Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
     Touch, TreeReading,
 };
 
@@ -433,8 +433,8 @@ impl<D: Device> Device for Watched<D> {
         self.inner.capture().await
     }
 
-    async fn apps(&mut self) -> Result<Vec<App>, Fault> {
-        self.inner.apps().await
+    fn apps(&mut self) -> Listing {
+        self.inner.apps()
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {

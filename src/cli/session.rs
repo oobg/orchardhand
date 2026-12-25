@@ -29,13 +29,13 @@ use super::{
 use crate::{
     check,
     control::{
-        self, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field, Front, Halt,
-        KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll, Shot, ShotId,
-        Swipe, Tap, TapRead, Target,
+        self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
+        Front, Halt, KeyPress, Launch, Limits, Link, Method, Outcome, Reason, Report, Say, Scroll,
+        Shot, ShotId, Swipe, Tap, TapRead, Target,
         keys::Layout,
         tree::{Read, Tree, Unread},
     },
-    elements::{self, List, Named, NoSection, Part, Unclear},
+    elements::{self, List, Named, NoSection, Part, Unclear, Wanted},
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -350,7 +350,20 @@ impl Session {
                 press,
                 wait,
                 show,
-            } => self.tap_named(named, *press, *wait, *show, timer).await,
+            } => {
+                let wanted = Wanted::Named(named.clone());
+                self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
+            Request::Spot { named } => self.spot(named, timer).await,
+            Request::TapSpot {
+                spot,
+                press,
+                wait,
+                show,
+            } => {
+                let wanted = Wanted::Spot(spot.clone());
+                self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
             Request::Tap { capture, show, .. }
             | Request::Key { capture, show, .. }
             | Request::Swipe { capture, show, .. }
@@ -811,14 +824,24 @@ impl Session {
     /// before stands in for a picture.
     async fn tap_named(
         &mut self,
-        named: &Named,
+        wanted: Wanted,
         press: Press,
         wait: Wait,
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (mut answer, changed) = self.tap_chosen(named, press, wait, show, timer).await?;
+        let (mut answer, changed) = self.tap_chosen(wanted, press, wait, show, timer).await?;
         answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
+    }
+
+    async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        let app = name_of(&front).ok_or_else(|| Why::from(&Unclear::NoApp))?;
+        let found = elements::spot(&tree, &app, named);
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.spot = Some(found.map_err(|why| Why::from(&why))?);
+        answer.app = Some(app);
         Ok(answer)
     }
 
@@ -878,7 +901,7 @@ impl Session {
         }
         let (named, goal) = (named.clone(), listed.goal.clone());
         let goal = next.flatten().unwrap_or(&goal);
-        let tapped = self.tap_chosen(&named, press, Wait::Seen, false, timer);
+        let tapped = self.tap_chosen(Wanted::Named(named), press, Wait::Seen, false, timer);
         let (mut answer, changed) = tapped.await?;
         if let Some(tree) = changed {
             answer.list = self.list(&tree, goal).ok();
@@ -895,7 +918,7 @@ impl Session {
     /// Also the new screen, if it changed before the tap.
     async fn tap_chosen(
         &mut self,
-        named: &Named,
+        wanted: Wanted,
         press: Press,
         wait: Wait,
         show: bool,
@@ -905,6 +928,16 @@ impl Session {
         self.recheck_switcher(timer).await;
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
+        let screen = match &wanted {
+            Wanted::Named(named) => named.screen.clone(),
+            Wanted::Spot(spot) if expect != Expect::App(spot.app.clone()) => {
+                return Err(Why::new(
+                    Code::WrongApp,
+                    "the app in front is not the one that this place was saved for",
+                ));
+            }
+            Wanted::Spot(_) => None,
+        };
         let tap = TapRead {
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
@@ -912,12 +945,12 @@ impl Session {
                 reader: READER.into(),
                 ..Read::default()
             },
-            seen: named.screen.clone(),
+            seen: screen,
             expect: Some(expect),
             press,
             wait: wait_of(wait, show),
         };
-        let (pick, unclear) = elements::picker(named.clone());
+        let (pick, unclear) = elements::picker(wanted);
         let seen = self.seen.take();
         let control = self.asking();
         let mut done = timer
@@ -1179,6 +1212,7 @@ impl Session {
             .stopped
             .as_ref()
             .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
+        let stops = report.stopped.is_some();
         let mut last = match report.stopped {
             None => {
                 let mut last = report
@@ -1200,6 +1234,11 @@ impl Session {
         };
         let sent = done > 0 || last.outcome != Outcome::NotSent;
         let partial = done > 0 && last.outcome == Outcome::NotSent;
+        // The keys of a text went out, but nobody knows that it is there.
+        let is_cut = stops
+            && last.outcome == Outcome::Sent
+            && matches!(moves.get(done), Some(Move::Type { .. }))
+            && done + 1 < moves.len();
         last.front = report.front;
         last.capture = report.capture;
         last.change = report.change;
@@ -1210,7 +1249,7 @@ impl Session {
         }
         let show = show && sent && !was_halted;
         let mut answer = self.conclude((last, stopped), show, timer).await;
-        if partial {
+        if partial || is_cut {
             answer.outcome = Ending::Partial;
         }
         answer.done = Some(done);
@@ -1381,6 +1420,10 @@ pub(crate) async fn describe(control: &Control) -> Found {
                 found.locked = health.locked;
                 found.battery = health.power.percent;
                 found.charging = health.power.charging;
+                let is_usable = found.locked != Some(true) && found.developer_mode != Some(false);
+                if is_usable && control.are_apps_silent() {
+                    found.error = Some(APPS_SILENT.into());
+                }
             }
         }
         Link::Connecting => found.error = Some("connecting".into()),
@@ -1513,12 +1556,13 @@ fn step_of(step: &Move) -> Result<control::Step, Why> {
     })
 }
 
-/// Naming the keyboard also says that the field is not a password.
+/// Naming the keyboard also says that the field is not a password. Without it, the text
+/// of the screen has to say so.
 fn field(keyboard: Option<Keyboard>) -> Field {
     match keyboard {
         Some(Keyboard::Korean) => Field::Vouched(Layout::Korean),
         Some(Keyboard::English) => Field::Vouched(Layout::English),
-        None => Field::Read,
+        None => Field::Focused,
     }
 }
 

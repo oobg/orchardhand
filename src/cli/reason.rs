@@ -54,7 +54,7 @@ codes! {
         "Another app came to the front while the picture was taken or the screen was read."
         "Repeat the command.";
     WrongApp "wrong_app"
-        "The app in front is not the one in your last picture, or not the one of the screen that --screen names."
+        "The app in front is not the one in your last picture, not the one of the screen that --screen names, or not the one of a saved place."
         "Look again with `ohand screen --image now.png` or `ohand screen`, and check where you are.";
     AppNotFound "app_not_found"
         "No app has a name like this, or several do."
@@ -122,6 +122,15 @@ codes! {
     ScreenUnreadable "screen_unreadable"
         "It is not known which keyboard is on the screen."
         "Look at the picture and add --keyboard korean or --keyboard english.";
+    NoField "no_field"
+        "No text field has the cursor and the keyboard on the screen."
+        "Tap the field, then look with `ohand screen --image now.png`.";
+    SecretField "secret_field"
+        "The field is for a password or a code, so nothing was typed."
+        "Leave it to the owner. Do not look for a way around it.";
+    FieldUnclear "field_unclear"
+        "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
+        "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
     NotFound "not_found"
         "Nothing on the screen has exactly this name, or not that many do."
         "See the names with `ohand screen`. It may also be further down: swipe, then try again.";
@@ -194,6 +203,9 @@ codes! {
     Iphone "iphone"
         "The iPhone answered with an error, or the connection broke."
         "Read the message. Look with `ohand screen --image now.png` before you go on. It also connects again.";
+    AppsSilent "apps_silent"
+        "The iPhone answers, but not when it is asked for its apps or to open one."
+        "Ask the owner to restart the iPhone and unlock it once. That helped the one time that this was seen.";
     NetFailed "net_failed"
         "`ohand net` could not read what Safari sends and receives."
         "Read the message. Safari has to be open, and the Web Inspector has to be on in its settings. Only the owner turns that on.";
