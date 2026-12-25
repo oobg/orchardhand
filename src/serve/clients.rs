@@ -12,6 +12,8 @@ use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
+use crate::cli::setup::words::Language;
+
 /// The largest document the draft recommends to accept.
 const MAX_DOCUMENT: usize = 5 * 1024;
 const MAX_NAME: usize = 60;
@@ -277,23 +279,53 @@ impl Client {
 }
 
 /// What the owner should know before approving an app.
-pub fn warnings(client_id: &str, redirect: &Url) -> Vec<String> {
-    let mut warnings =
-        vec!["Nobody has checked the app's name. Any app can call itself this.".to_owned()];
+pub enum Warning {
+    Unchecked,
+    /// The access goes to a program on the device that opened the page.
+    ToThatDevice,
+    /// The app says it is from another website than this one, which gets the access.
+    OtherSite(String),
+}
+
+impl Warning {
+    pub fn told_in(&self, language: Language) -> String {
+        match (self, language) {
+            (Self::Unchecked, Language::English) => {
+                "Nobody has checked the app's name. Any app can call itself this.".into()
+            }
+            (Self::Unchecked, Language::Korean) => {
+                "앱 이름은 아무도 확인하지 않았습니다. 어떤 앱이든 이 이름을 쓸 수 있습니다.".into()
+            }
+            (Self::ToThatDevice, Language::English) => {
+                "This gives access to a program on the device that opened the page. Continue only \
+                 if you just started connecting there."
+                    .into()
+            }
+            (Self::ToThatDevice, Language::Korean) => {
+                "이 페이지를 연 기기에 있는 프로그램이 접근 권한을 받습니다. 방금 그 기기에서 직접 연결을 \
+                 시작했을 때만 계속하세요."
+                    .into()
+            }
+            (Self::OtherSite(site), Language::English) => {
+                format!("The app's ID is on another website than {site}, which gets the access.")
+            }
+            (Self::OtherSite(site), Language::Korean) => format!(
+                "접근 권한은 웹사이트 {site}에서 받지만, 앱 ID는 다른 웹사이트에 있습니다."
+            ),
+        }
+    }
+}
+
+pub fn warnings(client_id: &str, redirect: &Url) -> Vec<Warning> {
+    let mut warnings = vec![Warning::Unchecked];
     let returns_to = redirect.host_str().unwrap_or_default();
     if is_loopback(redirect) {
-        warnings.push(
-            "This gives access to a program on the device that opened the page. Continue only if \
-             you just started connecting there."
-                .into(),
-        );
+        warnings.push(Warning::ToThatDevice);
     } else {
         let described_at = Url::parse(client_id).ok();
         let described_at = described_at.as_ref().and_then(Url::host_str);
         if described_at.is_some_and(|host| host != returns_to) {
-            warnings.push(format!(
-                "The app's ID is on another website than {returns_to}, which gets the access."
-            ));
+            warnings.push(Warning::OtherSite(returns_to.into()));
         }
     }
     warnings
@@ -534,7 +566,11 @@ mod tests {
 
     #[test]
     fn the_owner_is_warned_about_names_and_other_websites() {
-        let warnings = |id: &str, to: &str| warnings(id, &Url::parse(to).unwrap());
+        let warnings = |id: &str, to: &str| {
+            let all = warnings(id, &Url::parse(to).unwrap());
+            let told = all.iter().map(|w| w.told_in(Language::English));
+            told.collect::<Vec<_>>()
+        };
         let id = "https://app.example/client.json";
         assert_eq!(warnings(id, "https://app.example/back").len(), 1);
         assert_eq!(

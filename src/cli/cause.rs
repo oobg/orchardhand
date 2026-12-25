@@ -20,7 +20,7 @@ use super::{
 use crate::control::APPS_SILENT;
 
 macro_rules! causes {
-    ($($name:ident $code:literal $means:literal $next:literal;)*) => {
+    ($($name:ident $code:literal $means:literal $next:literal $korean:literal $then:literal;)*) => {
         /// For programs. The words stay the same between versions.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         pub enum Cause { $(#[serde(rename = $code)] $name,)* }
@@ -40,6 +40,11 @@ macro_rules! causes {
             pub fn next(self) -> &'static str {
                 match self { $(Self::$name => $next,)* }
             }
+
+            /// The same two for an owner who reads Korean.
+            pub fn in_korean(self) -> (&'static str, &'static str) {
+                match self { $(Self::$name => ($korean, $then),)* }
+            }
         }
     };
 }
@@ -47,64 +52,104 @@ macro_rules! causes {
 causes! {
     NoTailscale "no_tailscale"
         "Tailscale is not running on this computer."
-        "Turn on Tailscale on this computer and try again.";
+        "Turn on Tailscale on this computer and try again."
+        "이 컴퓨터에서 Tailscale이 실행되고 있지 않습니다."
+        "이 컴퓨터에서 Tailscale을 켜고 다시 해 보세요.";
     NotInTailnet "not_in_tailnet"
         "No device in your tailnet has the saved address. It may have changed."
-        "Read the address in the Tailscale app of the iPhone and save it with `ohand use`.";
+        "Read the address in the Tailscale app of the iPhone and save it with `ohand use`."
+        "저장된 주소를 쓰는 기기가 테일넷에 없습니다. 주소가 바뀌었을 수 있습니다."
+        "아이폰의 Tailscale 앱에서 주소를 확인하고 `ohand use` 명령으로 저장하세요.";
     Offline "iphone_offline"
         "Tailscale says that the iPhone is offline."
-        "Wake the iPhone and check in its Tailscale app that it is connected.";
+        "Wake the iPhone and check in its Tailscale app that it is connected."
+        "Tailscale에서는 아이폰이 오프라인이라고 합니다."
+        "아이폰을 깨우고, 아이폰의 Tailscale 앱에서 연결돼 있는지 확인하세요.";
     Refused "connection_refused"
         "The iPhone refuses new connections. It does so on cellular data, and maybe also after a restart until it was unlocked."
-        "Connect the iPhone to Wi-Fi, unlock it once and try again.";
+        "Connect the iPhone to Wi-Fi, unlock it once and try again."
+        "아이폰이 새 연결을 거절합니다. 셀룰러 데이터를 쓸 때 그렇고, 다시 시작한 뒤 잠금을 풀기 전에도 그럴 수 있습니다."
+        "아이폰을 와이파이에 연결하고 잠금을 한 번 푼 다음 다시 해 보세요.";
     NoAnswer "no_answer"
         "The iPhone did not answer in time. It may be asleep, off, or without a network."
-        "Wake the iPhone, unlock it and try again.";
+        "Wake the iPhone, unlock it and try again."
+        "아이폰이 제때 답하지 않았습니다. 잠자고 있거나, 꺼져 있거나, 네트워크가 없을 수 있습니다."
+        "아이폰을 깨우고 잠금을 푼 다음 다시 해 보세요.";
     Lost "connection_lost"
         "There was a connection, and it broke."
-        "Run any command to connect again.";
+        "Run any command to connect again."
+        "연결돼 있었는데 끊겼습니다."
+        "아무 명령이나 실행하면 다시 연결합니다.";
     Proxy "proxy_failed"
         "The proxy did not connect to the iPhone."
-        "Check that the proxy runs and allows connections to the iPhone.";
+        "Check that the proxy runs and allows connections to the iPhone."
+        "프록시가 아이폰에 연결하지 못했습니다."
+        "프록시가 실행 중인지, 아이폰으로 가는 연결을 허용하는지 확인하세요.";
     Tunnel "tunnel_blocked"
         "The first connection worked, but not the second one, for the tunnel. Often a firewall or a proxy is on the way."
-        "Allow it there, or run `ohand serve` on another computer in your tailnet.";
+        "Allow it there, or run `ohand serve` on another computer in your tailnet."
+        "첫 번째 연결은 됐지만, 터널에 쓰는 두 번째 연결이 되지 않았습니다. 중간에 방화벽이나 프록시가 있을 때가 많습니다."
+        "거기서 연결을 허용하거나, 테일넷의 다른 컴퓨터에서 `ohand serve` 명령을 실행하세요.";
     OtherDevice "other_device"
         "Whatever answered did not prove that it is your iPhone."
-        "Check the saved address, and do not pair again because of this.";
+        "Check the saved address, and do not pair again because of this."
+        "답한 기기가 내 아이폰이라는 것을 증명하지 못했습니다."
+        "저장된 주소를 확인하세요. 이 일 때문에 다시 페어링하지는 마세요.";
     PairingRefused "pairing_refused"
         "The iPhone refused this pairing."
-        "Only if you removed the pairing on the iPhone, pair again with `ohand pair`.";
+        "Only if you removed the pairing on the iPhone, pair again with `ohand pair`."
+        "아이폰이 이 페어링을 거절했습니다."
+        "아이폰에서 페어링을 지웠을 때만 `ohand pair` 명령으로 다시 페어링하세요.";
     PairingFile "pairing_file"
         "The pairing file is missing, damaged, too old, or open to other users."
-        "Do what the message says about the pairing file.";
+        "Do what the message says about the pairing file."
+        "페어링 파일이 없거나, 손상됐거나, 너무 오래됐거나, 다른 사용자가 열 수 있습니다."
+        "페어링 파일에 대한 메시지의 안내를 따르세요.";
     DeveloperMode "developer_mode_off"
         "Developer Mode is off on the iPhone."
-        "Turn on Developer Mode in Settings > Privacy & Security on the iPhone.";
+        "Turn on Developer Mode in Settings > Privacy & Security on the iPhone."
+        "아이폰의 개발자 모드가 꺼져 있습니다."
+        "아이폰의 설정에서 개인정보 보호 및 보안으로 들어가 개발자 모드를 켜세요.";
     Locked "locked"
         "The iPhone is locked."
-        "Ask the owner to unlock it, because ohand never does.";
+        "Ask the owner to unlock it, because ohand never does."
+        "아이폰이 잠겨 있습니다."
+        "아이폰의 잠금을 직접 푸세요. ohand는 잠금을 풀지 않습니다.";
     AppsSilent "apps_silent"
         "The iPhone answers, but not when it is asked for its apps or to open one."
-        "Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen.";
+        "Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen."
+        "아이폰이 답은 하지만, 앱 목록을 묻거나 앱을 열어 달라고 하면 답하지 않습니다."
+        "아이폰을 다시 시작하고 잠금을 한 번 푸세요. 이런 일을 한 번 봤는데, 그때는 이렇게 해서 됐습니다.";
     DeveloperImage "developer_image"
         "The developer services of the iPhone did not start."
-        "Keep the iPhone unlocked and try again, and restart it if that does not help.";
+        "Keep the iPhone unlocked and try again, and restart it if that does not help."
+        "아이폰의 개발자 서비스가 시작되지 않았습니다."
+        "아이폰의 잠금을 푼 채로 다시 해 보세요. 그래도 안 되면 아이폰을 다시 시작하세요.";
     Preparing "preparing"
         "The developer services are being started, as after every restart."
-        "Keep the iPhone unlocked and ask again in a minute.";
+        "Keep the iPhone unlocked and ask again in a minute."
+        "개발자 서비스를 시작하고 있습니다. 아이폰을 다시 시작한 뒤에는 늘 이렇게 합니다."
+        "아이폰의 잠금을 푼 채로 두고 1분 뒤에 다시 확인하세요.";
     Connecting "connecting"
         "The connection is being made."
-        "Ask again in a few seconds.";
+        "Ask again in a few seconds."
+        "연결하고 있습니다."
+        "몇 초 뒤에 다시 확인하세요.";
     InUse "in_use"
         "Another request is running, or another ohand has the iPhone."
-        "Wait until it is done, or stop it.";
+        "Wait until it is done, or stop it."
+        "다른 요청이 실행 중이거나, 다른 ohand가 아이폰을 쓰고 있습니다."
+        "끝날 때까지 기다리거나 그것을 멈추세요.";
     NoCable "no_cable"
         "No iPhone was saved, and there is not exactly one on the cable."
-        "Connect one iPhone by cable, or save one with `ohand use`.";
+        "Connect one iPhone by cable, or save one with `ohand use`."
+        "저장된 아이폰이 없고, 케이블로 연결된 아이폰이 한 대가 아닙니다."
+        "아이폰 한 대를 케이블로 연결하거나, `ohand use` 명령으로 아이폰을 저장하세요.";
     Unknown "unknown"
         "Nobody can tell why. The message says which step failed."
-        "Do what the message says, or run `ohand stop` and then `ohand status --verbose` to see the last step.";
+        "Do what the message says, or run `ohand stop` and then `ohand status --verbose` to see the last step."
+        "이유를 알 수 없습니다. 어느 단계에서 실패했는지는 메시지에 있습니다."
+        "메시지의 안내를 따르세요. 안내가 없으면 `ohand stop` 명령을 실행한 다음 `ohand status --verbose` 명령으로 마지막 단계를 확인하세요.";
 }
 
 impl Cause {
