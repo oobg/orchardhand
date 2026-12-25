@@ -10,6 +10,8 @@
 //! The picture goes from the iPhone to the page and is not kept. An agent on this
 //! computer could see the page, so protected apps are not on it either.
 
+mod words;
+
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs, io,
@@ -52,7 +54,7 @@ use super::{
 use crate::{
     aloud::{warn, warn_once},
     cli::{
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         why,
     },
     control::{Fronts, Heard},
@@ -323,6 +325,8 @@ struct Page {
     /// By the hashes of their tokens.
     tokens: Arc<Mutex<HashMap<String, Opened>>>,
     origin: Arc<str>,
+    /// Of this computer.
+    language: Language,
     stop: CancellationToken,
 }
 
@@ -338,6 +342,15 @@ struct Opened {
 struct Token(String);
 
 pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> io::Result<View> {
+    open_in(Language::of_this_computer(), store, desk, screen).await
+}
+
+pub(super) async fn open_in(
+    language: Language,
+    store: Store,
+    desk: Desk,
+    screen: Option<Arc<dyn Screen>>,
+) -> io::Result<View> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     change_door(&store, |door| {
@@ -355,6 +368,7 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
         curtain: Curtain::new(),
         tokens: Arc::default(),
         origin: format!("http://127.0.0.1:{port}").into(),
+        language,
         stop: stop.clone(),
     };
     let closed = stop.clone();
@@ -388,6 +402,9 @@ fn router(page: Page) -> Router {
     let file = |kind: &'static str, data: &'static [u8]| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], data) })
     };
+    let told = |kind: &'static str, text: String| {
+        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
+    };
     Router::new()
         .route("/live", get(live))
         .route("/video", get(video))
@@ -398,7 +415,14 @@ fn router(page: Page) -> Router {
         .route("/open", post(trade))
         .route(
             "/",
-            file("text/html; charset=utf-8", include_bytes!("page.html")),
+            told("text/html; charset=utf-8", words::page(page.language)),
+        )
+        .route(
+            "/words.js",
+            told(
+                "text/javascript; charset=utf-8",
+                words::script(page.language),
+            ),
         )
         .route("/page.css", file("text/css", include_bytes!("page.css")))
         .route(
@@ -581,7 +605,11 @@ impl Page {
         let state = self.store.read().ok();
         let live = self.desk.live();
         live.want_names();
-        let events = live.events();
+        let mut events = live.events();
+        for event in &mut events {
+            let why = event.reason.take();
+            event.reason = why.map(|why| words::reason(why, self.language));
+        }
         let seen = *self.curtain.seen.borrow();
         // Read once, so that the two below never contradict each other.
         let released = state
