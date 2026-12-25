@@ -349,6 +349,7 @@ it.
 ohand grid screen --image now.png     # with the app in front
 ohand zone set feed B6:O30            # from the first cell to the last, both included
 ohand swipe up --in feed
+ohand tap --name Open --in feed       # only if it is in there
 ohand zone list                       # the zones on this iPhone, in percent of the screen
 ohand zone remove feed
 ```
@@ -359,8 +360,11 @@ ohand zone remove feed
   `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
 - It is saved as a part of the screen. When the app moves its list, set the zone again.
 - Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
-- `ohand run` and agents of `ohand serve` do not know zones yet, except those that are off limits. This was tried with a
-  pretend iPhone only.
+- A tap by name or by a saved place can be limited to a zone, also as a step of `ohand run`. When the point that it would
+  tap is not in there, nothing is sent (`outside_zone`). When several have the name, you still choose by number, or by
+  type. A point such as `0.5 0.3` cannot have a zone.
+- `ohand run` does not swipe in zones yet, and presets do not know them. Agents of `ohand serve` only know those that are
+  off limits. This was tried with a pretend iPhone only.
 
 `ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
 

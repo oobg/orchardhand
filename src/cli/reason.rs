@@ -83,6 +83,9 @@ codes! {
     OffLimits "off_limits"
         "The finger would touch a part of this app that the owner keeps out of. Nothing touched it."
         "Do not look for a way around it. Tell the owner, who sees these parts with `ohand zone list`.";
+    OutsideZone "outside_zone"
+        "What you named is on the screen, but not in the zone of --in. Nothing touched it."
+        "Look with `ohand screen`. It may be another one with the same name, or the app moved it.";
     Locked "locked"
         "The iPhone is locked."
         "Ask the owner to unlock it. ohand never does.";

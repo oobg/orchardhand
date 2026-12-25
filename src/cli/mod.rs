@@ -60,7 +60,7 @@ use crate::{
         Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -148,6 +148,9 @@ pub enum Command {
         /// opened since is tapped
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE", conflicts_with = "y")]
+        zone: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -717,6 +720,7 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Tap { zone: Some(_), .. }
                 | Self::Tap {
                     at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
@@ -838,7 +842,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
     })
 }
 
-async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode> {
+async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     let find = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
@@ -848,7 +852,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
         _ => None,
     };
-    let (request, image, out) = match command {
+    let inside = match &mut command {
+        Command::Tap { zone, .. } => zone.take(),
+        _ => None,
+    };
+    let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             let is_served = choose(&dir, &address).await?;
@@ -1122,7 +1130,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 };
                 points.get(address, name)
             };
-            let (mut request, image) = batch(&file, look, place)?;
+            let zone = |name: &str| {
+                let address = saved_or(find(given.clone())?)?;
+                Zones::load(&dir)?.bounds(&address, name)
+            };
+            let (mut request, image) = batch(&file, look, place, zone)?;
             use_aliases(&dir, &mut request)?;
             (request, image, out)
         }
@@ -1135,6 +1147,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
+    if let Some(zone) = inside {
+        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+    }
     let began = Instant::now();
     let answer = match named {
         Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
@@ -1971,8 +1986,9 @@ fn batch(
     file: &Path,
     look: Look,
     place: impl FnMut(&str) -> Result<Spot>,
+    zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<(Request, Option<PathBuf>)> {
-    let steps = script::steps(&read_file(file)?, place)?;
+    let steps = script::steps(&read_file(file)?, place, zone)?;
     let request = Request::Batch {
         steps: steps.into_iter().map(|(_, step)| step).collect(),
         capture: look.capture,
@@ -2023,6 +2039,10 @@ fn request(command: Command) -> Result<Asked> {
             (request, None, out)
         }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
+        // Whoever knows the zones has taken it out before.
+        Command::Tap { zone: Some(_), .. } => {
+            return Err(Error::Invalid("a zone does not work here".into()));
+        }
         Command::Tap {
             at,
             y,
@@ -2030,6 +2050,7 @@ fn request(command: Command) -> Result<Asked> {
             kind,
             number,
             screen,
+            zone: _,
             double,
             hold,
             wait,
@@ -2156,7 +2177,8 @@ fn request(command: Command) -> Result<Asked> {
             file, look, out, ..
         } => {
             let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
-            let (request, image) = batch(&file, look, no_place)?;
+            let no_zone = |_: &str| Err(Error::Invalid("a zone does not work here".into()));
+            let (request, image) = batch(&file, look, no_place, no_zone)?;
             (request, image, out)
         }
         Command::Devices { .. }
