@@ -104,10 +104,11 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
-    /// These cannot be made with keys, for example emoji and 漢字.
-    Characters(Vec<char>),
-    /// The keys exist, but the letters would join into this text instead.
-    WouldBecome(String),
+    /// No keys make the characters at these places, for example emoji and 漢字. The first
+    /// is 1. The text may be private, so this does not repeat any of it.
+    Characters(Vec<usize>),
+    /// The keys exist, but from this place on the letters would join into another text.
+    WouldJoin(usize),
     /// The text has letters and the current keyboard is not known.
     LayoutUnknown,
 }
@@ -116,10 +117,18 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Characters(chars) => {
-                let shown: Vec<String> = chars.iter().map(|c| format!("{c:?}")).collect();
-                write!(f, "no key makes {}", shown.join(", "))
+                const MOST: usize = 5;
+                let shown: Vec<_> = chars.iter().take(MOST).map(usize::to_string).collect();
+                write!(f, "no key makes character {} of it", shown.join(", "))?;
+                match chars.len().checked_sub(MOST) {
+                    Some(more @ 1..) => write!(f, ", and {more} more"),
+                    _ => Ok(()),
+                }
             }
-            Self::WouldBecome(text) => write!(f, "the keys would make {text:?} instead"),
+            Self::WouldJoin(at) => write!(
+                f,
+                "from character {at} of it on, the letters would join into something else"
+            ),
             Self::LayoutUnknown => write!(f, "the phone's current keyboard is not known"),
         }
     }
@@ -132,11 +141,9 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
     let mut refused = Vec::new();
     let mut layout = start;
     let mut unknown = false;
-    for c in text.chars() {
+    for (i, c) in text.chars().enumerate() {
         let Some((needs, keys)) = keys_for(c) else {
-            if !refused.contains(&c) {
-                refused.push(c);
-            }
+            refused.push(i + 1);
             continue;
         };
         if let Some(needs) = needs {
@@ -163,7 +170,9 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
     // Without letters both keyboards give the same text, so either will do.
     let result = play(&strokes, start.unwrap_or(Layout::English));
     if result != text {
-        return Err(Refused::WouldBecome(result));
+        let is_same = |(a, b): &(char, char)| a == b;
+        let same = result.chars().zip(text.chars()).take_while(is_same).count();
+        return Err(Refused::WouldJoin(same + 1));
     }
     Ok(Plan { strokes, layout })
 }
@@ -683,12 +692,10 @@ mod tests {
 
     #[test]
     fn separate_letters_that_would_join_are_refused() {
-        for (text, joined) in [("ㅋㅋㅠㅠ", "ㅋ큐ㅠ"), ("ㄲㅘ", "꽈"), ("가ㄱ", "각")]
-        {
-            assert_eq!(
-                plan(text, Some(Layout::Korean)),
-                Err(Refused::WouldBecome(joined.into()))
-            );
+        for (text, at) in [("ㅋㅋㅠㅠ", 2), ("ㄲㅘ", 1), ("가ㄱ", 1)] {
+            let refused = plan(text, Some(Layout::Korean)).unwrap_err();
+            assert_eq!(refused, Refused::WouldJoin(at));
+            assert!(!text.chars().any(|c| refused.to_string().contains(c)));
         }
     }
 
@@ -736,7 +743,7 @@ mod tests {
     fn refuses_the_whole_text_when_one_character_has_no_key() {
         assert_eq!(
             plan("좋아요 👍 漢字\n", Some(Layout::Korean)),
-            Err(Refused::Characters(vec!['👍', '漢', '字', '\n']))
+            Err(Refused::Characters(vec![5, 7, 8, 9]))
         );
         // A cluster on its own has no single key, and typing its parts is ambiguous.
         assert!(plan("ㄳ", Some(Layout::Korean)).is_err());
