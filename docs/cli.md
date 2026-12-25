@@ -321,10 +321,10 @@ swipe up
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
   picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
-- When the keyboard came up or closed since the start of the run, a `tap` at a point before a `type` is refused too
-  (`field_unclear`), because the keyboard moves the screen.
-- After a `swipe`, a `tap` at a point before a `type` is refused before the first step goes out. Send the steps up to the
-  `swipe`, look at a new picture, and then send the `tap` and the `type`.
+- A `tap` at a point before a `type` has to be the first step, or come after `open`, `home` or `back` with only `wait`
+  between them. After any other step the field may be in another place, so such a run is refused before the first step
+  goes out. End the run before that `tap`, look at a new picture, and send the rest then.
+- Look at a picture first where an app opens with its keyboard already up.
 - After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.
