@@ -686,6 +686,8 @@ impl std::fmt::Display for Overlap {
 
 /// A field is under a button only if it is this many times as large.
 const LARGER: f64 = 2.0;
+/// A field for a few lines is at most this high. A question of an app does not fit into it.
+const LOW: f64 = 120.0;
 /// So many keys make a keyboard.
 const KEYBOARD: usize = 10;
 /// The most points above the first row of keys.
@@ -763,6 +765,20 @@ impl fmt::Debug for RawTree {
 
 impl Element {
     /// Whether it is a part of a web page.
+    /// Whether this is only a text, and all of it lies in this low field. An app can write
+    /// there what the field is for, and such a text takes no taps.
+    fn is_hint_in(&self, field: &Self) -> bool {
+        let is_open = matches!(field.kind, Kind::TextField | Kind::SearchField);
+        let (Some(text), Some(around)) = (self.frame, field.frame) else {
+            return false;
+        };
+        self.kind == Kind::Text
+            && is_open
+            && self.is_web() == field.is_web()
+            && around.height <= LOW
+            && around.holds(text)
+    }
+
     fn is_web(&self) -> bool {
         self.raw.bits.iter().any(|bit| 1 << bit == WEB)
     }
@@ -963,7 +979,7 @@ impl Tree {
 
     /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
     /// list does not say what is on top, so nothing else may be at that point, but for what is
-    /// [`Self::is_under`] it. No other point is tried instead.
+    /// [`Self::is_under`] it and for its [`hint`](Element::is_hint_in). No other point is tried instead.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
@@ -979,7 +995,7 @@ impl Tree {
         }
         let over = self.elements.iter().find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
-            is_there && !self.is_under(e, element)
+            is_there && !self.is_under(e, element) && !e.is_hint_in(element)
         });
         if let Some(over) = over {
             return Err(Reason::Overlapped(Overlap {
@@ -2090,6 +2106,41 @@ mod tests {
         assert!(!taps(Some(SAFARI), vec![bar(&[BUTTON]), below]));
         let own = placed(&[BUTTON], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
         assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
+    }
+
+    #[test]
+    fn a_field_can_be_tapped_under_a_text_that_lies_in_it() {
+        const TEXT: u32 = 6;
+        const WEB: u32 = 17;
+        let around = [60.0, 860.0, 300.0, 40.0];
+        let taps = |over: RawElement, field: RawElement| taps_last(vec![over, field]);
+        let field = || placed(&[FIELD], None, around);
+        let text = |frame| placed(&[TEXT], Some("Message"), frame);
+        let inside = [72.0, 868.0, 230.0, 24.0];
+        assert_eq!(taps(text(inside), field()), Ok(()));
+        assert_eq!(taps(text(around), field()), Ok(()));
+        // Not a text that goes on outside of the field.
+        for frame in [[72.0, 868.0, 340.0, 24.0], [72.0, 800.0, 230.0, 92.0]] {
+            assert!(taps(text(frame), field()).is_err(), "{frame:?}");
+        }
+        // Not what can take the tap, or what nobody knows, or a page over the app.
+        for bits in [
+            &[BUTTON][..],
+            &[BUTTON, TEXT],
+            &[1],
+            &[FIELD],
+            &[],
+            &[TEXT, WEB],
+        ] {
+            let over = placed(bits, Some("Message"), inside);
+            assert!(taps(over, field()).is_err(), "{bits:?}");
+        }
+        // A question of an app fits into a high field, and its text says nothing about what
+        // else is there.
+        let high = placed(&[FIELD], None, [0.0, 100.0, 428.0, 700.0]);
+        assert!(taps(text([100.0, 430.0, 228.0, 40.0]), high).is_err());
+        // Only for a field.
+        assert!(taps(text(inside), placed(&[BUTTON], None, around)).is_err());
     }
 
     /// As measured in the list of tabs in Safari.
