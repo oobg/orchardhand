@@ -9979,12 +9979,16 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
         (2, "the title before the first", title),
         (2, "another app at first", other_app),
     ] {
-        let (phone, control, typed) = before_a_text_by_reading(true).await;
-        at(&phone).during_later_tree = Some((at_reading, change));
-        let report = control.type_read(typed).await;
-        assert_eq!(report.outcome, Outcome::NotSent, "{name}");
-        assert_eq!(key_presses(&phone), 0, "{name}");
-        assert!(!at(&phone).has_keys, "{name}");
+        // The second text needs Caps Lock first, which is a key too.
+        for text in ["가", "가 a"] {
+            let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+            typed.text = text.into();
+            at(&phone).during_later_tree = Some((at_reading, change));
+            let report = control.type_read(typed).await;
+            assert_eq!(report.outcome, Outcome::NotSent, "{name}");
+            assert_eq!(key_presses(&phone), 0, "{name}");
+            assert!(!at(&phone).has_keys, "{name}");
+        }
     }
 }
 

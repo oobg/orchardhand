@@ -3185,15 +3185,13 @@ impl<C: Connect> Worker<C> {
             && planned.has_switch()
             && self.caps_switches.is_none();
         let (known, mut field) = match (&focused, &first) {
-            // The last look at the whole screen comes right before the letters.
-            (Some(wanted), Some(first)) if !tries_switch => {
-                match self.arm_on_same(&expect, wanted, first).await? {
-                    Armed::Ready(known, field) => (known, field),
-                    Armed::Moved(report) => return Ok(*report),
-                }
-            }
+            // The whole screen is compared before any key, and Caps Lock is one.
+            (Some(wanted), Some(first)) => match self.arm_on_same(&expect, wanted, first).await? {
+                Armed::Ready(known, field) => (known, field),
+                Armed::Moved(report) => return Ok(*report),
+            },
             // Nobody else has seen where the letters go.
-            (Some(wanted), _) => self.arm_for(&expect, wanted).await?,
+            (Some(wanted), None) => self.arm_for(&expect, wanted).await?,
             (None, _) if has_keys => self.arm_and_look(&expect).await?,
             (None, _) => (self.arm_keys(&expect).await?, None),
         };
