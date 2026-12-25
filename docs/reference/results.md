@@ -88,7 +88,8 @@ reopening an app has to wait.
 | `NotFound` | Nothing matches. It lists what is on screen |
 | `Ambiguous` | Several match. It lists them |
 | `OldMark` | The mark is from an earlier reading |
-| `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now. For a screen that was read as text, `Covered` also means that another element is in the same place, whichever is on top |
+| `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now |
+| `Overlapped` | Another element is in the same place, and the iPhone does not say which is on top. It gives the type and the frame of that element, without its text |
 | `StillThere` | The element did not go away |
 
 ### Touch and text
