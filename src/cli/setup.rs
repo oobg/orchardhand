@@ -862,8 +862,10 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
         Cause::InUse => Line::InUse,
         Cause::Proxy => Line::Proxy,
         Cause::Tunnel => Line::Tunnel,
-        // Setup asks for no apps.
-        Cause::AppsSilent | Cause::NoCable | Cause::Unknown => Line::Unknown,
+        // Setup asks for no apps, and it does not look at what is in front.
+        Cause::AppsSilent | Cause::NoCable | Cause::AsksLocation | Cause::Asks | Cause::Unknown => {
+            Line::Unknown
+        }
     };
     let words = match line {
         Line::Unknown => Words::with(line, sentence(message)),

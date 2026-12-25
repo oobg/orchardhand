@@ -548,6 +548,12 @@ impl From<&Reason> for Why {
                     "the last picture is too old or was already used",
                 );
             }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
+            }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
@@ -571,12 +577,6 @@ impl From<&Reason> for Why {
                     Code::AppNotFound,
                     "it is not clear which app that is; use a bundle ID from `ohand apps`",
                 );
-            }
-            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
-                if front.asks().is_some() =>
-            {
-                let asks = front.asks().map_or("", Asks::as_str);
-                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
             }
             Reason::NotInFront(Front::Unclear(_)) => {
                 return Self::new(
