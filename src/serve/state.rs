@@ -638,12 +638,14 @@ impl State {
             return Err(NoAsk::Enough);
         }
         match welcome.plea(now) {
-            Some(_) => Err(NoAsk::Busy),
-            None => Ok(()),
+            // It may have missed the first answer, and with it the key.
+            Some(plea) if plea.device != device || plea.is_allowed => Err(NoAsk::Busy),
+            _ => Ok(()),
         }
     }
 
-    /// Puts it on the page. Returns a key for the answer, and the number to compare.
+    /// Puts it on the page, instead of an earlier one of the same device. Returns a key
+    /// for the answer, and the number to compare.
     pub fn ask_welcome(
         &mut self,
         now: u64,
