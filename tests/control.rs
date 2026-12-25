@@ -7852,15 +7852,33 @@ async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
         assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
         assert_eq!(at(&phone).trees_read - before, readings, "{name}");
     }
-    // The new reading is not good enough when the screen moved after it.
+    // The new reading is not good enough when the screen moved after it, or when nobody
+    // watched it any more.
+    let breaks_off: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let ends: Then = |p| p.stream = None;
+    for (name, then) in [
+        ("moved", flicker as Then),
+        ("new", breaks_off),
+        ("no", ends),
+    ] {
+        let phone = watched();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let before = at(&phone).trees_read;
+        at(&phone).at_arm = [then].into();
+        let report = swiped(&control, &seen).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        assert_eq!(at(&phone).trees_read - before, 2, "{name}");
+    }
+    // The stream ended after the caller had read, and the screen is another one.
     let phone = watched();
     let control = start(&phone);
     let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
-    let before = at(&phone).trees_read;
-    at(&phone).at_arm = [flicker as Then].into();
+    ends(&mut at(&phone));
+    tree_of(&mut at(&phone)).elements[0].name = Some("삭제".into());
     let report = swiped(&control, &seen).await;
-    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-    assert_eq!(at(&phone).trees_read - before, 2);
+    assert_eq!(report.reason, Some(Reason::Moved));
+    assert_not_sent(&report, &phone);
     // Another app says the same.
     let phone = phone();
     at(&phone).stream = None;
