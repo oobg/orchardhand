@@ -953,6 +953,13 @@ mod tests {
         for first in ["Is it ready?", "Rules", "Look, act, check", "Problems"] {
             assert!(place(first) < place("Commands"), "{first}");
         }
+        // Nothing invites an agent to let itself in.
+        for owners in ["approve", "invite", "give", "protected guide"] {
+            let line = short
+                .lines()
+                .find(|line| line.starts_with(&format!("  {owners} ")));
+            assert!(line.unwrap().ends_with("(only the owner)"), "{owners}");
+        }
         assert!(page(&["agent", "--all"]).contains("\n## Presets\n"));
     }
 

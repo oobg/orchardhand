@@ -2208,9 +2208,10 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
         text(&run(&["help", "alias", "add"]).stdout).trim(),
         text(&run(&["alias", "add", "--help"]).stdout).trim()
     );
-    let guide = run(&["help", "agent"]);
+    assert!(run(&["help", "agent"]).status.success());
+    let guide = run(&["help", "agent", "--all"]);
     assert!(guide.status.success());
-    // Whatever a command can answer is in the guide.
+    // Whatever a command can answer is in the whole guide.
     for code in orchardhand::cli::reason::Code::ALL {
         assert!(
             text(&guide.stdout).contains(&format!("\n{}\n", code.as_str())),

@@ -1047,6 +1047,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "labs on",
+        notes: &["Only the owner turns labs on."],
         examples: &["ohand labs on NAME"],
         ..NONE
     },
@@ -1849,7 +1850,11 @@ pub fn overview(root: &clap::Command) -> String {
         &[
             (
                 "ohand help agent".into(),
-                "What an agent has to know, on one page. With --all, everything".into(),
+                "What an agent has to know, on one page. Agents start here".into(),
+            ),
+            (
+                "ohand help agent --all".into(),
+                "Everything on one page".into(),
             ),
             (
                 "ohand help results".into(),
@@ -2066,15 +2071,26 @@ fn command_list(root: &clap::Command) -> String {
     let rows: Vec<_> = commands(root)
         .into_iter()
         .map(|(name, command)| {
-            let about = about(command);
-            let short = about.split_once(". ").map_or(&*about, |(first, _)| first);
-            (name, short.to_owned())
+            let mut line = first_sentence(&about(command)).to_owned();
+            let notes = more(&name).map_or(NONE.notes, |more| more.notes);
+            if notes.iter().any(|note| note.starts_with("Only the owner")) {
+                line += " (only the owner)";
+            }
+            (name, line)
         })
         .collect();
     format!(
         "`ohand help tap` shows the options of a command, with examples.\n\n{}",
         table(&rows, 2)
     )
+}
+
+/// Without what comes after it. "e.g." ends none.
+fn first_sentence(text: &str) -> &str {
+    let ends = text
+        .match_indices(". ")
+        .find(|(at, _)| text[at + 2..].starts_with(char::is_uppercase));
+    ends.map_or(text, |(at, _)| &text[..at])
 }
 
 /// How a command can end. The reasons come with a `Next:` of their own.
