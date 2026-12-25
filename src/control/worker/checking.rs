@@ -135,7 +135,7 @@ impl<C: Connect> Worker<C> {
         let has_ids = tree.has_ids;
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
-            Focus::Field(now) if now.is_same_field(&field) => match now.is_for_a_secret() {
+            Focus::Field(now) if now.is_still(&field) => match now.is_for_a_secret() {
                 Some(false) if has_ids => Ok(Some((field, keyboard))),
                 Some(true) => Err(Reason::SecureField),
                 _ => Err(Reason::FieldUnclear),
@@ -178,7 +178,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         let (known, field) = self.arm_and_look(expect).await?;
         let missing = match field {
-            Some(field) if field.is_same_field(wanted) => return Ok((known, Some(field))),
+            Some(field) if field.is_still(wanted) => return Ok((known, Some(field))),
             Some(_) => Reason::FieldChanged,
             None => Reason::NoField,
         };
@@ -264,7 +264,8 @@ impl<C: Connect> Worker<C> {
             return Ok((Verdict::NotCompared, end));
         };
         let mut verdict = keys::judge(Some(&field.value), Some(value), &text);
-        if verdict == Verdict::Different && field.may_hold_a_hint() {
+        let is_new = value != field.value;
+        if verdict == Verdict::NotCompared && field.may_hold_a_hint() && is_new {
             verdict = keys::judge(Some(""), Some(value), &text);
         }
         let end = end.filter(|_| !verdict.is_other());
@@ -350,9 +351,9 @@ impl<C: Connect> Worker<C> {
         field: &FocusedField,
         text: &str,
     ) -> Result<Option<String>, Reason> {
+        // The first letter may have replaced what was there.
         let is_done = |value: &str| {
-            keys::holds(&field.value, value, text)
-                || field.may_hold_a_hint() && value != field.value && keys::holds("", value, text)
+            keys::holds(&field.value, value, text) || value != field.value && value == text
         };
         self.wait_until(field, is_done).await
     }
@@ -371,7 +372,9 @@ impl<C: Connect> Worker<C> {
             let reading = self.start_reading()?;
             match self.wait_for_tree(reading).await?.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
-                Some(Focus::Field(now)) if !now.is_same_field(field) => {
+                Some(Focus::Field(now))
+                    if !now.is_same_field(field) && !now.is_only_one_like(field) =>
+                {
                     return Err(Reason::FieldChanged);
                 }
                 Some(Focus::Field(now)) => {
