@@ -220,6 +220,18 @@ whys! { ANSWERS:
     LOCKED_THEN
         "the iPhone was locked in that picture"
         "그 사진을 찍을 때 아이폰이 잠겨 있었습니다.";
+    NEAR_COMMAND
+        "there is no command or alias {0}. Did you mean `ohand {1}`?"
+        "`{0}` 명령은 없습니다. 비슷한 명령은 `ohand {1}`입니다.";
+    NO_COMMAND
+        "there is no command or alias {0}. `ohand help` lists the commands, `ohand alias list` your own names"
+        "`{0}` 명령은 없습니다. 모든 명령은 `ohand help` 명령으로 볼 수 있습니다.";
+    POINT_HAS_TWO
+        "a point has two numbers, such as 0.5 0.25"
+        "점은 숫자 두 개로 씁니다. 예를 들어 `ohand tap 0.5 0.25`처럼 쓰세요.";
+    SWIPE_WHERE
+        "swipe up, down, or from X1 Y1 to X2 Y2"
+        "어디로 쓸어 넘길지 `ohand swipe up`이나 `ohand swipe down`처럼 쓰세요. 두 점 사이라면 숫자 네 개를 쓰세요.";
 }
 
 impl Why {
@@ -291,13 +303,16 @@ fn told_in(error: &Error, language: Language) -> String {
     format!("오류: {what} 이유는 영어로 이렇습니다. {text}")
 }
 
-/// Says it to the owner in the language of this computer, and to all others in English.
-pub fn say(error: &Error) {
-    let language = match std::io::stderr().is_terminal() {
+/// The language of this computer for the owner, and English for all others.
+pub(super) fn language() -> Language {
+    match std::io::stderr().is_terminal() {
         true => Terminal::of_a_command().language(),
         false => Language::English,
-    };
-    eprintln!("{}", told_in(error, language));
+    }
+}
+
+pub fn say(error: &Error) {
+    eprintln!("{}", told_in(error, language()));
 }
 
 #[cfg(test)]

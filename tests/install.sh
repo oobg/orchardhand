@@ -264,6 +264,58 @@ done
 unset OHAND_DOWNLOADS TMPDIR
 echo "ok: download"
 
+# In a terminal of a Korean computer, and nowhere else, it speaks Korean. The build is
+# pretended, and so are the seconds between two signs of life.
+unset OHAND_INSTALL_DIR
+place="$tmp/checkout"
+mkdir -p "$place/scripts" "$tmp/slow" "$tmp/none"
+cp "$install" "$place/scripts"
+echo 'name = "orchardhand"' > "$place/Cargo.toml"
+cat > "$tmp/slow/cargo" <<EOF
+#!/bin/sh
+/bin/sleep 3
+mkdir -p "$place/target/release" && cp "$ohand" "$place/target/release/ohand"
+echo '{"executable":"/x/target/release/ohand"}'
+EOF
+printf '#!/bin/sh\nexec /bin/sleep 0.01\n' > "$tmp/slow/sleep"
+chmod +x "$tmp/slow/cargo" "$tmp/slow/sleep"
+in_terminal() {
+  if [ "$(uname -s)" = Darwin ]; then
+    script -q /dev/null "$@" < /dev/null > "$tmp/out" 2>&1 || true
+  else
+    script -qec "$(printf '%q ' "$@")" /dev/null < /dev/null > "$tmp/out" 2>&1 || true
+  fi
+}
+says() { grep -qF -- "$1" "$tmp/out" || fail "does not say $1: $(cat "$tmp/out")"; }
+built=(env LC_ALL=ko_KR.UTF-8 PATH="$tmp/slow:$PATH" "$place/scripts/install.sh" --no-setup)
+in_terminal "${built[@]}"
+says 'ohand를 빌드합니다.'
+says '아직 빌드하고 있습니다.'
+says '버전을 설치했습니다.'
+[ -e "$HOME/.local/bin/ohand" ] || fail "did not install what was built"
+"${built[@]}" > "$tmp/out"
+says 'Installed ohand '
+if grep -q 'uilding' "$tmp/out"; then fail "more than before for a pipe: $(cat "$tmp/out")"; fi
+in_terminal env LC_ALL=C "$place/scripts/install.sh" --no-setup --from "$ohand"
+says 'Installed ohand '
+if [ ! -e /usr/bin/cargo ]; then
+  in_terminal env LC_ALL=ko_KR.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin "$place/scripts/install.sh" --no-setup
+  says '오류: 빌드에 필요한 Rust가 없습니다.'
+fi
+in_terminal env LC_ALL=ko_KR.UTF-8 OHAND_DOWNLOADS="$tmp/none" "$install" --download
+says '파일이 없습니다.'
+echo wrong | tee "$tmp/none/SHA256SUMS" > "$tmp/none/$file"
+in_terminal env LC_ALL=ko_KR.UTF-8 OHAND_DOWNLOADS="$tmp/none" "$install" --download
+says '체크섬이 맞지 않아서'
+# shellcheck disable=SC2016 # for the other script
+printf '#!/bin/sh\ncase $1 in -m) echo riscv64 ;; *) echo Linux ;; esac\n' > "$tmp/slow/uname"
+chmod +x "$tmp/slow/uname"
+in_terminal env LC_ALL=ko_KR.UTF-8 PATH="$tmp/slow:$PATH" "$install" --download
+says '이 컴퓨터(riscv64)에서 쓸 수 있는 파일이 없습니다.'
+"$install" --uninstall
+export OHAND_INSTALL_DIR="$tmp/home dir/bin"
+echo "ok: Korean"
+
 # From a checkout, here with a cargo that has built already. An older ohand is where
 # cargo puts it without a target.
 checkout="$tmp/a \"checkout\""
