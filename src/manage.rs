@@ -151,7 +151,7 @@ pub enum Protected {
         /// From `ohand apps`
         bundle_id: String,
     },
-    /// Let agents open the Settings app for you. They can neither see nor use it
+    /// Let agents open the Settings app for you and read a part of it. They cannot change a setting
     Guide {
         /// Only com.apple.Preferences
         bundle_id: String,
@@ -531,7 +531,9 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
                 )));
             }
             store.update(|s| s.guide(SETTINGS))?;
-            println!("Agents may open Settings for you now. They can neither see nor use it.");
+            println!(
+                "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
+            );
         }
         Protected::Remove { bundle_id } => {
             let removed = store.update(|s| {
