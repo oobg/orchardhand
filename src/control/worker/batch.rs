@@ -192,7 +192,8 @@ impl<C: Connect> Worker<C> {
             biased;
             () = over => Change::NotCompared,
             change = timeout(left, change) => match change {
-                Ok(Ok(_)) => Change::Changed,
+                // Otherwise it may be from something before the first tap.
+                Ok(Ok(_)) if was_still => Change::Changed,
                 Err(_) if was_still => Change::Same,
                 _ => Change::NotCompared,
             },

@@ -57,10 +57,10 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     check::{
-        Language, Report,
+        Format, Language, Report,
         compare::{self, Unlike},
     },
-    elements::{Kind as ElementKind, Named, Part, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Part, Spot},
     notices::{self, Feed, Kind, Told},
     phone::{Error, Phone, Point, Result},
     serve::{handover, state::Store},
@@ -99,7 +99,8 @@ pub enum Command {
     },
     /// Look for accessibility problems on the screen, such as buttons without a name
     Check {
-        /// Also save the report as JSON in a new file, for --compare. It has no names
+        /// Also save the report in a new file, without names. As JSON for --compare, or to pass
+        /// on as text (.txt), a table (.html) or a bug report (.md)
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
         /// Say what is new, still there or not found any more since this report
@@ -150,6 +151,9 @@ pub enum Command {
         /// opened since is tapped
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["at", "y"])]
         screen: Option<String>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE", conflicts_with = "y")]
+        zone: Option<String>,
         /// Tap twice
         #[arg(long, conflicts_with = "hold")]
         double: bool,
@@ -378,6 +382,10 @@ pub enum Command {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also say what a screen reader gets at each step, and where it cannot go on. Only for
+        /// a preset of yours. It taps like without this
+        #[arg(long, conflicts_with = "image")]
+        walk: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -753,6 +761,7 @@ impl Command {
                     ..
                 }
                 | Self::Tap { name: Some(_), .. }
+                | Self::Tap { zone: Some(_), .. }
                 | Self::Tap {
                     at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
@@ -874,7 +883,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
     })
 }
 
-async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode> {
+async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
     let find = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
@@ -884,7 +893,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         Command::Run { name, once_per, .. } => name.clone().map(|name| (name, *once_per)),
         _ => None,
     };
-    let (request, image, out) = match command {
+    let inside = match &mut command {
+        Command::Tap { zone, .. } => zone.take(),
+        _ => None,
+    };
+    let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             let is_served = choose(&dir, &address).await?;
@@ -1048,12 +1061,16 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
             name,
             values,
             image,
+            walk,
             out,
         } => {
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            let answer = match walk {
+                true => walk_preset(&dir, &address, &name, &values, out.json).await,
+                false => run_preset(&dir, &address, &name, &values, image.is_some()).await,
+            };
             return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
@@ -1158,7 +1175,11 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
                 };
                 points.get(address, name)
             };
-            let (mut request, image) = batch(&file, look, place)?;
+            let zone = |name: &str| {
+                let address = saved_or(find(given.clone())?)?;
+                Zones::load(&dir)?.bounds(&address, name)
+            };
+            let (mut request, image) = batch(&file, look, place, zone)?;
             use_aliases(&dir, &mut request)?;
             (request, image, out)
         }
@@ -1171,6 +1192,9 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
     // Before anything is sent.
     refuse_terminal(image.as_deref())?;
     let address = saved_or(find(given)?)?;
+    if let Some(zone) = inside {
+        request = request.inside(Zones::load(&dir)?.bounds(&address, &zone)?)?;
+    }
     let began = Instant::now();
     let answer = match named {
         Some((name, once_per)) => run_named(&dir, &address, &request, &name, once_per).await,
@@ -1824,6 +1848,36 @@ async fn run_preset(
     Ok(answer)
 }
 
+async fn walk_preset(
+    dir: &Path,
+    address: &Address,
+    name: &str,
+    values: &[String],
+    as_json: bool,
+) -> Result<Answer> {
+    if preset::is_built_in(name) {
+        return Err(Error::Invalid(format!(
+            "{name} is built in and does not go by names. Make a preset of your own, see `ohand help preset`"
+        )));
+    }
+    let own = own::Own::load(dir, name)?;
+    let person = own::person();
+    let (mut answer, walked) =
+        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    answer.text = Some(if as_json {
+        let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
+        let mut value = serde_json::to_value(&answer).map_err(broken)?;
+        value["walk"] = serde_json::to_value(&walked).map_err(broken)?;
+        if let Some(next) = next_of(&answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
+    } else {
+        format!("{}\n{}", own::walk::plain(&walked), describe(&answer))
+    });
+    Ok(answer)
+}
+
 /// Reads commands until the end of the input. It ends like the last command.
 async fn shell(given: Option<Address>) -> Result<ExitCode> {
     let (lines, mut typed) = tokio::sync::mpsc::channel(1);
@@ -2007,8 +2061,9 @@ fn batch(
     file: &Path,
     look: Look,
     place: impl FnMut(&str) -> Result<Spot>,
+    zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<(Request, Option<PathBuf>)> {
-    let steps = script::steps(&read_file(file)?, place)?;
+    let steps = script::steps(&read_file(file)?, place, zone)?;
     let request = Request::Batch {
         steps: steps.into_iter().map(|(_, step)| step).collect(),
         capture: look.capture,
@@ -2059,6 +2114,10 @@ fn request(command: Command) -> Result<Asked> {
             (request, None, out)
         }
         Command::Check { out, .. } => (Request::Check { json: out.json }, None, out),
+        // Whoever knows the zones has taken it out before.
+        Command::Tap { zone: Some(_), .. } => {
+            return Err(Error::Invalid("a zone does not work here".into()));
+        }
         Command::Tap {
             at,
             y,
@@ -2066,6 +2125,7 @@ fn request(command: Command) -> Result<Asked> {
             kind,
             number,
             screen,
+            zone: _,
             double,
             hold,
             wait,
@@ -2208,7 +2268,8 @@ fn request(command: Command) -> Result<Asked> {
             file, look, out, ..
         } => {
             let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
-            let (request, image) = batch(&file, look, no_place)?;
+            let no_zone = |_: &str| Err(Error::Invalid("a zone does not work here".into()));
+            let (request, image) = batch(&file, look, no_place, no_zone)?;
             (request, image, out)
         }
         Command::Devices { .. }
@@ -2344,7 +2405,12 @@ fn use_report(
                 "nothing was saved, because part of the screen did not arrive. Try again".into(),
             ));
         }
-        saved::write_new(file, text.as_bytes())
+        let format = Format::of(file.extension().and_then(|ending| ending.to_str()));
+        let content = match format {
+            Format::Json => text.to_owned(),
+            _ => now.file(format, Language::English),
+        };
+        saved::write_new(file, content.as_bytes())
             .map_err(|e| Error::Invalid(format!("cannot save {}: {e}", file.display())))?;
     }
     Ok(match before {

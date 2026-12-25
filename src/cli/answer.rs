@@ -8,8 +8,14 @@ use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{self, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit},
+    elements::{
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
+    },
+    phone,
 };
+
+const ONLY_NAMED_INSIDE: &str =
+    "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -58,6 +64,13 @@ pub enum Request {
     /// Like [`Request::TapNamed`], for what [`Request::Spot`] found.
     TapSpot {
         spot: Spot,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
         press: Press,
         wait: Wait,
         show: bool,
@@ -144,7 +157,12 @@ pub enum Move {
         spot: Spot,
         press: Press,
     },
-    /// Not in a zone.
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
+        press: Press,
+    },
+    /// Not inside of a zone.
     Swipe {
         path: Path,
     },
@@ -194,6 +212,46 @@ impl Request {
     /// it, also after `ohand take`.
     pub fn only_locks(&self) -> bool {
         matches!(self, Self::Key { key: Key::Lock, .. })
+    }
+}
+
+impl Move {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press) = match self {
+            Self::TapNamed { name, kind, press } => (Wanted::Named(Named::only(name, kind)), press),
+            Self::TapSpot { spot, press } => (Wanted::Spot(spot), press),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        let wanted = Wanted::Inside(Box::new(wanted), zones);
+        Ok(Self::TapInside { wanted, press })
+    }
+}
+
+impl Request {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press, wait, show) = match self {
+            Self::TapNamed {
+                named,
+                press,
+                wait,
+                show,
+            } => (Wanted::Named(named), press, wait, show),
+            Self::TapSpot {
+                spot,
+                press,
+                wait,
+                show,
+            } => (Wanted::Spot(spot), press, wait, show),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        Ok(Self::TapInside {
+            wanted: Wanted::Inside(Box::new(wanted), zones),
+            press,
+            wait,
+            show,
+        })
     }
 }
 
@@ -444,7 +502,8 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
-            Unclear::OtherApp => Code::WrongApp,
+            Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
+            Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())

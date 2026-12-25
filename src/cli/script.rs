@@ -10,7 +10,7 @@ use super::{
     points::Target,
 };
 use crate::{
-    elements::{Kind as ElementKind, Named, Spot},
+    elements::{Bounds, Kind as ElementKind, Named, Spot},
     phone::{Error, Result},
 };
 
@@ -121,6 +121,9 @@ enum StepCommand {
         double: bool,
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
+        /// Only if it is inside of this zone from `ohand zone`. Not for a point
+        #[arg(long = "in", value_name = "ZONE")]
+        zone: Option<String>,
     },
     /// Move a finger by about a third of the screen, or from one point to another
     Swipe {
@@ -176,10 +179,11 @@ enum StepCommand {
 
 /// Reads all lines before anything is done, so that a mistake in the last one
 /// does not stop halfway. Every step comes with the number of its line. `place` finds
-/// what a saved place stands for.
+/// what a saved place stands for, and `zone` the zones with a name.
 pub fn steps(
     text: &str,
     mut place: impl FnMut(&str) -> Result<Spot>,
+    mut zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<Vec<(usize, Move)>> {
     let mut steps = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -200,9 +204,10 @@ pub fn steps(
                 kind,
                 double,
                 hold,
+                zone: inside,
             } => {
                 let press = Press::from_options(double, hold);
-                match (at, y) {
+                let step = match (at, y) {
                     (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
                     (Some(Target::Center), None) => Move::Tap {
                         x: 0.5,
@@ -228,6 +233,12 @@ pub fn steps(
                             "line {number}: give a point, a place or a name"
                         )));
                     }
+                };
+                match inside {
+                    None => step,
+                    Some(name) => zone(&name)
+                        .and_then(|zones| step.inside(zones))
+                        .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
                 }
             }
             StepCommand::Swipe { path, time, hold } => Move::Swipe {
@@ -279,9 +290,11 @@ mod tests {
     use super::*;
 
     fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
-        super::steps(text, |_| {
-            Err(Error::Invalid("there is no such place".into()))
-        })
+        super::steps(
+            text,
+            |_| Err(Error::Invalid("there is no such place".into())),
+            |_| Ok(Vec::new()),
+        )
     }
 
     #[test]
