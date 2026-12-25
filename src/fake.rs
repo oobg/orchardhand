@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
-        Listing, Reading, Say, Scene, Touch, TreeReading,
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
         tree::{RawElement, RawTree, Unread},
     },
     phone::Point,
@@ -110,6 +110,7 @@ struct State {
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
     connections: usize,
+    power: Power,
     looks: usize,
     /// How often it began to get ready.
     preparations: usize,
@@ -173,6 +174,7 @@ impl Default for Fake {
             actions: Vec::new(),
             homes: Vec::new(),
             connections: 0,
+            power: Power::default(),
             looks: 0,
             preparations: 0,
             is_preparing: false,
@@ -300,6 +302,10 @@ impl Fake {
     #[cfg(test)]
     pub fn front_now(&self) -> Front {
         self.state().front.clone()
+    }
+
+    pub fn power(&self, power: Power) {
+        self.state().power = power;
     }
 
     pub fn show(&self, front: Front) {
@@ -526,6 +532,11 @@ impl Connect for Fake {
 }
 
 impl Device for Fake {
+    fn ask_power(&mut self) -> Powering {
+        let power = self.state().power;
+        Box::pin(async move { power })
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (pace, asking) = {
             let mut state = self.state();
