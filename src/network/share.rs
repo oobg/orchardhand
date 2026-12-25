@@ -40,7 +40,8 @@ fn address(text: &str) -> String {
             let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             // `@` stands behind a name and a password.
             let server = rest[..end].rsplit('@').next().unwrap_or_default();
-            let part = |part| if looks_secret(part) { HIDDEN } else { part };
+            // Brackets would make an address that no program can read.
+            let part = |part| if looks_secret(part) { "hidden" } else { part };
             let server: Vec<_> = server.split('.').map(part).collect();
             (format!("{scheme}://{}", server.join(".")), &rest[end..])
         }
@@ -407,7 +408,7 @@ mod tests {
             ),
             (
                 "https://k3j9x7f3a1b2.cdn.example/a",
-                "https://[hidden].cdn.example/[hidden]",
+                "https://hidden.cdn.example/[hidden]",
             ),
             ("data:text/html,abc", "data:[hidden]"),
             ("/login?next=/a", "/login?next=[hidden]"),
