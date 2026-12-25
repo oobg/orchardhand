@@ -1007,6 +1007,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "string",
         "The name of the app that `open` chose by its sound. If it is not the one you meant, use its bundle ID",
     ),
+    (
+        "value",
+        "number",
+        "For `slide`: what the slider says now, in percent. Missing when it is not known",
+    ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
     (
