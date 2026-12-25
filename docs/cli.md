@@ -931,9 +931,10 @@ installed one works, and says where it is.
 The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
 the install script.
 
-**How it was tested:** with a pretend release server, and programs that only say what a test tells them. The check of the
-attestation was tried with a public release of another project, because there is no release of `ohand` yet. No new version
-was ever installed this way, and not with a real iPhone.
+**How it was tested:** the whole command, with a pretend release server, the real install script, and programs that only
+say what a test tells them. Nobody but the release workflow can sign a release, and there is none of `ohand` yet. So what
+comes after the check was tested with a signer that exists only in the tests, and the check itself with a public release
+of another project. No real new version was ever installed this way, and not with a real iPhone.
 
 ## The connection
 

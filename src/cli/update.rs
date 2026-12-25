@@ -80,15 +80,18 @@ const UPDATE: &str = "update";
 /// Only the owner can answer, so there is no option for it. It is a rule for agents and
 /// no lock: one that can type in a terminal could type this too.
 pub async fn run(dir: &Path, terminal: &Terminal) -> Result<()> {
-    let this = Version::of_this();
-    let newest = versions::ask(dir).await?;
+    let given = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    ask_owner(&Here::new(dir)?, ELSEWHERE.iter().any(given), terminal).await
+}
+
+async fn ask_owner(here: &Here, is_elsewhere: bool, terminal: &Terminal) -> Result<()> {
+    let (dir, this) = (&here.dir, here.this);
+    let newest = versions::ask_at(dir, &here.releases.newest).await?;
     let Some(new) = newest.filter(|newest| *newest > this) else {
         terminal.show(&versions::answer(newest, this));
         return Ok(());
     };
-    let here = Here::new(dir)?;
-    let given = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let is_far = is_far(Address::load(dir)?.as_ref(), ELSEWHERE.iter().any(given));
+    let is_far = is_far(Address::load(dir)?.as_ref(), is_elsewhere);
     if !terminal.is_there() || is_far || package().is_none() || !here.is_ours().await {
         terminal.show(&versions::answer(newest, this));
         return Ok(());
@@ -144,9 +147,53 @@ struct Here {
     dir: PathBuf,
     program: PathBuf,
     this: Version,
+    releases: Releases,
     /// Only for tests: what the scripts and programs see differently.
     env: Vec<(&'static str, OsString)>,
+    task: Duration,
     working: Duration,
+}
+
+/// Whether this file, under this name, has this attestation for this version.
+#[cfg(test)]
+type IsSigned = fn(&str, &[u8], &str, Version) -> bool;
+
+/// Where the releases are. Only tests have others than the ones on GitHub.
+struct Releases {
+    newest: String,
+    downloads: String,
+    /// Nobody but the release workflow can make an attestation that is good, so a test has
+    /// to bring its own signer to see what comes after the check.
+    #[cfg(test)]
+    is_signed: Option<IsSigned>,
+}
+
+impl Releases {
+    fn on_github() -> Self {
+        Self {
+            newest: versions::NEWEST.into(),
+            downloads: DOWNLOADS.into(),
+            #[cfg(test)]
+            is_signed: None,
+        }
+    }
+
+    fn check(
+        &self,
+        package: &str,
+        archive: &[u8],
+        attestations: &str,
+        new: Version,
+    ) -> std::result::Result<(), String> {
+        #[cfg(test)]
+        if let Some(is_signed) = self.is_signed {
+            return match is_signed(package, archive, attestations, new) {
+                true => Ok(()),
+                false => Err("the signer of the test did not sign this".into()),
+            };
+        }
+        attested::check(package, archive, attestations, &Signer::of_release(new))
+    }
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
@@ -159,7 +206,9 @@ impl Here {
             dir: dir.to_owned(),
             program: std::env::current_exe().map_err(|e| failed("cannot find ohand", e))?,
             this: Version::of_this(),
+            releases: Releases::on_github(),
             env: Vec::new(),
+            task: TASK,
             working: WORKING,
         })
     }
@@ -187,7 +236,7 @@ impl Here {
         let had_iphone = self.works().await.map_err(|why| self.with_old(&why))?;
         terminal.show("Getting it and checking who built it.");
         let work = Work::new(&self.dir)?;
-        let next = fetch(DOWNLOADS, new, &Signer::of_release(new), &work.0).await?;
+        let next = self.releases.fetch(new, &work.0).await?;
         // Something may have begun while that took its time.
         self.wait_for_task(terminal).await?;
         self.swap(new, &next, had_iphone, &work, terminal).await
@@ -243,7 +292,7 @@ impl Here {
     }
 
     async fn wait_for_task(&self, terminal: &Terminal) -> Result<()> {
-        let until = Instant::now() + TASK;
+        let until = Instant::now() + self.task;
         let mut is_told = false;
         while (self.look().await).is_some_and(|status| is_busy(&status)) {
             if Instant::now() > until {
@@ -427,7 +476,7 @@ impl Here {
             // One that does not answer looks as if it were busy, so that is not enough. But
             // an agent may go on with its work already.
             let (why, longest) = match self.look().await {
-                Some(status) if is_busy(&status) => ("it is busy or hangs".into(), TASK),
+                Some(status) if is_busy(&status) => ("it is busy or hangs".into(), self.task),
                 Some(status) if status["connected"] == true => return Ok(()),
                 Some(status) => {
                     let said = status["reason"]["message"].as_str();
@@ -571,51 +620,57 @@ impl Drop for Work {
     }
 }
 
-/// The program of this version, once it is certain that `signer` built it.
-async fn fetch(from: &str, new: Version, signer: &Signer, work: &Path) -> Result<PathBuf> {
-    let package = package().ok_or_else(|| Error::Invalid("there is no file for it".into()))?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(SILENCE)
-        .read_timeout(SILENCE)
-        .https_only(from.starts_with("https://"))
-        .build();
-    let client = client.map_err(|e| failed("cannot download", e))?;
-    let get = async |name: &str| {
-        let got = download(&client, &format!("{from}/v{new}/{name}")).await;
-        got.map_err(|why| Error::Invalid(format!("nothing was changed. Cannot get {name}: {why}")))
-    };
-    let attestations = get(ATTESTATIONS).await?;
-    let archive = get(package).await?;
-    // Before a byte of it is used. What is checked is also what is unpacked.
-    attested::check(
-        package,
-        &archive,
-        &String::from_utf8_lossy(&attestations),
-        signer,
-    )
-    .map_err(|why| {
-        Error::Invalid(format!(
-            "nothing was changed, because this cannot prove who built {package}: {why}. If that \
-             stays so, look at {} and use the install script",
-            new.page()
-        ))
-    })?;
-    let file = work.join(package);
-    saved::write_new(&file, &archive).map_err(|e| failed("cannot save it", e))?;
-    unpack(&file, work).await
+impl Releases {
+    /// The program of this version, once it is certain that our workflow built it.
+    async fn fetch(&self, new: Version, work: &Path) -> Result<PathBuf> {
+        let from = &self.downloads;
+        let package = package().ok_or_else(|| Error::Invalid("there is no file for it".into()))?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(SILENCE)
+            .read_timeout(SILENCE)
+            .https_only(from.starts_with("https://"))
+            .build();
+        let client = client.map_err(|e| failed("cannot download", e))?;
+        let get = async |name: &str| {
+            let got = download(&client, &format!("{from}/v{new}/{name}")).await;
+            got.map_err(|why| {
+                Error::Invalid(format!("nothing was changed. Cannot get {name}: {why}"))
+            })
+        };
+        let attestations = get(ATTESTATIONS).await?;
+        let archive = get(package).await?;
+        // Before a byte of it is used. What is checked is also what is unpacked.
+        let attestations = String::from_utf8_lossy(&attestations);
+        self.check(package, &archive, &attestations, new)
+            .map_err(|why| {
+                Error::Invalid(format!(
+                    "nothing was changed, because this cannot prove who built {package}: {why}. \
+                     If that stays so, look at {} and use the install script",
+                    new.page()
+                ))
+            })?;
+        let file = work.join(package);
+        saved::write_new(&file, &archive).map_err(|e| failed("cannot save it", e))?;
+        unpack(&file, work).await
+    }
 }
 
 async fn download(client: &reqwest::Client, address: &str) -> std::result::Result<Vec<u8>, String> {
     // The error of the library would repeat the address.
-    let why = |e: reqwest::Error| match e.status() {
+    let because = |e: reqwest::Error, other: &str| match e.status() {
         Some(status) => format!("GitHub said {status}"),
         None if e.is_timeout() => "it took too long".into(),
-        None => "GitHub was not reached".to_owned(),
+        None => other.to_owned(),
     };
+    let why = |e| because(e, "GitHub was not reached");
     let answer = client.get(address).send().await;
     let mut answer = answer.and_then(|a| a.error_for_status()).map_err(why)?;
     let mut data = Vec::new();
-    while let Some(part) = answer.chunk().await.map_err(why)? {
+    while let Some(part) = answer
+        .chunk()
+        .await
+        .map_err(|e| because(e, "the download was cut off"))?
+    {
         if data.len() + part.len() > LARGEST {
             return Err("it is too large".into());
         }
@@ -663,8 +718,26 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// Answers with what is under the end of the address.
-    async fn github(files: Vec<(&'static str, Vec<u8>)>) -> String {
+    struct Reply {
+        head: String,
+        body: Vec<u8>,
+    }
+
+    impl Reply {
+        fn new(status: &str, body: &[u8]) -> Self {
+            Self::long(status, body, body.len())
+        }
+
+        fn long(status: &str, body: &[u8], length: usize) -> Self {
+            Self {
+                head: format!("{status}\r\ncontent-length: {length}"),
+                body: body.to_vec(),
+            }
+        }
+    }
+
+    /// Answers each address in the way that it is told to.
+    async fn serve(answer: impl Fn(&str) -> Reply + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -674,18 +747,35 @@ mod tests {
                     request.push(client.read_u8().await.unwrap());
                 }
                 let request = String::from_utf8(request).unwrap();
-                let path = request.split(' ').nth(1).unwrap();
-                let file = files.iter().find(|(name, _)| path.ends_with(name));
-                let (status, body) = file.map_or(("404 No", &[][..]), |(_, body)| ("200 OK", body));
-                let length = body.len();
-                let head = format!(
-                    "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
-                );
+                let Reply { head, body } = answer(request.split(' ').nth(1).unwrap());
+                let head = format!("HTTP/1.1 {head}\r\nconnection: close\r\n\r\n");
                 let _ = client.write_all(head.as_bytes()).await;
-                let _ = client.write_all(body).await;
+                let _ = client.write_all(&body).await;
             }
         });
         address
+    }
+
+    /// Answers with what is under the end of the address.
+    async fn github(files: Vec<(&'static str, Vec<u8>)>) -> Releases {
+        let downloads = serve(move |path| {
+            let file = files.iter().find(|(name, _)| path.ends_with(name));
+            file.map_or_else(
+                || Reply::new("404 No", b""),
+                |(_, body)| Reply::new("200 OK", body),
+            )
+        });
+        Releases {
+            downloads: downloads.await,
+            ..Releases::on_github()
+        }
+    }
+
+    /// Like `tar` in the release workflow. On Windows that is a ZIP file.
+    fn pack(archive: &Path, from: &Path, names: &[&str]) {
+        let mut tar = std::process::Command::new("tar");
+        tar.arg("-acf").arg(archive).arg("-C").arg(from).args(names);
+        assert!(tar.status().unwrap().success());
     }
 
     /// Only the release workflow could make a good one, so this sees the refusals.
@@ -712,8 +802,7 @@ mod tests {
             let store = temporary();
             let work = Work::new(store.dir()).unwrap();
             let new = version("999.0.0");
-            let address = github(files).await;
-            let got = fetch(&address, new, &Signer::of_release(new), &work.0).await;
+            let got = github(files).await.fetch(new, &work.0).await;
             let said = got.unwrap_err().to_string();
             assert!(said.contains(why), "{said}");
             assert!(said.contains("nothing was changed"), "{said}");
@@ -745,20 +834,10 @@ mod tests {
         for name in [PROGRAM, "LICENSE"] {
             fs::write(from.join(name), name).unwrap();
         }
-        // On Windows that is a ZIP file.
         let archive = store.dir().join(package().unwrap_or("x.tar.gz"));
-        let pack = |names: &[&str]| {
-            let mut tar = std::process::Command::new("tar");
-            tar.arg("-acf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(&from)
-                .args(names);
-            assert!(tar.status().unwrap().success());
-        };
-        pack(&["LICENSE"]);
+        pack(&archive, &from, &["LICENSE"]);
         assert!(unpack(&archive, &work.0).await.is_err());
-        pack(&[PROGRAM, "LICENSE"]);
+        pack(&archive, &from, &[PROGRAM, "LICENSE"]);
         let program = unpack(&archive, &work.0).await.unwrap();
         assert_eq!(fs::read_to_string(program).unwrap(), PROGRAM);
         assert!(!work.0.join("LICENSE").exists());
@@ -769,9 +848,17 @@ mod tests {
 
     /// With the real install script in a home folder of its own, and programs that only
     /// say what they are told to.
-    #[cfg(unix)]
     mod swapping {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{
+            collections::HashMap,
+            sync::{Arc, LazyLock, Mutex, PoisonError},
+        };
+
+        use tokio::{
+            io::{AsyncBufReadExt, BufReader},
+            sync::mpsc,
+        };
+        use tokio_util::task::AbortOnDropHandle;
 
         use super::*;
 
@@ -782,47 +869,191 @@ mod tests {
 
         const CONNECTS: &str = r#"{"connected": true}"#;
         const FAILS: &str = r#"{"connected": false, "reason": {"code": "x", "message": "no way"}}"#;
+        const BUSY: &str = r#"{"connected": false, "reason": {"code": "in_use"}}"#;
+        /// Names the folder where a program looks for the two files below.
+        const FOLDER: &str = "OHAND_PRETEND";
+        /// While it is there, every program says that the iPhone is in use.
+        const IN_USE: &str = "in-use";
+        /// With it, a program that says its version writes the file of a server that starts.
+        const STARTS: &str = "starts";
+
+        /// A program for this system. It also runs until its input ends, when asked to.
+        fn says(version: &str, status: &str) -> Vec<u8> {
+            if cfg!(windows) {
+                return compiled(version, status);
+            }
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) if [ -e \"${FOLDER}/{STARTS}\" ]; then : > \
+                 \"${FOLDER}/serving.json\"; fi; echo 'ohand {version}' ;;\nstatus) if [ -e \
+                 \"${FOLDER}/{IN_USE}\" ]; then echo '{BUSY}'; else echo '{status}'; fi ;;\nhold) \
+                 echo runs; read -r _ || : ;;\nesac\n"
+            )
+            .into_bytes()
+        }
+
+        /// Windows only runs real programs. The compiler is there, because it made this test.
+        fn compiled(version: &str, status: &str) -> Vec<u8> {
+            static MADE: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Mutex::default);
+            let source = format!(
+                r#"
+                use std::{{env, fs, io, path::PathBuf}};
+                fn main() {{
+                    let folder = PathBuf::from(env::var_os({FOLDER:?}).unwrap_or_default());
+                    match env::args().nth(1).as_deref() {{
+                        Some("--version") => {{
+                            if folder.join({STARTS:?}).exists() {{
+                                fs::write(folder.join("serving.json"), "").unwrap();
+                            }}
+                            println!("ohand {{}}", {version:?});
+                        }}
+                        Some("status") => {{
+                            let is_busy = folder.join({IN_USE:?}).exists();
+                            println!("{{}}", if is_busy {{ {BUSY:?} }} else {{ {status:?} }});
+                        }}
+                        Some("hold") => {{
+                            println!("runs");
+                            io::stdin().read_line(&mut String::new()).unwrap();
+                        }}
+                        _ => {{}}
+                    }}
+                }}
+                "#
+            );
+            let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+            let make = |source: &String| {
+                let folder = temporary();
+                let (text, program) = (folder.dir().join("a.rs"), folder.dir().join(PROGRAM));
+                fs::write(&text, source).unwrap();
+                let mut rustc = std::process::Command::new("rustc");
+                rustc.args(["--edition", "2021", "-o"]).arg(&program);
+                let done = rustc.arg(&text).output().unwrap();
+                let why = String::from_utf8_lossy(&done.stderr);
+                assert!(done.status.success(), "{why}");
+                fs::read(&program).unwrap()
+            };
+            made.entry(source).or_insert_with_key(make).clone()
+        }
+
+        /// So that a mistake in the programs for Windows shows on every system.
+        #[cfg(unix)]
+        #[test]
+        fn both_kinds_of_programs_say_the_same() {
+            let store = temporary();
+            let folder = store.dir();
+            let serving = folder.join("serving.json");
+            let run = |program: &[u8], args: &[&str]| {
+                let file = folder.join("program");
+                let _ = fs::remove_file(&file);
+                fs::write(&file, program).unwrap();
+                may_run(&file);
+                let mut command = std::process::Command::new(&file);
+                let done = command.args(args).env(FOLDER, folder);
+                let done = done.stdin(Stdio::null()).output().unwrap();
+                assert!(done.status.success());
+                let has_started = fs::remove_file(&serving).is_ok();
+                (String::from_utf8(done.stdout).unwrap(), has_started)
+            };
+            let (one, other) = (says("1.2.3", FAILS), compiled("1.2.3", FAILS));
+            for file in ["", STARTS, IN_USE] {
+                if !file.is_empty() {
+                    fs::write(folder.join(file), "").unwrap();
+                }
+                for args in [&["--version"][..], &["status", "--json"], &["hold"]] {
+                    let said = run(&one, args);
+                    assert_eq!(run(&other, args), said, "{file} {args:?}");
+                    assert!(!said.0.is_empty());
+                }
+            }
+        }
+
+        fn may_run(file: &Path) {
+            #[cfg(unix)]
+            fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let _ = file;
+        }
 
         impl Home {
-            async fn with(old: &str) -> Self {
+            async fn with(old: &[u8]) -> Self {
                 let store = temporary();
                 let home = store.dir().join("home");
                 fs::create_dir(&home).unwrap();
                 let mut path = std::env::var_os("PATH").unwrap();
-                path.push(":/usr/bin:/bin");
-                let env = vec![
-                    ("HOME", home.clone().into_os_string()),
-                    ("XDG_CONFIG_HOME", home.join("config").into_os_string()),
-                    ("PATH", path),
-                ];
-                let here = Here {
+                let (env, program) = if cfg!(windows) {
+                    let local = home.join("local");
+                    let program = local.join("Programs").join("orchardhand").join(PROGRAM);
+                    let env = vec![
+                        ("USERPROFILE", home.into_os_string()),
+                        ("LOCALAPPDATA", local.into_os_string()),
+                    ];
+                    (env, program)
+                } else {
+                    path.push(":/usr/bin:/bin");
+                    let env = vec![
+                        ("HOME", home.clone().into_os_string()),
+                        ("XDG_CONFIG_HOME", home.join("config").into_os_string()),
+                        ("PATH", path),
+                    ];
+                    (env, home.join(".local/bin").join(PROGRAM))
+                };
+                let mut here = Here {
                     dir: store.dir().to_owned(),
-                    program: home.join(".local/bin/ohand"),
+                    program,
                     this: version("1.0.0"),
+                    releases: Releases::on_github(),
                     env,
+                    task: Duration::from_millis(10),
                     working: Duration::from_millis(10),
                 };
+                here.env
+                    .insert(0, (FOLDER, store.dir().as_os_str().to_owned()));
                 let this = Self { store, here };
                 let first = this.program("first", old);
-                let mut script = Command::new("bash");
+                let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+                let mut script = if cfg!(windows) {
+                    let mut script = Command::new("powershell.exe");
+                    script
+                        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                        .arg(scripts.join("install.ps1"))
+                        .args(["-NoSetup", "-From"])
+                        .env_remove("PSModulePath");
+                    script
+                } else {
+                    let mut script = Command::new("bash");
+                    script
+                        .arg(scripts.join("install.sh"))
+                        .args(["--no-setup", "--from"]);
+                    script
+                };
                 script
-                    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh"))
-                    .args(["--no-setup", "--from"])
                     .arg(first)
                     .envs(this.here.env.iter().cloned())
                     .env_remove("OHAND_INSTALL_DIR");
-                assert!(script.output().await.unwrap().status.success());
+                let done = script.stdin(Stdio::null()).output().await.unwrap();
+                let why = String::from_utf8_lossy(&done.stderr);
+                assert!(done.status.success(), "{why}");
+                assert_eq!(this.installed(), old);
                 this
             }
 
-            fn program(&self, name: &str, text: &str) -> PathBuf {
+            fn program(&self, name: &str, program: &[u8]) -> PathBuf {
                 let file = self.store.dir().join(name);
-                fs::write(&file, text).unwrap();
-                fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::write(&file, program).unwrap();
+                may_run(&file);
                 file
             }
 
-            async fn swap(&self, next: &str) -> Result<()> {
+            /// Not through the script. Windows can hold a program for a moment after it ended.
+            async fn overwrite(&self, program: &[u8]) {
+                for _ in 0..50 {
+                    if fs::write(&self.here.program, program).is_ok() {
+                        return;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+                panic!("the program is still in use");
+            }
+
+            async fn swap(&self, next: &[u8]) -> Result<()> {
                 let next = self.program("next", next);
                 let work = Work::new(&self.here.dir).unwrap();
                 let new = version("2.0.0");
@@ -847,15 +1078,9 @@ mod tests {
                 .unwrap();
             }
 
-            fn installed(&self) -> String {
-                fs::read_to_string(&self.here.program).unwrap()
+            fn installed(&self) -> Vec<u8> {
+                fs::read(&self.here.program).unwrap()
             }
-        }
-
-        fn says(version: &str, status: &str) -> String {
-            format!(
-                "#!/bin/sh\ncase \"$1\" in --version) echo 'ohand {version}' ;; status) echo '{status}' ;; esac\n"
-            )
         }
 
         #[tokio::test]
@@ -882,7 +1107,7 @@ mod tests {
                 assert_eq!(home.installed(), old);
             }
             // It does not even run, so the script leaves the old one.
-            let said = home.swap("nothing").await.unwrap_err().to_string();
+            let said = home.swap(b"nothing").await.unwrap_err().to_string();
             assert!(said.contains("still there"), "{said}");
             assert_eq!(home.installed(), old);
         }
@@ -912,15 +1137,6 @@ mod tests {
             assert!(home.store.read().unwrap().is_taken());
         }
 
-        /// What a server does that starts again: it writes its file.
-        fn serves(home: &Home) -> String {
-            let file = home.store.dir().join("serving.json");
-            says("2.0.0", FAILS).replace(
-                "--version)",
-                &format!("--version) : > '{}';", file.display()),
-            )
-        }
-
         #[tokio::test]
         async fn a_server_that_may_not_connect_says_nothing_about_the_version() {
             let home = Home::with(&says("1.0.0", CONNECTS)).await;
@@ -929,7 +1145,8 @@ mod tests {
             let _server = handover::serve(&home.store).unwrap();
             // On the iPhone, for example. Only the owner returns that.
             handover::take(&home.store).unwrap();
-            let next = home.program("next", &serves(&home));
+            home.program(STARTS, b"");
+            let next = home.program("next", &says("2.0.0", FAILS));
             let new = Some(version("2.0.0"));
             let seen = home
                 .here
@@ -991,9 +1208,9 @@ mod tests {
             for (installed, why) in [
                 (says("1.0.0", FAILS), "no way"),
                 (says("1.5.0", CONNECTS), "does not say that it is 1.0.0"),
-                ("nothing".into(), "does not say that it is 1.0.0"),
+                (b"nothing".to_vec(), "does not say that it is 1.0.0"),
             ] {
-                fs::write(&home.here.program, installed).unwrap();
+                home.overwrite(&installed).await;
                 let new = version("2.0.0");
                 let done = home.here.install(new, &Terminal::new()).await;
                 let said = done.unwrap_err().to_string();
@@ -1004,6 +1221,8 @@ mod tests {
         }
 
         /// As on a full disk. The script then leaves or puts back what was there.
+        /// `tests/install.ps1` has this for Windows.
+        #[cfg(unix)]
         #[tokio::test]
         async fn without_a_record_the_old_version_stays() {
             let old = says("1.0.0", CONNECTS);
@@ -1013,7 +1232,7 @@ mod tests {
             // Fails only for the record, after the program was moved.
             home.program(
                 "tools/mv",
-                "#!/bin/sh\ncase \"$3\" in */installed) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+                b"#!/bin/sh\ncase \"$3\" in */installed) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
             );
             let path = &mut home.here.env.last_mut().unwrap().1;
             let mut with_tools = tools.into_os_string();
@@ -1029,7 +1248,7 @@ mod tests {
         async fn replaces_only_what_the_script_installed() {
             let mut home = Home::with(&says("1.0.0", CONNECTS)).await;
             // Changed since.
-            fs::write(&home.here.program, says("1.0.1", CONNECTS)).unwrap();
+            home.overwrite(&says("1.0.1", CONNECTS)).await;
             assert!(!home.here.is_ours().await);
             // Another program next to it, such as one that cargo built.
             home.here.program = home.program("built", &says("1.0.0", CONNECTS));
@@ -1047,7 +1266,7 @@ mod tests {
                 why.contains("nothing was changed") && why.contains("no way"),
                 "{why}"
             );
-            fs::write(&home.here.program, says("1.0.0", CONNECTS)).unwrap();
+            home.overwrite(&says("1.0.0", CONNECTS)).await;
             assert!(home.here.has_iphone().await.unwrap());
         }
 
@@ -1059,6 +1278,429 @@ mod tests {
             let said = home.swap(&says("2.0.0", CONNECTS)).await.unwrap_err();
             assert!(said.to_string().contains("another terminal"), "{said}");
             assert_eq!(home.installed(), old);
+        }
+
+        // From here on, the whole command: a question to a pretend GitHub, the answer of the
+        // owner, and what is installed in the end.
+
+        const NEWEST: &str = "/releases/latest";
+        const YES: &str = "y";
+
+        #[derive(Clone)]
+        struct Release {
+            newest: Option<&'static str>,
+            archive: Vec<u8>,
+            attestations: Vec<u8>,
+            /// Of this file, only a part comes.
+            is_cut: Option<&'static str>,
+        }
+
+        /// What was asked for, in order.
+        type Asked = Arc<Mutex<Vec<String>>>;
+
+        fn all(asked: &Asked) -> Vec<String> {
+            asked.lock().unwrap().clone()
+        }
+
+        /// Stands in for the signature. It is good for one file, one name and one version.
+        fn signature(package: &str, archive: &[u8], new: Version) -> String {
+            let digest = openssl::sha::sha256(archive);
+            format!("{package} {new} {digest:?}")
+        }
+
+        impl Home {
+            async fn with_iphone(old: &[u8]) -> Self {
+                let mut home = Self::with(old).await;
+                home.save_iphone();
+                home.here.task = TASK;
+                home
+            }
+
+            fn release(&self, new: &'static str, program: &[u8]) -> Release {
+                let package = package().unwrap();
+                let from = self.store.dir().join("from");
+                let _ = fs::create_dir(&from);
+                fs::write(from.join(PROGRAM), program).unwrap();
+                may_run(&from.join(PROGRAM));
+                let archive = self.store.dir().join(package);
+                pack(&archive, &from, &[PROGRAM]);
+                let archive = fs::read(archive).unwrap();
+                Release {
+                    newest: Some(new),
+                    attestations: signature(package, &archive, version(new)).into_bytes(),
+                    archive,
+                    is_cut: None,
+                }
+            }
+
+            /// `before` hears of every address before it is answered.
+            async fn offer(
+                &mut self,
+                release: Release,
+                before: impl Fn(&str) + Send + 'static,
+            ) -> Asked {
+                let asked = Asked::default();
+                let log = asked.clone();
+                let address = serve(move |path| {
+                    before(path);
+                    log.lock().unwrap().push(path.to_owned());
+                    if path == NEWEST {
+                        let page = match release.newest {
+                            Some(newest) => version(newest).page(),
+                            None => "https://github.com/oobg/orchardhand/releases".into(),
+                        };
+                        return Reply::new(&format!("302 Found\r\nlocation: {page}"), b"");
+                    }
+                    let folder = release.newest.map(|newest| format!("/v{newest}/"));
+                    let name = folder.and_then(|folder| path.strip_prefix(&folder));
+                    let body = match name {
+                        Some(ATTESTATIONS) => &release.attestations,
+                        Some(name) if Some(name) == package() => &release.archive,
+                        _ => return Reply::new("404 No", b""),
+                    };
+                    match name == release.is_cut {
+                        true => Reply::long("200 OK", &body[..body.len() / 2], body.len()),
+                        false => Reply::new("200 OK", body),
+                    }
+                })
+                .await;
+                self.here.releases = Releases {
+                    newest: format!("{address}{NEWEST}"),
+                    downloads: address,
+                    is_signed: Some(|package, archive, attestations, new| {
+                        attestations == signature(package, archive, new)
+                    }),
+                };
+                asked
+            }
+
+            /// Gives the answer at the question. Returns all that was said, too.
+            async fn update(
+                &self,
+                answer: &'static str,
+                hears: impl Fn(&str) + Send + Sync + 'static,
+            ) -> (Result<()>, String) {
+                self.update_at(true, false, answer, hears).await
+            }
+
+            async fn update_at(
+                &self,
+                is_there: bool,
+                is_elsewhere: bool,
+                answer: &'static str,
+                hears: impl Fn(&str) + Send + Sync + 'static,
+            ) -> (Result<()>, String) {
+                let (types, lines) = mpsc::unbounded_channel();
+                // What comes before the question does not count, so once is not enough.
+                let _typing = AbortOnDropHandle::new(tokio::spawn(async move {
+                    while types.send(answer.to_owned()).is_ok() {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                }));
+                let heard = Arc::new(Mutex::new(String::new()));
+                let log = heard.clone();
+                let terminal = Terminal::pretend(is_there, lines, move |text| {
+                    log.lock().unwrap().extend([text, "\n"]);
+                    hears(text);
+                });
+                let done = ask_owner(&self.here, is_elsewhere, &terminal).await;
+                let heard = heard.lock().unwrap().clone();
+                (done, heard)
+            }
+
+            /// Whatever happened, this is so afterwards.
+            async fn assert_whole(&self, installed: &[u8]) {
+                assert!(self.installed() == installed, "another program is there");
+                assert!(self.here.is_ours().await);
+                assert!(!self.here.dir.join(UPDATE).exists());
+                assert!(!self.store.read().unwrap().is_taken());
+                let iphone = Address::load(self.store.dir()).unwrap().unwrap();
+                assert_eq!(iphone.host.to_string(), "100.64.0.1");
+                assert!(iphone.pairing_file.exists());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_new_version_is_installed_after_a_yes() {
+            let Some(package) = package() else { return };
+            let mut home = Home::with_iphone(&says("1.0.0", CONNECTS)).await;
+            let new = says("2.0.0", CONNECTS);
+            let asked = home.offer(home.release("2.0.0", &new), |_| {}).await;
+            let (done, heard) = home.update(YES, |_| {}).await;
+            done.unwrap();
+            home.assert_whole(&new).await;
+            let wanted = [
+                NEWEST,
+                &format!("/v2.0.0/{ATTESTATIONS}"),
+                &format!("/v2.0.0/{package}"),
+            ];
+            assert_eq!(all(&asked), wanted);
+            // In the order in which the owner hears it.
+            let mut rest = heard.as_str();
+            for part in [
+                "a new version of ohand, 2.0.0. This is 1.0.0.",
+                "Type a letter",
+                "checking who built it",
+                "Installing 2.0.0",
+                "ohand 2.0.0 is installed and works.",
+            ] {
+                rest = rest.split_once(part).expect(&heard).1;
+            }
+        }
+
+        #[tokio::test]
+        async fn without_a_newer_version_nothing_is_asked() {
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            for (newest, says) in [
+                (None, "There is no release yet"),
+                (Some("1.0.0"), "is the newest version"),
+                (Some("0.9.9"), "is the newest version"),
+            ] {
+                let release = Release {
+                    newest,
+                    archive: Vec::new(),
+                    attestations: Vec::new(),
+                    is_cut: None,
+                };
+                let asked = home.offer(release, |_| {}).await;
+                let (done, heard) = home.update(YES, |_| {}).await;
+                done.unwrap();
+                assert!(heard.contains(says), "{heard}");
+                assert_eq!(all(&asked), [NEWEST]);
+                home.assert_whole(&old).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn only_a_yes_downloads_something() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let release = home.release("2.0.0", &says("2.0.0", CONNECTS));
+            let asked = home.offer(release, |_| {}).await;
+            let dir = home.here.dir.clone();
+            for (answer, says) in [
+                ("l", "Nothing was changed"),
+                ("s", "does not mention 2.0.0"),
+                ("n", "does not look any more"),
+            ] {
+                let (done, heard) = home.update(answer, |_| {}).await;
+                done.unwrap();
+                assert!(heard.contains(says), "{heard}");
+                let newer = versions::newer(&dir).map(|newer| newer.to_string());
+                assert_eq!(newer.as_deref(), (answer == "l").then_some("2.0.0"));
+                assert_eq!(versions::is_on(&dir), answer != "n");
+            }
+            // Not for a program, and not next to an agent in the cloud.
+            for (is_there, is_elsewhere) in [(false, false), (true, true)] {
+                let (done, heard) = home.update_at(is_there, is_elsewhere, YES, |_| {}).await;
+                done.unwrap();
+                assert!(heard.contains("Only the owner decides"), "{heard}");
+            }
+            home.assert_whole(&old).await;
+            // And not in place of a program that the script did not put there.
+            home.overwrite(&says("1.0.1", CONNECTS)).await;
+            let (done, heard) = home.update(YES, |_| {}).await;
+            done.unwrap();
+            assert!(heard.contains("Only the owner decides"), "{heard}");
+            assert!(all(&asked).iter().all(|path| path == NEWEST));
+        }
+
+        #[tokio::test]
+        async fn what_is_not_whole_or_not_ours_is_never_installed() {
+            let Some(package) = package() else { return };
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let good = home.release("2.0.0", &says("2.0.0", CONNECTS));
+            let with = |change: fn(&mut Release)| {
+                let mut release = good.clone();
+                change(&mut release);
+                release
+            };
+            let of_another = with(|release| {
+                release.attestations = include_bytes!("../../tests/attestations/one.jsonl").into();
+            });
+            for (what, release, is_real, why) in [
+                (
+                    "another content",
+                    with(|release| release.archive.push(0)),
+                    false,
+                    "cannot prove who built",
+                ),
+                (
+                    "signed for another version",
+                    with(|release| release.newest = Some("2.0.1")),
+                    false,
+                    "cannot prove who built",
+                ),
+                // Signed on GitHub, but by the workflow of another project.
+                ("another origin", of_another, true, "cannot prove who built"),
+                (
+                    "no real signature",
+                    good.clone(),
+                    true,
+                    "cannot prove who built",
+                ),
+                (
+                    "a part of the file",
+                    Release {
+                        is_cut: Some(package),
+                        ..good.clone()
+                    },
+                    false,
+                    "the download was cut off",
+                ),
+                (
+                    "a part of the attestation",
+                    Release {
+                        is_cut: Some(ATTESTATIONS),
+                        ..good.clone()
+                    },
+                    false,
+                    "the download was cut off",
+                ),
+            ] {
+                let _asked = home.offer(release, |_| {}).await;
+                if is_real {
+                    home.here.releases.is_signed = None;
+                }
+                let (done, heard) = home.update(YES, |_| {}).await;
+                let said = done.expect_err(what).to_string();
+                assert!(said.contains("nothing was changed"), "{what}: {said}");
+                assert!(said.contains(why), "{what}: {said}");
+                assert!(!heard.contains("Installing"), "{what}: {heard}");
+                home.assert_whole(&old).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_new_version_that_does_not_connect_is_taken_back() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            home.here.task = Duration::from_millis(10);
+            for (new, why) in [
+                (says("2.0.0", FAILS), "no way"),
+                (says("2.0.0", BUSY), "it is busy or hangs"),
+            ] {
+                let asked = home.offer(home.release("2.0.0", &new), |_| {}).await;
+                let (done, heard) = home.update(YES, |_| {}).await;
+                let said = done.unwrap_err().to_string();
+                let is_back = "2.0.0 does not work here, so ohand 1.0.0 is back";
+                assert!(said.contains(is_back) && said.contains(why), "{said}");
+                assert!(heard.contains("Putting the old one back"), "{heard}");
+                assert_eq!(all(&asked).len(), 3);
+                home.assert_whole(&old).await;
+            }
+        }
+
+        /// Before the download, and again when something began meanwhile.
+        #[tokio::test]
+        async fn waits_until_nothing_uses_the_iphone() {
+            let Some(package) = package() else { return };
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let new = says("2.0.0", CONNECTS);
+            let in_use = home.program(IN_USE, b"");
+            let begins = in_use.clone();
+            let release = home.release("2.0.0", &new);
+            let asked = home.offer(release, move |path| {
+                if path.ends_with(package) {
+                    fs::write(&begins, "").unwrap();
+                }
+            });
+            let asked = asked.await;
+            let program = home.here.program.clone();
+            let log = asked.clone();
+            let waited = Arc::new(Mutex::new(Vec::new()));
+            let counts = waited.clone();
+            let (done, heard) = home
+                .update(YES, move |text| {
+                    if text.contains("still running on the iPhone") {
+                        assert!(fs::read(&program).unwrap() == old);
+                        counts.lock().unwrap().push(all(&log).len());
+                        fs::remove_file(&in_use).unwrap();
+                    }
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(*waited.lock().unwrap(), [1, 3], "{heard}");
+            home.assert_whole(&new).await;
+        }
+
+        #[tokio::test]
+        async fn gives_up_when_the_iphone_stays_in_use() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            home.here.task = Duration::from_millis(10);
+            home.program(IN_USE, b"");
+            let release = home.release("2.0.0", &says("2.0.0", CONNECTS));
+            let asked = home.offer(release, |_| {}).await;
+            let (done, _) = home.update(YES, |_| {}).await;
+            let said = done.unwrap_err().to_string();
+            assert!(said.contains("still in use"), "{said}");
+            assert_eq!(all(&asked), [NEWEST]);
+            home.assert_whole(&old).await;
+        }
+
+        /// `ohand update` itself is the old version, and runs until the end. Windows does not
+        /// let anybody write into a program that runs.
+        #[tokio::test]
+        async fn a_program_that_runs_is_replaced_and_put_back() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let mut runs = Command::new(&home.here.program)
+                .arg("hold")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(runs.stdout.take().unwrap()).lines();
+            assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("runs"));
+            if cfg!(windows) {
+                assert!(fs::write(&home.here.program, "x").is_err());
+            }
+
+            let bad = says("2.0.0", FAILS);
+            home.offer(home.release("2.0.0", &bad), |_| {}).await;
+            let said = home.update(YES, |_| {}).await.0.unwrap_err().to_string();
+            assert!(said.contains("1.0.0 is back"), "{said}");
+            home.assert_whole(&old).await;
+            let good = says("2.0.0", CONNECTS);
+            home.offer(home.release("2.0.0", &good), |_| {}).await;
+            home.update(YES, |_| {}).await.0.unwrap();
+            home.assert_whole(&good).await;
+            assert!(runs.try_wait().unwrap().is_none(), "it was ended");
+
+            // Once it has ended, the next update leaves nothing of it.
+            drop(runs.stdin.take());
+            assert!(runs.wait().await.unwrap().success());
+            home.here.this = version("2.0.0");
+            let newer = says("3.0.0", CONNECTS);
+            home.offer(home.release("3.0.0", &newer), |_| {}).await;
+            home.update(YES, |_| {}).await.0.unwrap();
+            home.assert_whole(&newer).await;
+            let folder = home.here.program.parent().unwrap();
+            for file in fs::read_dir(folder).unwrap() {
+                let file = file.unwrap().path();
+                assert!(
+                    fs::read(&file).unwrap() != old,
+                    "{} is left",
+                    file.display()
+                );
+            }
         }
     }
 }

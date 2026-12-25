@@ -21,7 +21,7 @@ const FILE: &str = "newest-version.json";
 const OFF: &str = "newest-version.off";
 /// Leads to the page of the newest release. Every `ohand` that is out there uses this
 /// address, so it has to stay.
-const NEWEST: &str = "https://github.com/oobg/orchardhand/releases/latest";
+pub const NEWEST: &str = "https://github.com/oobg/orchardhand/releases/latest";
 const RELEASE: &str = "https://github.com/oobg/orchardhand/releases/tag/v";
 const INSTALL: &str = "https://github.com/oobg/orchardhand/blob/main/docs/start/install.md";
 const DAY: i64 = 24 * 60 * 60;
@@ -135,11 +135,7 @@ pub fn newer(dir: &Path) -> Option<Version> {
 }
 
 /// The newest release now, also when nobody asks by itself. `None` when there is none.
-pub async fn ask(dir: &Path) -> Result<Option<Version>> {
-    ask_at(dir, NEWEST).await
-}
-
-async fn ask_at(dir: &Path, address: &str) -> Result<Option<Version>> {
+pub async fn ask_at(dir: &Path, address: &str) -> Result<Option<Version>> {
     let newest = newest_at(address).await.map_err(|e| {
         // The error of the library would repeat the address.
         let why = if e.is_timeout() {
