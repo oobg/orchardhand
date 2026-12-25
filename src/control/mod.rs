@@ -291,6 +291,9 @@ pub trait Device: Send + 'static {
     /// The emoji keyboard was open at the last answer about the app in front. Keys
     /// then write Latin letters, whatever the keyboard was before.
     fn has_emoji_keyboard(&self) -> bool;
+    /// A reading may still be running on the phone, so this connection takes no other. A
+    /// new connection does.
+    fn is_reading_stuck(&self) -> bool;
     /// Hold down exactly these keys, and let go of all others in the same moment.
     fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
@@ -1569,6 +1572,19 @@ enum Ask {
 }
 
 impl Ask {
+    /// It is worth a new connection when this one gives no more readings. Not for what
+    /// may rest on something the caller saw, because that does not count any more then.
+    fn may_begin_anew(&self) -> bool {
+        matches!(
+            self,
+            Self::Tree(..)
+                | Self::TapRead(..)
+                | Self::SlideRead(..)
+                | Self::Capture(..)
+                | Self::Open(..)
+        )
+    }
+
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
