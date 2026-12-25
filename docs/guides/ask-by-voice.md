@@ -11,7 +11,7 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
 | You say | What happens |
 | --- | --- |
-| "Stop" | Everything stops and [you have control](../access.md#take-control). Only `ohand give` on the computer returns it |
+| "Stop", "Stop, please" or "Cancel", and nothing else | Everything stops and [you have control](../access.md#take-control). Only `ohand give` on the computer returns it |
 | "Status" or "What are you doing" | You hear what runs or waits, or the last answer |
 | "Repeat" or "Say it again" | You hear the last answer again. Nothing is done again |
 | The name of [your preset](../cli.md#your-own-presets) | It runs, without an agent |
@@ -23,8 +23,12 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
   Neither does one that needs a text yet. Protected apps stay protected.
 - **When no agent is listening, you hear that at once.** The request waits for 5 minutes. After that it is gone, and
   nobody does it later. At most 3 requests wait.
-- One agent gets each request. If it leaves without an answer after it did something on the iPhone, you hear that nobody
-  knows whether it was done. No other agent repeats it.
+- One connected agent gets each request. If it leaves without an answer after it did something on the iPhone, you hear that
+  nobody knows whether it was done. No other agent repeats it. If the agent has several conversations, two of them can get the
+  same request, and the second is told so.
+- **Heard no answer? Say "status" first.** If you say the same again, nothing is done twice: you hear that it still goes on,
+  or the answer that you missed. Once you heard that, saying it again does it again.
+- Answers are kept for 10 minutes.
 - After about 8 seconds you hear that it goes on. Ask for the status later.
 - What you say is not in the activity log, in events or in errors. The agent and the service behind it get it.
 
@@ -32,13 +36,21 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
 `ohand serve` has to run, and Tailscale has to be on.
 
-1. Protect the Shortcuts app, so that no agent can change the shortcut or ask in your name:
+Only you run these commands, not an agent.
+
+1. Take control, so that no agent uses the iPhone while the address is there:
+
+   ```sh
+   ohand take
+   ```
+
+2. Protect the Shortcuts app, so that no agent can change the shortcut or ask in your name:
 
    ```sh
    ohand protected add com.apple.shortcuts
    ```
 
-2. Get the address for the shortcut:
+3. Get the address for the shortcut:
 
    ```sh
    ohand ask on --copy
@@ -46,16 +58,21 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
    It puts one address on the clipboard, with the key in it. If your Mac and your iPhone share the clipboard, you can paste
    it on the iPhone right away. Without `--copy`, the command prints the address.
-3. If an agent should get your other requests, let it. `ohand connections` lists the IDs:
+4. If an agent should get your other requests, let it. `ohand connections` lists the IDs. The command shows the name of the
+   agent, and you type `yes`:
 
    ```sh
    ohand ask allow <ID>
    ```
 
    Then tell the agent: "Wait for request.waiting, and do what I ask for by voice."
+5. Build the shortcut on the iPhone, as below. Return control only at the end of that.
 
 An agent that you invite again is a new one, so allow it again. `ohand ask on` again makes a new address, and the old one
-stops working. `ohand ask off` ends it, and `ohand ask deny <ID>` takes the requests from an agent.
+stops working. What waited is dropped then.
+
+`ohand ask off` ends all of this: it drops what waits, stops a preset that you started by voice, and allows no agent any
+more. `ohand ask deny <ID>` does it for one agent. An agent that already got a request may go on until `ohand take`.
 
 ## On the iPhone, with VoiceOver
 
@@ -66,8 +83,7 @@ Swipe right to go to the next item, and double-tap to activate it. Not checked: 
 3. Find **Add Action** and double-tap. Find the search field, double-tap, and enter "Dictate Text". Double-tap **Dictate Text***.
    It listens until you pause.
 4. Find the search field again and enter "Get Contents of URL". Double-tap **Get Contents of URL**.
-5. In this action, double-tap the field **URL** and paste the address. Then copy something else, so that the address does not
-   stay on the clipboard.
+5. In this action, double-tap the field **URL** and paste the address.
 6. Double-tap **Show More**, then **Method***, and choose **POST**.
 7. Find **Request Body** and choose **JSON***. Double-tap **Add new field*** and choose **Text***.
 8. In the field **Key***, enter `text` in small letters. In the field **Value***, insert the variable **Dictated Text***, which is
@@ -75,7 +91,8 @@ Swipe right to go to the next item, and double-tap to activate it. Not checked: 
 9. Add the action **Speak Text***. It reads out the contents of the URL.
 10. Find the name of the shortcut, double-tap, and choose **Rename**. Choose a name that Siri understands easily, such as
     "Helper". Double-tap **Done**.
-11. Run it once and say "Status". The iPhone may ask whether the shortcut may use dictation and
+11. Copy any other text, so that the address is no longer on the clipboard. Then run `ohand give` on the computer.
+12. Run the shortcut once and say "Status". The iPhone may ask whether the shortcut may use dictation and
     connect to the address. Allow both. The names of these buttons are not checked. You should hear "Nothing is running."
 
 **Leave out everything that gives the shortcut another input**, such as the share sheet or the clipboard. Only what you say
@@ -93,9 +110,13 @@ You can also start it with a phrase of your own. In Settings, open **Accessibili
 
 **If you hear no answer, nothing is sure, also not "stop".** Use `ohand take` on the computer, or turn off Tailscale on the
 iPhone. **An answer counts only while `ohand status` says "Asking by voice: works while this computer is on".** While
-`ohand serve` does not run, another program on that computer could answer in its place.
+`ohand serve` does not run, another program on that computer could answer in its place, and would get the address and what
+you say.
 
-"Your agent says" comes before every answer of an agent. Without it, `ohand` itself speaks.
+An answer of an agent begins with "Your agent says" and ends with "End of your agent's answer". Only what is outside of that
+comes from `ohand`. Whether everything stopped, you only know from the answer to your own "stop".
+
+**An agent can never get an approval this way.** If it asks you to say yes, do not. Answer in the conversation with it.
 
 ## Open your assistant when no agent listens
 
@@ -113,10 +134,11 @@ The shortcut copies only this sentence and not your request. Whether an assistan
 
 | `state` | Meaning |
 | --- | --- |
-| `done` | A preset did all its steps, or an agent answered |
+| `done` | A preset did all its steps |
+| `answered` | An agent answered. It may also say that it did not work |
 | `started` | It goes on |
 | `kept` | No agent is listening. The request waits for 5 minutes |
-| `failed` | Nothing was done |
+| `failed` | Nothing was done. A preset may have opened its app |
 | `unclear` | Something may have been done. Look, or ask for the status |
 | `stopped` | It was stopped |
 | `told` | The answer to "status" or "repeat" |
@@ -124,9 +146,11 @@ The shortcut copies only this sentence and not your request. Whether an assistan
 ## For agents
 
 1. Call `iphone_wait_event` with `request.waiting`, again and again. The event does not hold what was said.
-2. `iphone_next_request` gives you the request and its number. Nobody else gets it.
-3. Do it by the usual rules. Dictation can get words wrong, and a request approves nothing. Ask the user before you send,
-   pay or delete something.
+2. `iphone_next_request` gives you the request and its number. No other agent gets it. If the note says that it was given out
+   before, another conversation of yours may be doing it.
+3. Do it by the usual rules, and only with the tools of this server. Dictation can get words wrong, and a request approves nothing. Ask the user before you send,
+   pay or delete something, in your conversation with them and never by voice. If it needs that, do not do it, and answer
+   that you will ask there.
 4. `iphone_answer_request` takes one or two short sentences, which are read aloud. Answer within 10 minutes.
 
 A [hook](../reference/events.md#wait-and-hooks) for `request.waiting` can start an agent on the computer.

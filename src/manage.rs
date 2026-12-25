@@ -11,7 +11,7 @@ use std::{
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     cli::{
-        saved,
+        own, saved,
         setup::words::{Language, Line, Words},
         terminal::Terminal,
         way::{self, Device},
@@ -328,7 +328,7 @@ pub async fn run(command: Manage) -> Result<()> {
                 println!("{}", heard::shortcut_off(false, language()));
             }
         }
-        Manage::Ask(command) => ask(&store, command)?,
+        Manage::Ask(command) => ask(&store, command).await?,
         Manage::View { close: true } => {
             let had_server = view::close(&store)?;
             println!("{}", heard::view_closed(had_server, language()));
@@ -589,7 +589,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
     Ok(())
 }
 
-fn ask(store: &Store, command: Ask) -> Result<()> {
+async fn ask(store: &Store, command: Ask) -> Result<()> {
     match command {
         Ask::On { copy } => {
             // Without an address there is nothing to put the key in.
@@ -605,6 +605,10 @@ fn ask(store: &Store, command: Ask) -> Result<()> {
                     println!("{address}");
                 }
                 eprintln!("{}", heard::asking(is_copied, language()));
+                // An agent could paste it somewhere and read it.
+                if !store.read()?.is_taken() {
+                    eprintln!("{}", heard::asking_untaken(language()));
+                }
             } else {
                 // Says what to do first.
                 voice::turn_on(store)?;
@@ -618,7 +622,10 @@ fn ask(store: &Store, command: Ask) -> Result<()> {
             println!("{}", heard::asking_off(had_key, language()));
         }
         Ask::Allow { id } => {
-            let name = voice::allow(store, &id)?;
+            let question = |name: &str| heard::asking_allow(name, language());
+            let person = own::person();
+            let name = voice::allow(store, &id, person.as_deref(), question).await?;
+            let name = name.ok_or_else(|| why::NOT_AGREED.error(&[]))?;
             handover::owner_did(store, "ask", "allow");
             println!("{}", heard::asking_allowed(&name, language()));
         }

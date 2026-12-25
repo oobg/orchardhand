@@ -77,6 +77,15 @@ whys! {
     ASKING_ON
         "agents could change the shortcut that asks by voice. Turn it off first: ohand ask off"
         "보호를 풀면 에이전트가 음성으로 부탁하는 단축어를 바꿀 수 있습니다. 먼저 `ohand ask off` 명령으로 끄세요.";
+    CANNOT_CONTROL
+        "this agent may not control the iPhone, so it cannot do what you ask for"
+        "이 에이전트에는 아이폰을 조작할 권한이 없어서 부탁한 일을 할 수 없습니다.";
+    ASKING_ALLOWED_AT_TERMINAL
+        "only the owner lets an agent get spoken requests, at a terminal, because this asks a question"
+        "음성 부탁을 받을 에이전트는 주인만 터미널에서 정할 수 있습니다. 이 명령은 질문을 합니다.";
+    NOT_AGREED
+        "nothing was allowed"
+        "허락하지 않았습니다.";
     GETS_NO_REQUESTS
         "this agent gets no spoken requests"
         "이 에이전트는 음성 부탁을 받고 있지 않습니다.";

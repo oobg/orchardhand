@@ -210,10 +210,20 @@ While there is a key, the Shortcuts app stays protected.
 
 ### Ask by voice
 
-Another shortcut can [send what you say](guides/ask-by-voice.md), with a key of its own. That key can also take control when
-you say "stop". It cannot return control, approve anything or read the screen. Only your
-iPhone gets an answer there, so a copied key is of no use on another device. If you no longer want it, or someone else uses
-the iPhone, run `ohand ask off`.
+Another shortcut can [send what you say](guides/ask-by-voice.md), with a key of its own. With this key, someone can:
+
+- take control
+- run your presets that have no step that asks you and need no text
+- send a text to the agents that you allowed for this
+- hear the status and the last answer
+
+It cannot return control, approve anything or read the screen. Only your iPhone gets an answer there, so a copied key is of no
+use on another device. `ohand` cannot tell who speaks: whoever can start the shortcut on your iPhone can do all of this.
+Whether that works while the iPhone is locked was not tried. The key is in the address, so an error message of the shortcut
+may show it. That was not tried either.
+
+If you no longer want it, or someone else uses the iPhone, run `ohand ask off`. That also drops what waits, stops a preset that
+was started by voice, and allows no agent any more. `ohand ask allow` asks you at the terminal.
 
 The Shortcuts app stays protected while there is a key. In `ohand activity`, `voice` stands for these requests, without
 what was said.

@@ -15,8 +15,10 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// Everything was sent, or an agent answered.
+    /// Everything was sent.
     Done,
+    /// An agent answered, whatever it says.
+    Answered,
     /// It goes on. "Status" says how.
     Started,
     /// No agent listens. It waits for one for 5 minutes.
@@ -41,14 +43,21 @@ pub enum Said {
     NoSettings,
     YouHaveControl,
     Several,
-    Unknown { near: Option<String> },
+    Unknown {
+        near: Option<String>,
+    },
     Full,
-    Kept { near: Option<String> },
+    Kept {
+        near: Option<String>,
+    },
     PassedOn,
     NobodyCame,
     Unclear,
     Agent(String),
     AgentWorks,
+    /// The same was asked for before.
+    StillWaits,
+    TurnedOff,
     Waits(usize),
     Damaged(String),
     NeedsValue(String),
@@ -61,7 +70,9 @@ pub enum Said {
     Failed(String, Option<Code>),
     Stopped,
     Control(LetGo),
-    NoControl { is_blocked: bool },
+    NoControl {
+        is_blocked: bool,
+    },
     Last(String),
     NoLast,
     Idle,
@@ -80,9 +91,10 @@ impl Said {
 
     fn state(&self) -> State {
         match self {
-            Self::Done(_) | Self::Agent(_) => State::Done,
+            Self::Done(_) => State::Done,
+            Self::Agent(_) => State::Answered,
             Self::Running(_) | Self::PassedOn | Self::AgentWorks => State::Started,
-            Self::Kept { .. } | Self::Waits(_) => State::Kept,
+            Self::Kept { .. } | Self::StillWaits | Self::Waits(_) => State::Kept,
             Self::Partly(..) | Self::Unsure(_) | Self::Unclear => State::Unclear,
             Self::NoControl { .. } => State::Unclear,
             Self::Stopped | Self::Control(_) => State::Stopped,
@@ -97,6 +109,7 @@ impl Said {
             | Self::Unknown { .. }
             | Self::Full
             | Self::NobodyCame
+            | Self::TurnedOff
             | Self::Damaged(_)
             | Self::NeedsValue(_)
             | Self::Pretend
@@ -144,9 +157,12 @@ impl Said {
             Self::Unclear => {
                 "The agent did not say how it ended. I do not know whether it was done.".into()
             }
-            // Nobody can see who says it, and an agent could say that everything stopped.
-            Self::Agent(text) => format!("Your agent says: {text}"),
+            Self::Agent(text) => marked(text, MARKS[0]),
             Self::AgentWorks => "Your agent is working on it.".into(),
+            Self::StillWaits => "You asked for this already. It still waits for an agent.".into(),
+            Self::TurnedOff => "This request was dropped, because asking by voice was turned off \
+                                or has a new address."
+                .into(),
             Self::Waits(1) => "One request is waiting for an agent.".into(),
             Self::Waits(count) => format!("{count} requests are waiting for an agent."),
             Self::Damaged(name) => format!("Nothing was done. The preset {name} is damaged."),
@@ -168,7 +184,7 @@ impl Said {
                 format!("{name}: I do not know whether it was done. Check the iPhone.")
             }
             Self::Failed(name, code) => {
-                format!("{name}: nothing was done.{}", why_english(*code))
+                format!("{name}: no step was done.{}", why_english(*code))
             }
             Self::Stopped => "It was stopped. A part may have been done.".into(),
             Self::Control(let_go) => {
@@ -236,8 +252,10 @@ impl Said {
                 "아무것도 하지 않았어요. 시간 안에 부탁을 가져간 에이전트가 없어요.".into()
             }
             Self::Unclear => "에이전트가 결과를 알려 주지 않아서, 끝났는지 알 수 없어요.".into(),
-            Self::Agent(text) => format!("에이전트의 답이에요. {text}"),
+            Self::Agent(text) => marked(text, MARKS[1]),
             Self::AgentWorks => "에이전트가 하고 있어요.".into(),
+            Self::StillWaits => "이미 부탁한 일이에요. 아직 에이전트를 기다려요.".into(),
+            Self::TurnedOff => "말로 부탁하기를 끄거나 주소를 바꿔서, 이 부탁은 지웠어요.".into(),
             Self::Waits(count) => format!("부탁 {count}개가 에이전트를 기다려요."),
             Self::Damaged(name) => {
                 format!("아무것도 하지 않았어요. {name} 프리셋이 손상됐어요.")
@@ -258,7 +276,7 @@ impl Said {
                 format!("{name}, 끝났는지 알 수 없어요. 아이폰을 확인해 주세요.")
             }
             Self::Failed(name, code) => {
-                format!("{name}, 아무것도 하지 않았어요.{}", why_korean(*code))
+                format!("{name}, 한 단계도 하지 못했어요.{}", why_korean(*code))
             }
             Self::Stopped => "멈췄어요. 일부는 이미 됐을 수 있어요.".into(),
             Self::Control(let_go) => {
@@ -286,6 +304,42 @@ impl Said {
             Self::Idle => "지금 하는 일은 없어요.".into(),
         }
     }
+}
+
+/// Before and after what an agent says. Nobody can see who says it, and an agent could say
+/// that everything stopped.
+const MARKS: [(&str, &str); 2] = [
+    ("Your agent says:", "End of your agent's answer."),
+    ("에이전트의 답이에요.", "여기까지가 에이전트의 답이에요."),
+];
+
+fn marked(text: &str, (before, after): (&str, &str)) -> String {
+    let stop = match text.ends_with(['.', '!', '?', '。', '…']) {
+        true => "",
+        false => ".",
+    };
+    format!("{before} {text}{stop} {after}")
+}
+
+/// Whether an agent says one of the marks itself, in a text like [`super::plain`] gives.
+pub fn has_mark(plain: &str) -> bool {
+    let mut marks = MARKS.iter().flat_map(|(before, after)| [before, after]);
+    marks.any(|mark| plain.contains(&super::plain(mark)))
+}
+
+/// An answer that nobody heard, when the same was asked for again.
+pub fn before(reply: Reply, language: Language) -> Reply {
+    let say = &reply.say;
+    let say = match language {
+        English => format!(
+            "This is the answer from before. I did nothing again. Say it once more to do it \
+             again. {say}"
+        ),
+        Korean => format!(
+            "전에 부탁한 일의 답이에요. 다시 하지는 않았어요. 다시 하려면 한 번 더 말해 주세요. {say}"
+        ),
+    };
+    Reply { say, ..reply }
 }
 
 /// With a space before it. Without anything from the screen.

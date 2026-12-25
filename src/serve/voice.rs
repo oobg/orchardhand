@@ -10,6 +10,12 @@
 //!
 //! What was said is only in memory. It is in no log, no event and no error, so nothing
 //! here that holds it has a `Debug`.
+//!
+//! **What was asked for is done at most once.** Whoever hears no answer says it again. So
+//! the same words lead to what goes on already, or to the answer that nobody heard.
+//!
+//! Everything here belongs to the key that it came with, and ends when that is removed or
+//! replaced.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -40,13 +46,14 @@ use super::{
     connections::{Claim, read_body},
     handover, journal,
     shortcut::{self, Works},
-    state::Store,
+    state::{self, Store},
 };
 use crate::{
+    check::is_hidden,
     cli::{
         answer::{Answer, Ending},
         help::distance,
-        own::{self, Own},
+        own::{self, Own, Person},
         reason::Code,
         saved::{self, Address},
         setup::words::Language,
@@ -72,6 +79,8 @@ const LONGEST: usize = 500;
 const LONGEST_ANSWER: usize = 400;
 /// How many requests wait for agents, or are being done by them.
 const MOST: usize = 3;
+/// How many answers that nobody heard are kept.
+const MOST_UNHEARD: usize = 20;
 /// How many shortcuts wait for an answer. The others get one at once, so that there are
 /// always connections left to stop everything.
 const MOST_HEARING: usize = 4;
@@ -88,6 +97,8 @@ pub(super) struct Times {
     pub kept: Duration,
     /// How long the agent may take.
     pub work: Duration,
+    /// How long an answer can be heard.
+    pub known: Duration,
 }
 
 impl Default for Times {
@@ -96,20 +107,28 @@ impl Default for Times {
             answer: Duration::from_secs(8),
             kept: Duration::from_secs(5 * 60),
             work: Duration::from_secs(10 * 60),
+            known: Duration::from_secs(10 * 60),
         }
     }
 }
 
 // --- The key and the agents ---
 
-/// Makes a key, which replaces the one before.
+/// Makes a key, which replaces the one before. What came with that one ends.
 pub fn turn_on(store: &Store) -> Result<String> {
     shortcut::make_key(store, FILE)
 }
 
-/// `false` when there was no key.
+/// `false` when there was no key. What came with it ends, and no agent is chosen any more.
 pub fn turn_off(store: &Store) -> Result<bool> {
-    shortcut::remove_key(store, FILE)
+    let had_key = shortcut::remove_key(store, FILE)?;
+    let _lock = saved::lock(store.dir(), CHOSEN)?;
+    match fs::remove_file(store.dir().join(CHOSEN)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(Error::Invalid(format!("cannot remove {CHOSEN}: {e}")))
+        }
+        _ => Ok(had_key),
+    }
 }
 
 pub fn is_on(store: &Store) -> bool {
@@ -150,25 +169,48 @@ fn chosen(dir: &Path) -> Result<Chosen> {
     }
 }
 
-/// Lets this agent hear what the owner asks for. Returns its name.
-pub fn allow(store: &Store, id: &str) -> Result<String> {
+/// Its name, when this agent can be chosen.
+fn can_be_chosen(store: &Store, id: &str) -> Result<(String, u64)> {
     let state = store.read()?;
     let connection = state.connections.get(id);
     let connection = connection
         .filter(|connection| connection.is_live(store.now()))
         .ok_or_else(|| why::NO_CONNECTION.error(&[]))?;
     if !connection.rights.control {
-        return Err(Error::Invalid(
-            "this agent may not control the iPhone, so it cannot do what you ask for".into(),
-        ));
+        return Err(why::CANNOT_CONTROL.error(&[]));
     }
+    Ok((connection.name.clone(), connection.created))
+}
+
+/// Lets this agent hear what the owner asks for, if the person at the terminal agrees.
+/// Returns its name, or `None` when they do not.
+pub async fn allow(
+    store: &Store,
+    id: &str,
+    person: Option<&Person>,
+    question: impl Fn(&str) -> String,
+) -> Result<Option<String>> {
+    let person = person.ok_or_else(|| why::ASKING_ALLOWED_AT_TERMINAL.error(&[]))?;
+    let is_shown = |c: &char| !c.is_control() && !is_hidden(*c);
+    let name: String = can_be_chosen(store, id)?.0;
+    let name: String = name.chars().filter(is_shown).collect();
+    let answer = person(question(&name)).await;
+    if answer.as_deref().map(str::trim) != Some("yes") {
+        return Ok(None);
+    }
+    choose(store, id)?;
+    Ok(Some(name))
+}
+
+pub(super) fn choose(store: &Store, id: &str) -> Result<()> {
+    let (_, created) = can_be_chosen(store, id)?;
+    let state = store.read()?;
     let _lock = saved::lock(store.dir(), CHOSEN)?;
     let mut all = chosen(store.dir())?;
     // Those that are gone need no place.
     all.retain(|id, _| state.connections.contains_key(id));
-    all.insert(id.to_owned(), connection.created);
-    saved::replace(&store.dir().join(CHOSEN), &all)?;
-    Ok(connection.name.clone())
+    all.insert(id.to_owned(), created);
+    saved::replace(&store.dir().join(CHOSEN), &all)
 }
 
 /// `false` when it was not allowed.
@@ -216,9 +258,15 @@ enum Always {
 
 /// Only whole sentences, and never one that could mean to do something again.
 fn always(plain: &str) -> Option<Always> {
-    Some(match plain {
-        "stop" | "stopit" | "stopnow" | "멈춰" | "멈춰줘" | "멈추세요" | "그만" | "그만해"
-        | "중지" | "정지" | "스톱" => Always::Stop,
+    // Dictation puts commas where it likes.
+    Some(match plain.replace(',', "").as_str() {
+        "stop" | "stopit" | "stopnow" | "stopplease" | "pleasestop" | "stopstop"
+        | "stopeverything" | "cancel" | "멈춰" | "멈춰라" | "멈춰요" | "멈춰줘" | "멈춰줘요"
+        | "멈춰주세요" | "멈추세요" | "멈춰멈춰" | "지금멈춰" | "당장멈춰" | "모두멈춰"
+        | "전부멈춰" | "다멈춰" | "그만" | "그만해" | "그만해라" | "그만해요" | "그만해줘"
+        | "그만해줘요" | "그만해주세요" | "그만하세요" | "중지" | "중지해" | "중지해줘"
+        | "중지해주세요" | "정지" | "정지해" | "정지해줘" | "정지해주세요" | "스톱" | "스탑"
+        | "취소" | "취소해" | "취소해줘" => Always::Stop,
         "status"
         | "whatareyoudoing"
         | "상태"
@@ -253,10 +301,14 @@ struct Job {
     id: u64,
     text: String,
     language: Language,
+    /// The hash of the key that it came with.
+    key: String,
     /// How often the owner had taken control when it was asked for.
     takes: u64,
     until: Instant,
     by: Option<Taken>,
+    /// An agent got it before.
+    was_given: bool,
     /// The shortcut, while it waits.
     tell: Option<oneshot::Sender<Reply>>,
 }
@@ -269,14 +321,32 @@ struct Taken {
     has_acted: bool,
 }
 
+/// An answer that can be heard again for a while.
+struct Known {
+    /// What it is the end of. 0 is nothing.
+    of: u64,
+    /// See [`plain`].
+    name: String,
+    language: Language,
+    reply: Reply,
+    key: String,
+    until: Instant,
+}
+
+struct Running {
+    id: u64,
+    preset: String,
+}
+
 #[derive(Default)]
 struct Board {
     count: u64,
     jobs: VecDeque<Job>,
-    /// The preset that runs.
-    running: Option<String>,
+    running: Option<Running>,
     /// For "repeat".
-    last: Option<Reply>,
+    last: Option<Known>,
+    /// Ends of what may have been done, which nobody heard yet.
+    unheard: VecDeque<Known>,
     /// How many agents wait for a request, and when the last one stopped.
     listening: usize,
     listened: Option<Instant>,
@@ -292,15 +362,58 @@ impl Board {
         self.listening > 0 || self.listened.is_some_and(|at| at.elapsed() < LISTENED)
     }
 
-    fn end(&mut self, at: usize, said: Said) {
+    /// Until the owner hears it, saying the same again does nothing again.
+    fn keep(&mut self, known: Known) {
+        self.unheard.retain(|one| one.name != known.name);
+        if self.unheard.len() >= MOST_UNHEARD {
+            self.unheard.pop_front();
+        }
+        self.unheard.push_back(known);
+    }
+
+    fn was_heard(&mut self, id: u64) {
+        self.unheard.retain(|one| one.of != id);
+    }
+
+    fn end(&mut self, at: usize, said: &Said, until: Instant) {
         if let Some(mut job) = self.jobs.remove(at) {
             let reply = said.reply(job.language);
-            self.last = Some(reply.clone());
+            let known = || Known {
+                of: job.id,
+                name: plain(&job.text),
+                language: job.language,
+                reply: reply.clone(),
+                key: job.key.clone(),
+                until,
+            };
+            self.last = Some(known());
+            // The others say that nothing was done, or that the owner stopped it.
+            if matches!(said, Said::Agent(_) | Said::Unclear) {
+                self.keep(known());
+            }
             if let Some(tell) = job.tell.take() {
                 let _ = tell.send(reply);
             }
         }
     }
+}
+
+/// What the owner said, and with which key.
+#[derive(Clone, Copy)]
+struct Heard<'a> {
+    text: &'a str,
+    /// See [`plain`].
+    name: &'a str,
+    language: Language,
+    key: &'a str,
+}
+
+/// Something that goes on now.
+struct Begun {
+    id: u64,
+    came: oneshot::Receiver<Reply>,
+    /// When the end takes too long.
+    now: Said,
 }
 
 #[derive(Clone)]
@@ -355,7 +468,7 @@ impl Voice {
             loop {
                 sleep(LOOK).await;
                 let mut board = self.board();
-                if !board.jobs.is_empty() {
+                if !board.jobs.is_empty() || board.last.is_some() || !board.unheard.is_empty() {
                     self.tidy(&mut board);
                 }
             }
@@ -363,14 +476,46 @@ impl Voice {
         self.stop.run_until_cancelled(tidying).await;
     }
 
+    /// The hash of the key that counts now.
+    fn key(&self) -> Option<String> {
+        fs::read_to_string(self.store.dir().join(FILE)).ok()
+    }
+
+    /// Drops what came with another key, and answers that are too old.
+    fn forget(&self, board: &mut Board) {
+        let (now, key) = (Instant::now(), self.key());
+        let is_ours = |of: &String| key.as_ref() == Some(of);
+        board
+            .last
+            .take_if(|one| !is_ours(&one.key) || now >= one.until);
+        let is_known = |one: &Known| is_ours(&one.key) && now < one.until;
+        board.unheard.retain(is_known);
+        board.jobs.retain_mut(|job| {
+            let stays = is_ours(&job.key);
+            if !stays && let Some(tell) = job.tell.take() {
+                let _ = tell.send(Said::TurnedOff.reply(job.language));
+            }
+            stays
+        });
+    }
+
     /// Drops what is over. A request whose agent was disconnected waits again, but only
-    /// when nothing of it can have been done.
+    /// when nothing of it can have been done. An agent that may only get no more requests
+    /// can still use the iPhone, so nobody else gets the one that it has.
     fn tidy(&self, board: &mut Board) {
+        self.forget(board);
+        if board.jobs.is_empty() {
+            return self.note_waiting(board);
+        }
         let Ok(state) = self.store.read() else {
             // Nobody gets anything meanwhile either.
-            return;
+            return self.note_waiting(board);
         };
         let (now, allowed) = (Instant::now(), allowed(&self.store));
+        let is_there = |id: &str| {
+            let connection = state.connections.get(id);
+            connection.is_some_and(|c| c.is_live(self.store.now()))
+        };
         let mut at = 0;
         let mut waits_again = false;
         while let Some(job) = board.jobs.get_mut(at) {
@@ -381,22 +526,22 @@ impl Voice {
                     _ => Said::YouHaveControl,
                 })
             } else if let Some(by) = &job.by {
-                let is_gone = !allowed.contains(&by.connection);
-                match (is_gone, by.has_acted) {
-                    (true, false) if !is_late => {
-                        job.by = None;
-                        waits_again = true;
-                        None
-                    }
-                    (true, false) => Some(Said::NobodyCame),
-                    (true, true) => Some(Said::Unclear),
-                    (false, _) => (now >= by.until).then_some(Said::Unclear),
+                if allowed.contains(&by.connection) {
+                    (now >= by.until).then_some(Said::Unclear)
+                } else if by.has_acted || is_there(&by.connection) {
+                    Some(Said::Unclear)
+                } else if is_late {
+                    Some(Said::NobodyCame)
+                } else {
+                    job.by = None;
+                    waits_again = true;
+                    None
                 }
             } else {
                 is_late.then_some(Said::NobodyCame)
             };
             match over {
-                Some(said) => board.end(at, said),
+                Some(said) => board.end(at, &said, now + self.times.known),
                 None => at += 1,
             }
         }
@@ -427,12 +572,17 @@ impl Voice {
         self.board().listening > 0
     }
 
-    /// The oldest request, for this agent alone. The same one again while it has done
-    /// nothing, because the answer with it may have been lost.
+    #[cfg(test)]
+    pub(super) fn runs(&self) -> bool {
+        self.board().running.is_some()
+    }
+
+    /// The oldest request, for this agent alone, and whether it was given before. The same
+    /// one again while it has done nothing, because the answer with it may have been lost.
     pub(super) fn next(
         &self,
         connection: &str,
-    ) -> std::result::Result<Option<(u64, String)>, &'static str> {
+    ) -> std::result::Result<Option<(u64, String, bool)>, &'static str> {
         const TAKEN: &str = "the user has control. Wait for control.returned";
         if !self.store.read().is_ok_and(|state| !state.is_taken()) {
             return Err(TAKEN);
@@ -444,7 +594,7 @@ impl Voice {
         if let Some(job) = jobs.find(|job| job.by.as_ref().is_some_and(own)) {
             return match job.by.as_ref().is_some_and(|by| by.has_acted) {
                 true => Err("answer the request that you have first, with iphone_answer_request"),
-                false => Ok(Some((job.id, job.text.clone()))),
+                false => Ok(Some((job.id, job.text.clone(), true))),
             };
         }
         let Some(job) = board.jobs.iter_mut().find(|job| job.by.is_none()) else {
@@ -455,7 +605,8 @@ impl Voice {
             until: Instant::now() + self.times.work,
             has_acted: false,
         });
-        let next = (job.id, job.text.clone());
+        let next = (job.id, job.text.clone(), job.was_given);
+        job.was_given = true;
         self.note_waiting(&board);
         Ok(Some(next))
     }
@@ -478,12 +629,15 @@ impl Voice {
         text: &str,
     ) -> std::result::Result<(), &'static str> {
         let words: Vec<_> = text
-            .split(|c: char| c.is_whitespace() || c.is_control())
+            .split(|c: char| c.is_whitespace() || c.is_control() || is_hidden(c))
             .collect();
         let words: Vec<_> = words.into_iter().filter(|word| !word.is_empty()).collect();
         let text = words.join(" ");
         if text.is_empty() || text.chars().count() > LONGEST_ANSWER {
             return Err("an answer has 1 to 400 characters");
+        }
+        if words::has_mark(&plain(&text)) {
+            return Err("leave out the words that ohand puts around your answer");
         }
         let mut board = self.board();
         self.tidy(&mut board);
@@ -497,14 +651,29 @@ impl Voice {
         let Some(at) = board.jobs.iter().position(is_own) else {
             return Err("this request is over, or it is not yours. Do not go on with it");
         };
-        board.end(at, Said::Agent(text));
+        board.end(at, &Said::Agent(text), Instant::now() + self.times.known);
         Ok(())
     }
 
     // --- For the owner ---
 
-    /// `waits`: whether the answer may take a while.
-    async fn hear(&self, text: &str, waits: bool) -> Reply {
+    fn note(&self, board: &mut Board, heard: Heard<'_>, reply: &Reply) {
+        board.last = Some(self.known(0, heard, reply.clone()));
+    }
+
+    fn known(&self, of: u64, heard: Heard<'_>, reply: Reply) -> Known {
+        Known {
+            of,
+            name: heard.name.to_owned(),
+            language: heard.language,
+            reply,
+            key: heard.key.to_owned(),
+            until: Instant::now() + self.times.known,
+        }
+    }
+
+    /// `waits`: whether the answer may take a while. `key` is the hash of the right one.
+    async fn hear(&self, text: &str, waits: bool, key: &str) -> Reply {
         let text = text.trim();
         let language = language(text);
         let reply = |said: Said| said.reply(language);
@@ -515,58 +684,116 @@ impl Voice {
         if text.chars().count() > LONGEST {
             return reply(Said::TooLong);
         }
+        let heard = Heard {
+            text,
+            name: &name,
+            language,
+            key,
+        };
         match always(&name) {
             Some(Always::Stop) => {
                 let reply = self.stop_all(language).await;
-                self.board().last = Some(reply.clone());
+                self.note(&mut self.board(), heard, &reply);
                 return reply;
             }
             Some(Always::Status) => return self.status(language),
-            Some(Always::Repeat) => {
-                let last = self.board().last.clone();
-                return last.unwrap_or_else(|| reply(Said::NoLast));
-            }
+            Some(Always::Repeat) => return self.repeat(language),
             None => {}
         }
-        let (came, now) = match self.begin(text, &name, language) {
+        let mut begun = match self.begin(heard) {
             Ok(begun) => begun,
-            Err(said) => {
-                let reply = reply(said);
-                self.board().last = Some(reply.clone());
-                return reply;
-            }
+            Err(reply) => return reply,
         };
-        self.board().last = Some(reply(now.clone()));
-        let at_most = match waits && !matches!(now, Said::Kept { .. }) {
+        let at_most = match waits && !matches!(begun.now, Said::Kept { .. }) {
             true => self.times.answer,
             false => Duration::ZERO,
         };
-        match timeout(at_most, came).await {
-            Ok(Ok(reply)) => reply,
-            _ => reply(now),
+        let ended = timeout(at_most, &mut begun.came).await;
+        // It can also have come right after the time was over.
+        begun.came.close();
+        let ended = ended.ok().and_then(std::result::Result::ok);
+        match ended.or_else(|| begun.came.try_recv().ok()) {
+            Some(reply) => {
+                self.board().was_heard(begun.id);
+                reply
+            }
+            None => reply(begun.now),
         }
     }
 
-    /// Returns where the answer comes, and what to say when that takes too long.
-    fn begin(
+    fn repeat(&self, language: Language) -> Reply {
+        let mut board = self.board();
+        self.tidy(&mut board);
+        let Some(last) = &board.last else {
+            return Said::NoLast.reply(language);
+        };
+        let (of, say) = (last.of, last.reply.say.clone());
+        board.was_heard(of);
+        Reply {
+            state: Went::Told,
+            say,
+        }
+    }
+
+    /// What is said about it is noted under the same lock that it starts or is looked at.
+    /// Its end can come at once, and has to stay the last answer.
+    fn begin(&self, heard: Heard<'_>) -> std::result::Result<Begun, Reply> {
+        let mut logs = None;
+        let begun = {
+            let mut board = self.board();
+            let begun = match self.decide(&mut board, heard, &mut logs) {
+                Ok(begun) => Ok(begun),
+                Err(Refused::Said(said)) => Err(said.reply(heard.language)),
+                Err(Refused::Before(reply)) => Err(reply),
+            };
+            let reply = match &begun {
+                Ok(begun) => begun.now.reply(heard.language),
+                Err(reply) => reply.clone(),
+            };
+            self.note(&mut board, heard, &reply);
+            begun
+        };
+        if let Some(result) = logs {
+            self.log(result);
+        }
+        begun
+    }
+
+    fn decide(
         &self,
-        text: &str,
-        name: &str,
-        language: Language,
-    ) -> std::result::Result<(oneshot::Receiver<Reply>, Said), Said> {
+        board: &mut Board,
+        heard: Heard<'_>,
+        logs: &mut Option<&'static str>,
+    ) -> std::result::Result<Begun, Refused> {
         let state = self.store.read().map_err(|_| Said::NoSettings)?;
         if state.is_taken() {
-            return Err(Said::YouHaveControl);
+            return Err(Said::YouHaveControl.into());
+        }
+        self.tidy(board);
+        let name = heard.name;
+        if let Some(at) = board.unheard.iter().position(|one| one.name == name)
+            && let Some(before) = board.unheard.remove(at)
+        {
+            return Err(Refused::Before(words::before(
+                before.reply,
+                before.language,
+            )));
+        }
+        if let Some(job) = board.jobs.iter().find(|job| plain(&job.text) == name) {
+            return Err(Refused::Said(match job.by {
+                Some(_) => Said::AgentWorks,
+                None => Said::StillWaits,
+            }));
         }
         let dir = self.store.dir();
         let all: Vec<_> = own::list(dir).into_iter().map(|(name, _)| name).collect();
         let mut same = all.iter().filter(|one| plain(one) == name);
-        let (tell, came) = oneshot::channel();
         match (same.next(), same.next()) {
-            (Some(_), Some(_)) => return Err(Said::Several),
+            (Some(_), Some(_)) => return Err(Said::Several.into()),
             (Some(preset), None) => {
-                self.run(preset, state.takes(), tell, language)?;
-                return Ok((came, Said::Running(preset.clone())));
+                let begun = self.run(board, preset, state.takes(), heard)?;
+                *logs = Some("preset");
+                return Ok(begun);
             }
             _ => {}
         }
@@ -578,33 +805,33 @@ impl Voice {
         };
         let near = all.iter().find(is_near).cloned();
         if allowed(&self.store).is_empty() {
-            self.log("unknown");
-            return Err(Said::Unknown { near });
+            *logs = Some("unknown");
+            return Err(Said::Unknown { near }.into());
         }
-        let mut board = self.board();
-        self.tidy(&mut board);
         if board.jobs.len() >= MOST {
-            return Err(Said::Full);
+            return Err(Said::Full.into());
         }
+        let (tell, came) = oneshot::channel();
         let id = board.next_id();
         board.jobs.push_back(Job {
             id,
-            text: text.to_owned(),
-            language,
+            text: heard.text.to_owned(),
+            language: heard.language,
+            key: heard.key.to_owned(),
             takes: state.takes(),
             until: Instant::now() + self.times.kept,
             by: None,
+            was_given: false,
             tell: Some(tell),
         });
-        self.note_waiting(&board);
+        self.note_waiting(board);
         self.feed.tell(Kind::Asked);
+        *logs = Some("for_an_agent");
         let now = match board.is_heard() {
             true => Said::PassedOn,
             false => Said::Kept { near },
         };
-        drop(board);
-        self.log("for_an_agent");
-        Ok((came, now))
+        Ok(Begun { id, came, now })
     }
 
     fn log(&self, result: &str) {
@@ -615,61 +842,88 @@ impl Voice {
     /// The same as `ohand do`, with nobody to agree to anything.
     fn run(
         &self,
+        board: &mut Board,
         preset: &str,
         takes: u64,
-        tell: oneshot::Sender<Reply>,
-        language: Language,
-    ) -> std::result::Result<(), Said> {
+        heard: Heard<'_>,
+    ) -> std::result::Result<Begun, Said> {
         let dir = self.store.dir().to_owned();
         let own = Own::load(&dir, preset).map_err(|_| Said::Damaged(preset.into()))?;
         if !own.blanks().is_empty() {
             return Err(Said::NeedsValue(preset.into()));
         }
         let address = self.address.clone().ok_or(Said::Pretend)?;
-        {
-            let mut board = self.board();
-            if let Some(name) = &board.running {
-                return Err(Said::Busy(name.clone()));
-            }
-            board.running = Some(preset.to_owned());
+        if let Some(running) = &board.running {
+            let name = running.preset.clone();
+            return Err(match name == preset {
+                true => Said::Running(name),
+                false => Said::Busy(name),
+            });
         }
-        self.log("preset");
-        let (voice, name) = (self.clone(), preset.to_owned());
+        let id = board.next_id();
+        board.running = Some(Running {
+            id,
+            preset: preset.to_owned(),
+        });
+        let (tell, came) = oneshot::channel();
+        let (voice, preset) = (self.clone(), preset.to_owned());
+        let now = Said::Running(preset.clone());
+        let (name, key) = (heard.name.to_owned(), heard.key.to_owned());
+        let language = heard.language;
         tokio::spawn(async move {
             let said = tokio::select! {
                 biased;
                 () = voice.stop.cancelled() => Said::Stopped,
-                () = voice.taken_since(takes) => Said::Stopped,
+                () = voice.over_since(takes, &key) => Said::Stopped,
                 went = own::run(&dir, &address, &own, &[], false, None) => match went {
-                    Ok(answer) => went_like(name, &answer),
-                    Err(_) => Said::Failed(name, None),
+                    Ok(answer) => went_like(preset, &answer),
+                    Err(_) => Said::Failed(preset, None),
                 },
             };
+            // The preset can notice first that the owner stopped it.
+            let said = match said {
+                Said::Done(_) => said,
+                _ if voice.is_over(takes, &key) => Said::Stopped,
+                _ => said,
+            };
             let reply = said.reply(language);
-            {
-                let mut board = voice.board();
-                board.running = None;
-                // "Stop" had an answer of its own.
-                let is_told = board
-                    .last
-                    .as_ref()
-                    .is_some_and(|r| r.state == Went::Stopped);
-                if !(is_told && matches!(said, Said::Stopped)) {
-                    board.last = Some(reply.clone());
-                }
-            }
+            let heard = Heard {
+                text: "",
+                name: &name,
+                language,
+                key: &key,
+            };
+            voice.ended(&mut voice.board(), id, heard, &said, &reply);
             let _ = tell.send(reply);
         });
-        Ok(())
+        Ok(Begun { id, came, now })
     }
 
-    /// Also when the owner returned it at once. Then nothing from before may go on.
-    async fn taken_since(&self, takes: u64) {
-        while !self
-            .store
-            .read()
-            .is_ok_and(|state| state.is_taken() || state.takes() != takes)
-        {
+    fn ended(&self, board: &mut Board, id: u64, heard: Heard<'_>, said: &Said, reply: &Reply) {
+        board.running.take_if(|running| running.id == id);
+        let is_stopped = matches!(said, Said::Stopped);
+        // "Stop" had an answer of its own.
+        let last = board.last.as_ref();
+        let is_told = last.is_some_and(|last| last.reply.state == Went::Stopped);
+        if !(is_told && is_stopped) {
+            board.last = Some(self.known(id, heard, reply.clone()));
+        }
+        // Who stopped it knows that.
+        if !is_stopped {
+            board.keep(self.known(id, heard, reply.clone()));
+        }
+    }
+
+    /// The owner took control, also when they returned it at once, or the key is another
+    /// one. Then nothing from before may go on.
+    fn is_over(&self, takes: u64, key: &str) -> bool {
+        let state = self.store.read();
+        self.key().as_deref() != Some(key)
+            || state.is_ok_and(|state| state.is_taken() || state.takes() != takes)
+    }
+
+    async fn over_since(&self, takes: u64, key: &str) {
+        while !self.is_over(takes, key) {
             sleep(LOOK / 4).await;
         }
     }
@@ -698,10 +952,14 @@ impl Voice {
             Err(_) => Said::NoSettings,
             Ok(state) if state.is_taken() => Said::YouHaveControl,
             Ok(_) => match (&board.running, &board.last) {
-                (Some(name), _) => Said::Running(name.clone()),
+                (Some(running), _) => Said::Running(running.preset.clone()),
                 _ if has_agent => Said::AgentWorks,
                 _ if !board.jobs.is_empty() => Said::Waits(board.jobs.len()),
-                (None, Some(last)) => Said::Last(last.say.clone()),
+                (None, Some(last)) => {
+                    let (of, say) = (last.of, last.reply.say.clone());
+                    board.was_heard(of);
+                    Said::Last(say)
+                }
                 (None, None) => Said::Idle,
             },
         };
@@ -710,6 +968,19 @@ impl Voice {
             reply.state = Went::Told;
         }
         reply
+    }
+}
+
+/// Why nothing new begins.
+enum Refused {
+    Said(Said),
+    /// The answer to the same words, which nobody heard.
+    Before(Reply),
+}
+
+impl From<Said> for Refused {
+    fn from(said: Said) -> Self {
+        Self::Said(said)
     }
 }
 
@@ -778,12 +1049,17 @@ async fn answer(voice: &Voice, key: &str, claim: &Claim, body: Body) -> (StatusC
     };
     claim.hold();
     let place = voice.hearing.try_acquire();
-    (StatusCode::OK, voice.hear(&asked.text, place.is_ok()).await)
+    let key = state::hash(key);
+    let reply = voice.hear(&asked.text, place.is_ok(), &key).await;
+    (StatusCode::OK, reply)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+    use crate::serve::state::{Rights, temporary};
 
     #[test]
     fn a_name_is_the_same_only_without_spaces_case_and_the_last_mark() {
@@ -810,6 +1086,16 @@ mod tests {
         for (said, means) in [
             ("Stop.", Some(Always::Stop)),
             ("멈춰 줘", Some(Always::Stop)),
+            ("Stop, please.", Some(Always::Stop)),
+            ("Stop please", Some(Always::Stop)),
+            ("스탑", Some(Always::Stop)),
+            ("취소", Some(Always::Stop)),
+            ("주문 취소", None),
+            ("멈춰라", Some(Always::Stop)),
+            ("정지해!", Some(Always::Stop)),
+            ("그만해 줘.", Some(Always::Stop)),
+            ("음악 멈춰", None),
+            ("알람 그만해 줘", None),
             ("What are you doing?", Some(Always::Status)),
             ("지금 뭐 해?", Some(Always::Status)),
             ("Repeat", Some(Always::Repeat)),
@@ -821,5 +1107,56 @@ mod tests {
         ] {
             assert_eq!(always(&plain(said)), means, "{said}");
         }
+    }
+
+    /// The end of something can come before the shortcut is told that it goes on.
+    #[tokio::test]
+    async fn what_ended_at_once_stays_the_last_answer() {
+        let store = temporary();
+        let steps = "tap --type button --name 'Mina Park'";
+        let own = Own::read("com.example.app", steps).unwrap();
+        own.save(store.dir(), "lamp").unwrap();
+        // Nobody is there, so the preset fails at once.
+        let nobody = Address {
+            host: Ipv4Addr::LOCALHOST.into(),
+            port: 1,
+            pairing_file: store.dir().join("none"),
+            proxy: None,
+        };
+        let stop = CancellationToken::new();
+        let feed = Feed::new(store.dir(), stop.clone());
+        let voice = Voice::new(store.clone(), Some(nobody), feed, stop);
+        store
+            .update(|s| s.protected.insert(shortcut::APP.into()))
+            .unwrap();
+        let key = state::hash(&turn_on(&store).unwrap());
+        let last = |voice: &Voice| voice.board().last.as_ref().map(|last| last.reply.state);
+        let said = |name| Heard {
+            text: name,
+            name,
+            language: Language::English,
+            key: &key,
+        };
+
+        let came = voice.begin(said("lamp")).ok().unwrap().came;
+        assert_eq!(last(&voice), Some(Went::Started), "noted as it starts");
+        let reply = came.await.unwrap();
+        assert_eq!(reply.state, Went::Failed, "{}", reply.say);
+        assert_eq!(last(&voice), Some(Went::Failed));
+        let repeated = voice.hear("repeat", false, &key).await;
+        assert_eq!(repeated.say, reply.say);
+        assert!(voice.status(Language::English).say.contains(&reply.say));
+
+        let now = store.now();
+        let (id, _) = store
+            .update(|s| s.connect(now, "Test".into(), "test".into(), Rights::ALL, "r".into()))
+            .unwrap();
+        choose(&store, &id).unwrap();
+        let came = voice.begin(said("water")).ok().unwrap().came;
+        assert_eq!(last(&voice), Some(Went::Kept), "noted as it is passed on");
+        let (request, ..) = voice.next(&id).unwrap().unwrap();
+        voice.answer(&id, request, "Watered").unwrap();
+        assert_eq!(came.await.unwrap().state, Went::Answered);
+        assert_eq!(last(&voice), Some(Went::Answered));
     }
 }
