@@ -261,8 +261,8 @@ scripts\install.ps1 -Uninstall
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.
 - `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
-- The scripts download nothing. `--from` only checks that the file runs, so use a file you built or got from this
-  repository's CI. The first release needs checksums or signatures.
+- `--from` only checks that the file runs, so use a file you built or got from this repository's CI.
+  [Installing a release](start/install.md#install-without-building) compares its checksum.
 - `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
