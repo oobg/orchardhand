@@ -57,7 +57,7 @@ const PROTECTED: Words = Words::new(
 );
 const TAKEN_OVER: Words = Words::new(
     "Refused. You have control.",
-    "거절했습니다. 먼저 제어권을 돌려주세요.",
+    "거절했습니다. 아이폰을 되찾은 상태입니다.",
 );
 const LOCKED: Words = Words::new(
     "Refused. The iPhone is locked.",
@@ -68,8 +68,14 @@ const IOS_ASKS: Words = Words::new(
     "거절했습니다. 아이폰에 뜬 질문에 직접 답하세요.",
 );
 const REFUSED: Words = Words::new("Refused.", "거절했습니다.");
-const TAKEN: Words = Words::new("You have control.", "제어권을 가져왔습니다.");
-const RETURNED: Words = Words::new("You gave control back.", "제어권을 돌려줬습니다.");
+const TAKEN: Words = Words::new(
+    "You have control.",
+    "아이폰을 되찾았습니다. 이제 에이전트는 쓸 수 없습니다.",
+);
+const RETURNED: Words = Words::new(
+    "You gave control back.",
+    "에이전트가 다시 아이폰을 쓸 수 있습니다.",
+);
 const LOST: Words = Words::new("The connection is lost.", "연결이 끊겼습니다.");
 pub const CLOSED: Words = Words::new("The connection was closed.", "연결을 닫았습니다.");
 
@@ -708,7 +714,7 @@ mod tests {
         let words = [
             "2개를 했습니다. 실패했습니다. 됐는지 알 수 없습니다. 에이전트가 한 번 눌렀습니다.",
             "거절했습니다. 보호한 앱입니다.",
-            "제어권을 가져왔습니다.",
+            "아이폰을 되찾았습니다. 이제 에이전트는 쓸 수 없습니다.",
         ];
         assert_eq!(said, whole(&words));
     }
