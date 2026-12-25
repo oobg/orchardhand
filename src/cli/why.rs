@@ -202,6 +202,18 @@ whys! { ANSWERS:
     LOCKED
         "the iPhone is locked"
         "아이폰이 잠겨 있습니다.";
+    ASKS_LOCATION
+        "iOS asks something about the location. Answer it on the iPhone. Until then nothing can be shown or pressed"
+        "iOS가 위치에 대해 묻고 있습니다. 아이폰에서 직접 답하세요. ohand는 대신 답하지 않고, 그때까지는 화면을 보거나 누를 수 없습니다.";
+    ASKS_SOMETHING
+        "iOS asks something. Answer it on the iPhone. Until then nothing can be shown or pressed"
+        "iOS가 무언가를 묻고 있습니다. 아이폰에서 직접 답하세요. ohand는 대신 답하지 않고, 그때까지는 화면을 보거나 누를 수 없습니다.";
+    TEXT_ADDED
+        "the text is there, but the field already held something, and both are in it now"
+        "글을 넣었지만 칸에 이미 다른 글이 있어서, 지금은 둘 다 들어 있습니다.";
+    CHANGED_SINCE
+        "the field holds something else than when the text was checked, so Return was not pressed"
+        "글을 확인한 뒤에 칸의 내용이 바뀌어서 Return을 누르지 않았습니다.";
     LOCKED_THEN
         "the iPhone was locked in that picture"
         "그 사진을 찍을 때 아이폰이 잠겨 있었습니다.";
@@ -337,6 +349,7 @@ mod tests {
             let english = why.english.replace(", and is not", ",{} and is not");
             let english = english.replace("opened and is not", "opened{} and is not");
             let english = english.replace(". Similar", "{}. Similar");
+            let english = english.replace(". Answer it", ".{} Answer it");
             for piece in english.split(['{', '}']) {
                 let piece = piece.trim();
                 let is_there = |source: &String| source.contains(piece);
