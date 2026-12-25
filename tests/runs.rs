@@ -94,3 +94,42 @@ async fn a_run_that_was_killed_is_not_repeated_by_itself() {
     let presses = phone.at().buttons.iter().filter(|(_, down)| *down).count();
     assert_eq!(presses, 1);
 }
+
+/// No iPhone is saved here, and nobody starts the background process.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_only_waits_needs_no_iphone() {
+    let folder = Folder::new();
+    let steps = folder.0.join("steps.txt");
+    let file = steps.to_str().unwrap();
+    std::fs::write(&steps, "wait 0.3\n# more\nwait 0.2\n").unwrap();
+    let began = std::time::Instant::now();
+    let plain = run(&folder, &["run", file]).await;
+    let said = text(&plain.stdout) + &text(&plain.stderr);
+    assert_eq!(plain.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("ok  steps done: 2"), "{said}");
+    assert!(began.elapsed() >= Duration::from_millis(500));
+
+    let named = ["run", file, "--name", "rest", "--once-per", "1h", "--json"];
+    assert_eq!(run(&folder, &named).await.status.code(), Some(0));
+    assert_eq!(runs::list(&folder.0).unwrap()[0].state, State::Sent);
+    assert_eq!(code(&run(&folder, &named).await), "already_done");
+
+    for too_much in ["wait 60\nwait 61\n".to_owned(), "wait 0\n".repeat(21)] {
+        std::fs::write(&steps, too_much).unwrap();
+        let refused = run(&folder, &["run", file, "--json"]).await;
+        assert_eq!(refused.status.code(), Some(3));
+        assert_eq!(code(&refused), "invalid");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_only_waits_can_show_the_screen_after_it() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (steps, picture) = (folder.0.join("steps.txt"), folder.0.join("now.png"));
+    std::fs::write(&steps, "wait 0.1\n").unwrap();
+    let (steps, image) = (steps.to_str().unwrap(), picture.to_str().unwrap());
+    let done = run(&folder, &["run", steps, "--image", image]).await;
+    assert_eq!(done.status.code(), Some(0), "{}", text(&done.stdout));
+    assert!(picture.exists());
+}
