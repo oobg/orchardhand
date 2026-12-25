@@ -357,6 +357,30 @@ shell command or another alias. An alias stands for up to 200 characters.
 
 Agents see and use the names for apps too: [Short names and presets](serve.md#short-names-and-presets).
 
+## Named places
+
+```sh
+ohand open calculator
+ohand point set calc.7 --name 7
+ohand tap @calc.7
+```
+
+`point set` reads the screen and remembers one thing on it: its app, type, name, and where it is as a fraction of the
+screen. It taps nothing. `--type` and `--number` choose one like in [`ohand tap`](#tap-by-name). `ohand point list` shows
+the places on this iPhone, and `ohand point remove calc.7` removes one.
+
+- **The name counts, not the place.** `ohand tap @calc.7` reads the screen again. If another app is in front
+  (`wrong_app`) or nothing there has this type and name (`not_found`), nothing is tapped.
+- When several have the name, the one where it was is tapped. If none is there, or the screen has another size, nothing
+  is (`ambiguous`). In a list that moved, that can be another one with the same name.
+- Otherwise the rules of tapping by name apply. It needs no picture.
+- **Outside of Calculator, a key with one digit cannot be saved**, because it may belong to a passcode or a payment.
+- A name has a group, a dot and a place. The place can be one sign, such as `calc.+`. It belongs to one app.
+- `@screen.center` is always there. It is a point, so it needs a picture like any other.
+- It does not work in `run` or in presets yet. Nothing is measured, so there is no `ohand calibrate`.
+
+Tried with a pretend iPhone only.
+
 ## Presets
 
 A preset is a few presses in one app under a name, with blanks to fill.

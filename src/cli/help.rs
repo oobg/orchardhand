@@ -329,6 +329,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Save",
             "ohand tap --name 7 --type key",
             "ohand tap --name Reply --number 2",
+            "ohand tap @calc.7",
         ],
     },
     More {
@@ -625,6 +626,32 @@ pub const MORE: &[More] = &[
         group: "Your own names",
         notes: &["Saving another iPhone with `ohand use` or `ohand setup` deletes them too."],
         examples: &["ohand forget"],
+        ..NONE
+    },
+    More {
+        command: "point",
+        group: "Your own names",
+        examples: &["ohand point list"],
+        ..NONE
+    },
+    More {
+        command: "point set",
+        notes: &[
+            "Reads the screen that is open now and taps nothing. Take --name from `ohand screen`. After that, `ohand tap @calc.7` taps it.",
+            "Before each tap, the same app has to be in front with a thing of this type and name. Only when several have the name, the one where it was is taken.",
+            "Outside of Calculator, a key with one digit is refused, because it may belong to a passcode.",
+        ],
+        examples: &["ohand point set calc.7 --name 7"],
+        ..NONE
+    },
+    More {
+        command: "point list",
+        examples: &["ohand point list"],
+        ..NONE
+    },
+    More {
+        command: "point remove",
+        examples: &["ohand point remove calc.7"],
         ..NONE
     },
     More {
