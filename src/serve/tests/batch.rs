@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     cli::runs,
-    control::tree::{RawElement, RawTree},
+    control::tree::{Orientation, RawElement, RawTree},
 };
 
 const OTHER: &str = "com.example.other";
@@ -663,7 +663,10 @@ async fn a_batch_taps_a_field_and_types_into_it_and_keeps_no_text() {
             assert!(!is_in, "{}", path.display());
         }
     }
-    let step = crate::serve::desk::Move::Type(TEXT.into());
+    let step = crate::serve::desk::Move::Type {
+        text: TEXT.into(),
+        into: None,
+    };
     assert!(!format!("{step:?}").contains(TEXT));
 }
 
@@ -695,4 +698,107 @@ async fn a_text_that_no_key_can_make_is_named_by_its_step_and_not_repeated() {
         "{why}"
     );
     assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+fn name_step(name: &str) -> Value {
+    json!({ "action": "tap", "name": name })
+}
+
+#[tokio::test]
+async fn a_batch_taps_by_name_and_says_only_what_fits() {
+    let server = start(keypad()).await;
+    let button = json!({ "action": "tap", "name": "7", "type": "button" });
+    let answer = server
+        .batch(json!([button, name_step("Secret plan")]))
+        .await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    let before = server.phone.actions().len();
+    assert_eq!(before, 4);
+    for (name, why) in [("7", "Give the type"), ("Nowhere", "exactly this name")] {
+        let answer = server.batch(json!([name_step(name)])).await;
+        let stopped = &answer["structuredContent"]["stopped"];
+        assert_eq!(stopped["outcome"], "not_sent", "{answer}");
+        assert!(
+            stopped["reason"].as_str().unwrap().contains(why),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("Secret"));
+    }
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Delete".into());
+    server.phone.shows(tree);
+    let answer = server.batch(json!([name_step("Delete")])).await;
+    let why = answer["structuredContent"]["stopped"]["reason"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("may not be undone"), "{answer}");
+    assert_eq!(server.phone.actions().len(), before);
+
+    let capture = server.look().await;
+    for bad in [
+        json!({ "action": "tap" }),
+        json!({ "action": "tap", "x": 0.5, "y": 0.5, "name": "7" }),
+        json!({ "action": "tap", "x": 0.5, "y": 0.5, "type": "button" }),
+        json!({ "action": "type", "text": "a", "type": "text_field" }),
+    ] {
+        let batch = json!({ "steps": [act("home"), bad], "capture": capture });
+        let answer = result(server.call("iphone_batch", batch)).await;
+        assert_eq!(
+            answer["structuredContent"]["stopped"]["step"], 2,
+            "{answer}"
+        );
+    }
+    let without = json!({ "steps": [name_step("7")] });
+    let answer = result(server.call("iphone_batch", without)).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.phone.actions().len(), before);
+}
+
+#[tokio::test]
+async fn a_name_in_a_batch_needs_the_permission_to_look() {
+    let server = start(keypad()).await;
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, tokens) = connect(&server.store, control, &server.site.resource());
+    let into = json!({ "action": "type", "text": "a", "name": "To" });
+    for step in [name_step("Secret plan"), name_step("Nowhere"), into] {
+        let batch = json!({ "steps": [step], "capture": 1 });
+        let call = server.call_as(Some(&tokens.access), "iphone_batch", batch);
+        let answer = result(call).await;
+        let why = &answer["structuredContent"]["stopped"]["reason"];
+        assert_eq!(why, access::NO_PERMISSION, "{answer}");
+    }
+    assert_eq!(server.phone.actions(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_text_in_a_batch_can_name_its_field() {
+    for (name, outcome) in [("Message", "sent"), ("Subject", "partly_sent")] {
+        let server = start(Fake::default()).await;
+        let text = json!({ "action": "type", "text": "a", "name": name });
+        let mut tree = message_field("");
+        tree.orientation = Some(Orientation::Portrait);
+        tree.elements.push(RawElement {
+            name: Some("New".into()),
+            frame: Some([20.0, 100.0, 350.0, 40.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        });
+        server.phone.shows(tree);
+        let writes = async {
+            let is_key = |action: &String| action.starts_with("key");
+            while !server.phone.actions().iter().any(is_key) {
+                sleep(Duration::from_millis(5)).await;
+            }
+            server.phone.shows(message_field("a"));
+            std::future::pending::<()>().await;
+        };
+        let answer = tokio::select! {
+            answer = server.batch(json!([name_step("New"), text])) => answer,
+            () = writes => unreachable!(),
+        };
+        assert_eq!(answer["structuredContent"]["outcome"], outcome, "{answer}");
+    }
 }
