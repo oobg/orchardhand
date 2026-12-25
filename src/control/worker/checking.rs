@@ -75,7 +75,44 @@ fn is_corrected(before: &str, value: &str, text: &str) -> bool {
     matches!(verdict, Exact | Restyled | OtherWords(_) | MissingSpaces(_))
 }
 
+/// Whether the text replaced what the field held, as in an address bar.
+fn is_new_alone(value: &str, text: &str) -> bool {
+    matches!(
+        keys::judge(Some(""), Some(value), text),
+        Verdict::Exact | Verdict::Restyled
+    )
+}
+
+/// What a field held when its text was checked. It never leaves the control module.
+pub(super) struct Written {
+    field: FocusedField,
+    value: String,
+    /// The text went into a field that already held something.
+    pub(super) is_added: bool,
+}
+
 impl<C: Connect> Worker<C> {
+    /// Before Return, right after a text: an app may have completed it since. When the field
+    /// cannot be read, what the caller saw has to do, as after anything else.
+    pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
+        let reading = self.start_reading()?;
+        let Some(tree) = self.wait_for_tree(reading).await? else {
+            return Ok(());
+        };
+        match tree.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(now)
+                if now.is_same_field(&written.field) || now.is_only_one_like(&written.field) =>
+            {
+                match now.value == written.value {
+                    true => Ok(()),
+                    false => Err(Reason::ChangedSince),
+                }
+            }
+            Focus::Field(_) | Focus::Unclear => Ok(()),
+        }
+    }
+
     /// Wait for a field that has the keyboard and can take the text. While another
     /// one than `tapped` has it, the tap before has not worked. `into` chooses the one
     /// that has to have it.
@@ -218,6 +255,7 @@ impl<C: Connect> Worker<C> {
 
     /// Type and see that the field shows it. Gives how the field compares and the
     /// keyboard that is up at the end. A field that holds something else stays as it is.
+    /// Leaves in `written` what it holds then.
     pub(super) async fn type_checked(
         &mut self,
         expect: &Expect,
@@ -278,6 +316,12 @@ impl<C: Connect> Worker<C> {
             verdict = keys::judge(Some(""), Some(value), &text);
         }
         let end = end.filter(|_| !verdict.is_other());
+        let had_more = !field.value.trim().is_empty() && !is_new_alone(value, &text);
+        self.written = Some(Written {
+            is_added: had_more && matches!(verdict, Verdict::Exact | Verdict::Restyled),
+            field: field.clone(),
+            value: value.to_owned(),
+        });
         Ok((verdict, end))
     }
 
@@ -454,7 +498,10 @@ impl<C: Connect> Worker<C> {
     }
 
     /// `None` when the phone does not show it.
-    async fn wait_for_tree(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+    pub(super) async fn wait_for_tree(
+        &mut self,
+        reading: TreeReading,
+    ) -> Result<Option<RawTree>, Reason> {
         let over = over(self.turn.clone(), self.closing.clone());
         let result = tokio::select! {
             biased;

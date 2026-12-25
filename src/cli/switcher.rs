@@ -113,6 +113,11 @@ impl Memory {
         }
     }
 
+    /// See [`Shown::moved`].
+    pub(crate) async fn moved(&self, since: Instant) {
+        self.watch.shown.moved(since).await;
+    }
+
     /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
     pub fn known(&self) -> ScreenState {
         let rules = self.folder.clone().map(Rules::in_folder);
@@ -598,6 +603,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {

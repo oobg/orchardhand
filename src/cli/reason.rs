@@ -71,6 +71,9 @@ codes! {
     NoEarlierApp "no_earlier_app"
         "This connection has not seen another app in front, so it does not know where back goes."
         "Open the app by name with `ohand open`.";
+    IosAsks "ios_asks"
+        "iOS asks something, such as whether an app may use the location. Until it is answered, nothing can be shown or pressed, in any app."
+        "Ask the owner to answer it on the iPhone. ohand never does, and `ohand home` does not close it.";
     AppUnclear "app_unclear"
         "The iPhone names several apps at once, so the one in front could be a protected one."
         "Leave with `ohand home`, or open another app.";
@@ -146,6 +149,24 @@ codes! {
     SecretField "secret_field"
         "The field is for a password or a code, so nothing was typed."
         "Leave it to the owner. Do not look for a way around it.";
+    Withheld "withheld"
+        "The value of this is not shown to anybody, so nobody is told whether it changes either."
+        "Leave it to the owner. Do not look for a way around it.";
+    NoPasswordField "no_password_field"
+        "`ohand login` needs exactly one password field on the screen, empty and with the cursor, that says itself what it is for."
+        "Read the message. Tap the field with `ohand tap --type password_field --name NAME`. If the app has no such field, leave it to the owner.";
+    NotAllowed "not_allowed"
+        "The owner did not allow this entry for an app, or took it back."
+        "Ask the owner, who allows it in a terminal with `ohand vault allow`. Do not run that yourself.";
+    TriedAlready "tried_already"
+        "The password of this entry was typed a moment ago, the vault did not give it a moment ago, or the last try was cut off. ohand does not repeat that so soon, under any name of the item."
+        "Look at the app. If it did not accept the password, leave it to the owner.";
+    VaultFailed "vault_failed"
+        "The password vault did not give the password, so nothing was typed."
+        "Read the message, and ask the owner. 1Password may be waiting for them on this computer.";
+    NeverHere "never_here"
+        "`ohand login` never types into this app or this screen, whatever the owner allowed."
+        "Leave it to the owner. Do not look for a way around it.";
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
@@ -186,8 +207,8 @@ codes! {
         "The text of the screen came in a form that ohand does not know."
         "Look at a picture instead: `ohand screen --image now.png`.";
     CleanupUnconfirmed "cleanup_unconfirmed"
-        "The iPhone did not confirm that the last reading of its screen ended, so ohand does not read it again."
-        "Look at pictures: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
+        "The iPhone did not confirm that the last readings of its screen ended, also over a new connection, so ohand does not read it again for a minute."
+        "Look at pictures until then: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
     CannotType "cannot_type"
         "No key makes one of these characters, such as an emoji."
         "Leave the character out, or ask the owner to type it.";
@@ -206,6 +227,12 @@ codes! {
     Restyled "restyled"
         "All of the text is there, but the iPhone or the app changed quotes, dots or dashes, or how a sentence starts."
         "Nothing, if that is fine for this text.";
+    TextAdded "text_added"
+        "All of the text is there, but the field already held something, and both are in it now."
+        "Nothing, if the text belongs there. Otherwise empty the field first, for example with the small x in it, and type the text again.";
+    ChangedSince "changed_since"
+        "The field holds something else than when the text was checked, for example an address that the app completed. Return was not pressed."
+        "Look at a picture: `ohand screen --image now.png`. If the field is right, repeat the command. Otherwise correct it first.";
     WordsChanged "words_changed"
         "The iPhone or the app wrote some words in another way, such as Greg for grep. The message counts them from 1."
         "Look at a picture and correct them before you send or save the text. Do not type all of it again.";
@@ -272,10 +299,10 @@ pub const CHOOSE_AGAIN: &str = "Choose again from the screen below, with its num
 pub fn next(outcome: Ending, code: &str) -> Option<&'static str> {
     match outcome {
         Ending::Unknown => Some(
-            "Do not repeat the command. Run `ohand screen --image now.png` and see what it did.",
+            "Do not repeat the command. Run `ohand screen` and see what it did, or add --image now.png for a picture.",
         ),
         Ending::Partial if code != Code::OtherValue.as_str() => Some(
-            "Do not run all steps again. Run `ohand screen --image now.png`, then do only the rest.",
+            "Do not run all steps again. Run `ohand screen`, or add --image now.png for a picture. Then do only the rest.",
         ),
         _ => {
             let code = Code::ALL.iter().find(|known| known.as_str() == code)?;

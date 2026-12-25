@@ -128,7 +128,7 @@ fn is_back(element: &Element) -> bool {
 }
 
 /// Leaving the screen could drop or save what the owner is typing.
-fn is_typing(tree: &Tree) -> bool {
+pub(crate) fn is_typing(tree: &Tree) -> bool {
     let types = |e: &Element| e.focused == Some(true) || e.kind == Kind::Key;
     tree.elements.iter().any(types)
 }
@@ -179,6 +179,12 @@ fn view(tree: &Tree) -> Tree {
     view
 }
 
+/// Whether this is what [`told`] left of a screen.
+pub(crate) fn is_part(tree: &Tree) -> bool {
+    let says = |why: &&str| [SOME_ROWS, NO_ROWS].contains(why);
+    tree.warnings.iter().any(says)
+}
+
 /// The same to tell. The references count only what is there, because gaps between them
 /// would say how much is left out.
 pub(crate) fn told(tree: &Tree) -> Tree {
@@ -187,8 +193,13 @@ pub(crate) fn told(tree: &Tree) -> Tree {
     view
 }
 
+/// The reference in `tree` of one that [`told`] has, if it may be pressed.
+pub(crate) fn to_press(tree: &Tree, id: &str) -> Option<String> {
+    reference(tree, id).filter(|id| may_press(tree, id))
+}
+
 /// The reference in `tree` of one that [`told`] has.
-pub(crate) fn reference(tree: &Tree, id: &str) -> Option<String> {
+fn reference(tree: &Tree, id: &str) -> Option<String> {
     let (view, told) = (view(tree), told(tree));
     let (element, _) = view
         .elements
@@ -199,7 +210,7 @@ pub(crate) fn reference(tree: &Tree, id: &str) -> Option<String> {
 }
 
 /// Whether pressing this one only leads to another screen. `tree` is the whole screen.
-pub(crate) fn may_press(tree: &Tree, id: &str) -> bool {
+fn may_press(tree: &Tree, id: &str) -> bool {
     let rows = rows(tree);
     tree.elements.iter().find(|e| e.id == id).is_some_and(|e| {
         let is_row = e.kind == Kind::Button
@@ -211,7 +222,7 @@ pub(crate) fn may_press(tree: &Tree, id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::control::{
         Control, Limits,
@@ -243,7 +254,7 @@ mod tests {
         }
     }
 
-    async fn screen(rows: &[(u64, &str)]) -> Tree {
+    pub(crate) async fn screen(rows: &[(u64, &str)]) -> Tree {
         read(raw(rows)).await
     }
 

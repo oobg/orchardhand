@@ -11,6 +11,7 @@ use orchardhand::{
         answer::{
             Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
         },
+        read_aloud::words,
         rules::Rules,
         session::Session,
     },
@@ -18,7 +19,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, List, NOTE, Named, Part},
+    elements::{Kind, Language, List, NOTE, Named, Part},
     serve::state::SETTINGS,
 };
 use tokio::time::sleep;
@@ -917,6 +918,50 @@ async fn settings_can_be_opened_and_read_in_part() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_part_of_settings_is_only_that_part() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings());
+    phone.at().front = Front::App(SETTINGS.into());
+    let mut read = async |part| {
+        let request = Request::Read {
+            json: false,
+            ids: false,
+            part,
+        };
+        ask(&mut session, request).await
+    };
+    let answer = read(Part::Summary(Language::English)).await;
+    let aloud = words(Some(&answer), Language::English);
+    let summary = answer.text.unwrap();
+    assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
+    assert!(
+        summary.contains("Only the rows that ohand knows"),
+        "{summary}"
+    );
+    // Only the last sentence, with the number of the screen, is not read aloud.
+    assert!(aloud.contains("Only the rows that ohand knows"), "{aloud}");
+    let (rest, last) = summary.trim_end().rsplit_once('\n').unwrap();
+    // The voice also hears where text of the app begins and ends.
+    let is_mark = |line: &&str| line.starts_with("App text, ") || line.starts_with("Text ends, ");
+    let without: Vec<_> = aloud.lines().filter(|line| !is_mark(line)).collect();
+    assert_eq!(without.join("\n"), rest);
+    assert!(last.contains("The number of the screen is"), "{last}");
+    let outline = read(Part::Outline).await.text.unwrap();
+    assert!(outline.contains("the whole screen"), "{outline}");
+    let section = read(Part::Section("start".into())).await.text.unwrap();
+    assert!(section.contains("General"), "{section}");
+    for text in [summary, outline, section] {
+        assert!(!text.contains("Somebody"), "{text}");
+    }
+    // Not that it is on the screen and left out.
+    let none = read(Part::Section("Somebody".into())).await;
+    assert_eq!((none.outcome, none.text), (Ending::Failed, None));
+    assert_eq!(none.reason.unwrap().code, "invalid");
+}
+
+#[tokio::test(start_paused = true)]
 async fn another_protected_app_is_not_read_because_settings_is() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -1070,6 +1115,43 @@ const READ: Request = Request::Read {
     ids: false,
     part: Part::All,
 };
+
+#[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_the_list_of_open_apps_is_not_read_out() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let outline = || Request::Read {
+        json: false,
+        ids: false,
+        part: Part::Outline,
+    };
+    let unnamed = RawTree {
+        app_name: Some(" ".into()),
+        ..keypad()
+    };
+    let mut list = unnamed.clone();
+    for element in &mut list.elements {
+        element.traits = Some(1 << 33 | 1 << 62);
+    }
+    for front in [Front::App(APP.into()), Front::Home] {
+        phone.at().front = front;
+        phone.at().tree = Some(list.clone());
+        for request in [READ, outline()] {
+            let answer = ask(&mut session, request).await;
+            assert!(answer.text.is_none(), "{answer:?}");
+            assert_eq!(answer.reason.unwrap().code.as_str(), "app_switcher");
+        }
+        // Something else of iOS, such as an alert, has to be told.
+        phone.at().tree = Some(unnamed.clone());
+        let answer = ask(&mut session, READ).await;
+        assert!(answer.text.unwrap().contains("Save"));
+    }
+    // Nothing is held back for nobody.
+    folder.protect(false, &[]);
+    phone.at().tree = Some(list);
+    let answer = ask(&mut session, READ).await;
+    assert!(answer.text.unwrap().contains("Save"));
+}
 
 /// Two things are called "7", a button and a text below it.
 fn keypad() -> RawTree {
@@ -2208,9 +2290,10 @@ fn the_help_is_the_same_everywhere_and_needs_no_iphone() {
         text(&run(&["help", "alias", "add"]).stdout).trim(),
         text(&run(&["alias", "add", "--help"]).stdout).trim()
     );
-    let guide = run(&["help", "agent"]);
+    assert!(run(&["help", "agent"]).status.success());
+    let guide = run(&["help", "agent", "--all"]);
     assert!(guide.status.success());
-    // Whatever a command can answer is in the guide.
+    // Whatever a command can answer is in the whole guide.
     for code in orchardhand::cli::reason::Code::ALL {
         assert!(
             text(&guide.stdout).contains(&format!("\n{}\n", code.as_str())),

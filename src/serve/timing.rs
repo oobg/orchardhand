@@ -358,6 +358,10 @@ impl<D: Device> Device for Timed<D> {
         result
     }
 
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         self.inner.has_emoji_keyboard()
     }

@@ -37,7 +37,7 @@ use tokio::{
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
 pub use crate::image_restore::Say;
-use crate::phone::Point;
+use crate::{phone::Point, vault::Secret};
 use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
@@ -62,6 +62,39 @@ pub enum Front {
     Hidden,
     /// The phone answered, but the answer does not name one app.
     Unclear(String),
+}
+
+/// What a question of iOS is about. It is over every app until somebody answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    Location,
+    /// iOS does not say what.
+    Something,
+}
+
+impl Asks {
+    pub const ALL: [Self; 2] = [Self::Location, Self::Something];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Location => "iOS asks something about the location.",
+            Self::Something => "iOS asks something.",
+        }
+    }
+}
+
+impl Front {
+    pub(crate) fn asked(asks: Asks) -> Self {
+        Self::Unclear(asks.as_str().into())
+    }
+
+    /// When the app in front is unclear because iOS asks something.
+    pub fn asks(&self) -> Option<Asks> {
+        let Self::Unclear(why) = self else {
+            return None;
+        };
+        Asks::ALL.into_iter().find(|asks| asks.as_str() == why)
+    }
 }
 
 impl fmt::Display for Front {
@@ -264,6 +297,9 @@ pub trait Device: Send + 'static {
     /// The emoji keyboard was open at the last answer about the app in front. Keys
     /// then write Latin letters, whatever the keyboard was before.
     fn has_emoji_keyboard(&self) -> bool;
+    /// A reading may still be running on the phone, so this connection takes no other. A
+    /// new connection does.
+    fn is_reading_stuck(&self) -> bool;
     /// Hold down exactly these keys, and let go of all others in the same moment.
     fn keys(&mut self, down: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send;
     fn button(
@@ -611,6 +647,12 @@ pub enum Reason {
         "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
     )]
     SameFields,
+    /// For [`Control::type_password`]. The words are always the same.
+    #[error("{0}")]
+    PasswordField(&'static str),
+    /// The same, for what may never get a password.
+    #[error("{0}")]
+    NoPasswordHere(&'static str),
     #[error("the current keyboard is not known, and the text depends on it")]
     KeyboardUnknown,
     #[error("cannot type this text: {0}")]
@@ -636,6 +678,13 @@ pub enum Reason {
         "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
     )]
     Restyled,
+    /// All of the text is there. Only its field had more in it before.
+    #[error("the text is there, but the field already held something, and both are in it now")]
+    TextAdded,
+    #[error(
+        "the field holds something else than when the text was checked, so Return was not pressed"
+    )]
+    ChangedSince,
     /// Counted from 1. The text has no words in it, because it may be kept.
     #[error(
         "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
@@ -697,6 +746,8 @@ pub enum Reason {
     Halted,
     #[error("ran out of time")]
     OutOfTime,
+    #[error("too little time is left to type all of it, so none of it was typed")]
+    TooLittleTime,
     #[error("the screen could not be read: {0}")]
     NoScreen(Fault),
     #[error("{APPS_SILENT}. Restarting the iPhone helped the one time that this was seen")]
@@ -715,6 +766,14 @@ pub enum Reason {
 pub const APPS_SILENT: &str = "the iPhone answers, but not when it is asked to open an app";
 
 impl Reason {
+    /// Whether waiting for the screen to change does not help.
+    fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::NoPasswordHere(_) | Self::Interrupted | Self::CallerLeft | Self::OutOfTime
+        )
+    }
+
     /// What was in front instead. It may name a private app, so the text of the
     /// error leaves it out and the caller decides who gets to see it.
     pub fn front(&self) -> Option<&Front> {
@@ -1469,6 +1528,14 @@ pub struct BatchReport {
     pub not_shown: Option<Reason>,
 }
 
+impl BatchReport {
+    /// The first step whose text went behind something that the field already held.
+    pub fn added_to(&self) -> Option<usize> {
+        let is_added = |step: &Report| step.reason == Some(Reason::TextAdded);
+        self.done.iter().position(is_added)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     /// Counted from 0.
@@ -1538,18 +1605,34 @@ enum Ask {
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
+    PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
+    Password(Expect, Secret, bool, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
 impl Ask {
+    /// It is worth a new connection when this one gives no more readings. Not for what
+    /// may rest on something the caller saw, because that does not count any more then.
+    fn may_begin_anew(&self) -> bool {
+        matches!(
+            self,
+            Self::Tree(..)
+                | Self::TapRead(..)
+                | Self::SlideRead(..)
+                | Self::Capture(..)
+                | Self::Open(..)
+        )
+    }
+
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
+            Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
         }
     }
 }
@@ -2063,6 +2146,22 @@ impl Control {
     /// before are no longer accepted.
     pub async fn type_text_and(&self, text: Type, wait: Wait) -> Report {
         self.input(|tx| Ask::Type(text, wait, tx)).await
+    }
+
+    /// Whether the app shows exactly one password field, which has the keyboard and is
+    /// empty. Nothing is typed.
+    pub async fn password_field(&self, app: Expect) -> Result<(), Reason> {
+        self.ask(|tx| Ask::PasswordField(app, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Types it into that field, once, and Return after it with `submit`. No other request
+    /// runs until the last key is up, so nobody gets to see the screen meanwhile. The
+    /// report never says how many keys there were, or what the field holds.
+    pub async fn type_password(&self, app: Expect, secret: Secret, submit: bool) -> Report {
+        self.input(|tx| Ask::Password(app, secret, submit, tx))
+            .await
     }
 
     fn queue_batch(&self, batch: &Batch) -> Tracks {

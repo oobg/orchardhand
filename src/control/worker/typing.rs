@@ -1,6 +1,8 @@
 //! Keys in quick succession. The phone is asked what is in front before, while and
 //! after they go out, but no key waits for an answer.
 
+use zeroize::Zeroizing;
+
 use super::*;
 
 /// Before Return or a shortcut, the right app was in front this recently.
@@ -17,7 +19,8 @@ const SHORT_PRESS: Duration = Duration::from_millis(50);
 pub(super) struct Frame {
     /// The time since the frame before.
     wait: Duration,
-    down: Vec<u8>,
+    /// They may be a password, so they are overwritten when they are dropped.
+    down: Zeroizing<Vec<u8>>,
     /// With the first frame of a stroke, how many keys go down in all of it.
     starts: usize,
     /// How long the phone may be busy from this frame on.
@@ -110,7 +113,7 @@ impl Schedule {
         }
         self.frames.push(Frame {
             wait,
-            down,
+            down: Zeroizing::new(down),
             starts: 0,
             behind: self.behind,
         });
@@ -122,7 +125,7 @@ impl Schedule {
     }
 }
 
-/// Refuse keys that would take too long.
+/// Refuse keys that would take too long, or longer than there is time now.
 pub(super) fn check_length(
     strokes: &[Stroke],
     limits: &Limits,
@@ -130,10 +133,13 @@ pub(super) fn check_length(
 ) -> Result<(), Reason> {
     let time = Schedule::of(strokes, limits).time();
     let left = deadline.saturating_duration_since(Instant::now());
-    if time * 2 > limits.action || time > left {
+    if time * 2 > limits.action {
         return Err(Reason::Invalid(
             "the text is too long to type at once; split it".into(),
         ));
+    }
+    if time > left {
+        return Err(Reason::TooLittleTime);
     }
     Ok(())
 }
@@ -202,7 +208,8 @@ impl<C: Connect> Worker<C> {
         // From here on, news about another app stops the keys at once.
         self.stay_in(expect);
         let plan = Schedule::of(strokes, &self.limits);
-        let mut down = Vec::new();
+        // With room for all, because a list that grows leaves a copy behind.
+        let mut down = Zeroizing::new(Vec::with_capacity(16));
         let mut behind = Duration::ZERO;
         let mut result = self
             .send_keys(expect, &plan.frames, is_text, known, &mut down, &mut behind)
@@ -286,7 +293,7 @@ impl<C: Connect> Worker<C> {
             self.begin_input();
             self.input_at = None;
             self.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
-                || frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
+                || *frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
             self.set_keys(&frame.down, down).await?;
             if was_caps && since.elapsed() > SHORT_PRESS {
                 return Err(Reason::CapsHeld);
@@ -394,9 +401,11 @@ impl<C: Connect> Worker<C> {
 
     async fn set_keys(&mut self, keys: &[u8], down: &mut Vec<u8>) -> Result<(), Reason> {
         // Until the phone has it, both the old and the new ones may be down.
-        let new = keys.iter().filter(|k| !down.contains(k));
-        let new: Vec<u8> = new.copied().collect();
-        down.splice(0..0, new.into_iter().rev());
+        for key in keys {
+            if !down.contains(key) {
+                down.insert(0, *key);
+            }
+        }
         ask!(self, self.limits.event, keys(keys)).map_err(Reason::Phone)?;
         down.retain(|k| keys.contains(k));
         Ok(())
@@ -450,7 +459,7 @@ mod tests {
 
     fn sent(strokes: &[Stroke], limits: &Limits) -> Vec<Vec<u8>> {
         let frames = Schedule::of(strokes, limits).frames.into_iter();
-        frames.map(|f| f.down).collect()
+        frames.map(|f| f.down.to_vec()).collect()
     }
 
     #[test]
@@ -478,6 +487,20 @@ mod tests {
     }
 
     #[test]
+    fn too_long_a_text_is_something_else_than_too_little_time() {
+        let limits = Limits::default();
+        let in_a_second = Instant::now() + Duration::from_secs(1);
+        let later = Instant::now() + Duration::from_secs(1000);
+        let check = |keys: usize, until| check_length(&[A, B].repeat(keys / 2), &limits, until);
+        assert_eq!(check(20, in_a_second), Ok(()));
+        assert_eq!(check(100, in_a_second), Err(Reason::TooLittleTime));
+        assert_eq!(check(100, later), Ok(()));
+        for until in [in_a_second, later] {
+            assert!(matches!(check(4000, until), Err(Reason::Invalid(_))));
+        }
+    }
+
+    #[test]
     fn a_space_only_stands_alone_when_it_has_to() {
         let mut limits = Limits::default();
         let text = [A, Stroke::SPACE, B];
@@ -492,7 +515,7 @@ mod tests {
         // Soon after a change of keyboard, it still waits.
         let changed = [Stroke::SLOW_SWITCH, A, Stroke::SPACE];
         let frames = Schedule::of(&changed, &limits).frames;
-        let at = frames.iter().position(|f| f.down == [space]).unwrap();
+        let at = frames.iter().position(|f| *f.down == [space]).unwrap();
         let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
         let waited: Duration = frames[switched + 1..=at].iter().map(|f| f.wait).sum();
         assert!(waited >= limits.switch_to_space, "{waited:?}");
@@ -509,7 +532,7 @@ mod tests {
             strokes.extend([switch, A]);
             let plan = Schedule::of(&strokes, &limits);
             let first = switch.modifier.unwrap_or(switch.key);
-            let at = plan.frames.iter().position(|f| f.down == [first]);
+            let at = plan.frames.iter().position(|f| *f.down == [first]);
             let until: Duration = plan.frames[..=at.unwrap()].iter().map(|f| f.wait).sum();
             assert!(until >= limits.key_lag * 40 + gap, "{until:?}");
             // The phone never has more than it writes in a moment.
@@ -525,7 +548,7 @@ mod tests {
         let limits = Limits::default();
         let caps = Stroke::SWITCH.key;
         let frames = Schedule::of(&[A, Stroke::SWITCH, Stroke::SPACE, B], &limits).frames;
-        let at = |down: &[u8]| frames.iter().position(|f| f.down == down).unwrap();
+        let at = |down: &[u8]| frames.iter().position(|f| *f.down == down).unwrap();
         let (caps, space) = (at(&[caps]), at(&[Stroke::SPACE.key]));
         // Held for longer, it would lock the capitals.
         assert!(frames[caps + 1].down.is_empty());

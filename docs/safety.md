@@ -52,7 +52,8 @@ and no approval step. The MCP server has both.
 **Something of a protected app can still show, and a tap can reach one:**
 
 - Its notifications show over other apps.
-- `ohand` does not notice when you open the app switcher on the iPhone yourself.
+- When you open the app switcher on the iPhone yourself, `ohand` only notices it when it reads the screen as text. That
+  text is not given out while apps are protected.
 - A video of it that plays in a small window over another app probably shows in pictures. This was not tried on a real
   iPhone yet.
 - An app that shows only for a moment while the screen is read as text can be missed. Its text can be in the answer then.
@@ -77,6 +78,7 @@ with a pretend one. On a real iPhone, the MCP server can see and control every a
 | Using a runner | Screen contents and inputs over HTTP. Only Tailscale encrypts them on the way |
 
 `ohand` does not ask before it downloads the image or requests a signature. It never asks for an Apple account, a
-password or a passcode.
+password or a passcode. Only [`ohand login`](cli.md#passwords) gets a password, from 1Password, for an app that you allowed.
+**An agent may see it afterwards**, when the app shows it.
 
 The details and test results behind this page are in [Access and authentication](security.md).

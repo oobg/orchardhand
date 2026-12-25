@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
-    control::{self, Front, Outcome, Reason, tree::Unread},
+    control::{self, Asks, Front, Outcome, Reason, tree::Unread},
     elements::{
         self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
 
+const ON_THE_IPHONE: &str = "Answer it on the iPhone. Until then nothing can be shown or pressed";
 const ONLY_NAMED_INSIDE: &str =
     "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
@@ -45,6 +46,10 @@ pub enum Request {
         look: bool,
         /// For the next list. Without it, the goal of this one.
         goal: Option<String>,
+    },
+    /// What one element says now. For whoever waits until that changes.
+    Glance {
+        named: Named,
     },
     /// Accessibility problems on the screen, without the names on it.
     Check {
@@ -119,6 +124,13 @@ pub enum Request {
         keyboard: Option<Keyboard>,
         capture: Option<String>,
         show: bool,
+    },
+    /// Types the password of an entry that the owner allowed. There is never a password in
+    /// here, only the name.
+    Login {
+        entry: String,
+        /// Press Return after it.
+        submit: bool,
     },
     /// A bundle ID, or the name of an app.
     Open {
@@ -198,6 +210,7 @@ impl Request {
                 | Self::Read { .. }
                 | Self::Choices { .. }
                 | Self::Spot { .. }
+                | Self::Glance { .. }
                 | Self::Check { .. }
         )
     }
@@ -548,6 +561,12 @@ impl From<&Reason> for Why {
                     "the last picture is too old or was already used",
                 );
             }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
+            }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
@@ -562,6 +581,8 @@ impl From<&Reason> for Why {
             Reason::AppNotChecked => Code::AppNotChecked,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::PasswordField(_) => Code::NoPasswordField,
+            Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
@@ -584,6 +605,8 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::TextAdded => Code::TextAdded,
+            Reason::ChangedSince => Code::ChangedSince,
             Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,
@@ -620,7 +643,7 @@ impl From<&Reason> for Why {
                      nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
                 );
             }
-            Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
+            Reason::OutOfTime | Reason::TooLittleTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
@@ -653,6 +676,26 @@ pub enum Noticed {
 pub struct Installed {
     pub name: String,
     pub bundle_id: String,
+}
+
+/// One element, and the app that it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Glance {
+    pub app: Option<String>,
+    pub kind: Kind,
+    pub value: Option<String>,
+    pub on: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+impl Glance {
+    /// `on` and `off` are for a switch, and everything else is exactly what is shown.
+    pub fn says(&self, wanted: &str) -> bool {
+        let is_on = self.on.map(|on| if on { "on" } else { "off" });
+        // Someone could copy it from the text of the screen.
+        let is_shown = |value: &str| value == wanted || elements::written(value) == wanted;
+        is_on == Some(wanted) || self.value.as_deref().is_some_and(is_shown)
+    }
 }
 
 /// How many cells a grid has.
@@ -709,6 +752,9 @@ pub struct Answer {
     /// For [`Request::Spot`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spot: Option<Spot>,
+    /// For [`Request::Glance`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub glance: Option<Glance>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// The calls to the iPhone behind these times.
@@ -745,6 +791,7 @@ impl Answer {
             list: None,
             value: None,
             spot: None,
+            glance: None,
             timing: Vec::new(),
             calls: Vec::new(),
             found_by_sound: None,

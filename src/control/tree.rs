@@ -25,12 +25,13 @@ use super::{Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
+    vault,
 };
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
 const UNCONFIRMED: &str = "cleanup_unconfirmed";
-const LEFT_OUT: &str = "changing_parts_left_out";
+pub(crate) const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -139,8 +140,26 @@ pub(super) enum Focus {
     Unclear,
 }
 
-/// What it holds is only to compare. It never leaves the control module.
+/// A field that the iPhone itself marks as one for a password. What it holds is left out.
 #[derive(PartialEq)]
+pub(super) struct PasswordField {
+    name: Option<String>,
+    /// Left edge and width. The keyboard may move the rest.
+    across: [f64; 2],
+    /// Whether it holds something, and never what.
+    pub(super) is_filled: bool,
+}
+
+impl PasswordField {
+    /// Whether this is the same one after some keys. A button that comes with the first letter
+    /// can make it narrower.
+    pub(super) fn is_same(&self, before: &Self) -> bool {
+        (&self.name, self.across[0]) == (&before.name, before.across[0])
+    }
+}
+
+/// What it holds is only to compare. It never leaves the control module.
+#[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
@@ -402,6 +421,76 @@ impl RawTree {
         Focus::Field(field)
     }
 
+    /// The one empty password field of an app, if a password may go into it and it has the
+    /// cursor. When anything is not certain, there is none.
+    pub(super) fn password_field(&self) -> Result<PasswordField, Reason> {
+        let field = self.password_field_with_keys()?;
+        if field.is_filled {
+            return Err(Reason::PasswordField(
+                "the password field may hold something already; empty it first",
+            ));
+        }
+        Ok(field)
+    }
+
+    /// The same once keys went out, so it may hold something.
+    pub(super) fn password_field_with_keys(&self) -> Result<PasswordField, Reason> {
+        let not = |why| Err(Reason::PasswordField(why));
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        if let Some(why) = self.app_name.as_deref().and_then(vault::refuses_name) {
+            return Err(Reason::NoPasswordHere(why));
+        }
+        let mut says = (self.elements.iter()).flat_map(|e| [&e.name, &e.value, &e.identifier]);
+        if says.any(|text| text.as_deref().is_some_and(vault::names_apple_account)) {
+            return Err(Reason::NoPasswordHere(
+                "the screen is about the Apple account, and its password is never typed",
+            ));
+        }
+        if self.has_gaps {
+            return Err(Reason::Incomplete);
+        }
+        let traits = |e: &RawElement| e.traits.unwrap_or_default();
+        let is_password = |e: &&RawElement| Kind::of(traits(e)) == Kind::PasswordField;
+        let mut fields = self.elements.iter().filter(is_password);
+        let (first, second) = (fields.next(), fields.next());
+        let Some(field) = first else {
+            return not("no field on the screen says that it is for a password");
+        };
+        if second.is_some() {
+            return not("there is more than one password field on the screen");
+        }
+        if traits(field) & WEB != 0 {
+            return Err(Reason::NoPasswordHere(
+                "the password field is on a web page, and nobody can tell for certain which site asks",
+            ));
+        }
+        let is_focused =
+            |e: &&RawElement| traits(e) & FOCUSED != 0 && Kind::of(traits(e)).is_field();
+        let mut focused = self.elements.iter().filter(is_focused);
+        if !focused.next().is_some_and(|e| std::ptr::eq(e, field)) || focused.next().is_some() {
+            return not("the password field does not have the cursor; tap it first");
+        }
+        // An empty one may give its name.
+        let holds = field.value.as_deref().unwrap_or_default();
+        let is_filled = !holds.is_empty() && field.name.as_deref() != Some(holds);
+        let Some([x, _, width, _]) = field.frame else {
+            return Err(Reason::Incomplete);
+        };
+        Ok(PasswordField {
+            name: field.name.clone(),
+            across: [x, width],
+            is_filled,
+        })
+    }
+
     /// Whether a keyboard is on the screen.
     pub(super) fn has_keys(&self) -> bool {
         let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
@@ -419,6 +508,56 @@ impl RawTree {
             })
         })
     }
+
+    /// The same for a password, which nobody can check afterwards. So the letters have to be in
+    /// the places of an English keyboard, and keys with other letters are refused.
+    pub(super) fn keyboard_for_password(&self) -> Result<Option<Layout>, Reason> {
+        let keyboard = self.keyboard();
+        let letters = self.letter_keys();
+        match keyboard {
+            Some(Layout::English) if !is_qwerty(&letters) => Err(Reason::KeyboardUnknown),
+            None if !letters.is_empty() => Err(Reason::KeyboardUnknown),
+            known => Ok(known),
+        }
+    }
+
+    /// Every key on the screen with one letter, and where it is.
+    fn letter_keys(&self) -> Vec<(char, Option<[f64; 4]>)> {
+        let is_key = |e: &&RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let letter = |e: &RawElement| {
+            let mut chars = e.name.as_deref()?.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_alphabetic() => Some((c.to_ascii_lowercase(), e.frame)),
+                _ => None,
+            }
+        };
+        let keys = self.elements.iter().filter(is_key);
+        keys.filter_map(letter).collect()
+    }
+}
+
+/// Whether these are the letters of an English keyboard: each once, in its row and in order.
+fn is_qwerty(keys: &[(char, Option<[f64; 4]>)]) -> bool {
+    let mut above = f64::NEG_INFINITY;
+    let mut count = 0;
+    for row in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
+        let mut left = f64::NEG_INFINITY;
+        let mut lowest = above;
+        for letter in row.chars() {
+            let mut same = keys.iter().filter(|(c, _)| *c == letter);
+            let (Some((_, Some([x, y, ..]))), None) = (same.next(), same.next()) else {
+                return false;
+            };
+            if *x <= left || *y <= above {
+                return false;
+            }
+            left = *x;
+            lowest = lowest.max(*y);
+            count += 1;
+        }
+        above = lowest;
+    }
+    count == keys.len()
 }
 
 /// What a reading says about the screen as a whole, without anything that is on it.
@@ -465,7 +604,7 @@ impl Tree {
             return None;
         }
         let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
-        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let has_all = self.has_everything();
         let layout = Layout::with_keys(|letter| {
             let mut names = keys().filter_map(|e| e.name.as_deref());
             names.any(|name| name.eq_ignore_ascii_case(letter))
@@ -686,6 +825,8 @@ impl std::fmt::Display for Overlap {
 
 /// A field is under a button only if it is this many times as large.
 const LARGER: f64 = 2.0;
+/// A field for a few lines is at most this high. A question of an app does not fit into it.
+const LOW: f64 = 120.0;
 /// So many keys make a keyboard.
 const KEYBOARD: usize = 10;
 /// The most points above the first row of keys.
@@ -762,6 +903,20 @@ impl fmt::Debug for RawTree {
 }
 
 impl Element {
+    /// Whether this is only a text, and all of it lies in this low field. An app can write
+    /// there what the field is for, and such a text takes no taps.
+    fn is_hint_in(&self, field: &Self) -> bool {
+        let is_open = matches!(field.kind, Kind::TextField | Kind::SearchField);
+        let (Some(text), Some(around)) = (self.frame, field.frame) else {
+            return false;
+        };
+        self.kind == Kind::Text
+            && is_open
+            && self.is_web() == field.is_web()
+            && around.height <= LOW
+            && around.holds(text)
+    }
+
     /// Whether it is a part of a web page.
     fn is_web(&self) -> bool {
         self.raw.bits.iter().any(|bit| 1 << bit == WEB)
@@ -886,6 +1041,11 @@ impl Tree {
         !self.missing.contains(&"elements")
     }
 
+    /// Also nothing was left out because it was changing.
+    pub(crate) fn has_everything(&self) -> bool {
+        self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
+    }
+
     /// Keeps only what an earlier reading also had, and says whether that was all.
     pub(super) fn keep_shared(&mut self, earlier: &Self) -> bool {
         let all = self.elements.len();
@@ -935,6 +1095,13 @@ impl Tree {
         names_an_app(self.app.name.as_deref())
     }
 
+    /// Whether this shows the list of open apps. On a phone, everything on it had this
+    /// trait, also in a quick reading. An app, the Home Screen and Control Center did not.
+    pub(super) fn is_app_list(&self) -> bool {
+        let is_card = |e: &Element| e.raw.bits.iter().any(|bit| 1 << bit == CARD);
+        !self.is_of_an_app() && self.elements.iter().any(is_card)
+    }
+
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
     /// screen, wherever its elements are.
     pub fn says_the_same(&self, other: &Self) -> bool {
@@ -963,7 +1130,7 @@ impl Tree {
 
     /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
     /// list does not say what is on top, so nothing else may be at that point, but for what is
-    /// [`Self::is_under`] it. No other point is tried instead.
+    /// [`Self::is_under`] it and for its [`hint`](Element::is_hint_in). No other point is tried instead.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
@@ -979,7 +1146,7 @@ impl Tree {
         }
         let over = self.elements.iter().find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
-            is_there && !self.is_under(e, element)
+            is_there && !self.is_under(e, element) && !e.is_hint_in(element)
         });
         if let Some(over) = over {
             return Err(Reason::Overlapped(Overlap {
@@ -1283,6 +1450,7 @@ const DISABLED: u64 = 1 << 8;
 const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
+const CARD: u64 = 1 << 62;
 
 /// As in the JSON.
 impl std::fmt::Display for Kind {
@@ -2090,6 +2258,41 @@ mod tests {
         assert!(!taps(Some(SAFARI), vec![bar(&[BUTTON]), below]));
         let own = placed(&[BUTTON], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
         assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
+    }
+
+    #[test]
+    fn a_field_can_be_tapped_under_a_text_that_lies_in_it() {
+        const TEXT: u32 = 6;
+        const WEB: u32 = 17;
+        let around = [60.0, 860.0, 300.0, 40.0];
+        let taps = |over: RawElement, field: RawElement| taps_last(vec![over, field]);
+        let field = || placed(&[FIELD], None, around);
+        let text = |frame| placed(&[TEXT], Some("Message"), frame);
+        let inside = [72.0, 868.0, 230.0, 24.0];
+        assert_eq!(taps(text(inside), field()), Ok(()));
+        assert_eq!(taps(text(around), field()), Ok(()));
+        // Not a text that goes on outside of the field.
+        for frame in [[72.0, 868.0, 340.0, 24.0], [72.0, 800.0, 230.0, 92.0]] {
+            assert!(taps(text(frame), field()).is_err(), "{frame:?}");
+        }
+        // Not what can take the tap, or what nobody knows, or a page over the app.
+        for bits in [
+            &[BUTTON][..],
+            &[BUTTON, TEXT],
+            &[1],
+            &[FIELD],
+            &[],
+            &[TEXT, WEB],
+        ] {
+            let over = placed(bits, Some("Message"), inside);
+            assert!(taps(over, field()).is_err(), "{bits:?}");
+        }
+        // A question of an app fits into a high field, and its text says nothing about what
+        // else is there.
+        let high = placed(&[FIELD], None, [0.0, 100.0, 428.0, 700.0]);
+        assert!(taps(text([100.0, 430.0, 228.0, 40.0]), high).is_err());
+        // Only for a field.
+        assert!(taps(text(inside), placed(&[BUTTON], None, around)).is_err());
     }
 
     /// As measured in the list of tabs in Safari.

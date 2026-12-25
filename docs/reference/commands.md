@@ -1,6 +1,6 @@
 # Commands
 
-`ohand [OPTIONS] <COMMAND>`. `ohand --help` prints the same list.
+`ohand [OPTIONS] <COMMAND>`. `ohand --help` lists the commands with one line each, and `ohand help <COMMAND>` shows all options of one.
 
 ## Options
 
@@ -25,10 +25,11 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | --- | --- | --- | --- |
 | `status [--verbose] [--json]` | Checks that the iPhone can be controlled, or says [why not and what to do](status.md). `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
 | `setup [--pair-again]` | [Connects your iPhone](setup.md), one step at a time, and does only what is missing | Pretend iPhone | Not supported |
-| `devices`, `use`, `screen`, [`check`](../check.md), `tap`, `swipe`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, `alias`, `preset`, `do`, `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
-| [`skill draft\|list\|show\|accept\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |
+| `devices`, `use`, `screen`, [`check`](../check.md), `tap`, `choices`, `pick`, `swipe`, `pinch`, `rotate`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, [`point`](../cli.md#named-places), `alias`, `preset`, `do`, [`note`](../cli.md#notes-about-an-app), `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
+| [`skill draft\|list\|show\|accept\|edit\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
 | [`zone set <NAME> <CELLS>`, `zone list`, `zone remove <NAME>`](../cli.md#zones) | Names a part of an app, so that `swipe up --in <NAME>` scrolls only there and `tap --name <TEXT> --in <NAME>` taps only there | Pretend iPhone | Not supported |
+| [`login`, `vault allow`, `vault list`, `vault remove`](../cli.md#passwords) | Types a password from 1Password, only for an app and an entry that the owner allowed | Pretend iPhone | Not supported |
 | [`slide --name <NAME> --to <PERCENT>`](../cli.md#move-a-slider) | Moves a slider and reads its value again | Pretend iPhone | Not supported |
 | [`state [--json]`](state.md) | Says what `ohand` last knew about the screen, without asking the iPhone | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
@@ -44,7 +45,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. It uses the iPhone from `ohand use`, or the one from `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
 | `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
-| `help [COMMAND]`, `help agent`, `help results` | Shows examples, everything on one page, or all results and reasons. `--json` for programs | No iPhone needed | |
+| `help [COMMAND]`, `help agent`, `help results` | Shows examples, what an agent has to know, or all results and reasons. `help agent --all` has everything on one page, `--json` is for programs | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and
 `--port <PORT>` (default `8100`).
@@ -73,5 +74,5 @@ On macOS and Linux, only your user can read a new PNG or pairing file. On Window
 | 0 | The command was carried out. For inputs this does not mean that the app reacted |
 | 1 | It failed. The reason is on standard error, after `error:` |
 | 2 | Wrong arguments |
-| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results). For `wait`, 4 also means that nobody knows |
+| 3, 4, 5 | For inputs: nothing was sent, nobody knows, or only a part was sent. See [Results](../cli.md#results). For `wait`, 4 also means that nobody knows, or that the element left the screen |
 | 6 | For `wait`: the time ran out |

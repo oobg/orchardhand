@@ -1,6 +1,6 @@
 # Screen tree format
 
-**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand tree --json` prints this JSON, and `ohand tree` prints the short text in section 6.
+**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand screen --json` prints this JSON, and `ohand screen` prints the short text in section 6.
 
 An implementation has to keep to four things.
 
@@ -148,7 +148,7 @@ This applies to pressing one at a time and to batches.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
 - `complete` is false. The reason is `incomplete`.
 - `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
-- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead. A plain text that lies completely in a field for a few lines (at most 120 points high) does not count.
 
 All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
 
@@ -215,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | No answer came that the reading has ended. The iPhone may become slow, so do not read again and tell the user. |
+| `cleanup_unconfirmed` | No answer came that the reading has ended. The next reading opens a new connection first |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If the screen cannot be read at all, this is returned instead of a tree. The command line uses an exit code that means failure.
@@ -236,7 +236,7 @@ If the screen cannot be read at all, this is returned instead of a tree. The com
 | `no_data` | No screen data arrived within the time limit |
 | `bad_data` | Data arrived but could not be decoded |
 | `disconnected` | The connection dropped while reading |
-| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed |
+| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed, and a new connection less than a minute ago did not help |
 | `refused` | Not read, or not passed on, for a reason of the control module, like an app to keep out of. `message` says which. |
 
 ## 6. Short text for an AI

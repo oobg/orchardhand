@@ -5,7 +5,7 @@ can also listen to it.
 
 Before you begin, you need:
 
-- An iPhone with iOS 27 or later, and a computer with macOS, Windows or Linux.
+- An iPhone with iOS 27 or later, but not of the iPhone 18 family yet, and a computer with macOS, Windows or Linux.
 - [Tailscale](https://tailscale.com) on both, with the same account.
 - The same Wi-Fi for both, once.
 - An AI agent that can run commands. Let it run on another computer, or as another user of this one.
@@ -20,7 +20,13 @@ There are no downloads yet, so this builds it. [What the build needs](install.md
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-scripts/install.sh               # Windows: scripts\install.ps1
+scripts/install.sh
+```
+
+On Windows, the last line is this one. It lets only this script run, and changes no setting:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
 ## 2. Do what the setup says
