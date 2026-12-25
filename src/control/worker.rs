@@ -1360,6 +1360,10 @@ impl<C: Connect> Worker<C> {
         }
         let front = (after == before).then_some(after);
         let tree = Tree::new(raw, how.quick, front.as_ref());
+        // Opened by a finger, where nobody told us. It shows other apps.
+        if !is_open && tree.is_app_list() {
+            return Err(Unread::Refused(Reason::AppSwitcher));
+        }
         Ok((tree, front, ended, said))
     }
 
