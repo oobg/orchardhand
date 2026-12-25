@@ -23,12 +23,13 @@ use tokio::{
 use super::{
     rules::Rules,
     saved,
-    screen_state::{ScreenState, Shown},
+    screen_state::{ScreenState, Shown, When},
 };
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Gate, Go,
     Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step, Touch,
-    TreeReading, tree::RawTree,
+    TreeReading,
+    tree::{RawTree, Tree},
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -89,6 +90,18 @@ impl Memory {
                 self.watch.shown.state(&policy, self.is_open(), has_left)
             }
             Err(why) => ScreenState::nothing(Some(why)),
+        }
+    }
+
+    /// Right before a reading that goes to [`Self::was_told`].
+    pub(crate) fn asks(&self) -> When {
+        self.watch.shown.asks()
+    }
+
+    /// A reading that nothing speaks against, for somebody who may see it.
+    pub(crate) fn was_told(&self, tree: &Tree, asked: When) {
+        if let Some(surface) = tree.surface() {
+            self.watch.shown.was_read(surface, asked);
         }
     }
 
@@ -470,7 +483,9 @@ impl<D: Device> Device for Watched<D> {
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
             let tree = reading.await;
-            if let Some(surface) = tree.as_ref().ok().and_then(RawTree::surface) {
+            if asked.is_open
+                && let Some(surface) = tree.as_ref().ok().and_then(RawTree::surface)
+            {
                 shown.was_read(surface, asked);
             }
             tree

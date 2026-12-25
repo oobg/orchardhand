@@ -149,6 +149,9 @@ pub(crate) struct When {
     clock: SystemTime,
     /// See [`Policy::stamp`]. `None` also when nobody could read the rules.
     rules: Option<u64>,
+    /// No app is protected, so every reading may be kept. Otherwise only one that was
+    /// good enough for an answer.
+    pub(crate) is_open: bool,
 }
 
 impl When {
@@ -199,14 +202,16 @@ impl Shown {
         }
     }
 
-    fn stamp(&self) -> Option<u64> {
-        self.rules.as_ref()?.read().ok()?.stamp()
+    fn policy(&self) -> Option<Policy> {
+        self.rules.as_ref()?.read().ok()
     }
 
     /// Right before the iPhone is asked for something.
     pub(crate) fn asks(&self) -> When {
+        let policy = self.policy();
         When {
-            rules: self.stamp(),
+            rules: policy.as_ref().and_then(Policy::stamp),
+            is_open: policy.is_some_and(|policy| policy.protected().is_empty()),
             at: Instant::now(),
             clock: SystemTime::now(),
         }
@@ -214,7 +219,8 @@ impl Shown {
 
     /// Whether the same rules held all the time since. If not, nothing is kept.
     fn may_keep(&self, asked: When) -> bool {
-        let may_keep = asked.rules.is_some() && asked.rules == self.stamp();
+        let now = self.policy().and_then(|policy| policy.stamp());
+        let may_keep = asked.rules.is_some() && asked.rules == now;
         if !may_keep {
             let mut inner = self.inner();
             (inner.front, inner.read) = (None, None);

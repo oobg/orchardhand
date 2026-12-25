@@ -187,3 +187,44 @@ async fn after_the_owner_had_control_it_starts_anew() {
     assert!(run(&folder, &["screen"]).await.status.success());
     assert_eq!(state(&folder).await["app"], APP);
 }
+
+/// Also with a keyboard on the screen, because that needs another part of the reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_knows_only_what_was_good_enough_for_an_answer() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    for last in [screen(" ", &[]), screen("Notes", &["ㅁ", "ㄴ", "ㅇ"])] {
+        let first = phone.at().trees;
+        phone.at().tree_time = Duration::from_millis(400);
+        phone.at().tree = Some(titled("One", screen("Notes", &[])));
+        let changes = async {
+            for (n, tree) in [(1, titled("Two", screen("Notes", &[]))), (2, last)] {
+                while phone.at().trees < first + n + 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                phone.at().tree = Some(tree);
+            }
+            std::future::pending::<()>().await;
+        };
+        let out = tokio::select! {
+            out = run(&folder, &["screen"]) => out,
+            () = changes => unreachable!(),
+        };
+        assert!(!out.status.success(), "{}", text(&out.stdout));
+        let now = state(&folder).await;
+        assert_eq!(
+            parts(&now),
+            [
+                &json!("app"),
+                &json!(APP),
+                &json!("unknown"),
+                &json!("unknown")
+            ]
+        );
+    }
+}
+
+fn titled(title: &str, mut tree: RawTree) -> RawTree {
+    tree.elements[0].name = Some(title.into());
+    tree
+}

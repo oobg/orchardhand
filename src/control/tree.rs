@@ -30,6 +30,7 @@ use crate::{
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
 const UNCONFIRMED: &str = "cleanup_unconfirmed";
+const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -349,6 +350,30 @@ impl RawTree {
         };
         Some(Surface {
             is_of_an_app: names_an_app(self.app_name.as_deref()),
+            keyboard,
+        })
+    }
+}
+
+impl Tree {
+    /// The same for what a caller got.
+    pub(crate) fn surface(&self) -> Option<Surface> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
+        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let layout = Layout::with_keys(|letter| {
+            let mut names = keys().filter_map(|e| e.name.as_deref());
+            names.any(|name| name.eq_ignore_ascii_case(letter))
+        });
+        let keyboard = match (layout, keys().next()) {
+            (Some(layout), _) => Some(Keys::Known(layout)),
+            (None, Some(_)) => has_all.then_some(Keys::Other),
+            (None, None) => has_all.then_some(Keys::None),
+        };
+        Some(Surface {
+            is_of_an_app: self.is_of_an_app(),
             keyboard,
         })
     }
