@@ -38,6 +38,7 @@ use super::{
     saved::{self, Address},
     session::Session,
     times,
+    way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
 };
 use crate::{
@@ -74,6 +75,8 @@ const SERVER_STARTS: Duration = Duration::from_secs(5);
 /// A request is there as soon as someone connects.
 pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
+/// After so long without an answer or a word, the way to the iPhone may be why.
+const SLOW: Duration = Duration::from_secs(10);
 /// How long a client may take to receive its answer. A picture is there at once.
 pub(crate) const RECEIVING: Duration = Duration::from_secs(5);
 /// The same when the process is told to end.
@@ -748,8 +751,50 @@ async fn until_it_ended(dir: &Path) {
 }
 
 /// Passes a request on, and starts the background process if there is none. `began`
-/// hears when the request has its turn.
+/// hears when the request has its turn. If the answer takes long and the iPhone is
+/// behind a relay, `say` hears that once.
 pub async fn ask(
+    dir: &Path,
+    address: &Address,
+    request: &Request,
+    say: &(dyn Fn(&str) + Sync),
+    began: &(dyn Fn() + Sync),
+) -> Result<Answer> {
+    // Since when nobody said anything. None before its turn, and while the owner has to
+    // unlock the iPhone.
+    let quiet = StdMutex::new(None);
+    let set = |since| *quiet.lock().unwrap_or_else(PoisonError::into_inner) = since;
+    let hears = |message: &str| {
+        set((Cause::of(message) != Cause::Locked).then(Instant::now));
+        say(message);
+    };
+    let begins = || {
+        set(Some(Instant::now()));
+        began();
+    };
+    let slow = async {
+        loop {
+            let since = *quiet.lock().unwrap_or_else(PoisonError::into_inner);
+            match since.map(|since| since + SLOW) {
+                Some(until) if until <= Instant::now() => break,
+                Some(until) => sleep_until(until).await,
+                None => sleep(WATCH).await,
+            }
+        }
+        // Tailscale here knows nothing of what is behind a proxy.
+        if address.proxy.is_none() && way::find(address.host).await.kind == Some(Kind::Relay) {
+            say(way::THROUGH_RELAY);
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        biased;
+        answer = pass(dir, address, request, &hears, &begins) => answer,
+        () = slow => unreachable!("never ends"),
+    }
+}
+
+async fn pass(
     dir: &Path,
     address: &Address,
     request: &Request,

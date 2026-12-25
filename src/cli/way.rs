@@ -18,6 +18,13 @@ const LIMIT: Duration = Duration::from_secs(2);
 /// When nothing works without the answer. A busy computer starts programs slowly.
 const LIMIT_ONCE: Duration = Duration::from_secs(10);
 
+/// For whoever waits long. Tailscale begins with a relay and looks for a direct way
+/// then, so this is not worth a word at once:
+/// <https://tailscale.com/docs/reference/connection-types>
+pub const THROUGH_RELAY: &str = "The iPhone is reached through a Tailscale relay, so this can be \
+    slow. It may be faster with the iPhone on the same Wi-Fi as this computer, or when the \
+    firewall lets UDP of Tailscale through.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

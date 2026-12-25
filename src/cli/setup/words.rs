@@ -231,6 +231,9 @@ lines! {
     Preparing
         "The iPhone is getting ready, as after every restart. Keep it unlocked."
         "아이폰이 준비하고 있습니다. 다시 시작한 뒤에는 늘 이렇습니다. 잠기지 않게 두세요.";
+    ThroughRelay
+        "The way to your iPhone goes through a Tailscale relay, so this can be slow. It may be faster with the iPhone on the same Wi-Fi as this computer."
+        "아이폰과 이 컴퓨터가 테일스케일의 중계 서버를 거쳐 이어져 있어서 느릴 수 있습니다. 둘을 같은 와이파이에 두면 빨라질 수 있습니다.";
     Connected
         "Connected to your iPhone."
         "아이폰에 연결했습니다.";
