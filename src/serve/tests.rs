@@ -4431,9 +4431,11 @@ async fn protected_apps_are_not_on_the_page() {
         (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
-    for front in [Front::App(bank()), Front::Hidden] {
+    let asks = Front::asked(Asks::Location);
+    for front in [Front::App(bank()), Front::Hidden, asks] {
         let why = match front {
             Front::Hidden => "unclear",
+            Front::Unclear(_) => "ios_asks",
             _ => "protected",
         };
         window.phone.show(front);

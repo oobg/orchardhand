@@ -221,7 +221,9 @@ control back. This was not tried with a real screen reader yet.
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **The video of a real iPhone was not tried yet.** `--fake` shows a pretend one.
+- **The video of a real iPhone was only tried in Chrome**, with one iPhone, and not in Safari. `--fake` shows a pretend one.
+- When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
+  address.
 - The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
 - While you have control, the iPhone sends no picture.
 - A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a

@@ -45,6 +45,7 @@ use tokio_util::{
 use super::{
     desk::{Desk, Hidden, Shows},
     handover,
+    health::Why,
     live::{Event, Working},
     only,
     state::{Store, hash, same, secret},
@@ -560,6 +561,8 @@ struct Now {
     working: Option<Working>,
     waiting: usize,
     connected: Option<bool>,
+    /// Why the iPhone cannot be reached and what to do, without an address.
+    cause: Option<Why>,
     has_picture: bool,
     /// Also for a browser that cannot play the video.
     has_stills: bool,
@@ -627,6 +630,7 @@ impl Page {
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
+            cause: live.cause().map(Into::into),
             has_picture: self.screen.is_some(),
             has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
             is_late: matches!(seen.fine, Fine::Between(..)),

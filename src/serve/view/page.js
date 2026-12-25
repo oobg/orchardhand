@@ -81,6 +81,9 @@ async function follow() {
 
 const isTaken = () => now?.control === "owner";
 
+/** Why there is no connection, and what to do. */
+const cutOff = () => (now.cause ? `${now.cause.message} ${now.cause.next}` : "ohand cannot reach the iPhone right now.");
+
 function words() {
   if (isOver) return ["lost", "This page has ended", "Run ohand view to get a new address."];
   if (!isOpen || !now)
@@ -88,7 +91,7 @@ function words() {
       "lost",
       now ? "Connection to ohand lost" : "Connecting",
       now
-        ? "Trying again. The picture is old. To take control now, run ohand take."
+        ? "Trying again. The picture is old. To take the iPhone back now, run ohand take."
         : "",
     ];
   if (!now.control)
@@ -105,7 +108,7 @@ function words() {
     return ["owner", "You have control", [detail, ...whatStopped()].filter(Boolean).join(" ")];
   }
   if (now.question) return ["asking", "Waiting for your answer", "The agent goes on once you have decided."];
-  const link = now.connected === false ? "ohand cannot reach the iPhone right now." : "";
+  const link = now.connected === false ? cutOff() : "";
   if (now.working) lastWork = performance.now();
   if (performance.now() - lastWork < PAUSE) {
     return ["working", `${who(now.working ?? lastWho()) || "An agent"} is using your iPhone`, link];
@@ -150,7 +153,7 @@ function show() {
 }
 
 const HELD =
-  "A finger or key may still be held down on the iPhone. Look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back. If you cannot see the screen, restart the iPhone first.";
+  "A finger or key may still be held down on the iPhone. If you cannot see the screen, restart the iPhone. Otherwise look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back.";
 
 // Whether the iPhone was out of reach, and whether it was said that it is back.
 let wasCutOff = false;
@@ -169,7 +172,7 @@ function speak(title, detail) {
 
   let link = "";
   if (isLive && now.connected === false) {
-    link = "ohand cannot reach the iPhone right now.";
+    link = cutOff();
     wasCutOff = true;
     saidBack = false;
   } else if (isLive && now.connected && wasCutOff) {
@@ -370,6 +373,7 @@ const HIDDEN = {
   protected: "You protect the app that is in front, so it is not shown here.",
   switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. An agent can open an app to leave it.",
   unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
+  ios_asks: "iOS asks something. Answer it on the iPhone, because ohand never does. Until then there is no picture, and agents can do nothing.",
   taken: "While you have control, the iPhone sends no picture.",
   not_connected: "ohand connects to the iPhone once you give control back.",
 };

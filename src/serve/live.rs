@@ -21,9 +21,10 @@ use super::{
 use crate::{
     cli::{
         answer::{self, Ending, Request},
+        cause::Cause,
         reason::Code,
     },
-    control::{App, Outcome},
+    control::{App, Link, Outcome},
 };
 
 const KEPT: usize = 60;
@@ -98,6 +99,7 @@ struct Inner {
     working: Option<Working>,
     taken: Option<bool>,
     connected: Option<bool>,
+    cause: Option<Cause>,
     names: Names,
 }
 
@@ -401,8 +403,21 @@ impl Live {
     }
 
     /// Whether the iPhone can be reached. `None` before anyone tried.
-    pub fn connected(&self, connected: Option<bool>) {
-        self.inner().connected = connected;
+    pub fn linked(&self, link: Option<&Link>) {
+        let mut inner = self.inner();
+        inner.connected = link.map(|link| matches!(link, Link::Up | Link::Quiet));
+        inner.cause = match link {
+            None | Some(Link::Up | Link::Quiet) => None,
+            Some(Link::Down { error, .. }) => Some(Cause::of(error)),
+            Some(Link::Preparing(_)) => Some(Cause::Preparing),
+            // It tries again and again, and the reason should not come and go.
+            Some(Link::Connecting) => inner.cause.or(Some(Cause::Connecting)),
+        };
+    }
+
+    /// Why the iPhone cannot be reached.
+    pub fn cause(&self) -> Option<Cause> {
+        self.inner().cause
     }
 
     pub fn working(&self) -> Option<Working> {
@@ -473,5 +488,38 @@ impl Live {
         let mut all: Vec<_> = ended.chain(inner.open.values()).cloned().collect();
         all.sort_by_key(|event| event.seq);
         all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_stays_while_it_tries_again() {
+        let live = Live::default();
+        let down = |error: &str| Link::Down {
+            error: error.into(),
+            failures: 1,
+            retry_in: Duration::ZERO,
+        };
+        let told = |link: Link| {
+            live.linked(Some(&link));
+            (live.is_connected(), live.cause())
+        };
+        assert_eq!(
+            told(Link::Connecting),
+            (Some(false), Some(Cause::Connecting))
+        );
+        let refused = (Some(false), Some(Cause::Refused));
+        assert_eq!(
+            told(down("connecting to port 1: connection refused")),
+            refused
+        );
+        assert_eq!(told(Link::Connecting), refused);
+        assert_eq!(told(Link::Up), (Some(true), None));
+        assert_eq!(told(Link::Quiet), (Some(true), None));
+        live.linked(None);
+        assert_eq!((live.is_connected(), live.cause()), (None, None));
     }
 }

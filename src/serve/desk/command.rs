@@ -327,7 +327,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let is_marked = request.is_input() && access.input_begins();
         let not_allowed = async {
             loop {
-                self.live.connected(Some(is_connected(&control)));
+                self.live.linked(Some(&control.link()));
                 if let Err(why) = ask.permit() {
                     break why;
                 }
