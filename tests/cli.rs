@@ -696,7 +696,7 @@ async fn a_swipe_goes_from_one_point_to_the_other() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn while_apps_are_protected_nothing_is_dragged_from_the_top_edge() {
+async fn while_apps_are_protected_nothing_is_dragged_from_the_top_or_bottom_edge() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     let from = |y| Path::Points {
@@ -717,12 +717,16 @@ async fn while_apps_are_protected_nothing_is_dragged_from_the_top_edge() {
         capture: None,
         show: false,
     };
-    for path in [from(0.01), zoom] {
+    for (path, code) in [
+        (from(0.01), "top_edge"),
+        (zoom, "top_edge"),
+        (from(0.99), "bottom_edge"),
+    ] {
         ask(&mut session, Request::Screen).await;
         let run = batch(vec![Move::Swipe { path: path.clone() }]);
-        assert_refused(&ask(&mut session, run).await, "top_edge");
+        assert_refused(&ask(&mut session, run).await, code);
         ask(&mut session, Request::Screen).await;
-        assert_refused(&ask(&mut session, alone(&path)).await, "top_edge");
+        assert_refused(&ask(&mut session, alone(&path)).await, code);
     }
     assert!(phone.at().touches.is_empty());
     // The picture is still good for a swipe that begins lower.

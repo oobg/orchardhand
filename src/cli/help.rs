@@ -463,7 +463,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
-            "While apps are protected, begin at 0.08 of the height or lower. A swipe from the top edge opens something of iOS over the app, and ohand cannot tell what that shows.",
+            "While apps are protected, begin between 0.08 and 0.95 of the height. A swipe from the top or bottom edge opens something of iOS over the app, and ohand cannot tell what that shows.",
             "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
             "To move an icon or a row of a list, rest the finger on it first with --hold. That time and --time are up to 10 seconds together.",
         ],
