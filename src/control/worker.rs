@@ -2930,7 +2930,7 @@ fn after_tap(wait: Wait) -> After {
     }
 }
 
-/// The element that the caller wants. An error in its code only ends this request.
+/// Why there is nothing to tap on.
 fn unread_to_tap(unread: Unread) -> Reason {
     match unread {
         Unread::Refused(reason) => reason,
@@ -2939,6 +2939,7 @@ fn unread_to_tap(unread: Unread) -> Reason {
     }
 }
 
+/// The element that the caller wants. An error in its code only ends this request.
 fn choose(pick: &mut Pick, tree: &Tree) -> Result<tree::Element, Reason> {
     let id = catch_unwind(AssertUnwindSafe(|| pick(tree)))
         .unwrap_or_else(|_| Err("choosing an element failed".into()))

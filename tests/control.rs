@@ -5656,6 +5656,50 @@ async fn of_a_screen_that_never_rests_only_what_stays_is_given() {
     }
 }
 
+/// Reading, tapping by name and reading again, as an agent does. The stream begins with
+/// the tap and goes on for a while.
+#[tokio::test(start_paused = true)]
+async fn without_a_stream_a_text_takes_two_readings_and_the_rest_stays_the_same() {
+    let streams: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    // The readings of each step, without apps to keep out of and with one.
+    for (is_on, expected) in [
+        (false, [[1, 2, 2], [2, 2, 2]]),
+        (true, [[1, 1, 2], [1, 1, 2]]),
+    ] {
+        let mut counts = Vec::new();
+        for how in [Read::default(), keep_out(WEB)] {
+            let phone = phone();
+            if !is_on {
+                at(&phone).stream = None;
+                at(&phone).at_arm = [streams].into();
+            }
+            at(&phone).change_delay = Some(Duration::from_millis(50));
+            let control = start(&phone);
+            let mut readings = Vec::new();
+            let count = || at(&phone).trees_read;
+            let tree = control.read_tree(how.clone()).await.unwrap();
+            readings.push(count());
+            let tap = TapRead {
+                how: how.clone(),
+                seen: Some(tree.screen_id.clone()),
+                ..reading()
+            };
+            let report = control.tap_read(tap, first).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            readings.push(count() - readings[0]);
+            let result = Read {
+                is_result: true,
+                ..how
+            };
+            let before = count();
+            control.read_tree(result).await.unwrap();
+            readings.push(count() - before);
+            counts.push(readings);
+        }
+        assert_eq!(counts, expected, "{is_on}");
+    }
+}
+
 /// Also what a tap gives back to choose from, and what it says about the choice.
 #[tokio::test(start_paused = true)]
 async fn what_a_tap_that_was_not_sent_says_is_from_a_still_screen() {
