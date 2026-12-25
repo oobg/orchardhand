@@ -28,6 +28,11 @@ async fn status_shows_a_newer_version_and_scripts_get_no_notice() {
         assert_eq!(text(&out.stderr), "");
         assert_eq!(fs::read_to_string(folder.0.join(KNOWN)).unwrap(), known);
     }
+    fs::write(folder.0.join(KNOWN), r#"{"newest": "999.0.0"}"#).unwrap();
+    assert!(run(&folder, &["update", "off"]).await.status.success());
+    let out = run(&folder, &["status", "--json"]).await;
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["new_version"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

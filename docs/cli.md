@@ -576,8 +576,9 @@ ohand do calc "12+3" --image result.png
 `ohand` asks GitHub at most once a day what the newest release is. When there is a newer one, it says so once at the end
 of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed.
 
-- `ohand update` asks right now. It says what is new and how to install it.
-- `ohand update off` ends the daily question, and `ohand update on` begins it again. `ohand setup` mentions this the first time.
+- `ohand update` asks right now. It says what is new and how to install it. Only the owner decides that, and an agent
+  just tells them.
+- `ohand update off` ends the daily question and hides new versions in `ohand status`. `ohand update on` begins it again. `ohand setup` mentions this the first time.
 - **The request does not contain your version, or anything about you, the computer or the iPhone.** GitHub sees the
   address it comes from, as with any download.
 - It is asked by the background process of the commands and by `ohand serve`, and no command waits for it. Without an

@@ -87,6 +87,7 @@ impl Known {
 
     fn change(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let _lock = saved::lock(dir, FILE)?;
+        saved::sweep(&dir.join(FILE));
         let mut known = Self::load(dir);
         change(&mut known);
         saved::replace(&dir.join(FILE), &known)
@@ -119,9 +120,10 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
     }
 }
 
-/// A newer version that is known already.
+/// A newer version that is known already, unless the owner wants to hear of none.
 pub fn newer(dir: &Path) -> Option<Version> {
-    Known::load(dir).newer_than(Version::of_this())
+    let newer = Known::load(dir).newer_than(Version::of_this());
+    newer.filter(|_| is_on(dir))
 }
 
 /// The newest release now, also when nobody asks by itself. `None` when there is none.
@@ -139,9 +141,10 @@ async fn ask_at(dir: &Path, address: &str) -> Result<Option<Version>> {
         };
         Error::Invalid(format!("cannot look for a new version: {why}"))
     })?;
-    if let Some(newest) = newest {
-        Known::change(dir, |known| known.newest = Some(newest.to_string()))?;
-    }
+    // Without a release now, one from before was taken back.
+    Known::change(dir, |known| {
+        known.newest = newest.map(|newest| newest.to_string())
+    })?;
     Ok(newest)
 }
 
@@ -246,9 +249,10 @@ pub fn answer(newest: Option<Version>, this: Version) -> String {
         None => format!("There is no release yet. This is ohand {this}."),
         Some(newest) if newest <= this => format!("ohand {this} is the newest version."),
         Some(newest) => format!(
-            "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nTo \
-             install it, run the command for a new installation again. It keeps your iPhone and \
-             your agents: {INSTALL}#install-without-building",
+            "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nOnly \
+             the owner decides whether to install it. Agents: do not install it, tell the owner.\n\
+             To install it, run the command for a new installation again. It keeps your iPhone \
+             and your agents: {INSTALL}#install-without-building",
             newest.page()
         ),
     }
@@ -353,14 +357,22 @@ mod tests {
             "200 OK".into(),
         ] {
             let folder = Folder::new();
+            // One that was there before does not stay either.
+            Known::change(&folder.0, |known| known.newest = Some("999.0.0".into())).unwrap();
+            assert!(newer(&folder.0).is_some());
             let (address, _requests) = github(&answer).await;
             assert_eq!(ask_at(&folder.0, &address).await.unwrap(), None, "{answer}");
             assert_eq!(newer(&folder.0), None);
         }
+        // No answer says nothing about it.
         let folder = Folder::new();
+        Known::change(&folder.0, |known| known.newest = Some("999.0.0".into())).unwrap();
         let (address, _requests) = github("500 Oops").await;
         let why = ask_at(&folder.0, &address).await.unwrap_err().to_string();
         assert_eq!(why, "cannot look for a new version: GitHub was not reached");
+        assert!(newer(&folder.0).is_some());
+        switch(&folder.0, false).unwrap();
+        assert_eq!(newer(&folder.0), None);
     }
 
     #[tokio::test]
@@ -415,6 +427,11 @@ mod tests {
         // It was installed.
         found("0.3.0");
         assert_eq!(to_tell(dir, version("0.3.0")), None);
+        // A process was killed while it wrote.
+        let half = dir.join("newest-version.0123abcd.new");
+        fs::write(&half, "").unwrap();
+        found("0.3.0");
+        assert!(!half.exists());
         // Somebody damaged the file.
         fs::write(dir.join(FILE), "{").unwrap();
         assert_eq!(to_tell(dir, this), None);
@@ -478,6 +495,10 @@ mod tests {
         let new = answer(Some(version("0.3.0")), this);
         assert!(
             new.contains("releases/tag/v0.3.0") && new.contains("This is 0.2.0"),
+            "{new}"
+        );
+        assert!(
+            new.contains("Agents: do not install it, tell the owner."),
             "{new}"
         );
     }
