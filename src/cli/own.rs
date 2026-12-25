@@ -554,8 +554,8 @@ pub fn person() -> Option<Box<Person>> {
 
 /// What is needed of a reading, which `ohand screen --json` gives too.
 #[derive(Deserialize)]
-struct Page {
-    screen_id: String,
+pub(super) struct Page {
+    pub(super) screen_id: String,
     complete: bool,
     app: App,
     elements: Vec<Element>,
@@ -567,12 +567,12 @@ struct App {
 }
 
 #[derive(Deserialize)]
-struct Element {
+pub(super) struct Element {
     #[serde(rename = "type")]
-    kind: Kind,
-    name: Option<String>,
+    pub(super) kind: Kind,
+    pub(super) name: Option<String>,
     value: Option<String>,
-    enabled: Option<bool>,
+    pub(super) enabled: Option<bool>,
     focused: Option<bool>,
 }
 
@@ -584,6 +584,44 @@ impl Element {
 }
 
 impl Page {
+    pub(super) fn request() -> Request {
+        Request::Read {
+            json: true,
+            ids: false,
+            // A thing in another section could have the same name.
+            part: Part::All,
+        }
+    }
+
+    /// Takes it out of the answer to [`Self::request`].
+    pub(super) fn of(answer: &mut Answer) -> Result<Self> {
+        // What serde says could quote the screen.
+        serde_json::from_str(&answer.text.take().unwrap_or_default())
+            .map_err(|_| Error::Invalid("the screen cannot be read".into()))
+    }
+
+    pub(super) fn is_of(&self, app: &str) -> bool {
+        self.app.bundle_id.as_deref() == Some(app)
+    }
+
+    /// Why nothing on it can be chosen for this app, if so.
+    pub(super) fn is_whole(&self, app: &str) -> std::result::Result<(), String> {
+        if !self.is_of(app) {
+            return Err("another app is in front".into());
+        }
+        if !self.complete {
+            return Err("a part of the screen did not arrive".into());
+        }
+        Ok(())
+    }
+
+    /// Everything of one of these types with exactly one of these names.
+    pub(super) fn any(&self, kinds: &[Kind], names: &[String]) -> Vec<&Element> {
+        let is_named = |e: &&Element| e.name.as_ref().is_some_and(|name| names.contains(name));
+        let all = self.elements.iter().filter(|e| kinds.contains(&e.kind));
+        all.filter(is_named).collect()
+    }
+
     fn all(&self, (kind, name): (Kind, &str)) -> Vec<&Element> {
         let fits = |e: &&Element| e.kind == kind && e.name.as_deref() == Some(name);
         self.elements.iter().filter(fits).collect()
@@ -591,11 +629,8 @@ impl Page {
 
     /// Why this step cannot be done here, if it cannot.
     fn differs(&self, app: &str, step: &Step) -> Option<String> {
-        if self.app.bundle_id.as_deref() != Some(app) {
-            return Some("another app is in front".into());
-        }
-        if !self.complete {
-            return Some("a part of the screen did not arrive".into());
+        if let Err(why) = self.is_whole(app) {
+            return Some(why);
         }
         let found = self.all(step.wants());
         let (kind, name) = step.wants();
@@ -626,17 +661,22 @@ impl Page {
 
     /// What is there of the same type, so that somebody sees what changed.
     fn similar(&self, step: &Step) -> String {
-        let (kind, _) = step.wants();
-        let names = self.elements.iter().filter(|e| e.kind == kind);
-        let names: Vec<_> = names.filter_map(|e| e.name.as_deref()).collect();
+        self.names_of(&[step.wants().0])
+    }
+
+    pub(super) fn names_of(&self, kinds: &[Kind]) -> String {
+        let same = self.elements.iter().filter(|e| kinds.contains(&e.kind));
+        let named = same.filter_map(|e| Some((e.kind, e.name.as_deref()?)));
+        let named: Vec<_> = named.collect();
         let mut text = format!("{}\n", elements::NOTE);
-        for name in names.iter().take(MOST_FOUND) {
-            text += &format!("{} \"{}\"\n", word(kind), written(name));
+        for (kind, name) in named.iter().take(MOST_FOUND) {
+            text += &format!("{} \"{}\"\n", word(*kind), written(name));
         }
-        if names.is_empty() {
-            text += &format!("no {} with a name\n", word(kind));
-        } else if names.len() > MOST_FOUND {
-            text += &format!("and {} more\n", names.len() - MOST_FOUND);
+        if named.is_empty() {
+            let kinds: Vec<_> = kinds.iter().map(|kind| word(*kind)).collect();
+            text += &format!("no {} with a name\n", kinds.join(" or "));
+        } else if named.len() > MOST_FOUND {
+            text += &format!("and {} more\n", named.len() - MOST_FOUND);
         }
         text
     }
@@ -668,7 +708,7 @@ impl From<Error> for Ended {
 
 /// How all steps ended, when one of them ended like this. `sent`: one before it was
 /// sent.
-fn overall(step: Ending, sent: bool) -> Ending {
+pub(super) fn overall(step: Ending, sent: bool) -> Ending {
     match step {
         Ending::Unknown | Ending::Partial => step,
         _ if sent => Ending::Partial,
@@ -719,13 +759,7 @@ impl Running<'_> {
     ) -> Going<Page> {
         let own = self.own;
         loop {
-            let read = Request::Read {
-                json: true,
-                ids: false,
-                // A thing in another section could have the same name.
-                part: Part::All,
-            };
-            let answer = self.ask(&read).await?;
+            let mut answer = self.ask(&Page::request()).await?;
             let code = answer.reason.as_ref().map(|why| why.code.clone());
             let is_late = Instant::now() >= until;
             if answer.outcome != Ending::Ok {
@@ -736,9 +770,7 @@ impl Running<'_> {
                 }
                 return Err(self.stop(*steps.end(), answer));
             }
-            // What serde says could quote the screen.
-            let page: Page = serde_json::from_str(&answer.text.unwrap_or_default())
-                .map_err(|_| Error::Invalid("the screen cannot be read".into()))?;
+            let page = Page::of(&mut answer)?;
             let differs = steps.clone().find_map(|at| {
                 let step = &own.steps[at];
                 page.differs(&own.app, step).map(|why| (at, why))
@@ -750,7 +782,7 @@ impl Running<'_> {
                 let mut answer =
                     Answer::new(Ending::NotSent, Some(Why::new(Code::ScreenDiffers, why)));
                 // What another app shows has nothing to do with this.
-                if page.app.bundle_id.as_deref() == Some(&own.app) {
+                if page.is_of(&own.app) {
                     answer.screen = Some(page.similar(&own.steps[at]));
                 }
                 return Err(self.stop(at, answer));

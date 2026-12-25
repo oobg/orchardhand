@@ -621,25 +621,27 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 ### The calculator
 
-`calc` is built in and presses places instead:
+`calc` is built in and finds its keys by their names too:
 
 ```sh
-ohand preset measure calc --image marked.png   # once per iPhone: opens the app and presses nothing
-ohand preset measure calc --accept 4821        # after you saw every cross on its button; it prints the number
 ohand do calc "12+3" --image result.png
+ohand preset check calc   # with the Calculator open: which button each key is. It presses nothing
 ```
 
-- `do` opens the app, takes a picture and compares every key with how it looked when it was measured. If one differs,
-  nothing is pressed and the reason is `screen_differs`. `check` does the same for the app in front, and never presses.
-- Another iPhone has to be measured again. When a cross is off, move it with `--at 7=0.15,0.56`.
-- `--accept` takes the number that `measure` printed with the picture. If something measured again after you looked, the
-  old number is refused.
-- **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
+- Before the first press, Calculator has to be in front and **every key has to be there exactly once**. The screen is read
+  again before each press. If it says something else by then, all keys are looked for again.
+- Every key is a tap by name of its own, so a sum takes a few seconds for each key.
+- **Without the names, nothing is pressed.** The reason is `screen_differs`, and the answer lists the names that are
+  there. There is no way back to places on the screen.
+- It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+**Only tried with a pretend iPhone.** The names of the signs and of the key that clears come from the Calculator of
+macOS, so a real iPhone may use others.
 
 ### Pages, maps and weather
 
-These are built in too. They open an app and press nothing, so there is nothing to measure:
+These are built in too. They open an app and press nothing, so there are no keys to find:
 
 ```sh
 ohand do web example.com --image page.png
