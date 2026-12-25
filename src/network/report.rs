@@ -22,6 +22,9 @@ pub struct Report {
     pub(super) version: u32,
     pub tab: Tab,
     pub seconds: f64,
+    /// When listening began, in milliseconds since 1970.
+    #[serde(default)]
+    pub started: Option<u64>,
     pub ended: Ended,
     /// Whether any network event arrived. Without one, nothing is known.
     pub heard: bool,
@@ -188,8 +191,16 @@ impl Request {
 }
 
 impl Request {
+    /// The method and the address without its query, such as `POST shop.example/api/cart`.
+    pub(super) fn name(&self) -> String {
+        let method = self.method.as_ref().map(|method| format!("{method} "));
+        let address = self.address.split(['?', '#']).next().unwrap_or_default();
+        let address = address.strip_prefix("https://").unwrap_or(address);
+        method.unwrap_or_default() + &brief(address)
+    }
+
     /// How it ended, in a few words each.
-    fn result(&self) -> Vec<String> {
+    pub(super) fn result(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if let Some(status) = self.status {
             parts.push(match meaning(status) {
@@ -210,7 +221,7 @@ impl Request {
         parts
     }
 
-    fn size(&self) -> Option<String> {
+    pub(super) fn size(&self) -> Option<String> {
         let small = self.under_1_kb.then(|| "under 1 KB".into());
         self.bytes.map(size).or(small)
     }
@@ -281,13 +292,7 @@ impl Request {
 /// One line for listening. The whole address is only in [`Request::details`].
 impl fmt::Display for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}. ", self.number)?;
-        if let Some(method) = &self.method {
-            write!(f, "{method} ")?;
-        }
-        let address = self.address.split(['?', '#']).next().unwrap_or_default();
-        let address = address.strip_prefix("https://").unwrap_or(address);
-        write!(f, "{}: ", brief(address))?;
+        write!(f, "{}. {}: ", self.number, self.name())?;
         let mut parts = self.result();
         parts.extend(self.reason.as_deref().map(brief));
         parts.extend(self.ms.map(time));
@@ -298,7 +303,7 @@ impl fmt::Display for Request {
 }
 
 /// Without the numbers and lengths of hidden values.
-fn brief(text: &str) -> String {
+pub(super) fn brief(text: &str) -> String {
     let mut parts = text.split("[hidden");
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -337,8 +342,8 @@ impl fmt::Display for Cookie {
 }
 
 impl Report {
-    /// One thing per line, what went wrong first.
-    pub fn plain(&self) -> String {
+    /// How many requests there were, and how it ended.
+    pub(super) fn summary(&self) -> String {
         let mut out = String::new();
         let count = |of: &dyn Fn(&Request) -> bool| self.requests.iter().filter(|r| of(r)).count();
         let _ = write!(
@@ -375,6 +380,12 @@ impl Report {
             }
             Ended::SafariClosed => out.push_str("Safari was closed, so the end is missing.\n"),
         }
+        out
+    }
+
+    /// One thing per line, what went wrong first.
+    pub fn plain(&self) -> String {
+        let mut out = self.summary();
         if !self.taps.is_empty() {
             let _ = writeln!(out, "Taps by ohand: {}.", self.taps.len());
             for tap in &self.taps {
@@ -409,7 +420,7 @@ impl Report {
     }
 
     /// One line about what came after this tap.
-    fn about(&self, tap: &Tap) -> String {
+    pub(super) fn about(&self, tap: &Tap) -> String {
         let requests = self.requests_after(tap);
         let failed = requests.iter().filter(|r| r.has_failed()).count();
         let after = match requests.len() {

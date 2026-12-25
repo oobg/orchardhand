@@ -5,15 +5,20 @@
 //! four that find, open and leave a tab are ever sent. Values are hidden as soon
 //! as they arrive.
 
+mod compare;
 mod hide;
 mod log;
 mod report;
+mod share;
 mod taps;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use idevice::ReadWrite;
 use plist::{Dictionary, Value};
@@ -22,6 +27,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
 
+pub use self::compare::{Change, Compared, Side, compare};
 pub use self::report::{
     Body, Cookie, Counts, Ended, FORMAT, Header, Report, Request, SLOW, State, VERSION,
 };
@@ -313,6 +319,7 @@ impl Inspector {
             sent: 0,
             parts: Vec::new(),
             log: Log::default(),
+            started: None,
             bodies: 0,
             cookies: None,
             refused: false,
@@ -371,6 +378,8 @@ struct Page<'a> {
     /// The beginning of a message that comes in parts.
     parts: Vec<u8>,
     log: Log,
+    /// In milliseconds since 1970.
+    started: Option<u64>,
     /// How many were asked for.
     bodies: usize,
     cookies: Option<Vec<Cookie>>,
@@ -444,6 +453,8 @@ impl Page<'_> {
         said();
         let began = Instant::now();
         self.log.began = Some(began);
+        let started = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.started = started.ok().map(|since| since.as_millis() as u64);
         let until = began + self.asked.time;
         let mut ended = loop {
             let incoming = tokio::select! {
@@ -797,6 +808,7 @@ impl Page<'_> {
             format: FORMAT,
             version: VERSION,
             tab,
+            started: self.started,
             seconds: (seconds * 10.0).round() / 10.0,
             ended,
             heard: log.heard,
