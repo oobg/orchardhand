@@ -1714,7 +1714,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         access.record(&caller, action, &result);
         if held.get() {
             warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
+                complain!("warning: {HELD}. Check its screen, or restart the iPhone")
             });
         }
     }

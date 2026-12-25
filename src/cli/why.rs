@@ -76,7 +76,7 @@ whys! {
         "com.example.bank처럼 앱의 번들 ID를 넣으세요. `ohand apps` 명령으로 볼 수 있습니다.";
     SHORTCUT_ON
         "agents could change the shortcut that takes control. Turn it off first: ohand shortcut off"
-        "보호를 풀면 에이전트가 제어권을 가져오는 단축어를 바꿀 수 있습니다. 먼저 `ohand shortcut off` 명령으로 단축어를 끄세요.";
+        "보호를 풀면 에이전트가 아이폰을 되찾는 단축어를 바꿀 수 있습니다. 먼저 `ohand shortcut off` 명령으로 단축어를 끄세요.";
     SHORTCUTS_OPEN
         "agents could read or change the shortcut. Protect the Shortcuts app first: ohand protected add {0}"
         "에이전트가 단축어를 읽거나 바꿀 수 있습니다. 먼저 `ohand protected add {0}` 명령으로 단축어 앱을 보호하세요.";
@@ -106,10 +106,10 @@ whys! {
         "아무것도 바꾸지 않았습니다. 편집기에서 쓴 내용을 읽을 수 없습니다. 쓴 내용은 {0} 파일에 그대로 있습니다. UTF-8 텍스트로 다시 저장하고 `ohand preset save` 명령으로 쓰세요. 이유는 영어로 이렇습니다. {1}";
     MARK_STAYS
         "you still have control, because {0} cannot be deleted: {1}. Delete it yourself, and run `ohand give` again"
-        "제어권은 아직 나에게 있습니다. {0} 파일을 지우지 못했기 때문입니다. 그 파일을 직접 지우고 `ohand give` 명령을 다시 실행하세요. 지우지 못한 이유는 영어로 이렇습니다. {1}";
+        "아직 에이전트는 아이폰을 쓸 수 없습니다. {0} 파일을 지우지 못했기 때문입니다. 그 파일을 직접 지우고 `ohand give` 명령을 다시 실행하세요. 지우지 못한 이유는 영어로 이렇습니다. {1}";
     TAKEN_AGAIN
         "you took control again meanwhile, so you still have it. Run `ohand give` once more to return it"
-        "그사이 제어권을 다시 가져왔으므로 아직 나에게 있습니다. 돌려주려면 `ohand give` 명령을 한 번 더 실행하세요.";
+        "그사이 아이폰을 다시 되찾아서, 아직 에이전트는 쓸 수 없습니다. 다시 쓰게 하려면 `ohand give` 명령을 한 번 더 실행하세요.";
 }
 
 impl Why {

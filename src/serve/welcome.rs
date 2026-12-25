@@ -200,9 +200,13 @@ const ENGLISH: Words = Words {
     by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
                 tell the agent to open SITE.",
     rest: &[
-        ("title", "Invite an agent"),
-        ("code", "Code from the computer"),
-        ("wrong", "That code is not right, or its time is over."),
+        ("title", "Let an agent use this iPhone"),
+        ("invite", "Invite an agent"),
+        ("code", "Six digits from the computer"),
+        (
+            "wrong",
+            "Those digits are not right, or their time is over.",
+        ),
         ("to_copy", "Copy this for your agent"),
         ("copy", "Copy"),
         ("copy_again", "Copy again"),
@@ -269,11 +273,12 @@ const KOREAN: Words = Words {
     started: "이 페이지는 닫아도 됩니다. 이제 에이전트가 계산기를 열고 7을 누릅니다.",
     try_it: "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
     by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
-                에이전트에게 SITE 을(를) 열라고 하세요.",
+                에이전트에게 이 주소를 열라고 하세요. SITE",
     rest: &[
-        ("title", "에이전트 초대하기"),
-        ("code", "컴퓨터에 나온 코드"),
-        ("wrong", "코드가 맞지 않거나 시간이 지났습니다."),
+        ("title", "이 아이폰을 쓸 에이전트"),
+        ("invite", "에이전트 초대하기"),
+        ("code", "컴퓨터에 나온 숫자 여섯 개"),
+        ("wrong", "숫자가 맞지 않거나 시간이 지났습니다."),
         ("to_copy", "에이전트에게 줄 글을 복사하세요"),
         ("copy", "복사하기"),
         ("copy_again", "다시 복사하기"),
@@ -719,6 +724,7 @@ impl<O: Owner> Talk<'_, O> {
                         before = (Step::Invited, false);
                     }
                 }
+                ("h", Some(_)) => self.say(Line::MoreWays),
                 ("a", Some(_)) => self.say_address(),
                 ("s", Some(_)) => {
                     let spelled = |language| spell(self.shortest(), language);
@@ -794,6 +800,7 @@ impl<O: Owner> Talk<'_, O> {
         } else {
             self.say(Line::GiveText);
             self.owner.show(&text);
+            self.say(Line::TextEnds);
         }
         Ok(true)
     }

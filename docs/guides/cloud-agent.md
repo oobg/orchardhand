@@ -85,7 +85,8 @@ the pairing.
 unlocked. The company that runs the VM could copy it. Go on only if you accept that.
 
 **The rules of `ohand` are then in the VM.** They prevent mistakes, but they cannot stop an agent that wants to get around
-them. What stops it for sure is on your iPhone: [End the access](#end-the-access). [Safety](../safety.md) says more.
+them. What stops it for sure is on your iPhone: [End the access](#end-the-access). **`ohand take` on your own computer does
+not stop this agent,** because it does not go through that computer. [Safety](../safety.md) says more.
 
 1. Limit the VM in Tailscale's access rules, so that it can reach your iPhone and nothing else. It needs all TCP ports
    of the iPhone, because the iPhone picks a new second port for each connection. For the pairing it also has to reach
