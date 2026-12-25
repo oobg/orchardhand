@@ -817,13 +817,13 @@ impl Session {
             && !matches!(path, Path::Way(_))
             && !self.still_permitted()?.protected().is_empty()
         {
-            let begins_at_the_top = match fingers(path, None, None)? {
-                control::Step::Swipe(swipe) => swipe.begins_at_the_top(),
-                control::Step::Gesture(gesture) => gesture.begins_at_the_top(),
-                _ => false,
+            let edge = match fingers(path, None, None)? {
+                control::Step::Swipe(swipe) => swipe.begins_at_an_edge(),
+                control::Step::Gesture(gesture) => gesture.begins_at_an_edge(),
+                _ => None,
             };
-            if begins_at_the_top {
-                return Err(Why::from(&Reason::TopEdge));
+            if let Some(reason) = edge {
+                return Err(Why::from(&reason));
             }
         }
         let expect = Some(self.app_in(&seen)?);
