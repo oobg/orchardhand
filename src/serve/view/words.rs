@@ -225,7 +225,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     (
         "late",
         "While you protect any app, the picture is 2 to 3 seconds late.",
-        "보호하는 앱이 있으면 화면이 2~3초 늦게 나옵니다.",
+        "보호하는 앱이 있으면 화면이 2초에서 3초 늦게 나옵니다.",
     ),
     (
         "stills",

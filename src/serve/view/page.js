@@ -165,7 +165,9 @@ function speak(title, detail) {
   const isBrief = isStopping && performance.now() - stoppingSince < SHORT;
   // Nothing has happened yet while it connects for the first time.
   const said = now || isOver ? [control, isAgents || isBrief ? "" : detail].filter(Boolean).join(". ") : "";
-  if (say("say-control", said, isLive || isOver || !now ? 0 : SHORT)) document.title = `${control} - orchardhand`;
+  const isDue = say("say-control", said, isLive || isOver || !now ? 0 : SHORT);
+  const name = `${control} - orchardhand`;
+  if (isDue && document.title !== name) document.title = name;
 
   // While the owner has control, ohand may not connect at all.
   if (isLive && now.connected === false && !isTaken()) say("say-link", T.cut_off, SHORT_BREAK);
