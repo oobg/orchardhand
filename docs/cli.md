@@ -215,7 +215,8 @@ for people who cannot.
 - **Only what you were shown is compared with that screen.** If just a `withheld` value is another one by now, you are not told.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
-  (`overlapped`).
+  (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
+  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
