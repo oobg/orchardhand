@@ -32,6 +32,7 @@ use tokio::{
 const STILL: Scene = Scene {
     is_still: true,
     changed: None,
+    settled: None,
 };
 const APP: &str = "com.example.notes";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
@@ -67,6 +68,8 @@ struct Phone {
 
     front: Front,
     front_delay: Duration,
+    /// Questions that arrive before then are answered with this app.
+    lags: Option<(Front, Instant)>,
     /// How often it was asked what is in front.
     questions: usize,
     /// The phone tells on its own what is in front.
@@ -252,9 +255,13 @@ impl Phone {
                 stream.send_replace(Scene {
                     is_still: false,
                     changed: Some(Instant::now()),
+                    ..Scene::default()
                 });
                 sleep(Duration::from_millis(to - from)).await;
-                stream.send_modify(|scene| scene.is_still = true);
+                stream.send_modify(|scene| {
+                    scene.is_still = true;
+                    scene.settled = Some(Instant::now());
+                });
             });
         }
         match event {
@@ -268,6 +275,7 @@ impl Phone {
                             stream.send_replace(Scene {
                                 is_still: false,
                                 changed: Some(Instant::now()),
+                                ..Scene::default()
                             });
                             sleep(Duration::from_millis(500)).await;
                             stream.send_modify(|scene| scene.is_still = true);
@@ -545,7 +553,11 @@ impl Device for Line {
         };
         Box::pin(async move {
             // From when the question arrives, not from when somebody wants to ask it.
-            let front = phone.lock().unwrap().front.clone();
+            let front = {
+                let p = phone.lock().unwrap();
+                let old = p.lags.clone().filter(|(_, until)| Instant::now() < *until);
+                old.map_or_else(|| p.front.clone(), |(front, _)| front)
+            };
             sleep(delay).await;
             Ok(front)
         })
@@ -810,6 +822,7 @@ fn phone() -> Shared {
         unlock_wait: None,
         front: Front::App(APP.into()),
         front_delay: Duration::from_millis(50),
+        lags: None,
         questions: 0,
         heard: None,
         front_after_touch: None,
@@ -3311,10 +3324,12 @@ fn flash(phone: &Phone, after: Duration) {
         stream.send_replace(Scene {
             is_still: false,
             changed,
+            ..Scene::default()
         });
         stream.send_replace(Scene {
             is_still: true,
             changed,
+            ..Scene::default()
         });
     });
 }
@@ -3365,6 +3380,7 @@ async fn a_screen_that_keeps_moving_is_not_shown() {
     let moving = Scene {
         is_still: false,
         changed: None,
+        ..Scene::default()
     };
     at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
     let control = start(&phone);
@@ -4262,6 +4278,7 @@ async fn what_cannot_be_judged_is_never_called_seen_or_unchanged() {
     let moving = Scene {
         is_still: false,
         changed: None,
+        ..Scene::default()
     };
     // A screen that moves already, one that nobody watches, and a change that comes
     // sooner than the phone can answer.
@@ -4354,6 +4371,7 @@ async fn a_change_from_before_the_touch_does_not_count() {
     stream.send_replace(Scene {
         is_still: true,
         changed: Some(Instant::now()),
+        ..Scene::default()
     });
     let control = start(&phone);
     assert_eq!(control.tap(waiting(Wait::Seen)).await.change, Change::Same);
@@ -4977,6 +4995,7 @@ async fn a_double_tap_waits_for_a_still_screen_or_does_not_begin() {
     let moving = Scene {
         is_still: false,
         changed: None,
+        ..Scene::default()
     };
     // How long the screen moves, and how fast the phone answers.
     for (moves, delay, fingers) in [
@@ -5212,6 +5231,7 @@ async fn the_app_switcher_opens_and_home_leaves_it_too() {
                 stream.send_replace(Scene {
                     is_still: false,
                     changed: Some(Instant::now()),
+                    ..Scene::default()
                 });
             });
         }
@@ -5756,14 +5776,9 @@ fn unreadable() -> Shared {
     phone
 }
 
-/// For this long, the last answer about the app in front is enough for the next check.
-const IN_HAND: Duration = Duration::from_millis(100);
-
 async fn two_taps(control: &Control) -> BatchReport {
-    let seen = control.capture().await.unwrap().id;
-    sleep(IN_HAND * 2).await;
     let batch = Batch {
-        seen: Some(seen),
+        seen: Some(control.capture().await.unwrap().id),
         keep_out: vec!["com.example.bank".into()],
         ..steps([point(), point()])
     };
@@ -6004,6 +6019,7 @@ async fn opening_an_app_uses_an_answer_from_right_before() {
     at(&phone).stream.as_ref().unwrap().send_replace(Scene {
         is_still: true,
         changed: Some(Instant::now()),
+        ..Scene::default()
     });
     let report = control.open(launch(APP)).await;
     assert_eq!(report.outcome, Outcome::NotSent);
@@ -6153,6 +6169,7 @@ async fn of_a_screen_that_never_rests_only_what_stays_is_given() {
     let moving = Scene {
         is_still: false,
         changed: None,
+        ..Scene::default()
     };
     let screen = |names: &[&str]| says(names);
     // What each of the three readings finds, and what the caller gets.
@@ -6656,6 +6673,7 @@ async fn a_moving_screen_is_shown_when_the_phone_tells_of_every_app() {
         let moving = Scene {
             is_still: false,
             changed: None,
+            ..Scene::default()
         };
         at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
         at(&phone).before_picture = then;
@@ -6710,6 +6728,7 @@ async fn the_batch_says_why_nothing_is_shown() {
     let moving = Scene {
         is_still: false,
         changed: None,
+        ..Scene::default()
     };
     let to_bank: Then = |p| p.front = Front::App("com.example.bank".into());
     for (scene, then, reason) in [
@@ -6979,6 +6998,7 @@ async fn late_news_never_lets_a_picture_of_another_app_out() {
             let scene = Scene {
                 is_still: !is_moving,
                 changed: None,
+                ..Scene::default()
             };
             at(&phone).stream = Some(Arc::new(watch::Sender::new(scene)));
             at(&phone).before_picture = Some(|p| {
@@ -7112,18 +7132,10 @@ async fn another_app_is_neither_picked_from_nor_tapped() {
     let report = control.tap_read(kept_out, |_| panic!()).await;
     assert_not_sent(&report, &phone);
     assert!(matches!(report.reason, Some(Reason::KeptOut(_))));
-    sleep(IN_HAND * 2).await;
     at(&phone).front = Front::Locked;
     let report = control.tap_read(reading(), |_| panic!()).await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
-    // Right after an answer, that is found at the end of the reading.
-    let phone = self::phone();
-    let control = start(&phone);
-    control.front().await.unwrap();
-    at(&phone).front = Front::Locked;
-    let report = control.tap_read(reading(), |_| panic!()).await;
-    assert_not_sent(&report, &phone);
 }
 
 /// A phone with one slider in the middle of its way.
@@ -7249,6 +7261,7 @@ fn flicker(phone: &mut Phone) {
     let scene = Scene {
         is_still: true,
         changed: Some(Instant::now()),
+        ..Scene::default()
     };
     phone.stream.as_ref().unwrap().send_replace(scene);
 }
@@ -7258,6 +7271,7 @@ fn watched() -> Shared {
     let still = Scene {
         is_still: true,
         changed: None,
+        ..Scene::default()
     };
     at(&phone).stream = Some(Arc::new(watch::Sender::new(still)));
     at(&phone).read_delay = Duration::from_secs(1);
@@ -7378,98 +7392,236 @@ async fn a_watched_screen_is_read_again_only_after_a_change() {
     assert_eq!(at(&phone).trees_read, 3);
 }
 
-/// A phone on which each answer about the app in front takes a while, ready for a touch, and
-/// how many questions one more tap by name takes.
-async fn questions_of_a_tap(phone: &Shared, control: &Control, asks_first: bool) -> usize {
+/// A watched phone that takes this long for each answer about the app in front, and was
+/// tapped by name a while ago.
+async fn tapped_before(answers: u64) -> (Shared, Control) {
+    let phone = watched();
+    at(&phone).flickers = true;
+    at(&phone).front_delay = Duration::from_millis(answers);
+    let control = start(&phone);
     let report = control.tap_read(reading(), first).await;
     assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
     sleep(Duration::from_secs(3)).await;
+    (phone, control)
+}
+
+/// How many questions one more tap by name takes until the finger goes down.
+async fn questions_of_a_tap(phone: &Shared, control: &Control) -> usize {
     let before = at(phone).questions;
-    if asks_first {
-        control.front().await.unwrap();
-    }
     let _ = control.tap_read(reading(), first).await;
     sleep(Duration::from_secs(3)).await;
     // The last one goes out after the tap.
     at(phone).questions - before - 1
 }
 
+fn other_app() -> Front {
+    Front::App("com.example.bank".into())
+}
+
 #[tokio::test(start_paused = true)]
-async fn an_answer_that_just_came_is_enough_for_the_check_right_after_it() {
+async fn the_answer_at_the_end_of_a_reading_is_enough_for_a_tap_on_what_was_read() {
     // Also where a pulse is on the screen all the time.
     for flickers in [false, true] {
-        for asks_first in [false, true] {
-            let phone = watched();
-            at(&phone).flickers = flickers;
-            at(&phone).front_delay = Duration::from_millis(900);
-            let control = start(&phone);
-            // One before the reading and one after it.
-            let count = questions_of_a_tap(&phone, &control, asks_first).await;
-            assert_eq!(count, 2, "{flickers} {asks_first}");
-        }
+        let (phone, control) = tapped_before(900).await;
+        at(&phone).flickers = flickers;
+        // One before the reading and one after it.
+        assert_eq!(questions_of_a_tap(&phone, &control).await, 2, "{flickers}");
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_answer_is_not_used_again_when_it_is_old() {
+async fn an_old_answer_is_not_enough_for_a_tap() {
     let slow_to_answer: Then = |p| p.front_delay = Duration::from_millis(1600);
     let slow_to_get_ready: Then = |p| p.arm_delay = Duration::from_millis(150);
     for (name, change) in [("answer", slow_to_answer), ("ready", slow_to_get_ready)] {
-        let phone = watched();
-        at(&phone).flickers = true;
-        at(&phone).front_delay = Duration::from_millis(900);
+        let (phone, control) = tapped_before(900).await;
         change(&mut at(&phone));
-        let control = start(&phone);
-        let count = questions_of_a_tap(&phone, &control, false).await;
+        let count = questions_of_a_tap(&phone, &control).await;
         assert!(count > 2, "{name}: {count}");
     }
+}
+
+/// Another app comes this long after a tap by name began, and nothing may be tapped.
+/// It is answered 0.9 s after each question, and reading takes a second.
+async fn nothing_is_tapped_in_another_app(
+    phone: &Shared,
+    control: &Control,
+    after: u64,
+    comes: impl FnOnce(&mut Phone) + Send + 'static,
+) {
+    let sent = at(phone).events.len();
+    let tap = TapRead {
+        how: Read {
+            keep_out: vec!["com.example.bank".into()],
+            ..Read::default()
+        },
+        ..reading()
+    };
+    let other = phone.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(after)).await;
+        comes(&mut at(&other));
+    });
+    let report = control.tap_read(tap, first).await;
+    assert_eq!(at(phone).front, other_app());
+    assert_ne!(report.outcome, Outcome::Sent);
+    assert_eq!(at(phone).events.len(), sent);
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
     // The phone tells of it, or the whole screen changes, or both.
     for (tells, moves) in [(true, false), (false, true), (true, true)] {
-        let phone = watched();
-        at(&phone).flickers = true;
-        at(&phone).front_delay = Duration::from_millis(900);
-        let heard = watch::Sender::new(None);
-        tell(&heard, Front::App(APP.into()));
-        at(&phone).heard = tells.then_some(heard);
-        let control = start(&phone);
-        let report = control.tap_read(reading(), first).await;
-        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
-        sleep(Duration::from_secs(3)).await;
-        let sent = at(&phone).events.len();
-        // Right after the answer that ends the reading.
-        let other = phone.clone();
-        tokio::spawn(async move {
-            sleep(Duration::from_millis(900 + 1000 + 900)).await;
-            let mut p = at(&other);
-            p.front = Front::App("com.example.bank".into());
+        let (phone, control) = tapped_before(900).await;
+        // It comes while the phone gets ready.
+        at(&phone).arm_delay = Duration::from_millis(20);
+        if tells {
+            let heard = watch::Sender::new(None);
+            tell(&heard, Front::App(APP.into()));
+            at(&phone).heard = Some(heard);
+        }
+        // Where it tells, nothing is asked before the reading.
+        let after = if tells { 1910 } else { 2810 };
+        nothing_is_tapped_in_another_app(&phone, &control, after, move |p| {
+            p.front = other_app();
             if let Some(heard) = &p.heard {
                 tell(heard, p.front.clone());
             }
             if moves {
-                flicker(&mut p);
+                flicker(p);
             }
-        });
-        let report = control.tap_read(reading(), first).await;
-        assert_ne!(report.outcome, Outcome::Sent, "{tells} {moves}");
-        assert_eq!(at(&phone).events.len(), sent, "{tells} {moves}");
+        })
+        .await;
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn before_a_caller_gets_to_see_the_screen_the_phone_is_always_asked() {
+async fn a_screen_that_moved_around_the_question_needs_a_new_one() {
+    let (phone, control) = tapped_before(900).await;
+    let stream = at(&phone).stream.clone().unwrap();
+    nothing_is_tapped_in_another_app(&phone, &control, 1850, move |p| {
+        p.front = other_app();
+        let soon = Instant::now() + Duration::from_millis(500);
+        p.lags = Some((Front::App(APP.into()), soon));
+        let changed = Some(Instant::now());
+        stream.send_replace(Scene {
+            is_still: false,
+            changed,
+            ..Scene::default()
+        });
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(400)).await;
+            stream.send_replace(Scene {
+                is_still: true,
+                changed,
+                ..Scene::default()
+            });
+        });
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn news_are_not_enough_right_after_a_screen_that_moved_for_long() {
     let phone = watched();
-    at(&phone).front_delay = Duration::from_millis(900);
+    // It tells of another app only a while after it came.
+    telling_late(&phone, Duration::from_millis(1500));
     let control = start(&phone);
-    control.tap_read(reading(), first).await;
+    let report = control.tap_read(reading(), first).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    let sent = at(&phone).events.len();
     sleep(Duration::from_secs(3)).await;
-    let before = at(&phone).questions;
-    control.front().await.unwrap();
-    control.read_tree(Read::default()).await.unwrap();
-    assert_eq!(at(&phone).questions - before, 3);
+    at(&phone).read_delay = Duration::from_millis(100);
+    let stream = at(&phone).stream.clone().unwrap();
+    let changed = Some(Instant::now());
+    stream.send_replace(Scene {
+        is_still: false,
+        changed,
+        ..Scene::default()
+    });
+    sleep(Duration::from_secs(4)).await;
+    at(&phone).front = other_app();
+    sleep(Duration::from_millis(200)).await;
+    stream.send_replace(Scene {
+        is_still: true,
+        changed,
+        settled: Some(Instant::now()),
+    });
+    let report = control.tap_read(reading(), first).await;
+    assert_ne!(report.outcome, Outcome::Sent);
+    assert_eq!(at(&phone).events.len(), sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_stream_and_news_there_is_always_a_new_question() {
+    for ends in [false, true] {
+        let (phone, control) = tapped_before(900).await;
+        if !ends {
+            at(&phone).stream = None;
+        }
+        // The one that ends does so just before the question.
+        let stops = phone.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(1850)).await;
+            at(&stops).stream = None;
+        });
+        nothing_is_tapped_in_another_app(&phone, &control, 2800, |p| p.front = other_app()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_right_after_another_goes_by_a_new_question() {
+    let point = |x, y| Point::new(x, y).unwrap();
+    for kind in ["point", "swipe", "scroll", "name"] {
+        let (phone, control) = tapped_before(250).await;
+        at(&phone).read_delay = match kind {
+            "name" => Duration::from_millis(100),
+            _ => Duration::ZERO,
+        };
+        let seen = Some(control.capture().await.unwrap().id);
+        // The tap opens another app, and the answer to the first question is still behind.
+        at(&phone).front_after_touch = Some(other_app());
+        let late = if kind == "name" { 700 } else { 200 };
+        let until = Instant::now() + Duration::from_secs(60);
+        at(&phone).lags = Some((Front::App(APP.into()), until));
+        let opens = TapRead {
+            wait: if kind == "name" {
+                Wait::Sent
+            } else {
+                Wait::Checked
+            },
+            ..reading()
+        };
+        let lags = phone.clone();
+        let ups = at(&phone).events.len();
+        tokio::spawn(async move {
+            while at(&lags).events.len() < ups + 2 {
+                sleep(Duration::from_millis(1)).await;
+            }
+            let until = Instant::now() + Duration::from_millis(late);
+            at(&lags).lags = Some((Front::App(APP.into()), until));
+        });
+        let opened = control.tap_read(opens, first).await;
+        assert_eq!(opened.outcome, Outcome::Sent, "{kind} {:?}", opened.reason);
+        let sent = at(&phone).events.len();
+        let report = match kind {
+            "point" => {
+                let tap = Tap {
+                    expect: here(),
+                    seen,
+                    target: Target::Point(point(0.5, 0.5)),
+                    press: Press::Once,
+                    wait: Wait::Sent,
+                };
+                control.tap(tap).await
+            }
+            "swipe" => control.swipe(swipe((0.5, 0.7), (0.5, 0.3), 300)).await,
+            "scroll" => control.scroll(scroll_to(None)).await,
+            _ => control.tap_read(reading(), first).await,
+        };
+        assert_ne!(report.outcome, Outcome::Sent, "{kind}");
+        assert_eq!(at(&phone).events.len(), sent, "{kind}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -7920,7 +8072,6 @@ async fn a_screen_of_another_app_is_another_screen() {
             at(&phone).front = read_in;
             let control = start(&phone);
             let tree = control.read_tree(Read::default()).await.unwrap();
-            sleep(IN_HAND * 2).await;
             at(&phone).front = tapped_in.clone();
             let tap = TapRead {
                 seen: Some(tree.screen_id),
