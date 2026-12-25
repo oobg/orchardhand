@@ -38,7 +38,8 @@ use unicode_normalization::UnicodeNormalization;
 use self::words::{Said, State as Went};
 use super::{
     connections::{Claim, read_body},
-    handover, journal, shortcut,
+    handover, journal,
+    shortcut::{self, Works},
     state::Store,
 };
 use crate::{
@@ -112,6 +113,19 @@ pub fn turn_off(store: &Store) -> Result<bool> {
 
 pub fn is_on(store: &Store) -> bool {
     shortcut::has_key(store.dir(), FILE)
+}
+
+/// Whether the iPhone can reach the server for this. `None` when it is off.
+pub fn works(store: &Store) -> Option<Works> {
+    is_on(store).then(|| Works::at_the_door(store))
+}
+
+/// What the owner has to know when it does not work.
+pub fn closed(why: &str) -> String {
+    format!(
+        "the shortcut that asks by voice does not work now. Do not rely on it, whatever it says, \
+         also not on \"stop\": {why}"
+    )
 }
 
 /// What the shortcut has in its address. `take` is the address that takes control.

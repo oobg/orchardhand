@@ -144,7 +144,8 @@ impl Said {
             Self::Unclear => {
                 "The agent did not say how it ended. I do not know whether it was done.".into()
             }
-            Self::Agent(text) => text.clone(),
+            // Nobody can see who says it, and an agent could say that everything stopped.
+            Self::Agent(text) => format!("Your agent says: {text}"),
             Self::AgentWorks => "Your agent is working on it.".into(),
             Self::Waits(1) => "One request is waiting for an agent.".into(),
             Self::Waits(count) => format!("{count} requests are waiting for an agent."),
@@ -235,7 +236,7 @@ impl Said {
                 "아무것도 하지 않았어요. 시간 안에 부탁을 가져간 에이전트가 없어요.".into()
             }
             Self::Unclear => "에이전트가 결과를 알려 주지 않아서, 끝났는지 알 수 없어요.".into(),
-            Self::Agent(text) => text.clone(),
+            Self::Agent(text) => format!("에이전트의 답이에요. {text}"),
             Self::AgentWorks => "에이전트가 하고 있어요.".into(),
             Self::Waits(count) => format!("부탁 {count}개가 에이전트를 기다려요."),
             Self::Damaged(name) => {

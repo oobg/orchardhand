@@ -244,9 +244,11 @@ pub async fn run_until<C: Connect>(
     if voice::is_on(&store) && shortcut.is_ok() {
         say!("The shortcut on the iPhone that asks by voice can reach the server.");
     }
+    if let (true, Err(why)) = (voice::is_on(&store), &shortcut) {
+        complain!("warning: {}", voice::closed(why));
+    }
     match &shortcut {
-        _ if !shortcut::needs_protection(store.dir()) => {}
-        Ok(_) if !shortcut::is_on(&store) => {}
+        _ if !shortcut::is_on(&store) => {}
         Ok(address) => say!("The shortcut on the iPhone uses {address}"),
         Err(why) => warn(Words::because(Line::ShortcutClosed, why), || {
             complain!("warning: {}", shortcut::closed(why));

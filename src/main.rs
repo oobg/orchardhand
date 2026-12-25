@@ -30,7 +30,7 @@ use orchardhand::{
     phone::{Error, Phone, Reach, Result},
     proxy::LocalProxy,
     runner::RunnerAt,
-    serve::{self, shortcut::Works, state::Store},
+    serve::{self, shortcut::Works, state::Store, voice},
     steps::Steps,
 };
 
@@ -613,7 +613,8 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
     let newer = saved::folder().ok().and_then(|dir| versions::newer(&dir));
     let found = Status {
         new_version: newer.map(|newer| newer.to_string()),
-        shortcut: store.ok().and_then(|store| Works::look(&store)),
+        shortcut: store.as_ref().ok().and_then(Works::look),
+        ask: store.ok().and_then(|store| voice::works(&store)),
         ..found
     };
     let headline = found.headline();

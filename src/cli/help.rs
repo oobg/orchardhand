@@ -150,6 +150,7 @@ pub const MORE: &[More] = &[
             "next",
             "last_failure",
             "shortcut",
+            "ask",
             "new_version",
         ],
         examples: &["ohand status", "ohand status --json"],
@@ -1219,6 +1220,26 @@ pub const MORE: &[More] = &[
             "ohand ask allow k3v9q2xw",
             "ohand ask off",
         ],
+        ..NONE
+    },
+    More {
+        command: "ask on",
+        examples: &["ohand ask on --copy"],
+        ..NONE
+    },
+    More {
+        command: "ask off",
+        examples: &["ohand ask off"],
+        ..NONE
+    },
+    More {
+        command: "ask allow",
+        examples: &["ohand ask allow k3v9q2xw"],
+        ..NONE
+    },
+    More {
+        command: "ask deny",
+        examples: &["ohand ask deny k3v9q2xw"],
         ..NONE
     },
     More {

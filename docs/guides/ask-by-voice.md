@@ -54,7 +54,7 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
    Then tell the agent: "Wait for request.waiting, and do what I ask for by voice."
 
-`ohand ask on` again makes a new address, and the old one stops working. `ohand ask off` ends it, and `ohand ask deny <ID>` takes
+An agent that you invite again is a new one, so allow it again. `ohand ask on` again makes a new address, and the old one stops working. `ohand ask off` ends it, and `ohand ask deny <ID>` takes
 the requests from an agent.
 
 ## On the iPhone, with VoiceOver
@@ -66,7 +66,8 @@ Swipe right to go to the next item, and double-tap to activate it. Not checked: 
 3. Find **Add Action** and double-tap. Find the search field, double-tap, and enter "Dictate Text". Double-tap **Dictate Text***.
    It listens until you pause.
 4. Find the search field again and enter "Get Contents of URL". Double-tap **Get Contents of URL**.
-5. In this action, double-tap the field **URL** and paste the address.
+5. In this action, double-tap the field **URL** and paste the address. Then copy something else, so that the address does not
+   stay on the clipboard.
 6. Double-tap **Show More**, then **Method***, and choose **POST**.
 7. Find **Request Body** and choose **JSON***. Double-tap **Add new field*** and choose **Text***.
 8. In the field **Key***, enter `text` in small letters. In the field **Value***, insert the variable **Dictated Text***, which is
@@ -74,7 +75,8 @@ Swipe right to go to the next item, and double-tap to activate it. Not checked: 
 9. Add the action **Speak Text***. It reads out the contents of the URL.
 10. Find the name of the shortcut, double-tap, and choose **Rename**. Choose a name that Siri understands easily, such as
     "Helper". Double-tap **Done**.
-11. Run it once and say "Status". Allow what the iPhone asks for. You should hear "Nothing is running."
+11. Run it once and say "Status". The iPhone may ask whether the shortcut may use dictation and
+    connect to the address. Allow both. The names of these buttons are not checked. You should hear "Nothing is running."
 
 **Leave out everything that gives the shortcut another input**, such as the share sheet or the clipboard. Only what you say
 should get in. Do not share the shortcut, because the key is in it.
@@ -89,8 +91,11 @@ should get in. Do not share the shortcut, because the key is in it.
 You can also start it with a phrase of your own. In Settings, open **Accessibility**, then **Vocal Shortcuts**. Double-tap
 **Set Up**, then **Continue**, choose the shortcut, and say your phrase a few times. Not checked: which languages this works in.
 
-If you hear no answer, do not rely on it. Ask for the status, or run `ohand status` on the computer. The Tailscale app on the
-iPhone has to be connected.
+**If you hear no answer, nothing is sure, also not "stop".** Use `ohand take` on the computer, or turn off Tailscale on the
+iPhone. **An answer counts only while `ohand status` says "Asking by voice: works while this computer is on".** While
+`ohand serve` does not run, another program on that computer could answer in its place.
+
+"Your agent says" comes before every answer of an agent. Without it, `ohand` itself speaks.
 
 ## Open your assistant when no agent listens
 

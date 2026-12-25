@@ -103,7 +103,7 @@ async fn says_the_way_the_lock_and_the_battery() {
     let now = with_way(&folder).await;
     let wanted = json!({"connected": true, "way": "direct", "online": true, "locked": false,
         "battery": 83, "charging": true, "developer_mode": true, "developer_image": true,
-        "paired": true, "reason": null, "next": null, "last_failure": null, "shortcut": null,
+        "paired": true, "reason": null, "next": null, "last_failure": null, "shortcut": null, "ask": null,
         "new_version": null});
     assert_eq!(now, wanted);
 

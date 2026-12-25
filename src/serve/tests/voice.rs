@@ -233,7 +233,7 @@ async fn one_chosen_agent_gets_a_request_and_its_answer_is_heard() {
     let ((state, said), ()) = tokio::join!(asking, working);
     assert_eq!(
         (state.as_str(), said.as_str()),
-        ("done", "The plants have water.")
+        ("done", "Your agent says: The plants have water.")
     );
     assert_eq!(phone.say("repeat").await.1, said);
     assert!(voice::deny(&server.store, &server.id).unwrap());
@@ -297,6 +297,9 @@ async fn what_was_said_is_only_in_memory() {
     assert_eq!(phone.say("zebra-words 4").await.0, "failed", "too many");
     let request = next(server).await;
     answer(server, &request["request"], "zebra-words are done").await;
+    let log = journal::read(&server.store, 100).unwrap();
+    let asked = log.iter().find(|e| e.app == "voice" && e.action == "asked");
+    assert_eq!(asked.unwrap().result, "for_an_agent");
     for file in std::fs::read_dir(&both.dir).unwrap().flatten() {
         let data = std::fs::read(file.path()).unwrap_or_default();
         let data = String::from_utf8_lossy(&data);
@@ -320,4 +323,49 @@ async fn the_owner_can_stop_while_many_shortcuts_wait() {
     assert!(begin.elapsed() < Duration::from_secs(5));
     assert!(server.store.read().unwrap().is_taken());
     waiting.iter().for_each(|one| one.abort());
+}
+
+#[tokio::test]
+async fn stop_ends_a_preset_and_what_an_agent_types() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    let _serving = handover::serve(&server.store).unwrap();
+    // Waits for something that never comes.
+    save(
+        server,
+        "slow",
+        &format!("see --type text --name Nowhere\n{PRESET}"),
+    );
+    let stopping = async {
+        while phone.say("status").await.0 != "started" || server.phone.actions().is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+        let stopped = phone.say("stop").await;
+        // Nothing goes on, even when control comes back at once.
+        handover::give(&server.store).unwrap();
+        stopped
+    };
+    let ((ran, _), (stopped, _)) = tokio::join!(phone.say("slow"), stopping);
+    assert_eq!((ran.as_str(), stopped.as_str()), ("stopped", "stopped"));
+    assert_eq!(server.phone.actions(), [format!("open {APP}")]);
+    assert_eq!(phone.say("status").await.0, "told");
+
+    let long = json!({
+        "text": "a".repeat(300), "keyboard": "english", "capture": server.look().await,
+    });
+    let running = tokio::spawn(result_of(server.call("iphone_enter_text", long)));
+    // The app that the preset opened is there already.
+    while server.phone.actions().len() < 2 {
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(phone.say("그만").await.0, "stopped");
+    let ended = running.await.unwrap();
+    assert_eq!(
+        ended["structuredContent"]["reason"], "taken_over",
+        "{ended}"
+    );
+}
+
+async fn result_of(request: reqwest::RequestBuilder) -> Value {
+    result(request).await
 }
