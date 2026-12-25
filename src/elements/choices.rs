@@ -1,0 +1,261 @@
+//! A short list of what can be tapped, so that somebody can answer with a number.
+//!
+//! A number alone never decides about anything that is hard to undo. Which names those
+//! are cannot be known for sure, so this leaves out too much rather than too little.
+
+use std::{cmp::Reverse, collections::HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Kind, Named, Unclear, find, visible, written};
+use crate::{
+    control::tree::{self, Element, Tree},
+    risk::{self, Asks},
+};
+
+/// More is no short list.
+const MOST: usize = 12;
+/// Letters of a name that are shown. It is tapped by the whole name all the same.
+const SHOWN: usize = 40;
+
+/// Texts above the list, and letters of each.
+const QUESTIONS: usize = 3;
+const ASKED: usize = 160;
+const SETTINGS: &str = "com.apple.Preferences";
+const CALCULATOR: &str = "com.apple.calculator";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct List {
+    /// The number of the reading, which a pick has to name.
+    pub screen: String,
+    /// Texts of the screen that ask something, or that make a button a risk.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub questions: Vec<String>,
+    /// How many more there are.
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub more_questions: usize,
+    pub items: Vec<Item>,
+    /// How many elements of the screen are not in `items`.
+    pub more: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// One that can be tapped. The name comes from the app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    /// Begins at 1, because 0 is none of them.
+    pub number: usize,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub name: String,
+    /// The middle in points, when another one has the same name, or looks like it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub at: Option<(f64, f64)>,
+    /// A number is not enough for this one.
+    pub needs_name: bool,
+}
+
+/// The best for `goal` first, and otherwise in the order of the screen. The second part
+/// has what each number means.
+pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
+    find::check(tree)?;
+    let app = tree.app.bundle_id.as_deref();
+    let has_risk = has_risk(tree);
+    let plain: Vec<&str> = tree
+        .elements
+        .iter()
+        .filter(|e| is_plain(e))
+        .flat_map(texts_of)
+        .collect();
+    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
+    let around = [&plain[..], &dangerous].concat();
+    let is_risky = |e: &Element| {
+        app == Some(SETTINGS)
+            || e.kind == tree::Kind::Switch
+            // It may be a key for a code.
+            || app != Some(CALCULATOR) && is_digit(name_of(e))
+            // It may be the answer.
+            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
+            // Nothing to judge by.
+            || !name_of(e).contains(char::is_alphanumeric)
+            || match risk::asks(name_of(e)) {
+                Asks::Always => true,
+                Asks::NearRisk => has_risk,
+                Asks::Never => false,
+            }
+    };
+    let mut found: Vec<&Element> = tree
+        .elements
+        .iter()
+        .filter(|e| takes_taps(e) && tree.point_of(e).is_ok())
+        .collect();
+    found.sort_by_key(|e| Reverse(fit(name_of(e), goal)));
+    let mut looks: HashMap<String, usize> = HashMap::new();
+    for element in &found {
+        *looks.entry(short(name_of(element))).or_default() += 1;
+    }
+    found.truncate(MOST);
+    let named: Vec<Named> = found.iter().map(|e| Named::of(tree, e)).collect();
+    let items = found.iter().zip(&named).zip(1..);
+    let items = items.map(|((e, named), number)| {
+        let name = short(name_of(e));
+        let is_one_of_several = named.number.is_some() || looks[&name] > 1;
+        Item {
+            number,
+            kind: e.kind.into(),
+            name,
+            at: e.tap.filter(|_| is_one_of_several).map(|p| (p.x, p.y)),
+            needs_name: is_risky(e),
+        }
+    });
+    let (questions, more_questions) = questions(tree, &dangerous);
+    let list = List {
+        screen: tree.screen_id.clone(),
+        questions,
+        more_questions,
+        items: items.collect(),
+        more: tree.elements.len() - found.len(),
+    };
+    Ok((list, named))
+}
+
+impl List {
+    /// One line for each.
+    pub fn text(&self) -> String {
+        let mut out = format!("{}\nscreen {}\n", super::NOTE, self.screen);
+        for question in &self.questions {
+            out += &format!("text \"{question}\"\n");
+        }
+        if self.more_questions > 0 {
+            out += &format!(
+                "({} more texts like these: read them with `ohand screen`)\n",
+                self.more_questions
+            );
+        }
+        for item in &self.items {
+            out += &format!("{}", item.number);
+            if item.needs_name {
+                out.push('!');
+            }
+            if item.kind != Kind::Button {
+                let kind = serde_json::to_value(item.kind).unwrap_or_default();
+                out += &format!(" {}", kind.as_str().unwrap_or("unknown"));
+            }
+            out += &format!(" \"{}\"", item.name);
+            if let Some((x, y)) = item.at {
+                out += &format!(" @{x:.0},{y:.0}");
+            }
+            out.push('\n');
+        }
+        out += "0 none of these\n";
+        if self.more > 0 {
+            out += &format!(
+                "({} elements are not in this list, such as texts and buttons without a name: see `ohand screen`)\n",
+                self.more
+            );
+        }
+        if self.items.iter().any(|item| item.needs_name) {
+            out += "(! a number is not enough: ask the owner, then use `ohand tap --name`)\n";
+        }
+        out
+    }
+}
+
+fn name_of(element: &Element) -> &str {
+    element.name.as_deref().unwrap_or_default()
+}
+
+/// A password is up to the owner, and what has no name cannot be chosen by it.
+fn takes_taps(element: &Element) -> bool {
+    use tree::Kind::{Button, Key, Link, SearchField, Switch, TextField};
+    matches!(
+        element.kind,
+        Button | Key | Link | SearchField | Switch | TextField
+    ) && !name_of(element).trim().is_empty()
+}
+
+fn is_digit(name: &str) -> bool {
+    let mut name = name.trim().chars();
+    name.next().is_some_and(char::is_numeric) && name.next().is_none()
+}
+
+/// Texts that ask something, or speak of something that is hard to undo. A dialog cannot
+/// be told from the rest of a screen, but this is what matters in one. The most dangerous
+/// come first, and the second part is how many are left out.
+fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
+    let elements = tree.elements.iter().filter(|e| is_plain(e));
+    let texts = elements.map(name_of);
+    let mut texts: Vec<_> = texts
+        .filter(|t| dangerous.contains(t) || risk::is_question(t) || risk::is_risky(t))
+        .collect();
+    texts.sort_by_key(|text| (!dangerous.contains(text), !risk::is_risky(text)));
+    let shown = texts.iter().take(QUESTIONS);
+    let shown: Vec<_> = shown.map(|text| cut(text, ASKED)).collect();
+    let more = texts.len() - shown.len();
+    (shown, more)
+}
+
+/// Every name and value.
+fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
+    tree.elements.iter().flat_map(texts_of)
+}
+
+fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
+    let both = [element.name.as_deref(), element.value.as_deref()];
+    both.into_iter().flatten()
+}
+
+/// No button, field or picture.
+fn is_plain(element: &Element) -> bool {
+    use tree::Kind::{Heading, Text, Unknown};
+    matches!(element.kind, Heading | Text | Unknown)
+}
+
+/// Whether a text on this screen may be about something that is hard to undo.
+fn has_risk(tree: &Tree) -> bool {
+    tree.elements.iter().any(|e| !e.withheld.is_empty()) || texts(tree).any(risk::is_risky)
+}
+
+/// How many words of the name and the goal are the same. Korean adds endings to words,
+/// so a part is enough.
+fn fit(name: &str, goal: &str) -> usize {
+    let (name, goal) = (name.to_lowercase(), goal.to_lowercase());
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        words.filter(|w| !w.is_empty()).map(Into::into).collect()
+    };
+    let is_same = |a: &str, b: &str| {
+        a == b || (!a.is_ascii() && a.chars().count() > 1 && (b.contains(a) || a.contains(b)))
+    };
+    let goal = words(&goal);
+    let fits = |word: &&String| goal.iter().any(|wanted| is_same(word, wanted));
+    words(&name).iter().filter(fits).count()
+}
+
+fn short(name: &str) -> String {
+    cut(name, SHOWN)
+}
+
+fn cut(name: &str, most: usize) -> String {
+    let start: String = name.chars().take(most).collect();
+    let start = written(&start);
+    if name.chars().count() > most {
+        return visible(&format!("{start}…"));
+    }
+    start
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_has_the_words_of_the_goal_comes_first() {
+        assert!(fit("레시피 보기", "레시피를 찾아줘") > fit("날씨", "레시피를 찾아줘"));
+        assert!(fit("Weekly Recipes", "find recipes") > fit("Find", "open recipes"));
+        assert_eq!(fit("A", ""), 0);
+    }
+}

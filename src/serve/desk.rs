@@ -80,6 +80,15 @@ const LET_GO: Duration = Duration::from_secs(15);
 /// and the keyboard.
 const REST: Duration = Duration::from_secs(4);
 
+/// How the answer shows what is on the screen after an action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Then {
+    Picture,
+    /// The same as [`Order::Read`] of the whole screen, without the identifiers.
+    Text,
+    Nothing,
+}
+
 /// `capture` is the number of the picture that the agent decided on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
@@ -113,8 +122,7 @@ pub enum Order {
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
-        /// Answer with a picture of the result.
-        show: bool,
+        then: Then,
     },
     Type {
         text: String,
@@ -179,6 +187,7 @@ impl Order {
                 detail: Some(why.into()),
                 found: None,
                 view: None,
+                text: None,
                 taken_over: false,
             }),
         }
@@ -191,15 +200,19 @@ pub enum Answer {
     View(View),
     /// The elements on the screen as text. No capture, so an input at a point still
     /// needs a picture.
-    Text {
-        text: String,
-        /// Nothing on the screen is left out.
-        is_complete: bool,
-    },
+    Text(Text),
     /// Looking did not work.
     Failed(String),
     Acted(Acted),
     Batch(Box<Batched>),
+}
+
+/// What the screen says.
+#[derive(Debug, PartialEq)]
+pub struct Text {
+    pub text: String,
+    /// Nothing on the screen is left out.
+    pub is_complete: bool,
 }
 
 impl Answer {
@@ -214,7 +227,7 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(_) | Self::Text { .. } | Self::Failed(_) => Vec::new(),
+            Self::Status(_) | Self::Text(_) | Self::Failed(_) => Vec::new(),
         }
     }
 
@@ -230,7 +243,7 @@ impl Answer {
     /// Whether everything that was asked for was done.
     fn is_whole(&self) -> bool {
         match self {
-            Self::Status(_) | Self::View(_) | Self::Text { .. } => true,
+            Self::Status(_) | Self::View(_) | Self::Text(_) => true,
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
@@ -240,20 +253,29 @@ impl Answer {
     /// Whether it says what is on the screen, also when it does not count as a look.
     fn shows_anything(&self) -> bool {
         self.shows()
-            || matches!(self, Self::Text { .. })
+            || self.text().is_some()
             || matches!(self, Self::Acted(acted) if acted.found.is_some())
             || matches!(self, Self::Batch(batch) if !batch.pictures.is_empty())
+    }
+
+    fn text(&self) -> Option<&Text> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Acted(acted) => acted.text.as_deref(),
+            _ => None,
+        }
     }
 
     /// Leaves out every picture and text, because the agent may not see it any more.
     fn hide(&mut self, why: &str) {
         let (view, detail) = match self {
-            Self::View(_) | Self::Text { .. } => {
+            Self::View(_) | Self::Text(_) => {
                 *self = Self::Failed(why.into());
                 return;
             }
             Self::Acted(acted) => {
                 acted.found = None;
+                acted.text = None;
                 (&mut acted.view, &mut acted.detail)
             }
             Self::Batch(batch) => {
@@ -295,8 +317,18 @@ pub struct Acted {
     /// What the screen has instead of the one thing to tap. Only for the agent.
     pub found: Option<String>,
     pub view: Option<View>,
+    /// Instead of the picture.
+    pub text: Option<Box<Text>>,
     /// It was stopped or refused because the owner has taken control.
     pub taken_over: bool,
+}
+
+impl Acted {
+    fn add(&mut self, detail: &str) {
+        let before = self.detail.take();
+        let before = before.map_or(String::new(), |d| format!("{d}. "));
+        self.detail = Some(format!("{before}{detail}"));
+    }
 }
 
 type Reply = oneshot::Sender<(Answer, Times)>;
@@ -1215,13 +1247,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         access.record(caller, order.name(), &result);
         self.live.work(None);
         // Reading everything is a look too, for agents that cannot see pictures.
-        let is_read = matches!(
-            answer,
-            Answer::Text {
-                is_complete: true,
-                ..
-            }
-        );
+        let is_read = answer.text().is_some_and(|text| text.is_complete);
         let shown = answer.shows() || is_read;
         if is_read {
             self.looked.insert(caller.connection.clone(), takes);
@@ -1417,10 +1443,28 @@ impl Hands<'_> {
             }
         })?;
         self.give(run, &tree);
-        Ok(Answer::Text {
+        Ok(Answer::Text(Text {
             text,
             // A dialog may be in another section.
             is_complete: *part == Part::All && tree.has_all_elements(),
+        }))
+    }
+
+    /// The same for the app that was opened just now.
+    async fn read_opened(&mut self, run: &Run<'_>, opened: &Front) -> Result<Text, String> {
+        // An app shows a picture of its own at first.
+        if let Some(launched) = self.clock.launched() {
+            sleep_until(launched + OPENING).await;
+        }
+        let (front, tree) = self.tree(run, false, false).await?;
+        if front != *opened {
+            return Err(CHANGED_WHILE_READING.into());
+        }
+        let text = elements::text(&tree);
+        self.give(run, &tree);
+        Ok(Text {
+            text,
+            is_complete: tree.has_all_elements(),
         })
     }
 
@@ -1744,10 +1788,10 @@ impl Hands<'_> {
                 };
                 control.type_text(text).await
             }
-            Order::Open { app, show } => {
+            Order::Open { app, then } => {
                 let app = Launch {
                     app: opened.unwrap_or(app),
-                    ready: show,
+                    ready: then == Then::Picture,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
@@ -1856,6 +1900,7 @@ impl Hands<'_> {
             detail: (!detail.is_empty()).then(|| detail.join(". ")),
             found: None,
             view: None,
+            text: None,
             taken_over: false,
         };
         if report.reason == Some(Reason::StillDown) {
@@ -1872,11 +1917,23 @@ impl Hands<'_> {
         if opened && report.reason.is_none() {
             self.leave_switcher(report.front.as_ref()).await;
         }
+        if let Order::Open { then, .. } = run.order
+            && *then != Then::Picture
+        {
+            let front = report.front.filter(|_| {
+                opened && *then == Then::Text && self.access.permit(run.caller, Need::Look).is_ok()
+            });
+            if let Some(front) = front {
+                match self.read_opened(run, &front).await {
+                    Ok(text) => acted.text = Some(Box::new(text)),
+                    Err(why) => acted.add(&format!("No text: {why}")),
+                }
+            }
+            return acted;
+        }
         let is_wanted = !matches!(
             run.order,
-            Order::Open { show: false, .. }
-                | Order::Tap { show: false, .. }
-                | Order::TapNamed { show: false, .. }
+            Order::Tap { show: false, .. } | Order::TapNamed { show: false, .. }
         );
         let may_look = is_wanted && self.access.permit(run.caller, Need::Look).is_ok();
         let at = Instant::now();
@@ -1912,13 +1969,7 @@ impl Hands<'_> {
         };
         match view {
             Ok(view) => acted.view = Some(view),
-            Err(why) => {
-                let detail = acted
-                    .detail
-                    .take()
-                    .map_or(String::new(), |d| format!("{d}. "));
-                acted.detail = Some(format!("{detail}No picture: {why}"));
-            }
+            Err(why) => acted.add(&format!("No picture: {why}")),
         }
         acted
     }
@@ -2016,7 +2067,7 @@ pub fn for_owner(why: &str) -> String {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
-        Answer::Status(_) | Answer::View(_) | Answer::Text { .. } => "ok",
+        Answer::Status(_) | Answer::View(_) | Answer::Text(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
             Outcome::Sent if acted.is_partial => "sent in part",
@@ -2220,6 +2271,10 @@ mod tests {
             detail: Some("Before".into()),
             found: None,
             view: view(),
+            text: Some(Box::new(Text {
+                text: "a".into(),
+                is_complete: true,
+            })),
             taken_over: false,
         });
         let mut batch = Answer::Batch(Box::new(Batched {
