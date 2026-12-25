@@ -824,6 +824,9 @@ async fn a_condition_changes_no_rule_for_its_steps() {
             "Home Screen",
         ),
     ] {
+        if why == "Home Screen" {
+            server.phone.shows(on_home());
+        }
         let answer = server.batch(steps).await;
         let stopped = &answer["structuredContent"]["stopped"];
         assert_eq!(stopped["step"], step, "{answer}");
