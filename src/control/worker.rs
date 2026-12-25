@@ -434,6 +434,8 @@ pub(super) struct Worker<C: Connect> {
     question_sent: Arc<OnceLock<Instant>>,
     /// From the first tap of a batch, and whether the screen was still then.
     batch_watch: Option<(Changes, Instant, bool)>,
+    /// The last reading for a tap had everything but the identifiers.
+    lacks_ids: bool,
 }
 
 impl<C: Connect> Worker<C> {
@@ -515,6 +517,7 @@ impl<C: Connect> Worker<C> {
             asking: Arc::default(),
             question_sent: Arc::default(),
             batch_watch: None,
+            lacks_ids: false,
         }
     }
 
@@ -2426,6 +2429,7 @@ impl<C: Connect> Worker<C> {
         if matches!(expect, Expect::App(_)) && !tree.is_of_an_app() {
             return Err(Reason::CoveredBySystem);
         }
+        self.lacks_ids = tree.missing == ["identifier"];
         if !tree.complete {
             return Err(Reason::Incomplete);
         }
@@ -2937,7 +2941,7 @@ impl<C: Connect> Worker<C> {
             Field::Focused => {
                 let (field, layout) = match found {
                     Some(found) => found,
-                    None => self.find_field(&expect, &request.text, None).await?,
+                    None => self.find_field(&expect, &request.text, None, None).await?,
                 };
                 focused = Some(field);
                 (None, layout)

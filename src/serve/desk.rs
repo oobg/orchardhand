@@ -1286,11 +1286,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held.get() {
             result.push_str(" (may still be pressed)");
-            warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
-            });
         }
-        access.record(caller, order.name(), &result);
         self.live.work(None);
         // Reading everything is a look too, for agents that cannot see pictures.
         let is_read = answer.text().is_some_and(|text| text.is_complete);
@@ -1299,6 +1295,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             self.looked.insert(caller.connection.clone(), takes);
         }
         let told = told.take().filter(|_| answer.shows_text());
+        let (caller, action) = (caller.clone(), order.name());
         let connection = caller.connection.clone();
         let times = self.clock.stop(job.came, began);
         if let Err(answer) = job.finish(&self.live, answer, Some(times)) {
@@ -1314,6 +1311,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             if let Some(told) = told {
                 told.set();
             }
+        }
+        // Only now, because writing can take a while. The answer follows right after the
+        // last look at the rules.
+        access.record(&caller, action, &result);
+        if held.get() {
+            warn(Line::MayBeHeld, || {
+                complain!("warning: {HELD}. Check its screen")
+            });
         }
     }
 
