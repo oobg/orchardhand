@@ -12,19 +12,21 @@ use std::{
 use tokio::time::sleep;
 
 use super::{
+    SWIPE_SECONDS,
     answer::{
         Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
         Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
-    names, picture,
+    links, names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
+    zones::Zone,
 };
 use crate::{
     check,
@@ -35,13 +37,14 @@ use crate::{
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Slider, Unclear, Wanted, WhyNot},
+    elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
     phone::Point,
     serve::state::is_bundle_id,
 };
 
 /// How often a running input looks whether the owner took control.
 const WATCH: Duration = Duration::from_millis(100);
+const OTHER_APP: &str = "the app in front is not the one that this place was saved for";
 const POLL: Duration = Duration::from_millis(20);
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -331,7 +334,14 @@ impl Session {
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Link { app, url, show } => {
+                if !is_bundle_id(app) {
+                    return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
+                }
+                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                self.open(app, Some(url.as_str()), *show, timer).await
+            }
             Request::Batch {
                 steps,
                 capture,
@@ -376,6 +386,27 @@ impl Session {
             } => {
                 let wanted = Wanted::Spot(spot.clone());
                 self.tap_named(wanted, *press, *wait, *show, timer).await
+            }
+            Request::TapBeside {
+                spot,
+                by,
+                press,
+                wait,
+                capture,
+                show,
+            } => {
+                // Before the screen is read for it.
+                self.last_picture(capture.as_deref())?;
+                let (x, y) = self.beside(spot, *by, timer).await?;
+                let tap = Request::Tap {
+                    x,
+                    y,
+                    press: *press,
+                    wait: *wait,
+                    capture: capture.clone(),
+                    show: *show,
+                };
+                self.input(&tap, capture.as_deref(), *show, timer).await
             }
             Request::Tap { capture, show, .. }
             | Request::Key { capture, show, .. }
@@ -598,7 +629,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part).map_err(|none| match none {
+            elements::part(&tree, part, false).map_err(|none| match none {
                 NoSection::Unknown => Why::new(
                     Code::Invalid,
                     "no section has this name now; see them with `ohand screen --outline`",
@@ -727,6 +758,21 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let mut seen = self.last_picture(capture)?;
+        let inside;
+        let request = match request {
+            Request::Swipe {
+                path: Path::In { way, zones },
+                ..
+            } => {
+                inside = Request::Swipe {
+                    path: way_in(zones, *way, &seen.front)?,
+                    capture: None,
+                    show,
+                };
+                &inside
+            }
+            _ => request,
+        };
         match request {
             Request::Tap { x, y, press, .. } => {
                 point(*x, *y)?;
@@ -977,6 +1023,28 @@ impl Session {
         Ok(answer)
     }
 
+    /// Where a point beside a place is now. What is there has no name, so all rules for a
+    /// point count for it.
+    async fn beside(
+        &mut self,
+        spot: &Spot,
+        by: (f64, f64),
+        timer: &mut Timer,
+    ) -> Result<(f64, f64), Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        if front != Front::App(spot.app.clone()) {
+            return Err(Why::new(Code::WrongApp, OTHER_APP));
+        }
+        let at = spot.beside(&tree, by).map_err(|why| Why::from(&why))?;
+        point(at.0, at.1).map_err(|_| {
+            Why::new(
+                Code::Invalid,
+                "this point beside the place is not on the screen",
+            )
+        })?;
+        Ok(at)
+    }
+
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
         // Most of the screen is left out.
         let (front, tree) = self.tree(false, true, timer).await?;
@@ -1026,10 +1094,7 @@ impl Session {
         let screen = match &wanted {
             Wanted::Named(named) => named.screen.clone(),
             Wanted::Spot(spot) if expect != Expect::App(spot.app.clone()) => {
-                return Err(Why::new(
-                    Code::WrongApp,
-                    "the app in front is not the one that this place was saved for",
-                ));
+                return Err(Why::new(Code::WrongApp, OTHER_APP));
             }
             Wanted::Spot(_) => None,
         };
@@ -1058,6 +1123,7 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
+        self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
@@ -1253,7 +1319,11 @@ impl Session {
         let touches = |step: &Move| {
             matches!(
                 step,
-                Move::Tap { .. } | Move::TapNamed { .. } | Move::Swipe { .. } | Move::Type { .. }
+                Move::Tap { .. }
+                    | Move::TapNamed { .. }
+                    | Move::TapSpot { .. }
+                    | Move::Swipe { .. }
+                    | Move::Type { .. }
             )
         };
         self.recheck_switcher(timer).await;
@@ -1293,6 +1363,10 @@ impl Session {
             }
             _ => None,
         };
+        // Before the first step goes out.
+        if misplaced(&moves, expect.as_ref()) {
+            return Err(Why::from(&Unclear::OtherApp));
+        }
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
@@ -1392,7 +1466,13 @@ impl Session {
         Ok(answer)
     }
 
-    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn open(
+        &mut self,
+        app: &str,
+        link: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let Located {
             bundle_id,
@@ -1401,8 +1481,9 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
-        let launch = Launch {
+        let mut launch = Launch {
             app: bundle_id,
+            link: link.map(Into::into),
             ..Launch::default()
         };
         let control = self.asking();
@@ -1420,6 +1501,8 @@ impl Session {
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                // It has the address already.
+                launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
@@ -1675,6 +1758,34 @@ fn name_of(front: &Front) -> Option<String> {
     }
 }
 
+/// Where to swipe in the zone of the app that is in front.
+fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
+    let here = zones
+        .iter()
+        .find(|zone| *front == Front::App(zone.app.clone()));
+    let here = here.ok_or_else(|| {
+        Why::new(
+            Code::WrongApp,
+            "the app in front has no zone with this name",
+        )
+    })?;
+    if here.area.is_off_limits {
+        return Err(Why::from(&Reason::OffLimits));
+    }
+    let (from, to) = here.area.swipe(way).ok_or_else(|| {
+        Why::new(
+            Code::Invalid,
+            "this zone is too small for a swipe that stays away from the edges of the screen",
+        )
+    })?;
+    Ok(Path::Points {
+        from,
+        to,
+        seconds: SWIPE_SECONDS,
+        hold: 0.0,
+    })
+}
+
 /// Whether nothing in it is at a point, and the text of the screen says whether the
 /// first step fits. Then nobody needs a picture.
 fn is_by_name(moves: &[Move]) -> bool {
@@ -1691,17 +1802,18 @@ fn is_by_name(moves: &[Move]) -> bool {
                 }
         )
     };
-    matches!(first, Some(Move::TapNamed { .. })) && !moves.iter().any(needs_picture)
+    matches!(first, Some(Move::TapNamed { .. } | Move::TapSpot { .. }))
+        && !moves.iter().any(needs_picture)
 }
 
 /// The second says why a tap by name chose nothing.
 fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
     let step = match step {
         Move::TapNamed { name, kind, press } => {
-            let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
-            let press = press_of(*press)?;
-            return Ok((control::Step::TapRead { pick, press }, Some(why)));
+            let wanted = Wanted::Named(Named::only(name.clone(), *kind));
+            return tap_of(wanted, *press);
         }
+        Move::TapSpot { spot, press } => return tap_of(Wanted::Spot(spot.clone()), *press),
         Move::Tap { x, y, press } => control::Step::Tap {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
@@ -1730,6 +1842,32 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     };
     Ok((step, None))
+}
+
+fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {
+    let (pick, why) = elements::picker_for_batch(wanted);
+    let press = press_of(press)?;
+    Ok((control::Step::TapRead { pick, press }, Some(why)))
+}
+
+/// A place that cannot be there, because the steps before it open another app.
+fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
+    let mut app = match front {
+        Some(Expect::App(app)) => Some(app),
+        _ => None,
+    };
+    moves.iter().any(|step| match step {
+        Move::Open { app: opened } => {
+            app = Some(opened);
+            false
+        }
+        Move::Go { .. } => {
+            app = None;
+            false
+        }
+        Move::TapSpot { spot, .. } => app.is_some_and(|app| *app != spot.app),
+        _ => false,
+    })
 }
 
 /// Naming the keyboard also says that the field is not a password. Without it, the text
