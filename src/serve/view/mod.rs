@@ -850,7 +850,7 @@ mod tests {
                 packets.push((come, packet));
             };
             if n % 60 == 0 {
-                let time = (3_900_000_000_000 + ms) * (1 << 32) / 1000;
+                let time = (3_900_000_000 << 32) + (ms << 32) / 1000;
                 let mut head = vec![0x80, 200, 0, 6];
                 head.extend(9_u32.to_be_bytes());
                 head.extend(time.to_be_bytes());

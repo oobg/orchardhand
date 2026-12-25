@@ -728,7 +728,7 @@ mod tests {
     fn report(ms: u32, ticks_per_ms: u32) -> Report {
         Report {
             sender: 5,
-            time: (3_900_000_000_000 + u64::from(ms)) * (1 << 32) / 1000,
+            time: (3_900_000_000 << 32) + (u64::from(ms) << 32) / 1000,
             timestamp: ms.wrapping_mul(ticks_per_ms),
         }
     }
