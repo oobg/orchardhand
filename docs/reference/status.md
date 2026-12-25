@@ -78,6 +78,8 @@ a relay. With `--json` that goes to standard error too. `ohand setup` says it as
 | `pairing_file` | The pairing file is missing, damaged, too old, or open to other users. | Do what the message says about the pairing file. |
 | `developer_mode_off` | Developer Mode is off on the iPhone. | Turn on Developer Mode in Settings > Privacy & Security on the iPhone. |
 | `locked` | The iPhone is locked. | Ask the owner to unlock it, because ohand never does. |
+| `ios_asks_location` | iOS asks something about the location. | Answer it on the iPhone, because ohand never does, and nothing can be shown or pressed until then. |
+| `ios_asks` | iOS asks something. | Answer it on the iPhone, because ohand never does, and nothing can be shown or pressed until then. |
 | `apps_silent` | The iPhone answers, but not when it is asked to open an app. | Ask the owner to restart the iPhone and unlock it once, which helped the one time that this was seen. |
 | `developer_image` | The developer services of the iPhone did not start. | Keep the iPhone unlocked and try again, and restart it if that does not help. |
 | `preparing` | The developer services are being started, as after every restart. | Keep the iPhone unlocked and ask again in a minute. |

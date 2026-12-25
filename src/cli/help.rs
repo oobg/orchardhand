@@ -591,7 +591,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For text_added it is there too, but the field already held something: empty it first if only the text should be there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
@@ -1687,6 +1687,7 @@ const PROBLEMS: &str = "\
   the newest picture. Some buttons only react after the page has finished loading, so take another picture first.
 - `app_not_found`: the iPhone lists some apps in English. 노션 finds Notion by its sound, but a name that means the same
   in another language does not. Look in `ohand apps`, use the bundle ID, and add a short name for the next time.
+- `ios_asks`: iOS asks something, such as whether an app may use the location. Ask the owner to answer it on the iPhone.
 - `app_unclear`: the iPhone names several apps at once, so ohand gives no picture. Leave with `ohand home`.
 - Digits and spaces: both keyboards type them, so name the one that you see.
 - The wrong letters came out: --keyboard did not name the keyboard on the screen. Remove them with `ohand key backspace`,
