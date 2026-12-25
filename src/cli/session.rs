@@ -334,7 +334,9 @@ impl Session {
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
-                Err(why) if self.is_guided(&why).await => self.read_guided(*json, timer).await,
+                Err(why) if self.is_guided(&why).await => {
+                    self.read_guided(*json, part, timer).await
+                }
                 read => read,
             },
             Request::Check { json } => self.check(*json, timer).await,
@@ -651,17 +653,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part, false).map_err(|none| match none {
-                NoSection::Unknown => Why::new(
-                    Code::Invalid,
-                    "no section has this name now; see them with `ohand screen --outline`",
-                ),
-                NoSection::Incomplete => Why::new(
-                    Code::NoData,
-                    "a part of the screen did not arrive, and what did has no section with this \
-                     name; repeat the command",
-                ),
-            })?
+            text_of(&tree, part)?
         });
         tree.told.set();
         Ok(answer)
@@ -678,7 +670,12 @@ impl Session {
     }
 
     /// Reads a protected app that agents may open, and tells only what [`guide`] knows.
-    async fn read_guided(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn read_guided(
+        &mut self,
+        json: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         self.recheck_switcher(timer).await;
         self.allowed(&Front::Home)?;
         let how = Read {
@@ -707,7 +704,7 @@ impl Session {
         let mut answer = Answer::new(Ending::Ok, None);
         answer.text = Some(match json {
             true => elements::json(&view),
-            false => elements::text(&view),
+            false => text_of(&view, part)?,
         });
         tree.told.set();
         Ok(answer)
@@ -2128,6 +2125,20 @@ const GUIDED: &str = "the owner protects the app in front, and lets you only sho
                       home or open another app";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here. Ask the owner to \
                          do the rest";
+
+fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
+    elements::part(tree, part, false).map_err(|none| match none {
+        NoSection::Unknown => Why::new(
+            Code::Invalid,
+            "no section has this name now; see them with `ohand screen --outline`",
+        ),
+        NoSection::Incomplete => Why::new(
+            Code::NoData,
+            "a part of the screen did not arrive, and what did has no section with this name; \
+             repeat the command",
+        ),
+    })
+}
 
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {

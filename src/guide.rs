@@ -179,6 +179,12 @@ fn view(tree: &Tree) -> Tree {
     view
 }
 
+/// Whether this is what [`told`] left of a screen.
+pub(crate) fn is_part(tree: &Tree) -> bool {
+    let says = |why: &&str| [SOME_ROWS, NO_ROWS].contains(why);
+    tree.warnings.iter().any(says)
+}
+
 /// The same to tell. The references count only what is there, because gaps between them
 /// would say how much is left out.
 pub(crate) fn told(tree: &Tree) -> Tree {
@@ -216,7 +222,7 @@ fn may_press(tree: &Tree, id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::control::{
         Control, Limits,
@@ -248,7 +254,7 @@ mod tests {
         }
     }
 
-    async fn screen(rows: &[(u64, &str)]) -> Tree {
+    pub(crate) async fn screen(rows: &[(u64, &str)]) -> Tree {
         read(raw(rows)).await
     }
 

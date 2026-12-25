@@ -1959,7 +1959,7 @@ async fn agents_read_a_part_of_settings_and_open_its_screens() {
     let screen = read_now(&server).await;
     for (refused, why) in [
         (
-            json!({ "name": "Airplane", "screen": screen }),
+            json!({ "name": "Airplane Mode", "screen": screen }),
             "only a row",
         ),
         (
@@ -2005,6 +2005,26 @@ async fn agents_read_a_part_of_settings_and_open_its_screens() {
 }
 
 #[tokio::test]
+async fn an_agent_can_still_leave_settings_after_it_opened_a_screen_there() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.phone.shows(settings_tree());
+    let open = json!({ "app": state::SETTINGS });
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+    let general = json!({ "name": "General", "screen": read_now(&server).await });
+    assert_eq!(server.outcome("iphone_tap", general).await.0, "sent");
+    // Reading it gives no other agent the right to leave.
+    let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
+    assert_ne!(result(read).await["isError"], true);
+    let home = json!({ "steps": [{ "action": "home" }], "show": false });
+    let refused = server.call_as(Some(&other.access), "iphone_batch", home.clone());
+    let refused = result(refused).await;
+    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    assert_eq!(server.outcome("iphone_batch", home).await.0, "sent");
+}
+
+#[tokio::test]
 async fn agents_leave_settings_by_themselves() {
     for (way, front) in [("home", Front::Home), ("back", app_in_front(APP))] {
         let server = start(Fake::default()).await;
@@ -2044,7 +2064,7 @@ async fn settings_that_an_agent_did_not_open_is_left_to_the_owner() {
             let before = server.phone.actions();
             let got = result(server.call_as(Some(token), tool, arguments)).await;
             assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{when}");
-            assert!(got.to_string().contains("neither see nor use"), "{got}");
+            assert!(got.to_string().contains("show them the way"), "{got}");
             assert_eq!(server.phone.actions(), before, "{when}");
         }
     };

@@ -9,7 +9,10 @@ use tokio::{
 };
 
 use super::super::{access::Access, state::SETTINGS};
-use crate::control::{Control, Front};
+use crate::{
+    control::{Control, Front, tree::Tree},
+    guide,
+};
 
 /// The iPhone does not say later what was in front meanwhile. So opening it only counts
 /// for this long, which is too short to go away and come back to type something.
@@ -84,9 +87,12 @@ impl Guiding {
         });
     }
 
-    /// This connection read the whole screen, asked for at that time, while Settings was
-    /// in front and nobody typed.
-    pub fn read(&self, connection: &str, asked: Instant) {
+    /// This connection asked for the screen at that time, and got this one of Settings.
+    pub fn read(&self, connection: &str, asked: Instant, tree: &Tree) {
+        // What did not arrive could be the keyboard.
+        if !tree.has_all_elements() || guide::is_typing(tree) {
+            return;
+        }
         let mut grants = self.0.borrow_mut();
         let opened = grants.opened.as_mut();
         if let Some(opened) = opened.filter(|opened| opened.counts(connection, asked)) {
@@ -141,6 +147,7 @@ mod tests {
     use tokio::time::advance;
 
     use super::*;
+    use crate::guide::tests::screen;
 
     #[tokio::test(start_paused = true)]
     async fn nobody_may_leave_settings_after_a_while() {
@@ -168,27 +175,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn reading_settings_makes_it_longer_but_not_forever() {
+        let row = (1, "com.apple.settings.general");
+        let calm = screen(&[row]).await;
         let guiding = Guiding::default();
         guiding.opened("one");
         for _ in 0..10 {
             advance(OPENED).await;
-            guiding.read("one", Instant::now());
+            guiding.read("one", Instant::now(), &calm);
         }
         assert!(guiding.may_leave("one").await);
         advance(Duration::from_secs(1)).await;
-        guiding.read("one", Instant::now());
+        guiding.read("one", Instant::now(), &calm);
         assert!(!guiding.may_leave("one").await);
 
         // Too late, by another one, and after something else was in front.
         guiding.opened("one");
         advance(OPENED).await;
-        guiding.read("other", Instant::now());
+        guiding.read("other", Instant::now(), &calm);
         advance(Duration::from_secs(1)).await;
-        guiding.read("one", Instant::now());
+        guiding.read("one", Instant::now(), &calm);
+        assert!(!guiding.may_leave("one").await);
+        // Somebody types.
+        let typing = screen(&[row, (1 << 5, "a")]).await;
+        guiding.opened("one");
+        advance(OPENED).await;
+        guiding.read("one", Instant::now(), &typing);
+        assert!(guiding.may_leave("one").await);
+        advance(Duration::from_secs(1)).await;
         assert!(!guiding.may_leave("one").await);
         guiding.opened("one");
         guiding.saw(&Front::Home);
-        guiding.read("one", Instant::now());
+        guiding.read("one", Instant::now(), &calm);
         assert!(!guiding.may_leave("one").await);
     }
 

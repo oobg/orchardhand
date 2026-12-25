@@ -1956,10 +1956,7 @@ impl Hands<'_> {
         let guided = guided.ok_or(CHANGED_WHILE_READING)?;
         let asked = Instant::now();
         let (front, tree) = self.tree_of(run, true, true, Some(&guided)).await?;
-        // What did not arrive could be the keyboard.
-        if tree.has_all_elements() && !guide::is_typing(&tree) {
-            self.guiding.read(&run.caller.connection, asked);
-        }
+        self.guiding.read(&run.caller.connection, asked, &tree);
         Ok((front, guide::told(&tree)))
     }
 

@@ -18,7 +18,7 @@ use orchardhand::{
         Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
-    elements::{Kind, List, NOTE, Named, Part},
+    elements::{Kind, Language, List, NOTE, Named, Part},
     serve::state::SETTINGS,
 };
 use tokio::time::sleep;
@@ -827,6 +827,40 @@ async fn settings_can_be_opened_and_read_in_part() {
     let refused = ask(&mut session, named("General", None, None)).await;
     assert_refused(&refused, "protected");
     assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_part_of_settings_is_only_that_part() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings());
+    phone.at().front = Front::App(SETTINGS.into());
+    let mut read = async |part| {
+        let request = Request::Read {
+            json: false,
+            ids: false,
+            part,
+        };
+        ask(&mut session, request).await
+    };
+    let summary = read(Part::Summary(Language::English)).await.text.unwrap();
+    assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
+    assert!(
+        summary.contains("Only the rows that ohand knows"),
+        "{summary}"
+    );
+    let outline = read(Part::Outline).await.text.unwrap();
+    assert!(outline.contains("the whole screen"), "{outline}");
+    let section = read(Part::Section("start".into())).await.text.unwrap();
+    assert!(section.contains("General"), "{section}");
+    for text in [summary, outline, section] {
+        assert!(!text.contains("Somebody"), "{text}");
+    }
+    // Not that it is on the screen and left out.
+    let none = read(Part::Section("Somebody".into())).await;
+    assert_eq!((none.outcome, none.text), (Ending::Failed, None));
+    assert_eq!(none.reason.unwrap().code, "invalid");
 }
 
 #[tokio::test(start_paused = true)]
