@@ -45,6 +45,14 @@ open other websites.
 4. Look at the draft and publish it. **Do not mark it as a pre-release.** The install scripts get the latest release, and
    GitHub leaves pre-releases out of that.
 
+Every `ohand` that is out there looks for a new version by itself, so some things have to stay as they are:
+
+- The repository, the name `.github/workflows/release.yml`, tags such as `v0.1.0`, the names of the files, and
+  `attestation.json`. An older version refuses anything else.
+- `ohand --version`, and `connected` and `reason` in `ohand status --json`. The old version asks the new one with them.
+- The settings. **A new version must not write a field that the old one cannot read before it has reached the iPhone
+  once**, because the old one may come back.
+
 ## Where to write what
 
 | Folder | For |

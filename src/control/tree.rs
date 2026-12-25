@@ -263,6 +263,11 @@ impl FocusedField {
         self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
     }
 
+    /// The same, but it may be anywhere on the screen.
+    pub(super) fn may_have_moved_from(&self, other: &Self) -> bool {
+        (self.kind, &self.name) == (other.kind, &other.name)
+    }
+
     /// Whether this one, which has the keyboard now, is the one that was tapped. A field
     /// for a search gets narrower when "Cancel" appears beside it.
     pub(super) fn is_tapped(&self, tapped: &Self) -> bool {

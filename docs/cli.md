@@ -106,11 +106,14 @@ looks at the keyboard on the screen, which takes about 7 seconds. This was teste
 With a third language, the wrong keyboard may come up, and the check at the end then says that the text is wrong.
 
 At the end `type` reads the field and compares it with the text. What the field holds is never shown or kept.
+An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
+holds the text so far, and otherwise stops with `field_changed`.
 
 | Result | Meaning |
 | --- | --- |
 | `sent`, no reason | The field holds the text |
-| `sent`, `restyled` | The iPhone or the app changed quotes, dots, dashes or capitals, such as `WiFi` for `wifi` |
+| `sent`, `restyled` | The iPhone or the app changed quotes, dots or dashes, or how a sentence starts |
+| `partial`, `words_changed` | Auto-correction or the app changed some words, such as `Greg` for `grep`. The message says which ones, counted from 1, but not what is there now. Correct them before you send the text |
 | `sent`, `not_confirmed` | The field could not be read, or the text is the same as the hint of the empty field. Look at a picture |
 | `partial`, `other_text` or `spaces_missing` | The field holds something else, and `type` may have stopped early. Look at a picture and correct it |
 
@@ -358,7 +361,7 @@ swipe up
 - It stops at the first step that fails, or when another app comes to the front.
 - To tap or swipe, it needs a picture from just before, like a single input. That also counts for taps after an `open`.
   Without taps and swipes, it can begin with `open`, `home`, `back` or `recents` and no picture. It also needs none when
-  the first step is a `tap --name` and no step has a point, a swipe or `--keyboard`.
+  the first step is a `tap --name` or a [saved place](#named-places) and no step has a point, a swipe or `--keyboard`.
 - `tap --name NAME` with an optional `--type` taps the only thing with that name. The screen is read right before, for up
   to 5 seconds until it is there, so this also works after a `type`. When nothing or more than one thing fits, the run
   stops there. A name that may not be undone, such as `Send` or `Delete`, also stops it (`risky`). So does one like `OK`,
@@ -461,7 +464,14 @@ the places on this iPhone, and `ohand point remove calc.7` removes one.
 - **Outside of Calculator, a key with one digit cannot be saved**, because it may belong to a passcode or a payment.
 - A name has a group, a dot and a place. The place can be one sign, such as `calc.+`. It belongs to one app.
 - `@screen.center` is always there. It is a point, so it needs a picture like any other.
-- It does not work in `run` or in presets yet. Nothing is measured, so there is no `ohand calibrate`.
+- `ohand tap "@calc.7 + (0, 0.05)"` taps beside a place: this far to the right and down, as fractions of the screen, and
+  with a minus to the left and up. It is for something without a name of its own. The place is looked for by its name
+  first, but what is beside it is not known. So this is a point as well: it needs a picture from just before it, and
+  everything that refuses a tap at a point refuses this one too. It does not work in `run` yet.
+- [`run`](#several-steps) takes places too: `tap @calc.7`. Each one is found by its name right before its tap, and the
+  names that stop a run also stop it here (`risky`). When the steps before it open another app than the one of the place,
+  the run is refused before the first step (`wrong_app`).
+- It does not work in presets or for agents yet. Nothing is measured, so there is no `ohand calibrate`.
 
 Tried with a pretend iPhone only.
 
@@ -600,10 +610,10 @@ ohand do calc "12+3" --image result.png
 ## New versions
 
 `ohand` asks GitHub at most once a day what the newest release is. When there is a newer one, it says so once at the end
-of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed.
+of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it. Nothing is installed by itself.
 
-- `ohand update` asks right now. It says what is new and how to install it. Only the owner decides that, and an agent
-  just tells them.
+- `ohand update` asks right now, says what is new and [can install it](#install-a-new-version). Only the owner decides
+  that, and an agent just tells them.
 - `ohand update off` ends the daily question and hides new versions in `ohand status`. `ohand update on` begins it again. `ohand setup` mentions this the first time.
 - **The request does not contain your version, or anything about you, the computer or the iPhone.** GitHub sees the
   address it comes from, as with any download.
@@ -611,8 +621,30 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
-**How it was tested:** with a pretend release server. The real GitHub was asked with `ohand update`, but there is no
-release yet, so a new one was never found there.
+### Install a new version
+
+In a terminal, `ohand update` asks what to do: install it, later, skip this version, or do not look any more. There is no
+option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
+otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
+`OHAND_HOST` names another one, because that may be the computer of an agent.
+
+1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
+   tell otherwise whether the new version works.
+2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
+   exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
+   of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first.
+4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
+   ended by you before.
+5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
+   reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
+the install script.
+
+**How it was tested:** with a pretend release server, and programs that only say what a test tells them. The check of the
+attestation was tried with a public release of another project, because there is no release of `ohand` yet. No new version
+was ever installed this way, and not with a real iPhone.
 
 ## The connection
 
