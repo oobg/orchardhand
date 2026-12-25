@@ -702,6 +702,27 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 **Only tried with a pretend iPhone.**
 
+### Notes about an app
+
+A note is one short fact about one app. An agent gets it when it uses the app, so that it does not have to find that out again:
+
+```sh
+ohand note add com.example.chat "Search is behind the icon at the top right"   # shows it and asks you
+ohand note list
+ohand note remove n3f9a
+```
+
+- **Only you write, bring back and remove notes.** Nothing is noted by itself, and nothing comes from the screen. Agents
+  cannot change them. Like for presets, this is a rule and no lock.
+- **Do not write anything private.** Every agent that may see the screen gets the notes of an app that it uses, and so does the
+  service behind the agent. See [what agents get](serve.md#notes-about-an-app).
+- A note is one line of at most 200 characters, without characters that nobody can see. That leaves out some emoji too.
+- You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
+- A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
+  what was put away, and `ohand note restore NAME` brings one back.
+
+**Only tried with a pretend iPhone.**
+
 ### The calculator
 
 `calc` is built in and presses places instead:
