@@ -101,10 +101,14 @@ impl Motion {
             self.scene = Scene {
                 is_still: false,
                 changed: Some(now),
+                ..self.scene
             };
             self.same = 0;
             self.lower = (0, 0);
             self.fitting = 0;
+        }
+        if self.scene.is_still && !before.is_still {
+            self.scene.settled = Some(now);
         }
         (self.scene != before).then_some(self.scene)
     }
@@ -234,6 +238,28 @@ mod tests {
         assert_eq!(count(&mut motion, &TAP), (1, false));
         assert_eq!(count(&mut motion, &STILL), (0, true));
         assert_eq!(count(&mut motion, &TAP), (1, false));
+    }
+
+    #[test]
+    fn a_screen_that_moves_for_long_was_last_seen_moving_when_it_settled() {
+        let mut motion = Motion::default();
+        let start = Instant::now();
+        let mut now = start;
+        let mut shows = |motion: &mut Motion, from: u32, sizes: &[usize]| {
+            for (t, size) in (from..).zip(sizes) {
+                now += std::time::Duration::from_millis(16);
+                motion.take(&packet(t, &PLAIN, *size), now);
+            }
+            now
+        };
+        shows(&mut motion, 1, &STILL);
+        let moves = shows(&mut motion, 100, &TAP.repeat(20));
+        assert!(!motion.scene.is_still);
+        shows(&mut motion, 1000, &STILL);
+        assert!(motion.scene.is_still);
+        assert!(motion.scene.changed.unwrap() < start + std::time::Duration::from_secs(1));
+        assert!(motion.scene.settled.unwrap() > moves);
+        assert_eq!(motion.scene.last_moved(), motion.scene.settled);
     }
 
     #[test]

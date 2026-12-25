@@ -726,6 +726,7 @@ mod tests {
             scene.send_replace(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             });
         };
         let (sample, ()) = tokio::join!(still(&observer), settle);
@@ -739,6 +740,7 @@ mod tests {
             scene.send_replace(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             });
         };
         let (sample, ()) = tokio::join!(still(&observer), disturb);

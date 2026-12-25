@@ -65,6 +65,15 @@ try {
     & $install -From $Ohand -InstallDir $dir
     Assert (@(Get-ChildItem -Force $dir).Count -eq 1) 'left an old version behind'
 
+    # The record cannot get its place once the program has.
+    $newer = Join-Path $tmp 'newer.exe'
+    [IO.File]::WriteAllBytes($newer, [IO.File]::ReadAllBytes($Ohand) + [byte[]] (0))
+    $held = [IO.File]::Open($record, 'Open', 'Read', 'Read')
+    try { Assert-Refused { & $install -From $newer -InstallDir $dir } 'a program that it cannot record' } finally { $held.Close() }
+    Assert ((Get-FileHash $Ohand).Hash -eq (Get-FileHash $bin).Hash) 'did not put it back without a record'
+    Assert (@(Get-ChildItem -Force $dir).Count -eq 1) 'left something behind without a record'
+    & $install -Check -Replaces $bin
+
     $odd = 'C:\a "b" c\'
     & $install -From $Ohand -InstallDir $dir -Autostart -ServeArgs '--fake', '--pairing-file', $odd
     $task = Get-Task

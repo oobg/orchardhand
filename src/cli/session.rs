@@ -12,19 +12,21 @@ use std::{
 use tokio::time::sleep;
 
 use super::{
+    SWIPE_SECONDS,
     answer::{
         Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
         Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
-    names, picture,
+    links, names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
+    zones::Zone,
 };
 use crate::{
     check,
@@ -332,7 +334,14 @@ impl Session {
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
             Request::Check { json } => self.check(*json, timer).await,
-            Request::Open { app, show } => self.open(app, *show, timer).await,
+            Request::Open { app, show } => self.open(app, None, *show, timer).await,
+            Request::Link { app, url, show } => {
+                if !is_bundle_id(app) {
+                    return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
+                }
+                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                self.open(app, Some(url.as_str()), *show, timer).await
+            }
             Request::Batch {
                 steps,
                 capture,
@@ -749,6 +758,21 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         let mut seen = self.last_picture(capture)?;
+        let inside;
+        let request = match request {
+            Request::Swipe {
+                path: Path::In { way, zones },
+                ..
+            } => {
+                inside = Request::Swipe {
+                    path: way_in(zones, *way, &seen.front)?,
+                    capture: None,
+                    show,
+                };
+                &inside
+            }
+            _ => request,
+        };
         match request {
             Request::Tap { x, y, press, .. } => {
                 point(*x, *y)?;
@@ -1099,6 +1123,7 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
+        self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
@@ -1441,7 +1466,13 @@ impl Session {
         Ok(answer)
     }
 
-    async fn open(&mut self, app: &str, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn open(
+        &mut self,
+        app: &str,
+        link: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let mut found = timer.time("find app", self.locate(&[app], true)).await?;
         let Located {
             bundle_id,
@@ -1450,8 +1481,9 @@ impl Session {
         if self.rules.permit()?.protects(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
         }
-        let launch = Launch {
+        let mut launch = Launch {
             app: bundle_id,
+            link: link.map(Into::into),
             ..Launch::default()
         };
         let control = self.asking();
@@ -1469,6 +1501,8 @@ impl Session {
             let going = control.go(control::Go::Home, keep_out.unwrap_or_default());
             let home = timer.time("home", self.watched(going)).await;
             if home.0.outcome == Outcome::Sent && home.1.is_none() {
+                // It has the address already.
+                launch.link = None;
                 tries = "the app was opened twice, the second time from the Home Screen,";
                 report = timer
                     .time("input again", self.watched(control.open(launch)))
@@ -1722,6 +1756,34 @@ fn name_of(front: &Front) -> Option<String> {
         Front::Locked => Some("locked".into()),
         Front::Hidden | Front::Unclear(_) => None,
     }
+}
+
+/// Where to swipe in the zone of the app that is in front.
+fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
+    let here = zones
+        .iter()
+        .find(|zone| *front == Front::App(zone.app.clone()));
+    let here = here.ok_or_else(|| {
+        Why::new(
+            Code::WrongApp,
+            "the app in front has no zone with this name",
+        )
+    })?;
+    if here.area.is_off_limits {
+        return Err(Why::from(&Reason::OffLimits));
+    }
+    let (from, to) = here.area.swipe(way).ok_or_else(|| {
+        Why::new(
+            Code::Invalid,
+            "this zone is too small for a swipe that stays away from the edges of the screen",
+        )
+    })?;
+    Ok(Path::Points {
+        from,
+        to,
+        seconds: SWIPE_SECONDS,
+        hold: 0.0,
+    })
 }
 
 /// Whether nothing in it is at a point, and the text of the screen says whether the

@@ -219,7 +219,8 @@ for people who cannot.
 - **After typing, or after `unknown`, choose from a new reading.** After `unknown`, no earlier number counts.
 - The iPhone does not say which of two things is on top. When something else is in the same place, nothing is tapped
   (`overlapped`), and the answer has the type and the frame of what is there. A button or a key is still tapped inside a much
-  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen.
+  larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
+  bars of Safari over a web page.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
 - It takes about 4 seconds, and longer when the screen is read again. After `unknown`, run `ohand screen` first.
@@ -338,6 +339,42 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
   which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
+
+### Zones
+
+A zone is a part of an app with a name, such as the list in the middle. A swipe inside of it does not move what is around
+it.
+
+```sh
+ohand grid screen --image now.png     # with the app in front
+ohand zone set feed B6:O30            # from the first cell to the last, both included
+ohand swipe up --in feed
+ohand zone list                       # the zones on this iPhone, in percent of the screen
+ohand zone remove feed
+```
+
+- A zone belongs to the app of the picture and to this iPhone. Several apps can have one with the same name, and
+  `--in feed` takes that of the app in front. If it has none, nothing is sent (`wrong_app`).
+- The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
+  `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
+- It is saved as a part of the screen. When the app moves its list, set the zone again.
+- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- `ohand run` and agents of `ohand serve` do not know zones yet, except those that are off limits. This was tried with a
+  pretend iPhone only.
+
+`ohand zone set buy A32:P35 --off-limits` names a part that no finger may touch, such as the row with a buy button:
+
+- It counts for every finger that `ohand` puts on the iPhone while that app is in front: taps at a point, by name and by a
+  saved place, swipes and sliders that go through it, `run`, presets, and agents of `ohand serve`. Nothing goes down, and
+  the reason is `off_limits`.
+- **It is about places and not about what a button does.** When the app scrolls or changes, the button may be somewhere
+  else. Make the part a little larger than the button, and protect the app if nobody should use it. Keys such as Return
+  still work.
+- A new one counts at once, also for what runs already. Only the owner removes it, because `ohand zone remove` asks at a
+  terminal. Like all [rules of the owner](#the-owners-rules), it does not stop a program that runs as your user.
+- Quick taps of a `run` on such a part of any app wait until it is certain which app is in front.
+- While the file with the zones is damaged, nothing is touched at all, also on the Home Screen.
+- It does not count with `--runner` or `--fake`.
 
 ## Several steps
 
@@ -565,7 +602,20 @@ ohand do family "On my way"
   text of the screen. Write that preset yourself.
 - `ohand` cannot tell whether the task did what you wanted.
 - `ohand skill list`, `show` and `remove` work with drafts and with your presets. Removing a draft asks nobody.
-- What agents do through `ohand serve` makes no drafts yet.
+
+#### Drafts of an agent
+
+An agent that uses `ohand serve` can make a draft of its own task with `iphone_draft_skill`. The same rules hold, and:
+
+- **It only gets what it did itself.** Its steps are forgotten when another agent or one of your commands sends an input, and
+  when you take control.
+- It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
+- It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
+  When it chooses a name that is taken, it hears that.
+- `ohand skill list` and `show` say which drafts an agent made. **What the agent calls itself and the draft is its own text**,
+  so do not take it for a fact.
+- At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
+- Each tap has to be a request of its own. Steps in `iphone_batch` are not kept.
 
 **Only tried with a pretend iPhone.**
 
@@ -586,6 +636,28 @@ ohand do calc "12+3" --image result.png
   old number is refused.
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
+
+### Pages, maps and weather
+
+These are built in too. They open an app and press nothing, so there is nothing to measure:
+
+```sh
+ohand do web example.com --image page.png
+ohand do maps "coffee near me"
+ohand do weather
+```
+
+- **`sent` means that the app is in front.** The iPhone does not say whether the page has loaded, so look.
+- `web` only opens `http` and `https`. Without either it takes `https`. An address with a password in it is refused.
+- `maps` searches in Apple Maps. `weather` shows what the app shows by itself.
+- If you protect the app, nothing is opened. The address is not saved or logged by `ohand`, but your shell may keep it in
+  its history, and Safari keeps its own.
+- Agents cannot use them through `ohand serve`.
+
+**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
+same way [did work](observations.md#opening-a-web-page).
+
+There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
 
 ## History
 
@@ -632,11 +704,15 @@ otherwise says how to do it by hand. It does the same where the iPhone was saved
 2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
    exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
    of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
-3. You have control meanwhile, so agents do nothing. Input that was running stops first.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first. When the old version comes back
+   and this cannot take control again, it goes on and tells you that agents may use the iPhone meanwhile.
 4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
    ended by you before.
 5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
    reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+If an update was cut off, for example because the computer lost its power, the next one keeps the old version until the
+installed one works, and says where it is.
 
 The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
 the install script.
