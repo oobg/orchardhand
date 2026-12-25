@@ -137,7 +137,7 @@ async fn ask_at(dir: &Path, address: &str) -> Result<Option<Version>> {
         } else {
             "GitHub was not reached"
         };
-        Error::Connect(format!("cannot look for a new version: {why}"))
+        Error::Invalid(format!("cannot look for a new version: {why}"))
     })?;
     if let Some(newest) = newest {
         Known::change(dir, |known| known.newest = Some(newest.to_string()))?;
@@ -360,7 +360,7 @@ mod tests {
         let folder = Folder::new();
         let (address, _requests) = github("500 Oops").await;
         let why = ask_at(&folder.0, &address).await.unwrap_err().to_string();
-        assert!(!why.contains("http"), "{why}");
+        assert_eq!(why, "cannot look for a new version: GitHub was not reached");
     }
 
     #[tokio::test]
