@@ -26,8 +26,10 @@ pub mod saved;
 mod script;
 pub mod session;
 pub mod setup;
+pub mod skill;
 pub mod speak;
 pub mod status;
+pub(crate) mod steps;
 pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
@@ -314,6 +316,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PresetAction,
     },
+    /// Keep a task that worked, for the next time
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
     /// What a Safari tab sends and receives, for listening. Shows no values
     Net {
         #[command(subcommand)]
@@ -548,6 +555,33 @@ pub enum PresetAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum SkillAction {
+    /// Make a draft of the steps since the last `ohand open`. Nothing uses it before the owner
+    /// accepts it
+    Draft {
+        /// The new name
+        name: String,
+    },
+    /// List the drafts, and the presets that can be used
+    List,
+    /// Show the steps
+    Show {
+        /// From `ohand skill list`
+        name: String,
+    },
+    /// Make a draft a preset, for `ohand do`. Only the owner does this
+    Accept {
+        /// From `ohand skill list`
+        name: String,
+    },
+    /// Remove a draft or a preset. Only the owner removes a preset
+    Remove {
+        /// From `ohand skill list`
+        name: String,
+    },
+}
+
 fn place(text: &str) -> std::result::Result<(String, (f64, f64)), String> {
     // A place can be named = itself.
     let parsed = text.rsplit_once('=').and_then(|(name, at)| {
@@ -661,6 +695,10 @@ impl Command {
                     PresetAction::Save { .. } | PresetAction::Remove { .. }
                 )
             }
+            Self::Skill { action } => matches!(
+                action,
+                SkillAction::Accept { .. } | SkillAction::Remove { .. }
+            ),
             Self::Type { text, .. } => text == "-",
             Self::Run { file, .. } => file == Path::new("-"),
             _ => false,
@@ -843,6 +881,7 @@ async fn carry_out(command: Command, given: Option<Address>) -> Result<ExitCode>
         }
         Command::Alias { action } => return change_aliases(&dir, action),
         Command::Grid { action } => return use_grid(&dir, action, || find(given)).await,
+        Command::Skill { action } => return use_skill(&dir, action).await,
         Command::Point { action } => return use_points(&dir, action, || find(given)).await,
         Command::Preset { action } => return use_preset(&dir, action, || find(given)).await,
         Command::Do {
@@ -1260,6 +1299,46 @@ async fn use_grid(
         Err(why) => Ok(Answer::new(Ending::NotSent, Some(why))),
     };
     finish(dir, kind, answer, image.as_deref(), out, began)
+}
+
+async fn use_skill(dir: &Path, action: SkillAction) -> Result<ExitCode> {
+    match action {
+        SkillAction::Draft { name } => {
+            skill::check_new(dir, &name)?;
+            skill::save(dir, &name, &keeper::draft(dir, &name).await?)?;
+            println!("{}", skill::show(dir, &name)?);
+            println!("The owner can accept it at a terminal: ohand skill accept {name}");
+        }
+        SkillAction::List => {
+            for (name, about) in skill::list(dir) {
+                println!("{name}  {about}");
+            }
+        }
+        SkillAction::Show { name } => println!("{}", skill::show(dir, &name)?),
+        SkillAction::Accept { name } => {
+            let person = own::person();
+            // Nobody else may hear the names that were left out.
+            let kept = match person {
+                Some(_) => keeper::left_out(dir, &name).await,
+                None => None,
+            };
+            use setup::words::{Language, Line, Words};
+            let language = Language::of_this_computer();
+            let words = match skill::accept(dir, &name, kept, person.as_deref(), language).await? {
+                true => Words::with(Line::DraftSaved, name),
+                false => Line::DraftNotSaved.into(),
+            };
+            println!("{}", words.told_in(language, "ohand"));
+        }
+        SkillAction::Remove { name } => {
+            if skill::remove(dir, &name, own::person().as_deref()).await? {
+                println!("Removed.");
+            } else {
+                println!("Nothing was removed.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn use_preset(
@@ -1786,6 +1865,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Do { .. }
         | Command::Runs { .. }
         | Command::Preset { .. }
+        | Command::Skill { .. }
         | Command::Grid { .. }
         | Command::Stop
         | Command::Keep => {
