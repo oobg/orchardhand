@@ -143,6 +143,7 @@ impl State {
         VideoFrame {
             is_key: true,
             data: self.picture().0.into(),
+            came: tokio::time::Instant::now(),
             made: Some(tokio::time::Instant::now()),
         }
     }

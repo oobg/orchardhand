@@ -310,20 +310,22 @@ impl Fine {
         }
     }
 
-    /// Whether a picture that was made before then may be shown. `None` when a later
-    /// look tells.
-    fn allows(self, made: Option<tokio::time::Instant>) -> Option<bool> {
-        match (self, made.map(tokio::time::Instant::into_std)) {
+    /// Whether a picture may be shown that was made at that time, as far as its
+    /// timestamp tells, and surely before it came. `None` when a later look tells.
+    fn allows(self, made: Option<Instant>, came: Instant) -> Option<bool> {
+        match (self, made) {
             (Self::All, _) => Some(true),
             (Self::None, _) | (_, None) => Some(false),
-            (Self::Between(since, _), Some(made)) if made < since => Some(false),
-            (Self::Between(_, until), Some(made)) => (made <= until).then_some(true),
+            (Self::Between(since, _), Some(made)) if made.min(came) < since => Some(false),
+            // A timestamp that is too early must not make it wait less.
+            (Self::Between(_, until), Some(_)) => (came <= until).then_some(true),
         }
     }
 
     /// Whether a picture that is made now can be shown, now or later.
     fn allows_new(self) -> bool {
-        self.allows(Some(tokio::time::Instant::now())) != Some(false)
+        let now = Instant::now();
+        self.allows(Some(now), now) != Some(false)
     }
 }
 
@@ -595,10 +597,11 @@ impl Page {
         let mut seen = self.curtain.seen.subscribe();
         seen.wait_for(|seen| seen.fine.allows_new()).await.ok()?;
         let png = screen.still()?;
-        let made = Some(tokio::time::Instant::now());
-        let is_known = |seen: &Seen| seen.fine.allows(made).is_some();
+        let made = Instant::now();
+        let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
+        let is_known = |seen: &Seen| allows(seen).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
-        (seen.fine.allows(made) == Some(true)).then_some(png)
+        (allows(&seen) == Some(true)).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -718,7 +721,10 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
             }
             let fine = seen.borrow().fine;
             while let Some(next) = held.front()
-                && let Some(is_fine) = fine.allows(next.made)
+                && let Some(is_fine) = fine.allows(
+                    next.made.map(tokio::time::Instant::into_std),
+                    next.came.into_std(),
+                )
                 && let Some(frame) = held.pop_front()
             {
                 if !is_fine || needs_key && !frame.is_key {
@@ -745,7 +751,7 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::Front;
+    use crate::control::{Front, iphone::Reel, watching::Film};
 
     const NEWS: Duration = Duration::from_secs(2);
 
@@ -766,7 +772,8 @@ mod tests {
     }
 
     fn allows(fine: Fine, made: u64) -> Option<bool> {
-        fine.allows(Some(at(made)))
+        let made = at(made).into_std();
+        fine.allows(Some(made), made)
     }
 
     #[test]
@@ -796,8 +803,173 @@ mod tests {
 
     #[test]
     fn a_picture_that_nobody_knows_the_time_of_is_only_shown_without_protected_apps() {
-        assert_eq!(fine(0, 10_000, None, None).allows(None), Some(false));
-        assert_eq!(Fine::None.allows(None), Some(false));
-        assert_eq!(Fine::All.allows(None), Some(true));
+        let came = at(5000).into_std();
+        let fine = fine(0, 10_000, None, None);
+        assert_eq!(fine.allows(None, came), Some(false));
+        assert_eq!(Fine::None.allows(None, came), Some(false));
+        assert_eq!(Fine::All.allows(None, came), Some(true));
+    }
+
+    #[test]
+    fn a_picture_that_says_it_is_old_waits_as_long_as_any_other() {
+        let fine = fine(0, 10_000, None, None);
+        let allows = |made: u64, came: u64| {
+            let [made, came] = [made, came].map(|ms| at(ms).into_std());
+            fine.allows(Some(made), came)
+        };
+        assert_eq!(allows(5000, 8001), None);
+        assert_eq!(allows(5000, 8000), Some(true));
+        assert_eq!(allows(999, 8000), Some(false));
+    }
+
+    /// The timestamps of the iPhone from a moment on, in milliseconds.
+    #[derive(Debug, Clone, Copy)]
+    enum Off {
+        Never,
+        /// They go back by this much, and the reports with them or not.
+        Back(u64, bool),
+        /// They stand still for this long, and go on where they are.
+        Stops(u64),
+        /// One picture is ahead.
+        Ahead(u64),
+        /// They run at this speed, in percent, and the reports with them or not.
+        Speed(u64, bool),
+    }
+
+    impl Off {
+        /// What a picture and a report say that are made `ms` after the beginning.
+        fn says(self, from: u64, ms: u64) -> (u64, u64) {
+            let Some(after) = ms.checked_sub(from) else {
+                return (ms, ms);
+            };
+            let both = |said, with_reports| (said, if with_reports { said } else { ms });
+            match self {
+                Self::Never => (ms, ms),
+                Self::Back(by, with_reports) => both(ms - by, with_reports),
+                Self::Stops(long) => (ms - after.min(long), ms),
+                Self::Ahead(by) if after < 16 => (ms + by, ms),
+                Self::Ahead(_) => (ms, ms),
+                Self::Speed(percent, with_reports) => {
+                    both(from + after * percent / 100, with_reports)
+                }
+            }
+        }
+    }
+
+    /// A protected app is on the screen for three seconds, and pictures come over the
+    /// network, sometimes late. Gives how many of it get out, and how many others.
+    fn goes_out(off: Off, from: u64, news_late: u64, stall: Option<(u64, u64)>) -> (usize, usize) {
+        const CAME: u64 = 20_000;
+        const GONE: u64 = 23_000;
+        const END: u64 = 32_000;
+        let film = Film::default();
+        let mut reel = Reel::new(film.clone(), 1);
+        let mut viewer = film.watch();
+        // All in the order in which it comes: when, and the packet.
+        let mut packets = Vec::new();
+        let mut number = 0_u16;
+        for n in 0..END * 60 / 1000 {
+            let ms = n * 1000 / 60;
+            let (says, reported) = off.says(from, ms);
+            let is_secret = (CAME..GONE).contains(&ms);
+            let come = match stall {
+                Some((begins, long)) if (begins..begins + long).contains(&ms) => begins + long,
+                _ => ms,
+            } + 60;
+            let mut send = |head: &[u8], says: u64, body: &[u8]| {
+                let mut packet = head.to_vec();
+                packet.extend(((says * 24) as u32).to_be_bytes());
+                packet.extend(9_u32.to_be_bytes());
+                packet.extend(body);
+                packets.push((come, packet));
+            };
+            if n % 60 == 0 {
+                let time = (3_900_000_000_000 + ms) * (1 << 32) / 1000;
+                let mut head = vec![0x80, 200, 0, 6];
+                head.extend(9_u32.to_be_bytes());
+                head.extend(time.to_be_bytes());
+                // What `send` adds after the timestamp stands for the counts.
+                send(&head, reported, &[0; 4]);
+            }
+            // Every picture stands alone, so that each could be shown.
+            for unit in [
+                &[32 << 1, 1][..],
+                &[33 << 1, 1],
+                &[34 << 1, 1],
+                &[20 << 1, 1, u8::from(is_secret)],
+            ] {
+                let [high, low] = number.to_be_bytes();
+                send(&[0x80, 100, high, low], says, unit);
+                number = number.wrapping_add(1);
+            }
+        }
+        let mut packets = packets.into_iter().peekable();
+        let mut held = VecDeque::new();
+        let (mut secret, mut others) = (0, 0);
+        for now in (0..END + 5000).step_by(10) {
+            while let Some((come, packet)) = packets.next_if(|(come, _)| *come <= now) {
+                reel.take(&packet, at(come), true);
+                held.extend(std::iter::from_fn(|| viewer.frames.try_recv().ok()));
+            }
+            // As `follow` does it.
+            if now % 100 != 0 {
+                continue;
+            }
+            let fine = if (CAME + news_late..GONE + news_late).contains(&now) {
+                Fine::None
+            } else {
+                let since = if now < CAME + news_late {
+                    0
+                } else {
+                    GONE + news_late
+                };
+                self::fine(since, now, None, None)
+            };
+            while let Some(next) = held.front()
+                && let made = next.made.map(tokio::time::Instant::into_std)
+                && let Some(is_fine) = fine.allows(made, next.came.into_std())
+                && let Some(frame) = held.pop_front()
+            {
+                match frame.data.last() {
+                    _ if !is_fine => {}
+                    Some(1) => secret += 1,
+                    _ => others += 1,
+                }
+            }
+        }
+        (secret, others)
+    }
+
+    #[test]
+    fn no_picture_of_a_protected_app_goes_out_whatever_the_timestamps_say() {
+        let mut offs = vec![Off::Never, Off::Stops(10_000), Off::Ahead(2500)];
+        for with_reports in [true, false] {
+            offs.extend([500, 1000, 2000].map(|by| Off::Back(by, with_reports)));
+            offs.extend([26, 97, 103, 150, 375].map(|speed| Off::Speed(speed, with_reports)));
+        }
+        for off in offs {
+            for from in [12_000, 19_500, 20_500, 22_900] {
+                for news_late in [300, 1000, 1900] {
+                    for stall in [None, Some((19_900, 1500)), Some((22_000, 4500))] {
+                        let (secret, _) = goes_out(off, from, news_late, stall);
+                        assert_eq!(secret, 0, "{off:?} {from} {news_late} {stall:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_others_go_out_again_soon_after_the_timestamps_were_off() {
+        let (_, all) = goes_out(Off::Never, 0, 1000, None);
+        assert!(all > 60 * 22, "{all}");
+        for off in [
+            Off::Ahead(2500),
+            Off::Back(500, true),
+            Off::Back(500, false),
+        ] {
+            let (_, others) = goes_out(off, 10_000, 1000, None);
+            assert!(others > all - 60 * 5, "{off:?}: {others} of {all}");
+        }
     }
 }

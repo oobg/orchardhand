@@ -370,6 +370,7 @@ mod tests {
             is_key: true,
             data: [1, 2, 3].into(),
             made: None,
+            came: tokio::time::Instant::now(),
         });
         for mut viewer in viewers {
             assert_eq!(*viewer.frames.try_recv().unwrap().data, [1, 2, 3]);
