@@ -375,6 +375,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.latest = None;
         if request.is_input() && answer.outcome != Ending::NotSent {
             self.captures.clear();
+            self.looks.clear();
             self.switcher.under = None;
         }
         if !self.handed_over && access.takes().is_ok_and(|(_, taken)| taken) {
