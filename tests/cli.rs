@@ -2256,6 +2256,7 @@ fn a_runner_is_never_mixed_with_the_saved_iphone() {
     for args in [
         &["--runner", url, "shell"][..],
         &["--runner", url, "screen", "--outline"],
+        &["--runner", url, "screen", "--summary"],
         &["--runner", url, "screen", "--section", "start"],
     ] {
         refused(args, "does not work with a runner");

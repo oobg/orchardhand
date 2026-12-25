@@ -24,6 +24,7 @@ use super::{
     answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
     ask, preset,
     reason::Code,
+    revealed,
     saved::{self, Address},
     script,
     session::shown,
@@ -39,6 +40,7 @@ use crate::{
     serve::state::is_bundle_id,
 };
 
+mod fix;
 mod look;
 pub mod walk;
 
@@ -328,7 +330,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    fn blanks(&self) -> Vec<&str> {
+    pub(super) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step
@@ -469,6 +471,9 @@ pub fn list_with_uses(dir: &Path) -> Vec<(String, String)> {
             if !seen.counts.is_empty() {
                 about += &format!(", {}", seen.counts);
             }
+            if revealed::is_revealed(dir, &name, &own) {
+                about += ", agents see its name";
+            }
             for mark in seen.marks {
                 about += &format!("  ! {mark}");
             }
@@ -486,13 +491,19 @@ pub fn show(dir: &Path, name: &str) -> Result<String> {
     if !seen.counts.is_empty() {
         text += &format!("\n{}", seen.counts);
     }
+    if revealed::is_revealed(dir, name, &own) {
+        text += &format!(
+            "\nAgents see its name and its app. `ohand preset hide {name}` takes that back."
+        );
+    }
     for mark in &seen.marks {
         text += &format!("\n! {mark}");
     }
     if let Some(step) = seen.step {
         text += &format!(
             "\nThe preset was not changed. Go to the page of step {step} on the iPhone, and see with \
-             `ohand screen` what is there now. If the app has changed, save the steps again, or do \
+             `ohand screen` what is there now. When exactly one thing there has a similar name, \
+             `ohand do {name}` at a terminal asks whether to use it. Otherwise save the steps again, or do \
              the task once more and make a draft of it with `ohand skill draft`."
         );
     }
@@ -569,7 +580,8 @@ pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
     fs::remove_file(file(dir, name))
         .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
     uses::forget(dir, name);
-    Ok(())
+    // A new one with this name starts hidden.
+    revealed::hide(dir, name)
 }
 
 pub(super) fn by_owner(person: Option<&Person>) -> Result<&Person> {
@@ -708,6 +720,9 @@ struct Running<'a> {
     has_sent: bool,
     /// The step that was not on a whole screen of the right app.
     differed: Option<usize>,
+    /// What the owner may change so that it fits.
+    fix: Option<fix::Fix>,
+    values: &'a [String],
     timing: Vec<super::answer::Step>,
     /// The last reading before each step, for [`walk`].
     seen: Option<&'a mut Vec<walk::Seen>>,
@@ -824,6 +839,7 @@ impl Running<'_> {
                 if page.app.bundle_id.as_deref() == Some(&own.app) {
                     answer.screen = Some(page.similar(&own.steps[at]));
                     self.differed = page.complete.then_some(at);
+                    self.fix = fix::find(own, &page, steps, at, self.values);
                 }
                 return Err(self.stop(at, answer));
             }
@@ -954,6 +970,8 @@ async fn go_through(
         done: 0,
         has_sent: false,
         differed: None,
+        fix: None,
+        values,
         timing: Vec::new(),
         seen,
     };
@@ -969,6 +987,13 @@ async fn go_through(
         Ended::Answered(answer) => {
             if let Some(name) = &own.name {
                 note(dir, name, own, &answer, running.differed);
+                if let (Some(fix), Some(person)) = (running.fix, person) {
+                    match fix.propose(dir, name, own, person).await {
+                        Ok(true) => complain!("{name} was changed. Nothing more was done."),
+                        Ok(false) => complain!("{name} stays as it was."),
+                        Err(why) => complain!("warning: cannot change {name}: {why}"),
+                    }
+                }
             }
             Ok(*answer)
         }

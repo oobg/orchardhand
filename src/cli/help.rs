@@ -184,6 +184,7 @@ pub const MORE: &[More] = &[
             "Without --image it lists the texts and buttons instead, one per line. That is no picture, so a tap at a point still needs one, but `ohand tap --name` does not. @195,120 is a place in points: divide it by the size in the second line to get the two numbers for tap.",
             "value=withheld may be a password, and name=withheld has one in it. Do not try to find it out. Without --ids, what is in the fields of web pages is withheld too.",
             "Calculator has the number on its display only with --ids.",
+            "For somebody who does not see the screen, --summary says in a few sentences which app it is, what may be the title, what asks something and what can be done. It leaves out most of the screen. It is in English when the output is no terminal: --summary=ko says it in Korean.",
             "On a long screen, --outline lists the sections, and --section reads one of them. When that would save nothing, --outline gives the whole screen and says so. A section begins at a heading. A dialog is not marked.",
             "Reading the texts was tried with a pretend iPhone only.",
         ],
@@ -193,6 +194,7 @@ pub const MORE: &[More] = &[
             "ohand screen --image now.png --json",
             "ohand screen --outline",
             "ohand screen --section keyboard",
+            "ohand screen --summary=ko",
         ],
         ..NONE
     },
@@ -910,6 +912,20 @@ pub const MORE: &[More] = &[
             "ohand preset measure calc --image marked.png --at 7=0.15,0.56",
             "ohand preset measure calc --accept 4821",
         ],
+        ..NONE
+    },
+    More {
+        command: "preset reveal",
+        notes: &[
+            "Agents of `ohand serve` see none of your own presets at first. After this they see its name, its app and how many values it takes, and not the steps. It asks a question, so it needs a person at a terminal.",
+            "It does not let them run it.",
+        ],
+        examples: &["ohand preset reveal note"],
+        ..NONE
+    },
+    More {
+        command: "preset hide",
+        examples: &["ohand preset hide note"],
         ..NONE
     },
     More {
