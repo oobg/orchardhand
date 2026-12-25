@@ -26,6 +26,8 @@ You need:
 
 If VoiceOver is off, tell Siri: "Turn on VoiceOver."
 
+On the computer, `ohand --plain` prints [no columns](../cli.md#output-for-screen-readers). Not checked with a screen reader.
+
 These [VoiceOver gestures](https://support.apple.com/guide/iphone/use-voiceover-gestures-iph3e2e2281/ios) are enough
 for this page:
 

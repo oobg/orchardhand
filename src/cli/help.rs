@@ -19,6 +19,7 @@ use super::{
 use crate::{
     control::Limits,
     phone::{Error, Result},
+    plain,
 };
 
 /// What the definition of a command does not say.
@@ -1763,8 +1764,12 @@ fn usage(command: &clap::Command) -> String {
     usage.trim_start_matches("Usage: ").trim().into()
 }
 
-/// Two columns, the first as wide as its widest entry up to a limit.
+/// Two columns, the first as wide as its widest entry up to a limit. With `--plain`, one line
+/// for each without columns.
 fn table(rows: &[(String, String)], indent: usize) -> String {
+    if plain::is_on() {
+        return rows.iter().map(|(a, b)| format!("{a}: {b}\n")).collect();
+    }
     let width = rows
         .iter()
         .map(|(a, _)| a.chars().count())
@@ -1853,13 +1858,14 @@ pub fn dress(root: clap::Command) -> clap::Command {
             command.mut_subcommand(name, |sub| {
                 let page = sub.clone().render_help().to_string();
                 let page = page.replace(" (see more with '--help')", "");
-                shorten(sub).override_help(page)
+                shorten(sub).override_help(plain::page(page))
             })
         })
     }
-    let mut root = walk("", root);
+    // Below the option instead of in a column.
+    let mut root = walk("", root).next_line_help(plain::is_on());
     root.build();
-    let page = overview(&root);
+    let page = plain::page(overview(&root));
     shorten(root).override_help(page)
 }
 
@@ -2005,7 +2011,7 @@ fn all_commands(root: &clap::Command) -> String {
             writeln!(text, "  {example}").ok();
         }
     }
-    text += "\nOptions that every command takes, not needed after `ohand use`:\n";
+    text += "\nOptions that every command takes. Those for another iPhone are not needed after `ohand use`:\n";
     let rows: Vec<_> = root
         .get_arguments()
         .filter(|arg| arg.is_global_set())
@@ -2169,16 +2175,16 @@ fn guide(root: &clap::Command, dir: &Path) -> Vec<(&'static str, String)> {
 /// The text for `ohand help` with these words after it.
 pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        [] => Ok(overview(root)),
+    let text = match words[..] {
+        [] => overview(root),
         ["agent"] => {
             let mut text = String::from("# ohand, the whole guide\n");
             for (title, body) in guide(root, dir) {
                 write!(text, "\n## {title}\n\n{body}").ok();
             }
-            Ok(text)
+            text
         }
-        ["results"] => Ok(results()),
+        ["results"] => results(),
         _ => {
             let mut command = root;
             for word in words {
@@ -2186,9 +2192,10 @@ pub fn text(root: &clap::Command, dir: &Path, words: &[String]) -> Result<String
                     .find_subcommand(word)
                     .ok_or_else(|| unknown(root, word))?;
             }
-            Ok(command.clone().render_help().to_string())
+            command.clone().render_help().to_string()
         }
-    }
+    };
+    Ok(plain::page(text))
 }
 
 /// The same content with types.
