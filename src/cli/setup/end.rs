@@ -323,7 +323,13 @@ impl Home for Real<'_> {
                 Some(Agent::Waits) => came = true,
                 Some(Agent::Ended) => return FirstUse::Ended,
                 Some(Agent::Away) if came => return FirstUse::Ended,
-                Some(Agent::Away) if start.elapsed() >= COMING => return FirstUse::NeverCame,
+                Some(Agent::Away) if start.elapsed() >= COMING => {
+                    // It may have come since that look. Then this goes on.
+                    let is_over = self.store.update(|s| s.give_up(invitation));
+                    if is_over.unwrap_or(false) {
+                        return FirstUse::NeverCame;
+                    }
+                }
                 // An app that opened a login page may still be on its way.
                 Some(Agent::Away) | None => {}
             }
@@ -457,6 +463,8 @@ mod tests {
         let start = Instant::now();
         assert_eq!(home.first_use(&invitation).await, FirstUse::NeverCame);
         assert!(start.elapsed() >= Duration::from_secs(CODE_LIFE));
+        // The owner may invite another one now, so this one cannot come late.
+        assert!(!store.read().unwrap().is_invited(&invitation));
 
         // It came and was gone before the first look: the text came again, or the owner
         // disconnected everyone.
@@ -475,6 +483,14 @@ mod tests {
             assert_eq!(home.first_use(&invitation).await, FirstUse::Ended);
             assert_eq!(start.elapsed(), Duration::ZERO, "{again}");
         }
+
+        // One that came meanwhile stays.
+        let invitation = store.update(invite).unwrap();
+        store.update(|s| connect(s, &invitation)).unwrap();
+        assert!(!store.update(|s| s.give_up(&invitation)).unwrap());
+        assert!(store.read().unwrap().is_invited(&invitation));
+        assert_eq!(agent(&store, &invitation), Some(Agent::Waits));
+        store.update(|s| s.disconnect_all()).unwrap();
 
         // It is late, but still in time, and disconnected after that.
         let invitation = store.update(invite).unwrap();
