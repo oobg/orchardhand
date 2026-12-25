@@ -99,6 +99,16 @@ struct Phone {
     caps_lost: usize,
     /// A field that the text of the screen shows, with what the keys wrote into it.
     page: Option<Page>,
+    /// The one that comes with [`show_page`], and what happens right after.
+    next_page: Option<(Page, Then)>,
+    /// Fields that get the keyboard when they are tapped, with what they hold.
+    form: Vec<(&'static str, String)>,
+    /// The keyboard on the screen moves them up by this much.
+    form_rises: f64,
+    /// The one of them that is in `page`.
+    in_form: Option<usize>,
+    /// Where the finger went down.
+    finger: Point,
     /// What happens whenever the phone gets ready for input, one each time.
     at_arm: VecDeque<Then>,
     /// The control module ends while it gets ready or opens an app.
@@ -114,6 +124,8 @@ struct Phone {
     /// When each event came.
     times: Vec<Instant>,
     armed: bool,
+    /// Our keyboard is connected, which hides the one on the screen.
+    has_keys: bool,
     times_armed: usize,
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
@@ -219,6 +231,7 @@ impl Phone {
         }
         match event {
             Event::Up => {
+                self.tap_form();
                 if let (Some(stream), Some(delay)) = (self.stream.clone(), self.change_delay) {
                     tokio::spawn(async move {
                         sleep(delay).await;
@@ -312,10 +325,81 @@ fn other(now: Layout) -> Layout {
     }
 }
 
+impl Phone {
+    /// The field of the next page, in the middle and without the keyboard.
+    fn waiting(&self) -> Option<RawElement> {
+        let (page, _) = self.next_page.as_ref()?;
+        let mut field = page.element(None);
+        field.frame = field
+            .frame
+            .map(|[x, _, width, height]| [x, 380.0, width, height]);
+        field.traits = field.traits.map(|traits| traits & !(1 << 21));
+        Some(field)
+    }
+
+    /// The keyboard on the screen moves the fields up.
+    fn form_frame(&self, i: usize) -> [f64; 4] {
+        let up = match self.keyboard.is_some() && !self.has_keys {
+            true => self.form_rises,
+            false => 0.0,
+        };
+        [20.0, 300.0 + 80.0 * i as f64 - up, 350.0, 40.0]
+    }
+
+    fn tap_form(&mut self) {
+        let y = self.finger.y() * 800.0;
+        let hit = (0..self.form.len()).find(|&i| {
+            let [_, top, _, height] = self.form_frame(i);
+            (top..top + height).contains(&y)
+        });
+        if let Some(hit) = hit.filter(|hit| self.in_form != Some(*hit)) {
+            self.focus(hit);
+        }
+    }
+
+    fn focus(&mut self, i: usize) {
+        self.leave_form();
+        let (name, text) = self.form[i].clone();
+        self.page = Some(Page {
+            name: Some(name.into()),
+            ..Page::holding(&text)
+        });
+        self.in_form = Some(i);
+        self.keyboard = Some(Layout::Korean);
+    }
+
+    fn leave_form(&mut self) {
+        if let (Some(i), Some(page)) = (self.in_form.take(), self.page.take()) {
+            self.form[i].1 = page.text(self.keyboard);
+        }
+    }
+
+    fn form_elements(&self) -> Vec<RawElement> {
+        let field = |(i, (name, text)): (usize, &(&str, String))| {
+            let focused = self.page.as_ref().filter(|_| self.in_form == Some(i));
+            let mut element = match focused {
+                Some(page) => page.element(self.keyboard),
+                None => RawElement {
+                    name: Some((*name).into()),
+                    value: Some(text.clone()),
+                    traits: Some(1 << 18),
+                    ..RawElement::default()
+                },
+            };
+            element.frame = Some(self.form_frame(i));
+            element
+        };
+        self.form.iter().enumerate().map(field).collect()
+    }
+}
+
 #[derive(Default)]
 struct Page {
     name: Option<String>,
+    /// Comes only in a reading that waits for it.
+    identifier: Option<String>,
     is_password: bool,
+    is_search: bool,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -394,7 +478,12 @@ impl Page {
             name: self.name.clone(),
             value: Some(self.text(keyboard)),
             frame: Some([20.0, 100.0, 300.0, 40.0]),
-            traits: Some(1 << 18 | 1 << 21 | u64::from(self.is_password) << 24),
+            traits: Some(
+                1 << if self.is_search { 10 } else { 18 }
+                    | 1 << 21
+                    | u64::from(self.is_password) << 24,
+            ),
+            identifier: self.identifier.clone(),
             ..RawElement::default()
         }
     }
@@ -476,9 +565,14 @@ impl Device for Line {
             let mut tree = p.tree.clone();
             if let Ok(tree) = &mut tree {
                 tree.has_ids &= !quick;
-                tree.elements
-                    .extend(p.page.as_ref().map(|page| page.element(p.keyboard)));
-                let letters = match p.keyboard.filter(|_| !p.armed) {
+                match p.form.is_empty() {
+                    true => {
+                        let shown = p.page.as_ref().map(|page| page.element(p.keyboard));
+                        tree.elements.extend(shown.or_else(|| p.waiting()));
+                    }
+                    false => tree.elements.extend(p.form_elements()),
+                }
+                let letters = match p.keyboard.filter(|_| !p.has_keys) {
                     Some(Layout::Korean) => vec!["ㅁ", "ㄴ", "ㅇ"],
                     // Capitals at the start of a sentence.
                     Some(Layout::English) => vec!["A", "S", "D"],
@@ -491,6 +585,9 @@ impl Device for Line {
                         traits: Some(1 << 5),
                         ..RawElement::default()
                     }));
+                if quick {
+                    tree.elements.iter_mut().for_each(|e| e.identifier = None);
+                }
             }
             tree
         })
@@ -534,12 +631,13 @@ impl Device for Line {
         Ok(())
     }
 
-    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+    async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let delay = self.0.lock().unwrap().arm_delay;
         sleep(delay).await;
         self.may_die();
         let mut p = self.0.lock().unwrap();
         p.armed = true;
+        p.has_keys |= input == Input::Keys;
         p.times_armed += 1;
         if let Some(change) = p.at_arm.pop_front() {
             change(&mut p);
@@ -555,7 +653,8 @@ impl Device for Line {
             p.release_delay
         };
         sleep(delay).await;
-        self.0.lock().unwrap().armed = false;
+        let mut p = self.0.lock().unwrap();
+        (p.armed, p.has_keys) = (false, false);
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -564,6 +663,9 @@ impl Device for Line {
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        if let Touch::Down(at) = touch {
+            self.0.lock().unwrap().finger = at;
+        }
         self.take(match touch {
             Touch::Down(_) => Event::Down,
             Touch::Move(_) => Event::Move,
@@ -675,6 +777,11 @@ fn phone() -> Shared {
         caps_late: Duration::ZERO,
         caps_lost: 0,
         page: None,
+        next_page: None,
+        form: Vec::new(),
+        form_rises: 80.0,
+        in_form: None,
+        finger: Point::new(0.0, 0.0).unwrap(),
         at_arm: VecDeque::new(),
         dies: false,
         finished: false,
@@ -684,6 +791,7 @@ fn phone() -> Shared {
         events: Vec::new(),
         times: Vec::new(),
         armed: false,
+        has_keys: false,
         times_armed: 0,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
@@ -6482,4 +6590,599 @@ async fn every_input_of_a_request_needs_its_own_permission() {
     };
     let report = no_more_than(1, &start(&phone)).tap(twice).await;
     assert_eq!((report.outcome, taps(&phone)), (Outcome::Unknown, 1));
+}
+
+// --- Text anywhere in a batch ---
+
+fn message(text: &str) -> Page {
+    Page {
+        name: Some("메시지".into()),
+        ..Page::holding(text)
+    }
+}
+
+fn show_page(p: &mut Phone) {
+    let (page, then) = p.next_page.take().unwrap();
+    p.page = Some(page);
+    p.keyboard = Some(Layout::Korean);
+    then(p);
+}
+
+/// A tap on the field of `page`, which gives it the keyboard this many readings after it.
+async fn before_a_text(page: Page, readings: usize) -> (Shared, Control, Option<ShotId>) {
+    let phone = phone();
+    at(&phone).readable = false;
+    at(&phone).next_page = Some((page, |_| {}));
+    match readings {
+        0 => at(&phone).after_touches = Some((1, show_page)),
+        // The first one comes before the tap.
+        n => at(&phone).during_later_tree = Some((1 + n, show_page)),
+    }
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    (phone, control, Some(seen))
+}
+
+fn seen_steps(seen: Option<ShotId>, all: impl Into<Vec<Step>>) -> Batch {
+    Batch { seen, ..steps(all) }
+}
+
+/// The step that stopped sent no key.
+#[track_caller]
+fn assert_no_key(phone: &Shared, report: &BatchReport, step: usize, reason: &Reason) {
+    let stopped = report.stopped.as_ref().unwrap();
+    assert_eq!((stopped.step, report.done.len()), (step, step));
+    assert_eq!(stopped.report.outcome, Outcome::NotSent, "{reason:?}");
+    assert_eq!(stopped.report.reason.as_ref(), Some(reason));
+    assert!(key_downs(phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_follows_a_tap_as_soon_as_its_field_has_the_keyboard() {
+    for (readings, unread) in [(0, 0), (1, 0), (4, 0), (0, 4)] {
+        let page = Page {
+            unread,
+            ..message("앞 ")
+        };
+        let (phone, control, seen) = before_a_text(page, readings).await;
+        let batch = seen_steps(seen, [point(), enter("가 a 나", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(written(&phone), "앞 가 a 나", "{readings}");
+        let typed = report.done[1].typed.as_ref().unwrap();
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((&typed.before, &typed.after), (&None, &None));
+        assert_eq!((taps(&phone), backspaces(&phone)), (1, 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_text_of_a_batch_and_a_single_one_find_their_field() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused), point()]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    let text = Type {
+        field: Field::Focused,
+        ..typing("나")
+    };
+    let report = control.type_text(text).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(written(&phone), "가나");
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
+    let text = |name: Option<&str>, value: &str| Page {
+        name: name.map(Into::into),
+        ..Page::holding(value)
+    };
+    let password = Page {
+        is_password: true,
+        ..message("")
+    };
+    let nothing: Then = |_| {};
+    let cases: [(Page, Then, Reason); 10] = [
+        (
+            message(""),
+            |p| {
+                p.keyboard = None;
+                let mut key = p.page.as_ref().unwrap().element(None);
+                (key.name, key.traits) = (Some("я".into()), Some(1 << 5));
+                p.tree.as_mut().unwrap().elements.push(key);
+            },
+            Reason::KeyboardUnknown,
+        ),
+        (password, nothing, Reason::SecureField),
+        (message("••••"), nothing, Reason::SecureField),
+        (text(Some("Password"), ""), nothing, Reason::SecureField),
+        (text(None, "비밀번호"), nothing, Reason::SecureField),
+        (text(None, ""), nothing, Reason::FieldUnclear),
+        (message(""), |p| p.page = None, Reason::NoField),
+        // The field is there, but no keyboard came up.
+        (message(""), |p| p.keyboard = None, Reason::NoField),
+        (
+            message(""),
+            |p| p.tree.as_mut().unwrap().app_name = Some(" ".into()),
+            Reason::CoveredBySystem,
+        ),
+        (
+            message(""),
+            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::Landscape),
+            Reason::Landscape,
+        ),
+    ];
+    for (page, change, reason) in cases {
+        let (phone, control, seen) = before_a_text(page, 0).await;
+        at(&phone).next_page.as_mut().unwrap().1 = change;
+        let batch = seen_steps(
+            seen,
+            [point(), enter("가", Field::Focused), Step::Go(Go::Home)],
+        );
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &reason);
+        assert_eq!(at(&phone).front, Front::App(APP.into()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_leaves_the_keyboard_in_another_field_gets_no_text() {
+    // The page has its field at the top, and nothing is in the middle. Also when the
+    // phone gives an empty screen for a moment before the tap.
+    for unread in [0, 4] {
+        let page = Page {
+            unread,
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::Korean).await;
+        let batch = seen_steps(Some(seen), [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 0, &Reason::FieldUnclear);
+        assert_eq!(taps(&phone), 0);
+    }
+
+    // On the field itself, it may have had the keyboard before.
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let on_it = Step::Tap {
+        target: Target::Point(Point::new(0.5, 0.15).unwrap()),
+        press: Press::Once,
+    };
+    let batch = seen_steps(Some(seen), [on_it, enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert_eq!(written(&phone), "가");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_changes_before_the_first_key_gets_none() {
+    let another = |p: &mut Phone| {
+        p.page = Some(Page {
+            name: Some("Other".into()),
+            ..Page::default()
+        });
+    };
+    let password = |p: &mut Phone| p.page.as_mut().unwrap().is_password = true;
+    let gone = |p: &mut Phone| p.page = None;
+    let cases: [(Then, Reason); 3] = [
+        (another, Reason::FieldChanged),
+        (password, Reason::SecureField),
+        (gone, Reason::NoField),
+    ];
+    for (change, reason) in cases {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        // Once for the tap, and once more when the field was found.
+        at(&phone).at_arm = VecDeque::from([(|_| {}) as Then, change]);
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &reason);
+        assert!(!at(&phone).armed);
+    }
+
+    // While it looks for the field.
+    let elsewhere = |p: &mut Phone| p.front = Front::App("com.example.other".into());
+    let wrong = Reason::WrongApp {
+        expected: here().unwrap(),
+        actual: Front::App("com.example.other".into()),
+    };
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    at(&phone).during_second_tree = Some(elsewhere);
+    let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &wrong);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_text_in_the_field_ends_the_batch_and_nothing_is_deleted() {
+    let page = Page {
+        replaces: Some(("나", "너")),
+        ..message("")
+    };
+    let (phone, control, seen) = before_a_text(page, 0).await;
+    let batch = seen_steps(
+        seen,
+        [point(), enter("가나", Field::Focused), Step::Go(Go::Home)],
+    );
+    let report = control.batch(batch).await;
+    let stopped = report.stopped.unwrap();
+    assert_eq!((stopped.step, stopped.report.outcome), (1, Outcome::Sent));
+    assert_eq!(stopped.report.reason, Some(Reason::OtherText));
+    assert_eq!((&*written(&phone), backspaces(&phone)), ("가너", 0));
+    assert_eq!(at(&phone).front, Front::App(APP.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_finds_out_about_caps_lock_without_a_letter_to_delete() {
+    for (switches, lost) in [(true, 0), (true, 1), (false, 0)] {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        at(&phone).caps_switches = switches;
+        at(&phone).caps_lost = lost;
+        let batch = seen_steps(seen, [point(), enter("가 a 나", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None, "{switches} {lost}");
+        assert_eq!((&*written(&phone), backspaces(&phone)), ("가 a 나", 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_cannot_be_read_gets_no_text_and_no_long_wait() {
+    // Before the tap, and after it.
+    for (at_reading, step) in [(1, 0), (2, 1)] {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        at(&phone).during_later_tree = Some((at_reading, |p| p.tree = Err(Unread::ServiceMissing)));
+        let began = Instant::now();
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, step, &Reason::KeyboardUnknown);
+        assert_eq!(taps(&phone), step);
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_ends_while_it_waits_for_the_field_types_nothing() {
+    let (phone, control, seen) = before_a_text(message(""), 8).await;
+    let halt = Halt::default();
+    let batch = Batch {
+        halt: halt.clone(),
+        ..seen_steps(seen, [point(), enter("가", Field::Focused)])
+    };
+    let watched = phone.clone();
+    tokio::spawn(async move {
+        while at(&watched).trees_read < 4 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        halt.stop();
+    });
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::Halted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_can_never_be_typed_or_tapped_is_refused_before_the_first_step() {
+    let text = || enter("가", Field::Focused);
+    let home = || Step::Go(Go::Home);
+    for (all, wrong) in [
+        (vec![point(), text(), point()], 2),
+        (vec![point(), text(), one_swipe()], 2),
+        (vec![point(), one_swipe(), text()], 2),
+        (vec![home(), text()], 1),
+        (vec![point(), text(), text()], 2),
+        (vec![point(), enter("🙂", Field::Focused)], 1),
+        (vec![point(), enter(&"가".repeat(5000), Field::Focused)], 1),
+        (
+            vec![point(), enter("가", Field::Vouched(Layout::Korean))],
+            1,
+        ),
+    ] {
+        let (phone, control, seen) = before_a_text(message(""), 0).await;
+        let report = control.batch(seen_steps(seen, all)).await;
+        assert_eq!(report.stopped.unwrap().step, wrong);
+        assert!(at(&phone).events.is_empty());
+    }
+    // Another app has another screen.
+    let (_phone, control, seen) = before_a_text(message(""), 0).await;
+    let all = [point(), text(), home(), point()];
+    assert_eq!(control.batch(seen_steps(seen, all)).await.stopped, None);
+}
+
+/// Three empty fields, on a phone that only gives the text of its screen.
+async fn form() -> (Shared, Control, Option<ShotId>) {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.readable = false;
+        p.form = ["받는 사람", "제목", "메시지"]
+            .map(|name| (name, String::new()))
+            .into();
+    }
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    (phone, control, Some(seen))
+}
+
+/// A tap on this field of the form, while no keyboard is up.
+fn on_field(i: usize, press: Press) -> Step {
+    Step::Tap {
+        target: Target::Point(Point::new(0.5, (320.0 + 80.0 * i as f64) / 800.0).unwrap()),
+        press,
+    }
+}
+
+fn held(phone: &Shared) -> Vec<String> {
+    let mut p = at(phone);
+    p.leave_form();
+    p.form.iter().map(|(_, text)| text.clone()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_only_goes_into_the_field_that_was_tapped() {
+    // The app gives the keyboard to the last one instead.
+    let elsewhere: Then = |p| p.focus(2);
+    let once = || vec![on_field(0, Press::Once)];
+    let twice = || vec![on_field(0, Press::Twice)];
+    for (tapping, up) in [(once(), 1), (twice(), 2)] {
+        for goes_elsewhere in [false, true] {
+            let (phone, control, seen) = form().await;
+            // The second tap of a double tap comes before anything moves.
+            at(&phone).form_rises = 0.0;
+            if goes_elsewhere {
+                at(&phone).after_touches = Some((up, elsewhere));
+            }
+            let mut batch = tapping.clone();
+            batch.push(enter("가", Field::Focused));
+            let report = control.batch(seen_steps(seen, batch)).await;
+            if goes_elsewhere {
+                assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+            } else {
+                assert_eq!(report.stopped, None);
+                assert_eq!(held(&phone), ["가", "", ""]);
+            }
+        }
+    }
+}
+
+fn close_keyboard(p: &mut Phone) {
+    p.leave_form();
+    p.keyboard = None;
+}
+
+const NAP: Duration = Duration::from_secs(1);
+
+/// The tap leads to a text for a place that nobody has seen.
+#[track_caller]
+fn assert_place_unknown(phone: &Shared, report: BatchReport, step: usize) {
+    let stopped = report.stopped.expect("it went on");
+    let outcome = stopped.report.outcome;
+    assert_eq!((stopped.step, outcome), (step, Outcome::NotSent));
+    let Some(Reason::Invalid(why)) = stopped.report.reason else {
+        panic!("it has to say what to do instead");
+    };
+    assert!(why.contains("tap the field by its name, or end the batch before this tap"));
+    assert!(at(phone).events.is_empty(), "nothing may go out before");
+}
+
+/// Each of these would put the text into another field.
+#[tokio::test(start_paused = true)]
+async fn only_the_first_step_can_be_a_point_for_a_text() {
+    let to_field = || [on_field(0, Press::Once), enter("가", Field::Focused)];
+    let another = || vec![on_field(1, Press::Once)];
+    let nowhere = || vec![point_at_the_top()];
+    let swipe = || vec![one_swipe()];
+    let text = || vec![enter("나", Field::Focused)];
+    let wait = || vec![Step::Pause(NAP)];
+    let look = || vec![Step::Capture];
+    let moved: Then = |p| p.form.rotate_left(1);
+    // Down, and up again in another place.
+    let again: Then = |p| p.form_rises = 40.0;
+    let cases: [(bool, Vec<Step>, Then); 14] = [
+        // With a keyboard or without one, and what the first step does to it.
+        (false, another(), |_| {}),
+        (true, another(), |_| {}),
+        (true, nowhere(), close_keyboard),
+        (false, nowhere(), |_| {}),
+        (false, nowhere(), moved),
+        (true, nowhere(), again),
+        (true, swipe(), close_keyboard),
+        (false, swipe(), |p| p.focus(2)),
+        (false, swipe(), moved),
+        (false, [swipe(), wait()].concat(), moved),
+        (true, wait(), |_| {}),
+        (false, look(), |_| {}),
+        (true, text(), |_| {}),
+        (true, [text(), wait()].concat(), |_| {}),
+    ];
+    for (has_keyboard, first, change) in cases {
+        let (phone, control, _) = form().await;
+        if has_keyboard {
+            at(&phone).focus(2);
+        }
+        let seen = Some(control.capture().await.unwrap().id);
+        at(&phone).after_touches = Some((1, change));
+        let batch = [&first[..], &to_field()].concat();
+        let report = control.batch(seen_steps(seen, batch)).await;
+        assert_place_unknown(&phone, report, first.len());
+    }
+
+    // The caller has seen this one.
+    let (phone, control, _) = form().await;
+    at(&phone).form_rises = 0.0;
+    at(&phone).focus(2);
+    let seen = Some(control.capture().await.unwrap().id);
+    let report = control.batch(seen_steps(seen, to_field())).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(held(&phone), ["가", "", ""]);
+}
+
+/// The app may open with its keyboard up, and then the fields are in other places.
+#[tokio::test(start_paused = true)]
+async fn after_another_app_was_opened_no_point_leads_to_a_text() {
+    for leave in [
+        Step::Open(launch(APP)),
+        Step::Go(Go::Home),
+        Step::Go(Go::Back),
+    ] {
+        for between in [
+            vec![],
+            vec![Step::Pause(NAP), Step::Capture],
+            vec![one_swipe()],
+        ] {
+            let (phone, control, seen) = form().await;
+            let first = [&[leave.clone()][..], &between].concat();
+            let to_field = [on_field(0, Press::Once), enter("가", Field::Focused)];
+            let batch = [&first[..], &to_field].concat();
+            let report = control.batch(seen_steps(seen, batch)).await;
+            assert_place_unknown(&phone, report, first.len());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_is_looked_for_may_come_after_any_step() {
+    let to_title = || [on("제목"), enter("나", Field::Focused)];
+    let first = [on_field(0, Press::Once), enter("가", Field::Focused)];
+    for (before, y, texts) in [
+        // The keyboard of the first field moves the second one up.
+        (first.to_vec(), 0.375, ["가", "나", ""]),
+        (vec![point_at_the_top()], 0.475, ["", "나", ""]),
+        (vec![one_swipe()], 0.475, ["", "나", ""]),
+        (vec![Step::Pause(NAP)], 0.475, ["", "나", ""]),
+    ] {
+        let (phone, control, seen) = form().await;
+        {
+            let mut p = at(&phone);
+            p.readable = true;
+            p.elements = vec![element(Kind::Field, "제목", y)];
+        }
+        let batch = [&before[..], &to_title()].concat();
+        let report = control.batch(seen_steps(seen, batch)).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(held(&phone), texts);
+    }
+}
+
+fn point_at_the_top() -> Step {
+    Step::Tap {
+        target: Target::Point(Point::new(0.5, 0.05).unwrap()),
+        press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_with_a_twin_is_not_tapped_for_a_text() {
+    for (twin, reason) in [("받는 사람", Some(Reason::SameFields)), ("제목", None)] {
+        let (phone, control, seen) = form().await;
+        at(&phone).form[2].0 = twin;
+        let batch = [on_field(0, Press::Once), enter("가", Field::Focused)];
+        let report = control.batch(seen_steps(seen, batch)).await;
+        let Some(reason) = reason else {
+            assert_eq!(report.stopped, None);
+            continue;
+        };
+        assert_no_key(&phone, &report, 0, &reason);
+        assert_eq!(taps(&phone), 0);
+        assert!(reason.to_string().contains("look at a picture"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_identifiers_a_field_is_read_once_more_and_then_refused() {
+    let batch = |seen| seen_steps(seen, [point(), enter("가", Field::Focused)]);
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    tree_of(&mut at(&phone)).has_ids = false;
+    let report = control.batch(batch(seen)).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    // Before the tap, for the cursor, and twice for the identifiers.
+    assert_eq!(at(&phone).trees_read, 4);
+
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    tree_of(&mut at(&phone)).has_ids = false;
+    at(&phone).during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
+    assert_eq!(control.batch(batch(seen)).await.stopped, None);
+    assert_eq!(written(&phone), "가");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_after_a_tap_on_an_element_goes_into_that_one_too() {
+    for (goes_elsewhere, first) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        let (phone, control, _) = form().await;
+        {
+            let mut p = at(&phone);
+            p.readable = true;
+            p.elements = vec![element(Kind::Field, "받는 사람", 0.375)];
+            if goes_elsewhere {
+                p.after_touches = Some((1, |p| p.focus(2)));
+            }
+        }
+        let mut batch = vec![Step::Pause(Duration::ZERO); first];
+        batch.extend([on("받는 사람"), enter("가", Field::Focused)]);
+        let report = control.batch(steps(batch)).await;
+        if goes_elsewhere {
+            assert_no_key(&phone, &report, first + 1, &Reason::FieldUnclear);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(held(&phone), ["가", "", ""]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_whose_identifier_alone_speaks_of_a_password_gets_no_key() {
+    let page = || Page {
+        identifier: Some("login_password".into()),
+        ..message("")
+    };
+    let (phone, control, seen) = before_a_text(page(), 0).await;
+    let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::SecureField);
+
+    // Also for a text on its own.
+    let (phone, control, seen) = on_a_page(page(), Layout::Korean).await;
+    let text = Type {
+        field: Field::Focused,
+        ..vouched("가", Layout::Korean, seen)
+    };
+    let report = control.type_text(text).await;
+    assert_eq!(report.reason, Some(Reason::SecureField));
+    assert!(key_downs(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_whose_name_does_not_say_what_it_is_for_gets_no_key() {
+    for name in ["Text field", "텍스트 필드", "입력", "*", "-", "1", ""] {
+        let page = Page {
+            name: Some(name.into()),
+            ..Page::holding("메시지")
+        };
+        let (phone, control, seen) = before_a_text(page, 0).await;
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_field_needs_no_name_but_may_not_speak_of_a_password() {
+    let cases = [
+        ("", "", None),
+        ("", "검색", None),
+        ("입력", "", None),
+        ("", "비밀번호", Some(Reason::SecureField)),
+        ("Password", "", Some(Reason::SecureField)),
+    ];
+    let cases = cases.map(|(name, value, reason)| (name, value, None, reason));
+    let by_identifier = ("", "검색", Some("pin_code"), Some(Reason::SecureField));
+    for (name, value, identifier, reason) in cases.into_iter().chain([by_identifier]) {
+        let page = Page {
+            name: Some(name.into()),
+            identifier: identifier.map(Into::into),
+            is_search: true,
+            ..Page::holding(value)
+        };
+        let (phone, control, seen) = before_a_text(page, 0).await;
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        match reason {
+            None => assert_eq!((report.stopped, key_downs(&phone).len()), (None, 2)),
+            Some(reason) => assert_no_key(&phone, &report, 1, &reason),
+        }
+    }
 }

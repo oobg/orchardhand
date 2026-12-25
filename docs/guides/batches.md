@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Step | What it does |
 | --- | --- |
 | `Tap` | Taps a point, or an element once it is there and holds still |
-| `Type` | Types into the focused field |
+| `Type` | Types into the focused field. With `Field::Focused`, right after the tap on it |
 | `Scroll` | Scrolls one step, or until an element is visible |
 | `Open` | Opens an app. The batch expects that app from then on |
 | `Go` | Goes home, back or to the [app switcher](open-connection.md#move-between-apps). After the app switcher, open an app or go somewhere before the next input |
@@ -69,8 +69,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `Pause` | Waits a fixed time |
 | `Capture` | Takes a picture for you to look at later. It does not allow further steps |
 
-**Elements cannot be read on a real iPhone yet.** There, a step or condition that needs an element stops the batch, and
-typing ends it because nobody can confirm the text. That leaves taps on points, moving between apps and pauses.
+**Steps cannot look for an element on a real iPhone yet.** There, a step or condition that needs one stops the batch.
+That leaves taps on points, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
+screen. The tap before it has to be on a field, and only that field gets the text. When another one of the same type has
+the same name and left edge, nothing is tapped. If the app moves the cursor to such a field later, nobody notices. The batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
+
+A tap at a point can lead to a text only as the first step. After any other step, also after `Open` or `Go`, the batch is
+refused. So look for the field by its name, or end the batch there, look at the screen and send the rest.
 
 ## When it stops
 
