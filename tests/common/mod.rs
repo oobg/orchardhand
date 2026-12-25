@@ -7,7 +7,7 @@ mod wait;
 
 use std::{
     path::PathBuf,
-    process::Output,
+    process::{Output, Stdio},
     sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::Duration,
 };
@@ -601,7 +601,8 @@ pub async fn keep_claimed(
 /// forever at its end.
 pub async fn run(folder: &Folder, args: &[&str]) -> Output {
     let mut command = tokio::process::Command::from(ohand(folder));
-    command.args(args).kill_on_drop(true);
+    // Nobody is there to answer a question, also when the tests run in a terminal.
+    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
     timeout(Duration::from_secs(30), command.output())
         .await
         .expect("the command hangs")
