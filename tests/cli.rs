@@ -19,6 +19,7 @@ use orchardhand::{
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, List, NOTE, Named, Part},
+    serve::state::SETTINGS,
 };
 use tokio::time::sleep;
 
@@ -738,6 +739,46 @@ async fn a_swipe_needs_no_picture_of_a_screen_that_was_read() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn while_apps_are_protected_nothing_is_dragged_from_the_top_edge() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let from = |y| Path::Points {
+        from: (0.5, y),
+        to: (0.5, 0.6),
+        seconds: 0.3,
+        hold: 0.0,
+    };
+    let zoom = Path::Two {
+        around: (0.5, 0.05),
+        from: 0.3,
+        to: 0.6,
+        turn: 0.0,
+        seconds: 0.3,
+    };
+    let alone = |path: &Path| Request::Swipe {
+        path: path.clone(),
+        capture: None,
+        show: false,
+    };
+    for path in [from(0.01), zoom] {
+        ask(&mut session, Request::Screen).await;
+        let run = batch(vec![Move::Swipe { path: path.clone() }]);
+        assert_refused(&ask(&mut session, run).await, "top_edge");
+        ask(&mut session, Request::Screen).await;
+        assert_refused(&ask(&mut session, alone(&path)).await, "top_edge");
+    }
+    assert!(phone.at().touches.is_empty());
+    // The picture is still good for a swipe that begins lower.
+    let answer = ask(&mut session, alone(&from(0.1))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+
+    folder.protect(false, &[]);
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, alone(&from(0.01))).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn keys_need_a_picture_and_buttons_do_not() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -780,6 +821,53 @@ async fn home_works_from_a_protected_app_and_without_a_picture() {
     folder.rules(true);
     assert_refused(&ask(&mut session, key(Key::Home)).await, "taken_over");
     assert_eq!(phone.at().buttons.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_can_be_opened_and_neither_seen_nor_used() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    let show = Request::Open {
+        app: SETTINGS.into(),
+        show: true,
+    };
+    let answer = ask(&mut session, show).await;
+    assert_eq!((answer.outcome, answer.png), (Ending::Sent, None));
+    let why = answer.reason.unwrap().message;
+    assert!(why.contains("neither see nor use"), "{why}");
+    let read = Request::Read {
+        json: false,
+        ids: false,
+        part: Part::All,
+    };
+    for request in [Request::Screen, read] {
+        let answer = ask(&mut session, request).await;
+        assert_eq!((answer.outcome, answer.png), (Ending::Failed, None));
+        assert_eq!(answer.reason.unwrap().code, "protected");
+    }
+    assert_eq!(ask(&mut session, tap()).await.outcome, Ending::NotSent);
+    assert_refused(&ask(&mut session, key(Key::VolumeUp)).await, "protected");
+    assert_eq!(phone.at().captures, 0);
+    let back = Request::Go {
+        to: Go::Back,
+        show: false,
+    };
+    let answer = ask(&mut session, back).await;
+    assert_eq!(
+        (answer.outcome, answer.app.as_deref()),
+        (Ending::Sent, Some(APP))
+    );
+    // Nothing else goes on in it.
+    let launched = phone.at().launched.len();
+    let steps = [SETTINGS, APP].map(|app| Move::Open { app: app.into() });
+    let answer = ask(&mut session, batch(steps.into())).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(phone.at().launched.len(), launched);
+    // Once the owner closes it again, it stays closed.
+    folder.protect(false, &[SETTINGS]);
+    assert_refused(&ask(&mut session, open(SETTINGS)).await, "protected");
 }
 
 #[tokio::test(start_paused = true)]

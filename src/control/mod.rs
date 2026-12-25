@@ -657,6 +657,11 @@ pub enum Reason {
     /// For [`Control::avoiding`].
     #[error("this would touch a part of the screen that the owner keeps out of")]
     OffLimits,
+    /// Only while there are apps to keep out of.
+    #[error(
+        "a swipe from the top edge opens something of iOS over the app, and nobody can tell what that shows; begin at 0.08 of the height or lower"
+    )]
+    TopEdge,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -1011,6 +1016,26 @@ pub struct Swipe {
     /// How long it moves until it lifts. A short time lets a list glide on. Together with
     /// `hold` up to 10 seconds.
     pub time: Duration,
+}
+
+/// A swipe that begins higher than this may be one from the top edge. No reading says how
+/// high the status bar is: 0.05 of the height on an iPhone 13 Pro Max, and more on those
+/// with a Dynamic Island.
+const TOP_EDGE: f64 = 0.08;
+
+impl Swipe {
+    pub(crate) fn begins_at_the_top(&self) -> bool {
+        self.from.y() < TOP_EDGE
+    }
+}
+
+impl Gesture {
+    pub(crate) fn begins_at_the_top(&self) -> bool {
+        match &self.fingers {
+            Moves::Two { around, .. } => around.y() < TOP_EDGE,
+            Moves::Paths(paths) => paths.iter().any(|(from, _)| from.y() < TOP_EDGE),
+        }
+    }
 }
 
 /// Several fingers that go down, move and lift together.
