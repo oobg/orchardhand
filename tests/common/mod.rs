@@ -54,6 +54,8 @@ pub struct Phone {
     /// The iPhone never says that a finger was lifted.
     pub keeps_finger: bool,
     pub connections: usize,
+    /// What the next connection waits for, and how long.
+    pub waits: Option<(&'static str, Duration)>,
     pub captures: usize,
     /// How often its screen was read as text.
     pub trees: usize,
@@ -141,6 +143,7 @@ impl Fake {
             breaks: false,
             keeps_finger: false,
             connections: 0,
+            waits: None,
             captures: 0,
             trees: 0,
             tree_time: Duration::ZERO,
@@ -263,7 +266,12 @@ fn elements(quick: bool) -> RawTree {
 impl Connect for Fake {
     type Device = Self;
 
-    async fn connect(&mut self, _: Say<'_>) -> Result<Self, Fault> {
+    async fn connect(&mut self, say: Say<'_>) -> Result<Self, Fault> {
+        let waits = self.at().waits.take();
+        if let Some((what, time)) = waits {
+            say(what);
+            sleep(time).await;
+        }
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {

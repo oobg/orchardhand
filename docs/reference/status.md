@@ -30,7 +30,7 @@ its battery this way is not checked yet.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `connected` | boolean | Whether there is a connection. The iPhone can still be locked |
-| `way` | string or null | `direct`, `relay` (slower), `proxy`, `cable` or `runner` |
+| `way` | string or null | `direct`, `relay` ([slower](#through-a-relay)), `proxy`, `cable` or `runner` |
 | `online` | boolean or null | What Tailscale on this computer says about the iPhone. `false` also when no device has the saved address |
 | `locked` | boolean or null | |
 | `battery` | integer or null | In percent |
@@ -43,6 +43,15 @@ its battery this way is not checked yet.
 | `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
+
+### Through a relay
+
+When Tailscale finds no direct way between the computer and the iPhone, everything goes through a relay server and is
+slower. It may help to put the iPhone on the same Wi-Fi as the computer, or to let
+[UDP of Tailscale](https://tailscale.com/docs/reference/faq/firewall-ports) through the firewall.
+
+A command that waits 10 seconds without a word from the iPhone asks Tailscale on this computer once, and says so if there is
+a relay. With `--json` that goes to standard error too. `ohand setup` says it as well.
 
 ## Causes
 

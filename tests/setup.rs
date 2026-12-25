@@ -16,10 +16,9 @@ use common::{Folder, pair};
 use orchardhand::{
     cli::{
         answer::{Answer, Ending, Why},
-        cause::Cause,
         saved::Address,
         setup::{
-            self, World,
+            self, News, World,
             words::{Language, Line, Words},
         },
         way::{Iphone, Tailnet},
@@ -87,6 +86,8 @@ struct Pretend {
     cable: RefCell<VecDeque<bool>>,
     proofs: RefCell<Vec<IpAddr>>,
     looks: Cell<usize>,
+    /// Every look takes long, and there is a relay.
+    is_relayed: Cell<bool>,
     is_there: Cell<bool>,
     /// When somebody presses Return.
     presses: RefCell<VecDeque<Duration>>,
@@ -115,6 +116,7 @@ impl Pretend {
             cable: RefCell::default(),
             proofs: RefCell::default(),
             looks: Cell::new(0),
+            is_relayed: Cell::new(false),
             is_there: Cell::new(false),
             presses: RefCell::default(),
             types: RefCell::default(),
@@ -290,8 +292,11 @@ impl World for Pretend {
         }
     }
 
-    async fn look(&self, _: &Address, _: &dyn Fn(Cause)) -> Result<Answer> {
+    async fn look(&self, _: &Address, tell: &dyn Fn(News)) -> Result<Answer> {
         self.looks.set(self.looks.get() + 1);
+        if self.is_relayed.get() {
+            tell(News::ThroughRelay);
+        }
         Ok(match self.refuses.borrow_mut().pop_front() {
             Some((code, message)) => {
                 let why = Why {
@@ -719,6 +724,18 @@ async fn asks_a_locked_iphone_less_and_less_often() {
     let began = Instant::now();
     assert!(world.run(&folder).await);
     assert!(began.elapsed() < seconds(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn says_once_that_a_relay_is_on_the_way() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend::ready().there().refuse("locked", "it is locked");
+    world.is_relayed.set(true);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.looks.get(), 2);
+    assert_eq!(world.count(Line::ThroughRelay), 1);
+    assert!(world.heard("same Wi-Fi"));
 }
 
 #[tokio::test(start_paused = true)]
