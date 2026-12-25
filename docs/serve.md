@@ -225,7 +225,9 @@ This was only tried with a pretend iPhone.
 
 ## Several steps at once
 
-`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
+`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for the keys of Calculator and other screens the agent knows.
+Outside of Calculator, a key with one digit is not tapped by its name, because it may belong to a passcode or a payment. Ask
+the person who has the iPhone to tap it.
 
 ```json
 {

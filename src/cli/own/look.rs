@@ -56,7 +56,7 @@ fn compare(own: &Own, page: &Page) -> (String, Option<(usize, String)>) {
         };
         let is_tap = matches!(step, Step::Tap { .. });
         let is_ours = page.is_of(&own.app);
-        let asks = if !is_here || own.asks_at(at) {
+        let asks = if !is_here || own.asks_at(at) || own.is_of_a_code(at) {
             own.when_it_asks(at, step)
         } else if is_tap && is_ours && page.risk(step).is_some() {
             "   ! asks a person on this screen"

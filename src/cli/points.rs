@@ -11,7 +11,7 @@ use super::{
     saved::{self, Address},
 };
 use crate::{
-    elements::{Spot, may_be_of_a_code},
+    elements::{OF_A_CODE, Spot, may_be_of_a_code},
     phone::{Error, Result},
 };
 
@@ -177,10 +177,7 @@ fn unknown(name: &str) -> Error {
 fn check(name: &str, spot: &Spot) -> Result<()> {
     check_place(name)?;
     if may_be_of_a_code(Some(&spot.app), &spot.name) {
-        return invalid(
-            "nothing was saved or tapped: outside of Calculator, a key with one digit may belong \
-             to a passcode or a payment. ohand never enters those",
-        );
+        return invalid(format!("nothing was saved or tapped: {OF_A_CODE}"));
     }
     Ok(())
 }

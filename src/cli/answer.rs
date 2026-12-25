@@ -505,6 +505,7 @@ impl From<&Unclear> for Why {
             Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
             Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
+            Unclear::OfACode => Code::DigitKey,
         };
         Self::new(code, unclear.to_string())
     }

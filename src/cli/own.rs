@@ -34,7 +34,7 @@ use super::{
 
 use crate::{
     control::tree::names_a_secret,
-    elements::{self, Kind, Named, Part, written},
+    elements::{self, Kind, Named, OF_A_CODE, Part, may_be_of_a_code, written},
     phone::{Error, Result},
     risk::{Asks, asks, ends_something, ends_what_is_asked, first_risky, is_risky, is_vague},
     serve::state::is_bundle_id,
@@ -275,7 +275,27 @@ impl Own {
                 lines.push(line.trim().to_owned());
             }
         }
-        Self::new(app.into(), lines)
+        let own = Self::new(app.into(), lines)?;
+        own.check_keys()?;
+        Ok(own)
+    }
+
+    /// Whether this step taps a key that may belong to a code.
+    fn is_of_a_code(&self, at: usize) -> bool {
+        let step = &self.steps[at];
+        matches!(step, Step::Tap { .. }) && may_be_of_a_code(Some(&self.app), step.wants().1)
+    }
+
+    fn key_of_a_code(&self) -> Option<usize> {
+        (0..self.steps.len()).find(|at| self.is_of_a_code(*at))
+    }
+
+    /// Before it is saved. One that was saved already can still be shown, changed and removed.
+    pub(super) fn check_keys(&self) -> Result<()> {
+        match self.key_of_a_code() {
+            Some(at) => invalid(format!("step {}: {OF_A_CODE}", at + 1)),
+            None => Ok(()),
+        }
     }
 
     pub fn load(dir: &Path, name: &str) -> Result<Self> {
@@ -311,6 +331,7 @@ impl Own {
     }
 
     pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
+        self.check_keys()?;
         let saved = Saved {
             version: VERSION,
             app: self.app.clone(),
@@ -428,6 +449,7 @@ impl Own {
     /// Without looking at the screen.
     fn when_it_asks(&self, at: usize, step: &Step) -> &'static str {
         match self.asks_at(at) {
+            _ if self.is_of_a_code(at) => "   ! a person has to tap this key",
             true => "   ! asks a person each time",
             false if step.asks_near_risk() => "   ? asks if the screen has a word like delete",
             false if step.asks_near_end() => "   ? asks if the screen asks about ending something",
@@ -1064,6 +1086,9 @@ impl Running<'_> {
     ) -> Going<Answer> {
         let own = self.own;
         // Before anything is done, and not halfway.
+        if let Some(at) = own.key_of_a_code() {
+            return Err(self.refuse(at, Code::DigitKey, OF_A_CODE));
+        }
         if person.is_none()
             && let Some(at) = (0..own.steps.len()).find(|at| own.asks_at(*at))
         {
@@ -1144,6 +1169,25 @@ mod tests {
             assert!(read(bad).is_err(), "{bad}");
         }
         assert!(Own::read("Notes", good).is_err());
+    }
+
+    #[test]
+    fn a_key_with_one_digit_is_only_saved_for_calculator() {
+        let tap = |name: &str| format!("tap --type button --name '{name}'");
+        for digit in ["8", " 8 ", "８"] {
+            let why = Own::read(APP, &tap(digit)).err().unwrap().to_string();
+            assert!(
+                why.contains("step 1") && why.contains("Ask the person"),
+                "{why}"
+            );
+            assert!(Own::read("com.apple.calculator", &tap(digit)).is_ok());
+        }
+        for name in ["3 items", "12", "1 of 4"] {
+            assert!(Own::read(APP, &tap(name)).is_ok(), "{name}");
+        }
+        // It only looks for it.
+        let see = format!("see --type text --name 8\n{}", tap("New"));
+        assert!(Own::read(APP, &see).is_ok());
     }
 
     #[test]

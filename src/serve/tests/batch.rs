@@ -1161,15 +1161,23 @@ async fn an_agent_chooses_a_field_without_a_name_by_its_type() {
 
 #[tokio::test]
 async fn a_batch_taps_by_name_and_says_only_what_fits() {
-    let server = start(keypad()).await;
-    let button = json!({ "action": "tap", "name": "7", "type": "button" });
+    let rows = || {
+        let mut tree = keypad_tree();
+        tree.elements[0].name = Some("12".into());
+        tree.elements[1].name = Some("12".into());
+        tree
+    };
+    let phone = Fake::default();
+    phone.shows(rows());
+    let server = start(phone).await;
+    let button = json!({ "action": "tap", "name": "12", "type": "button" });
     let answer = server
         .batch(json!([button, name_step("Secret plan")]))
         .await;
     assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
     let before = server.phone.actions().len();
     assert_eq!(before, 4);
-    for (name, why) in [("7", "Give the type"), ("Nowhere", "exactly this name")] {
+    for (name, why) in [("12", "Give the type"), ("Nowhere", "exactly this name")] {
         let answer = server.batch(json!([name_step(name)])).await;
         let stopped = &answer["structuredContent"]["stopped"];
         assert_eq!(stopped["outcome"], "not_sent", "{answer}");
@@ -1179,14 +1187,16 @@ async fn a_batch_taps_by_name_and_says_only_what_fits() {
         );
         assert!(!answer.to_string().contains("Secret"));
     }
-    let mut tree = keypad_tree();
-    tree.elements[2].name = Some("Delete".into());
-    server.phone.shows(tree);
-    let answer = server.batch(json!([name_step("Delete")])).await;
-    let why = answer["structuredContent"]["stopped"]["reason"]
-        .as_str()
-        .unwrap();
-    assert!(why.contains("may not be undone"), "{answer}");
+    for (name, said) in [("Delete", "may not be undone"), ("8", "Ask the person")] {
+        let mut tree = rows();
+        tree.elements[2].name = Some(name.into());
+        server.phone.shows(tree);
+        let answer = server.batch(json!([name_step(name)])).await;
+        let why = answer["structuredContent"]["stopped"]["reason"]
+            .as_str()
+            .unwrap();
+        assert!(why.contains(said), "{answer}");
+    }
     assert_eq!(server.phone.actions().len(), before);
 
     let capture = server.look().await;
@@ -1203,7 +1213,7 @@ async fn a_batch_taps_by_name_and_says_only_what_fits() {
             "{answer}"
         );
     }
-    let without = json!({ "steps": [name_step("7")] });
+    let without = json!({ "steps": [name_step("12")] });
     let answer = result(server.call("iphone_batch", without)).await;
     assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
     assert_eq!(server.phone.actions().len(), before);

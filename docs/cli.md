@@ -459,6 +459,8 @@ swipe up
   or `Stop` stops it while the screen asks about ending something, such as a subscription, or warns that this cannot be
   undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
   keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
+- **Outside of Calculator, a run does not tap a key with one digit** (`digit_key`), because it may belong to a passcode or a
+  payment. Ask the person who has the iPhone to tap it. A longer name, such as `3 items`, is tapped as usual.
 - **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
   picture, such as `arrow.up`. Look at such a button yourself.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
@@ -606,6 +608,8 @@ ohand do family "I am on my way"
   the buttons that are tapped without asking you. Give the numbers of those that should ask each time, or write `--ask`
   after `tap` in the file.
 - A name like `OK` or `Next` needs a `see` before it, with the question that it answers.
+- **Outside of Calculator, a preset or a draft cannot tap a key with one digit**, because it may belong to a passcode or a
+  payment. One that was saved with such a key does nothing and says `digit_key`. A person has to tap it on the iPhone.
 - Without a person at a terminal, a preset that has to ask does nothing and says `needs_person`. If only the screen shows
   that it has to ask, it stops there, and the steps before are done.
 - Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a

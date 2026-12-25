@@ -1474,11 +1474,11 @@ Look, act, check. Then again.
 
 Which way is best:
 - With --image after every input: when you need to see what happened. This is the normal way.
-- Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as digits. Before each further
+- Without --image: 1 to 4 seconds instead of 4 to 15. For taps on the same screen, such as Calculator. Before each further
   tap, ohand compares the screen with your picture by itself, and refuses with screen_changed when it looks different.
 - With --name: when you cannot see pictures, or `ohand screen` lists a clear name. `ohand tap --name Save` needs no
   picture. Look at the result with `ohand screen` or --image.
-- `ohand run`: for several taps on one screen that you have a picture of, such as the keys of a calculator. It is the
+- `ohand run`: for several taps on one screen that you have a picture of, such as the keys of Calculator. It is the
   fastest way. Look at the picture after the last step.
 
 A picture counts for 60 seconds. After a swipe, a key, typed text or another app, the next input needs a new one.
