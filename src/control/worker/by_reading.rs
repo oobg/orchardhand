@@ -87,7 +87,7 @@ impl<C: Connect> Worker<C> {
         let expect = kept.expect()?;
         let (shows, cursor) = (kept.shows.clone(), kept.cursor);
         let is_recent = touches && kept.began.elapsed() <= READ_BEFORE;
-        let before = Some(kept.says.clone()).filter(|_| is_recent);
+        let before = is_recent.then(|| kept.says.clone());
         // With identifiers, less is withheld.
         how.quick &= kept.is_quick;
         let mut says = None;
