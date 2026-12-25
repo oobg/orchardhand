@@ -304,6 +304,11 @@ impl Fake {
         state.finger || !state.keys.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn front_now(&self) -> Front {
+        self.state().front.clone()
+    }
+
     pub fn show(&self, front: Front) {
         self.state().front = front;
     }

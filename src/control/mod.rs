@@ -577,6 +577,8 @@ pub enum Reason {
     Ambiguous(Vec<Candidate>),
     #[error("that mark is from an older screen")]
     OldMark,
+    #[error("something was sent since that screen was read")]
+    UsedScreen,
     #[error("the element is no longer where it was")]
     Moved,
     #[error("something else covers the element")]
@@ -661,6 +663,16 @@ pub enum Reason {
     /// For [`Control::avoiding`].
     #[error("this would touch a part of the screen that the owner keeps out of")]
     OffLimits,
+    /// Only while there are apps to keep out of.
+    #[error(
+        "a swipe from the top edge opens something of iOS over the app, and nobody can tell what that shows; begin at 0.08 of the height or lower"
+    )]
+    TopEdge,
+    /// The same at the other end.
+    #[error(
+        "a swipe from the bottom edge leaves the app or opens something of iOS over it, and nobody can tell what that shows; begin at 0.95 of the height or higher up"
+    )]
+    BottomEdge,
     #[error("it is still there")]
     StillThere,
     /// After [`Control::go`].
@@ -922,6 +934,17 @@ pub struct SlideRead {
     pub to: f64,
 }
 
+/// For [`Control::swipe_read`].
+#[derive(Debug, Clone)]
+pub struct SwipeRead {
+    pub how: Read,
+    /// The [`Tree::screen_id`] of the screen that the caller has read. The screen has to
+    /// say the same still, and nothing may have been sent since.
+    pub seen: String,
+    pub direction: Direction,
+    pub wait: Wait,
+}
+
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
 pub struct Picker(Arc<PickFn>);
@@ -1004,6 +1027,41 @@ pub struct Swipe {
     /// How long it moves until it lifts. A short time lets a list glide on. Together with
     /// `hold` up to 10 seconds.
     pub time: Duration,
+}
+
+/// A swipe that begins higher than this may be one from the top edge. No reading says how
+/// high the status bar is: 0.05 of the height on an iPhone 13 Pro Max, and more on those
+/// with a Dynamic Island.
+const TOP_EDGE: f64 = 0.08;
+
+/// The same for the bottom edge. Without a Home button, the safe area there is 34 points
+/// high, which is up to 0.042 of the height. Where such a swipe has to begin was not
+/// measured.
+const BOTTOM_EDGE: f64 = 0.95;
+
+/// Why no finger may go down there while there are apps to keep out of.
+fn edge_at(from: Point) -> Option<Reason> {
+    match from.y() {
+        y if y < TOP_EDGE => Some(Reason::TopEdge),
+        y if y > BOTTOM_EDGE => Some(Reason::BottomEdge),
+        _ => None,
+    }
+}
+
+impl Swipe {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        edge_at(self.from)
+    }
+}
+
+impl Gesture {
+    pub(crate) fn begins_at_an_edge(&self) -> Option<Reason> {
+        match &self.fingers {
+            // Both go down next to each other.
+            Moves::Two { around, .. } => edge_at(*around),
+            Moves::Paths(paths) => paths.iter().find_map(|(from, _)| edge_at(*from)),
+        }
+    }
 }
 
 /// Several fingers that go down, move and lift together.
@@ -1214,6 +1272,10 @@ pub enum Step {
         until: Option<Selector>,
         max_steps: u32,
     },
+    /// Its app and its look are those of the batch, whatever it says itself.
+    Swipe(Swipe),
+    /// The same.
+    Gesture(Gesture),
     /// From then on the batch expects this app. Works whatever is in front, except
     /// a lock screen.
     Open(Launch),
@@ -1261,6 +1323,7 @@ impl Step {
         match self {
             Self::Tap { .. } | Self::TapRead { .. } => true,
             Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
             // Each of its steps is one of its own.
@@ -1281,6 +1344,8 @@ impl fmt::Debug for Step {
             Self::Scroll {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),
+            Self::Swipe(swipe) => write!(f, "{swipe:?}"),
+            Self::Gesture(gesture) => write!(f, "{gesture:?}"),
             Self::Open(app) => write!(f, "Open({app:?})"),
             Self::Go(go) => write!(f, "Go({go:?})"),
             Self::Wait(condition, time) => write!(f, "Wait({condition:?}, {time:?})"),
@@ -1455,6 +1520,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
+    SwipeRead(SwipeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
@@ -1468,7 +1534,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
-            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) => true,
+            Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
@@ -1922,6 +1988,13 @@ impl Control {
     ) -> Report {
         let pick = Box::new(pick);
         self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
+    }
+
+    /// Swipes about a third of the screen without a capture. The screen is read again
+    /// right before, and it is refused like [`Control::tap_read`] and when the screen does
+    /// not say the same any more.
+    pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
+        self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
     pub async fn scroll(&self, scroll: Scroll) -> Report {

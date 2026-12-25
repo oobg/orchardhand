@@ -73,6 +73,8 @@ reopening an app has to wait.
 | `Reason` | Meaning |
 | --- | --- |
 | `LookFirst` | An earlier input is unknown. Capture or read the screen first |
+| `TopEdge` | With apps to keep out of: a finger would begin at the top edge, where iOS opens something over the app. Begin at 0.08 of the height or lower |
+| `BottomEdge` | The same at the bottom edge, where iOS leaves the app or opens something over it. Begin at 0.95 of the height or higher up |
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
 | `Landscape` | Landscape screens are not supported |
@@ -89,7 +91,7 @@ reopening an app has to wait.
 | `Ambiguous` | Several match. It lists them |
 | `OldMark` | The mark is from an earlier reading |
 | `Moved`, `Covered`, `Disabled`, `OffScreen` | The element cannot be tapped now |
-| `Overlapped` | Another element is in the same place, and the iPhone does not say which is on top. It gives the type and the frame of that element, without its text |
+| `Overlapped` | Another element is in the same place, and the iPhone does not say which is on top. It gives the type and the frame of that element, without its text, and whether the iPhone gave a point of its own for the tap, only the middle, or none |
 | `StillThere` | The element did not go away |
 
 ### Touch and text

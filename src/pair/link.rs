@@ -15,7 +15,8 @@ use std::{
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, ConnectionCommon, DigitallySignedStruct, ServerConfig,
+    SignatureScheme,
     client::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -114,6 +115,10 @@ pub(super) enum ToNear {
         version: u32,
         secret: String,
     },
+    /// Its part of the number, after the other side has settled on one.
+    Random {
+        random: [u8; 32],
+    },
     /// What makes the entry in the iPhone's list its own.
     Announce {
         identifier: String,
@@ -148,9 +153,12 @@ pub enum Tried {
 /// From the computer near the iPhone.
 #[derive(Serialize, Deserialize)]
 pub(super) enum ToFar {
-    /// The owner compares it.
-    Ask {
-        number: u8,
+    /// The hash of what it reveals after it got the other part of the number.
+    Promise {
+        hash: [u8; 32],
+    },
+    Reveal {
+        random: [u8; 32],
     },
     /// How long there is, and where the iPhone is in the tailnet, for afterwards.
     Allowed {
@@ -179,22 +187,47 @@ pub(super) enum ToFar {
 
 /// Why it ended without a pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Why {
+pub enum Why {
     OtherVersion,
     NotInvited,
+    /// Two parties had the text, so one of them is not the owner's agent.
     UsedTwice,
     Refused,
     /// The entry in the iPhone's list could not be made.
     NotAnnounced,
     Nobody,
     TooManyWrong,
+    TimeOver,
+    /// The other one ended it, or the connection was lost.
     Other,
 }
 
-/// How it stands with the iPhone when it ended early. Once there was a code, the last
-/// message may have arrived although nobody here heard of it.
-pub(super) fn outcome(had_code: bool) -> String {
-    match had_code {
+/// What only the two ends of this one connection know.
+pub(super) fn binding<D>(connection: &ConnectionCommon<D>) -> io::Result<[u8; 32]> {
+    let label = b"EXPORTER-ohand-pairing-number";
+    let bound = connection.export_keying_material([0; 32], label, None);
+    bound.map_err(io::Error::other)
+}
+
+pub(super) fn promise(random: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(random).into()
+}
+
+/// What the owner compares. Two digits are enough, because neither side can choose them
+/// and there is only one try.
+pub(super) fn number(binding: &[u8; 32], near: &[u8; 32], far: &[u8; 32]) -> u8 {
+    let mixed = Sha256::digest([*binding, *near, *far].concat());
+    let part = mixed
+        .iter()
+        .take(7)
+        .fold(0, |sum, b| sum << 8 | u64::from(*b));
+    10 + (part % 90) as u8
+}
+
+/// How it stands with the iPhone when it ended early. Once an iPhone got an answer,
+/// the last one may have arrived although nobody here heard of it.
+pub(super) fn outcome(answered: bool) -> String {
+    match answered {
         false => "Nothing was paired".into(),
         true => format!(
             "The iPhone may have been paired all the same, so look for {NAME} in its list of \

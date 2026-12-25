@@ -33,11 +33,12 @@ use crate::{
     control::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Outcome, Reason,
-        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, Tap, TapRead, Target,
+        Report, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap, TapRead, Target,
         keys::Layout,
         tree::{Frame, Read, Tree, Unread},
     },
     elements::{self, Lists, Named, NoSection, Part, Slider, Spot, Unclear, Wanted, WhyNot},
+    guide,
     phone::Point,
     serve::state::is_bundle_id,
 };
@@ -332,7 +333,10 @@ impl Session {
             } => self.lock(*show, timer).await,
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
-            Request::Read { json, ids, part } => self.read(*json, *ids, part, timer).await,
+            Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
+                Err(why) if self.is_guided(&why).await => self.read_guided(*json, timer).await,
+                read => read,
+            },
             Request::Check { json } => self.check(*json, timer).await,
             Request::Open { app, show } => self.open(app, None, *show, timer).await,
             Request::Link { app, url, show } => {
@@ -374,7 +378,16 @@ impl Session {
                 show,
             } => {
                 let wanted = Wanted::Named(named.clone());
-                self.tap_named(wanted, *press, *wait, *show, timer).await
+                match self.tap_named(wanted, *press, *wait, *show, timer).await {
+                    // Nothing was sent yet.
+                    Err(why) if self.is_guided(&why).await => {
+                        self.tap_guided(named, *press, *wait, timer).await
+                    }
+                    tapped => tapped,
+                }
+            }
+            Request::SwipeRead { way, screen, show } => {
+                self.swipe_read(*way, screen, *show, timer).await
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
@@ -570,7 +583,10 @@ impl Session {
         match front {
             Front::App(id) if policy.protects(id) => Err(Why::new(
                 Code::Protected,
-                "the owner protects the app in front",
+                match policy.may_open(id) {
+                    true => GUIDED,
+                    false => "the owner protects the app in front",
+                },
             )),
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
@@ -652,6 +668,109 @@ impl Session {
         });
         tree.told.set();
         Ok(answer)
+    }
+
+    /// Whether it was refused because of a protected app that agents may open.
+    async fn is_guided(&self, why: &Why) -> bool {
+        let Ok(policy) = self.still_permitted() else {
+            return false;
+        };
+        why.code == Code::Protected.as_str()
+            && policy.protected() != policy.closed()
+            && matches!(self.control.front().await, Ok(front) if is_guided(&policy, &front))
+    }
+
+    /// Reads a protected app that agents may open, and tells only what [`guide`] knows.
+    async fn read_guided(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let how = Read {
+            keep_out: self.still_permitted()?.closed(),
+            reader: READER.into(),
+            is_part: true,
+            ..Read::default()
+        };
+        let control = self.control.clone();
+        let reading = self.watched(control.read_tree(how));
+        let (tree, stopped) = timer.time("read", reading).await;
+        if let Some(why) = stopped {
+            return Err(why);
+        }
+        let changed = || Why::new(Code::AppChanged, CHANGED_WHILE_READING);
+        let tree = tree.map_err(|unread| match &unread {
+            Unread::Refused(_) => changed(),
+            unread => Why::from(unread),
+        })?;
+        let policy = self.still_permitted()?;
+        let front = tree.front.as_ref();
+        if !front.is_some_and(|front| is_guided(&policy, front)) {
+            return Err(changed());
+        }
+        let view = guide::told(&tree);
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.text = Some(match json {
+            true => elements::json(&view),
+            false => elements::text(&view),
+        });
+        tree.told.set();
+        Ok(answer)
+    }
+
+    /// Taps only what leads to another screen of the app, see [`guide`].
+    async fn tap_guided(
+        &mut self,
+        named: &Named,
+        press: Press,
+        wait: Wait,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        if press != Press::Once {
+            return Err(Why::new(Code::Protected, ONLY_ROWS));
+        }
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let policy = self.still_permitted()?;
+        let front = timer.time("front", self.control.front()).await;
+        let front = front.map_err(|r| Why::from(&r))?;
+        if !is_guided(&policy, &front) {
+            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
+        }
+        let tap = TapRead {
+            how: Read {
+                keep_out: policy.closed(),
+                reader: READER.into(),
+                ..Read::default()
+            },
+            seen: named.screen.clone(),
+            expect: expected(&front),
+            press: control::Press::Once,
+            // Never a picture.
+            wait: wait_of(wait, false),
+        };
+        let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
+        let pick = move |tree: &Tree| {
+            let picked = guide::reference(tree, &pick(&guide::told(tree))?);
+            let picked = picked.filter(|picked| guide::may_press(tree, picked));
+            picked.ok_or_else(|| ONLY_ROWS.into())
+        };
+        self.seen = None;
+        let control = self.asking();
+        let mut done = timer
+            .time("input", self.watched(control.tap_read(tap, pick)))
+            .await;
+        // They could show more than is told.
+        (done.0.tree, done.0.screen, done.0.capture) = (None, None, None);
+        if matches!(done.0.reason, Some(Reason::Overlapped(_))) {
+            done.0.reason = Some(Reason::Covered);
+        }
+        if let (None, Some(Reason::NotPicked(why))) = (&done.1, &done.0.reason) {
+            self.still_permitted()?;
+            done.1 = Some(match unclear() {
+                Some(unclear) => Why::from(&unclear),
+                None => Why::new(Code::Protected, why.clone()),
+            });
+        }
+        Ok(self.conclude(done, false, timer).await)
     }
 
     /// What is wrong on the screen for people who use it with VoiceOver, without the
@@ -813,6 +932,19 @@ impl Session {
             }
             _ => {}
         }
+        if let Request::Swipe { path, .. } = request
+            && !matches!(path, Path::Way(_))
+            && !self.still_permitted()?.protected().is_empty()
+        {
+            let edge = match fingers(path, None, None)? {
+                control::Step::Swipe(swipe) => swipe.begins_at_an_edge(),
+                control::Step::Gesture(gesture) => gesture.begins_at_an_edge(),
+                _ => None,
+            };
+            if let Some(reason) = edge {
+                return Err(Why::from(&reason));
+            }
+        }
         let expect = Some(self.app_in(&seen)?);
         let app = name_of(&seen.front);
         self.steps.note(|trail| trail.aims(app, None));
@@ -866,55 +998,19 @@ impl Session {
                     .time("input", self.watched(control.scroll(scroll)))
                     .await
             }
-            Request::Swipe {
-                path:
-                    Path::Points {
-                        from,
-                        to,
-                        seconds,
-                        hold,
-                    },
-                ..
-            } => {
-                let swipe = Swipe {
-                    expect,
-                    seen: shot,
-                    from: point(from.0, from.1)?,
-                    to: point(to.0, to.1)?,
-                    hold: seconds_of(*hold)?,
-                    time: seconds_of(*seconds)?,
-                };
-                timer
-                    .time("input", self.watched(control.swipe(swipe)))
-                    .await
-            }
-            Request::Swipe {
-                path:
-                    Path::Two {
-                        around,
-                        from,
-                        to,
-                        turn,
-                        seconds,
-                    },
-                ..
-            } => {
-                let gesture = Gesture {
-                    expect,
-                    seen: shot,
-                    fingers: Moves::Two {
-                        around: point(around.0, around.1)?,
-                        from: *from,
-                        to: *to,
-                        turn: *turn,
-                    },
-                    hold: Duration::ZERO,
-                    time: seconds_of(*seconds)?,
-                };
-                timer
-                    .time("input", self.watched(control.gesture(gesture)))
-                    .await
-            }
+            Request::Swipe { path, .. } => match fingers(path, expect, shot)? {
+                control::Step::Gesture(gesture) => {
+                    timer
+                        .time("input", self.watched(control.gesture(gesture)))
+                        .await
+                }
+                control::Step::Swipe(swipe) => {
+                    timer
+                        .time("input", self.watched(control.swipe(swipe)))
+                        .await
+                }
+                _ => return Err(Why::new(Code::Invalid, "this swipe does not work here")),
+            },
             Request::Key { key, .. } => {
                 let press = KeyPress {
                     key: (*key).into(),
@@ -1176,30 +1272,13 @@ impl Session {
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
         let why = unclear().filter(|_| is_unclear && done.1.is_none());
-        let changed = done.0.tree.take().filter(|_| done.1.is_none());
-        if let Some(tree) = &changed {
-            self.still_permitted()?;
-            self.front().await?;
-            tree.told.set();
-        }
+        let changed = self.changed(&mut done).await?;
         if let Some(why) = &why {
             self.still_permitted()?;
             self.front().await?;
             done.1 = Some(Why::from(why));
         }
-        // These say something about pictures and keyboards elsewhere.
-        if done.1.is_none() {
-            done.1 = match &done.0.reason {
-                // Without the new screen, it was another app.
-                Some(Reason::ScreenMoved) | Some(Reason::Moved) if changed.is_none() => {
-                    Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
-                }
-                Some(reason @ Reason::NoScreen(_)) => {
-                    Some(Why::new(Code::NoData, reason.to_string()))
-                }
-                _ => None,
-            };
-        }
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
         let was_sent = done.0.outcome != Outcome::NotSent;
         let mut answer = self.conclude(done, show, timer).await;
         if let Some(Unclear::Ambiguous(choices)) = why {
@@ -1209,6 +1288,57 @@ impl Session {
             self.seen = seen;
         }
         Ok((answer, changed))
+    }
+
+    /// The new screen, if it changed before an input.
+    async fn changed(&mut self, done: &mut (Report, Option<Why>)) -> Result<Option<Tree>, Why> {
+        let changed = done.0.tree.take().filter(|_| done.1.is_none());
+        if let Some(tree) = &changed {
+            self.still_permitted()?;
+            self.front().await?;
+            tree.told.set();
+        }
+        Ok(changed)
+    }
+
+    /// The control module reads the screen and swipes in one go.
+    async fn swipe_read(
+        &mut self,
+        way: Way,
+        screen: &str,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        timer.time("front", self.front()).await?;
+        let swipe = SwipeRead {
+            how: Read {
+                keep_out: self.still_permitted()?.protected(),
+                quick: true,
+                reader: READER.into(),
+                ..Read::default()
+            },
+            seen: screen.into(),
+            direction: direction(way),
+            wait: match show {
+                true => control::Wait::Settled,
+                false => control::Wait::Drawn,
+            },
+        };
+        let seen = self.seen.take();
+        let control = self.asking();
+        let mut done = timer
+            .time("input", self.watched(control.swipe_read(swipe)))
+            .await;
+        let changed = self.changed(&mut done).await?;
+        done.1 = done.1.or_else(|| after_reading(&done.0, changed.is_some()));
+        let was_sent = done.0.outcome != Outcome::NotSent;
+        let mut answer = self.conclude(done, show, timer).await;
+        if !was_sent {
+            self.seen = seen;
+        }
+        answer.screen = changed.map(|tree| elements::text(&tree));
+        Ok(answer)
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
@@ -1399,7 +1529,10 @@ impl Session {
         let mut seen = seen;
         if let Some(seen) = &mut seen {
             let points = moves.iter().map_while(|step| match step {
-                Move::Tap { x, y, .. } => Some(point(*x, *y)),
+                Move::Tap { x, y, .. }
+                | Move::Swipe {
+                    path: Path::Points { from: (x, y), .. } | Path::Two { around: (x, y), .. },
+                } => Some(point(*x, *y)),
                 _ => None,
             });
             let points = points.collect::<Result<Vec<_>, _>>()?;
@@ -1528,8 +1661,16 @@ impl Session {
             bundle_id,
             by_sound,
         } = found.remove(0);
-        if self.rules.permit()?.protects(&bundle_id) {
+        let policy = self.rules.permit()?;
+        if !policy.may_open(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
+        }
+        let is_guided = policy.protects(&bundle_id);
+        if link.is_some() && !policy.may_follow_links(&bundle_id) {
+            return Err(Why::new(
+                Code::Protected,
+                "the owner protects this app, and it may only be opened without a link",
+            ));
         }
         let mut launch = Launch {
             app: bundle_id,
@@ -1567,6 +1708,17 @@ impl Session {
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
+        if is_guided
+            && answer
+                .reason
+                .as_ref()
+                .is_some_and(|w| w.code == Code::NoPicture.as_str())
+        {
+            answer.reason = Some(Why::new(
+                Code::NoPicture,
+                format!("there is no picture: {GUIDED}"),
+            ));
+        }
         if is_behind {
             answer.reason = Some(Why::new(
                 Code::NotInFront,
@@ -1874,11 +2026,7 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             target: Target::Point(point(*x, *y)?),
             press: press_of(*press)?,
         },
-        Move::Swipe { way } => control::Step::Scroll {
-            direction: direction(*way),
-            until: None,
-            max_steps: 1,
-        },
+        Move::Swipe { path } => fingers(path, None, None)?,
         Move::Type {
             text,
             keyboard,
@@ -1898,6 +2046,56 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
         Move::Wait { seconds } => control::Step::Pause(seconds_of(*seconds)?),
     };
     Ok((step, None))
+}
+
+/// The input for a swipe, a pinch or a rotation that is not in a zone.
+fn fingers(
+    path: &Path,
+    expect: Option<Expect>,
+    seen: Option<ShotId>,
+) -> Result<control::Step, Why> {
+    Ok(match path {
+        Path::Way(way) => control::Step::Scroll {
+            direction: direction(*way),
+            until: None,
+            max_steps: 1,
+        },
+        Path::In { .. } => {
+            let why = "a swipe in a zone does not work in run yet";
+            return Err(Why::new(Code::Invalid, why));
+        }
+        Path::Points {
+            from,
+            to,
+            seconds,
+            hold,
+        } => control::Step::Swipe(Swipe {
+            expect,
+            seen,
+            from: point(from.0, from.1)?,
+            to: point(to.0, to.1)?,
+            hold: seconds_of(*hold)?,
+            time: seconds_of(*seconds)?,
+        }),
+        Path::Two {
+            around,
+            from,
+            to,
+            turn,
+            seconds,
+        } => control::Step::Gesture(Gesture {
+            expect,
+            seen,
+            fingers: Moves::Two {
+                around: point(around.0, around.1)?,
+                from: *from,
+                to: *to,
+                turn: *turn,
+            },
+            hold: Duration::ZERO,
+            time: seconds_of(*seconds)?,
+        }),
+    })
 }
 
 fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>), Why> {
@@ -1940,6 +2138,18 @@ fn field(keyboard: Option<Keyboard>) -> Field {
     }
 }
 
+/// The usual words are about pictures and keyboards.
+fn after_reading(report: &Report, has_new_screen: bool) -> Option<Why> {
+    match &report.reason {
+        // Without the new screen, it was another app.
+        Some(Reason::ScreenMoved | Reason::Moved) if !has_new_screen => {
+            Some(Why::new(Code::AppChanged, CHANGED_WHILE_READING))
+        }
+        Some(reason @ Reason::NoScreen(_)) => Some(Why::new(Code::NoData, reason.to_string())),
+        _ => None,
+    }
+}
+
 fn direction(way: Way) -> Direction {
     match way {
         Way::Up => Direction::Down,
@@ -1970,6 +2180,18 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
         }
     })
 }
+
+/// A protected app that agents may open.
+fn is_guided(policy: &Policy, front: &Front) -> bool {
+    matches!(front, Front::App(id) if policy.protects(id) && policy.may_open(id))
+}
+
+const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
+                      reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
+                      home or open another app";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here. Ask the owner to \
+                         do the rest";
+
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
     let now = rules.permit()?;
