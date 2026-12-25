@@ -6732,31 +6732,92 @@ async fn a_text_only_goes_into_the_field_that_was_tapped() {
     let elsewhere: Then = |p| p.focus(2);
     let once = || vec![on_field(0, Press::Once)];
     let twice = || vec![on_field(0, Press::Twice)];
-    let two_taps = || vec![on_field(1, Press::Once), on_field(0, Press::Once)];
-    for (tapping, up) in [(once(), 1), (twice(), 2), (two_taps(), 2)] {
+    for (tapping, up) in [(once(), 1), (twice(), 2)] {
         for goes_elsewhere in [false, true] {
             let (phone, control, seen) = form().await;
             // The second tap of a double tap comes before anything moves.
-            at(&phone).form_rises = if tapping.len() == 1 { 0.0 } else { 80.0 };
+            at(&phone).form_rises = 0.0;
             if goes_elsewhere {
                 at(&phone).after_touches = Some((up, elsewhere));
             }
             let mut batch = tapping.clone();
-            // The keyboard of the first field moves the second one up.
-            if let [_, Step::Tap { target, .. }] = &mut batch[..] {
-                *target = Target::Point(Point::new(0.5, 240.0 / 800.0).unwrap());
-            }
-            let typed = batch.len();
             batch.push(enter("가", Field::Focused));
             let report = control.batch(seen_steps(seen, batch)).await;
             if goes_elsewhere {
-                assert_no_key(&phone, &report, typed, &Reason::FieldUnclear);
+                assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
             } else {
                 assert_eq!(report.stopped, None);
                 assert_eq!(held(&phone), ["가", "", ""]);
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyboard_that_an_earlier_tap_brought_up_stops_the_next_point() {
+    let text = || enter("가", Field::Focused);
+    let batch = || vec![on_field(1, Press::Once), on_field(0, Press::Once), text()];
+    let (phone, control, seen) = form().await;
+    let report = control.batch(seen_steps(seen, batch())).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    assert_eq!(taps(&phone), 1);
+
+    // It was there when the caller looked.
+    let (phone, control, _) = form().await;
+    at(&phone).form_rises = 0.0;
+    at(&phone).focus(2);
+    let seen = Some(control.capture().await.unwrap().id);
+    let report = control.batch(seen_steps(seen, batch())).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(held(&phone), ["가", "", ""]);
+
+    // The first tap brings up none.
+    let (phone, control, seen) = form().await;
+    let batch = vec![point_at_the_top(), on_field(0, Press::Once), text()];
+    let report = control.batch(seen_steps(seen, batch)).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(held(&phone), ["가", "", ""]);
+}
+
+fn point_at_the_top() -> Step {
+    Step::Tap {
+        target: Target::Point(Point::new(0.5, 0.05).unwrap()),
+        press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_with_a_twin_is_not_tapped_for_a_text() {
+    for (twin, reason) in [("받는 사람", Some(Reason::SameFields)), ("제목", None)] {
+        let (phone, control, seen) = form().await;
+        at(&phone).form[2].0 = twin;
+        let batch = [on_field(0, Press::Once), enter("가", Field::Focused)];
+        let report = control.batch(seen_steps(seen, batch)).await;
+        let Some(reason) = reason else {
+            assert_eq!(report.stopped, None);
+            continue;
+        };
+        assert_no_key(&phone, &report, 0, &reason);
+        assert_eq!(taps(&phone), 0);
+        assert!(reason.to_string().contains("look at a picture"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_identifiers_a_field_is_read_once_more_and_then_refused() {
+    let batch = |seen| seen_steps(seen, [point(), enter("가", Field::Focused)]);
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    tree_of(&mut at(&phone)).has_ids = false;
+    let report = control.batch(batch(seen)).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    // Before the tap, for the cursor, and twice for the identifiers.
+    assert_eq!(at(&phone).trees_read, 4);
+
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    tree_of(&mut at(&phone)).has_ids = false;
+    at(&phone).during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
+    assert_eq!(control.batch(batch(seen)).await.stopped, None);
+    assert_eq!(written(&phone), "가");
 }
 
 #[tokio::test(start_paused = true)]

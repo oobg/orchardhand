@@ -16,6 +16,8 @@ pub(super) struct Run {
     pub sent: bool,
     /// The next input is a text for the field that this step gives the keyboard to.
     pub before_text: bool,
+    /// Whether a keyboard was up before the first tap, when a later one leads to a text.
+    pub had_keys: Option<bool>,
     /// The field that such a tap was on.
     pub tapped: Option<FocusedField>,
 }
@@ -50,6 +52,7 @@ impl<C: Connect> Worker<C> {
             show: batch.show,
             sent: false,
             before_text: false,
+            had_keys: None,
             tapped: None,
         };
         let mut report = BatchReport {
@@ -73,7 +76,11 @@ impl<C: Connect> Worker<C> {
         let count = batch.steps.len();
         let mut i = 0;
         while i < count && report.stopped.is_none() {
-            let quick = self.quick_steps(&batch.steps[i..]);
+            let looks_first = run.had_keys.is_none() && taps_before_a_field(&batch.steps[i..]);
+            let quick = match looks_first {
+                true => 0,
+                false => self.quick_steps(&batch.steps[i..]),
+            };
             if quick > 1 {
                 run.last = i + quick == count;
                 // Boxed, because the futures of all steps together are large.
@@ -89,6 +96,9 @@ impl<C: Connect> Worker<C> {
             let result = Box::pin(async {
                 if let Some(gate) = &batch.gate {
                     self.pass(gate.as_ref(), i, &mut step, &run).await?;
+                }
+                if looks_first {
+                    run.had_keys = Some(self.sees_keys().await?);
                 }
                 self.step(step, &mut run).await
             })
@@ -376,7 +386,7 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
+                    run.tapped = Some(self.field_to_tap(point, run.sent, run.had_keys).await?);
                 }
                 let tap = Tap {
                     expect: Some(expect),
@@ -426,6 +436,7 @@ impl<C: Connect> Worker<C> {
                 self.scroll(scroll, after).await
             }
             Step::Open(app) => {
+                run.had_keys = None;
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
                 let report = self.open(app).await?;
@@ -436,6 +447,7 @@ impl<C: Connect> Worker<C> {
                 Ok(report)
             }
             Step::Go(go) => {
+                run.had_keys = None;
                 if go == Go::Recents {
                     // Nobody has looked at what it shows.
                     self.named = None;
@@ -753,6 +765,26 @@ pub(super) fn goes_on(step: &Report) -> bool {
             .typed
             .as_ref()
             .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
+}
+
+/// Whether the first of these is a tap, and a later one at a point leads to a text. Not
+/// across apps, because nobody has seen those points together.
+fn taps_before_a_field(steps: &[Step]) -> bool {
+    let [Step::Tap { .. }, rest @ ..] = steps else {
+        return false;
+    };
+    let leaves = |step: &Step| matches!(step, Step::Open(_) | Step::Go(_));
+    let end = rest.iter().position(leaves).unwrap_or(rest.len());
+    let is_point = |step: &Step| {
+        matches!(
+            step,
+            Step::Tap {
+                target: Target::Point(_),
+                ..
+            }
+        )
+    };
+    (0..end).any(|i| is_point(&rest[i]) && leads_to_text(&rest[i + 1..]))
 }
 
 /// Whether the next input is a text for the field that has the keyboard then.

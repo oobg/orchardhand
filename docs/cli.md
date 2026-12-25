@@ -82,7 +82,7 @@ used.
 `type` presses keys and never uses the clipboard. It looks for the field that has the cursor and for the keyboard on the
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
-the app gave the field, which can take 3 seconds. **An app can have a password field that does not say so, and an empty one
+the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
 then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
@@ -319,7 +319,10 @@ swipe up
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps
   Lock changes the keyboard, it looks at the keyboard on the screen before the text, which takes longer once.
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
-  Another field of the same type with the same name and left edge cannot be told from the one that was tapped.
+  The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
+  picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
+- After an earlier `tap` brought up the keyboard, a `tap` at a point before a `type` is refused too (`field_unclear`),
+  because the keyboard moves the screen.
 - After a `tap` and a `type`, a further `tap` or `swipe` needs a new picture, because the keyboard moves the screen. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
 - Put anything that is hard to undo, such as sending or paying, in a command of its own.

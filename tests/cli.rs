@@ -2097,6 +2097,7 @@ fn message_field(name: &str) -> RawTree {
         size: Some((390.0, 844.0)),
         app_name: Some("Notes".into()),
         elements: [vec![element(name, 1 << 18 | 1 << 21, 400.0)], keys.to_vec()].concat(),
+        has_ids: true,
         has_ended: true,
         ..RawTree::default()
     }

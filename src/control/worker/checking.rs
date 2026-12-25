@@ -114,27 +114,48 @@ impl<C: Connect> Worker<C> {
     /// Only the identifier of some fields says that they are for a password, and it comes
     /// late, so this reads once more. `None` when another field has the keyboard by now.
     async fn with_identifier(&mut self, (field, keyboard): Ready) -> Result<Option<Ready>, Reason> {
-        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
-        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
-        let tree = self.wait_for_tree(reading).await?;
-        let tree = tree.ok_or(Reason::KeyboardUnknown)?;
+        let mut tree = self.read_with_identifiers().await?;
+        if !tree.has_ids {
+            tree = self.read_with_identifiers().await?;
+        }
+        let has_ids = tree.has_ids;
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
             Focus::Field(now) if now.is_same_field(&field) => match now.is_for_a_secret() {
-                Some(false) => Ok(Some((field, keyboard))),
+                Some(false) if has_ids => Ok(Some((field, keyboard))),
                 Some(true) => Err(Reason::SecureField),
-                None => Err(Reason::FieldUnclear),
+                _ => Err(Reason::FieldUnclear),
             },
             Focus::Field(_) | Focus::Unclear => Ok(None),
         }
     }
 
+    async fn read_with_identifiers(&mut self) -> Result<RawTree, Reason> {
+        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
+        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
+        let tree = self.wait_for_tree(reading).await?;
+        tree.ok_or(Reason::KeyboardUnknown)
+    }
+
+    /// Whether a keyboard is on the screen before the first tap of a batch.
+    pub(super) async fn sees_keys(&mut self) -> Result<bool, Reason> {
+        self.may_show()?;
+        self.release().await;
+        let reading = self.start_reading()?;
+        match self.wait_for_filled(reading).await? {
+            Some(tree) if !tree.elements.is_empty() => Ok(tree.has_keys()),
+            _ => Err(Reason::KeyboardUnknown),
+        }
+    }
+
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
-    /// its page may still be on the way.
+    /// its page may still be on the way. A keyboard that came up since the caller looked,
+    /// when there was none (`had_keys`), has moved the fields.
     pub(super) async fn field_to_tap(
         &mut self,
         point: Point,
         is_later: bool,
+        had_keys: Option<bool>,
     ) -> Result<FocusedField, Reason> {
         self.may_show()?;
         self.release().await;
@@ -146,9 +167,12 @@ impl<C: Connect> Worker<C> {
             self.go_on()?;
             let reading = self.start_reading()?;
             let missing = match self.wait_for_filled(reading).await? {
+                Some(tree) if had_keys == Some(false) && tree.has_keys() => {
+                    return Err(Reason::FieldUnclear);
+                }
                 Some(tree) if !tree.elements.is_empty() => match tree.field_at(point) {
-                    Some(field) => return Ok(field),
-                    None => Reason::FieldUnclear,
+                    Ok(field) => return Ok(field),
+                    Err(missing) => missing,
                 },
                 _ => Reason::KeyboardUnknown,
             };

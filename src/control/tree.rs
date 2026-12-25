@@ -235,8 +235,7 @@ impl RawTree {
         if self.orientation == Some(Orientation::Landscape) {
             return Err(Reason::Landscape);
         }
-        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
-        let has_keys = self.elements.iter().any(is_key);
+        let has_keys = self.has_keys();
         let keyboard = self.keyboard();
         match self.focus() {
             Focus::Password => Err(Reason::SecureField),
@@ -249,9 +248,10 @@ impl RawTree {
         }
     }
 
-    /// The one field that is at this point.
-    pub(super) fn field_at(&self, point: Point) -> Option<FocusedField> {
-        let (width, height) = self.size?;
+    /// The one field that is at this point. Not when a text could not tell it from
+    /// another one on this screen.
+    pub(super) fn field_at(&self, point: Point) -> Result<FocusedField, Reason> {
+        let (width, height) = self.size.ok_or(Reason::FieldUnclear)?;
         let (px, py) = (point.x() * width, point.y() * height);
         let is_hit = |e: &&RawElement| {
             let is_on =
@@ -259,8 +259,19 @@ impl RawTree {
             Kind::of(e.traits.unwrap_or_default()).is_field() && e.frame.is_some_and(is_on)
         };
         let mut hit = self.elements.iter().filter(is_hit);
-        let field = hit.next().filter(|_| hit.next().is_none())?;
-        Some(FocusedField::from(field.clone()))
+        let (Some(field), None) = (hit.next(), hit.next()) else {
+            return Err(Reason::FieldUnclear);
+        };
+        let field = FocusedField::from(field.clone());
+        let fields = self
+            .elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
+        let twins = fields.filter(|e| field.is_tapped(&FocusedField::from((*e).clone())));
+        match twins.count() {
+            1 => Ok(field),
+            _ => Err(Reason::SameFields),
+        }
     }
 
     pub(super) fn focus(self) -> Focus {
@@ -277,6 +288,12 @@ impl RawTree {
             return Focus::Password;
         }
         Focus::Field(field.into())
+    }
+
+    /// Whether a keyboard is on the screen.
+    pub(super) fn has_keys(&self) -> bool {
+        let is_key = |e: &RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        self.elements.iter().any(is_key)
     }
 
     /// Which keyboard is up, going by the letters on its keys.
@@ -1087,11 +1104,33 @@ fn says_a_purpose(name: &str) -> bool {
     while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
         rest.drain(..word.len());
     }
-    rest.chars().count() > 1
+    let mut rest = rest.chars();
+    match (rest.next(), rest.next()) {
+        // `성` asks for a family name.
+        (Some(only), None) => ('가'..='힣').contains(&only),
+        (first, _) => first.is_some(),
+    }
 }
 
 /// Longer ones before those that they begin with.
-const NO_PURPOSE: [&str; 35] = [
+const NO_PURPOSE: [&str; 52] = [
+    "uitextfield",
+    "uitextview",
+    "toedit",
+    "totype",
+    "toenter",
+    "something",
+    "write",
+    "add",
+    "unnamed",
+    "noname",
+    "빈칸",
+    "편집",
+    "해주십시오",
+    "하십시오",
+    "란",
+    "칸",
+    "창",
     "를",
     "을",
     "textfield",
@@ -1170,7 +1209,7 @@ const ORDINALS: [&str; 20] = [
 ];
 
 /// Without spaces, and compared without signs like `-` and `_`.
-const PARTS: [&str; 104] = [
+const PARTS: [&str; 105] = [
     "암호",
     "비밀번호",
     "비번",
@@ -1275,10 +1314,11 @@ const PARTS: [&str; 104] = [
     "contrasena",
     "passwort",
     "kennwort",
+    "motdepasse",
 ];
 
 /// Only as whole words, because they are also inside of others, like `shipping`.
-const WORDS: [&str; 20] = [
+const WORDS: [&str; 22] = [
     "clave",
     "pin",
     "pins",
@@ -1299,6 +1339,8 @@ const WORDS: [&str; 20] = [
     "iban",
     "expiry",
     "expiration",
+    "senha",
+    "senhas",
 ];
 
 /// At the end of a word that is written in one, like `loginpw`.
@@ -1765,6 +1807,8 @@ mod tests {
             "Clave",
             "Passwort",
             "Kennwort eingeben",
+            "Mot de passe",
+            "Senha",
         ] {
             assert_eq!(names_a_secret(name), Some(true), "{name}");
         }
@@ -1774,6 +1818,7 @@ mod tests {
             "Enclave",
             "名前",
             "Dirección",
+            "Desenhar",
             "Passt",
             "Comma",
         ] {
@@ -1796,6 +1841,15 @@ mod tests {
             "",
             " ",
             "Field 2",
+            "Type something",
+            "Tap to edit",
+            "Write here",
+            "Add text",
+            "UITextField",
+            "입력해 주십시오",
+            "빈 칸",
+            "편집",
+            "Unnamed",
         ] {
             assert!(!says_a_purpose(name), "{name}");
         }
@@ -1806,6 +1860,9 @@ mod tests {
             "Editor",
             "Typeface",
             "To",
+            "성",
+            "Address",
+            "Something else",
             "이름 입력",
             "검색",
         ] {

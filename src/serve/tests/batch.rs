@@ -574,6 +574,7 @@ fn message_field(text: &str) -> RawTree {
         size: Some((390.0, 844.0)),
         app_name: Some("Orchard".into()),
         elements,
+        has_ids: true,
         has_ended: true,
         ..RawTree::default()
     }

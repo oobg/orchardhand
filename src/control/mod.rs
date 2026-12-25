@@ -451,6 +451,11 @@ pub enum Reason {
         "it is not certain that the text would go into the right field, or that this one is not for a password; look at it first"
     )]
     FieldUnclear,
+    /// For [`Field::Focused`] in a batch.
+    #[error(
+        "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
+    )]
+    SameFields,
     #[error("the current keyboard is not known, and the text depends on it")]
     KeyboardUnknown,
     #[error("cannot type this text: {0}")]
