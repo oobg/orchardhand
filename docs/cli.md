@@ -66,7 +66,8 @@ printed, also with `--summary`.
 
 - Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and
   its texts and buttons are the same as before. Whether they moved is not compared. If something is different, you get the new screen with its number.
-- A number is good for one swipe, and only until something else is sent. Then read the screen again.
+- A number is good for one swipe, and only until something else is sent. With `--read`, the answer has what the screen says
+  afterwards and the next number. Otherwise read the screen again.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
 - Protected apps, parts that are off limits and `ohand take` count as for every swipe.
 
