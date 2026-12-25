@@ -2997,7 +2997,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
         value.to_string()
     } else {
-        describe(answer)
+        describe(&told_in(answer, Terminal::of_a_command().language()))
     };
     // Standard output belongs to the picture then.
     if to_stdout {
@@ -3041,6 +3041,19 @@ fn forget_picture(file: &Path) -> bool {
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start))
         .is_ok_and(|()| start == *b"\x89PNG\r\n\x1a\n");
     is_picture && std::fs::remove_file(file).is_ok()
+}
+
+/// With the reason in the language of whoever reads it, where that is known. The code and
+/// all other words stay.
+fn told_in(answer: &Answer, language: setup::words::Language) -> Answer {
+    let mut answer = answer.clone();
+    if language == setup::words::Language::Korean
+        && let Some(why) = &mut answer.reason
+        && let Some(korean) = why::in_korean(&why.message)
+    {
+        why.message = korean;
+    }
+    answer
 }
 
 pub(crate) fn describe(answer: &Answer) -> String {
