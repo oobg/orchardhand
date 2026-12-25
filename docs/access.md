@@ -62,10 +62,12 @@ The agent asks, and you allow it on the iPhone. Nobody has to carry a text to th
 3. The page shows the computer's name, its owner and a number. Press **Allow** only if the agent shows the same number.
 
 - **Being your computer allows nothing.** Only your button does. The agent then gets the usual invitation.
-- Only a computer that Tailscale lists as yours can ask. A tagged device, someone else's device, the computer that runs
+- Only a Mac, Windows or Linux computer that Tailscale lists as yours can ask. A tagged device, someone else's device, the computer that runs
   `ohand serve`, and a subnet router or exit node cannot. They need the text.
-- Nobody can ask while the page is not open. One request waits at a time, and three can come for each `ohand invite`. A
-  computer that you refused cannot ask again until the next one.
+- Nobody can ask while the page is not open. One request waits at a time, for two minutes after the agent was last
+  heard. Three can come for each `ohand invite`. A computer that you refused cannot ask again until the next one.
+- When another request takes the place of one, the buttons wait a second, and each request has another number.
+- If the agent does not connect after you allowed it, run `ohand invite` again.
 - It uses the port two after the one for agents. If your access rules in Tailscale do not allow that port, use the text.
 
 ## Connect an agent without an invitation

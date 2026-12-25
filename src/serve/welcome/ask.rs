@@ -6,7 +6,14 @@
 //! The way is plain HTTP: what comes back goes to a device that Tailscale on this
 //! computer knows, and Tailscale encrypts the way there.
 
-use std::{future::Future, net::IpAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::IpAddr,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     Extension, Json, Router,
@@ -17,11 +24,11 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::json;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::write;
 use crate::{
-    cli::way::{self, Computer},
+    cli::way::{self, Whose},
     serve::{
         connections::Peer,
         login::Site,
@@ -32,21 +39,29 @@ use crate::{
 /// How long one request waits for the owner. The agent then asks again.
 const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(300);
+/// How long another one may look first.
+const TURN: Duration = Duration::from_secs(8);
+/// How long a device that cannot ask hears the same, without looking again.
+const REFUSED: Duration = Duration::from_secs(60);
+/// The same for one that Tailscale did not know then.
+const UNKNOWN: Duration = Duration::from_secs(3);
 
 const USE_INVITATION: &str = "This computer cannot be let in by asking. Ask the owner to run `ohand \
 invite` and to give you the text.\n";
 
-/// Which computer of the owner has the first address, if it is one that may ask. The
-/// second one is the iPhone's.
+const NOT_KNOWN: &str = "Tailscale did not say now which computer this is. Ask again in a few \
+seconds.\n";
+
+/// Whose device has the first address. The second one is the iPhone's.
 pub type Look = fn(IpAddr, IpAddr) -> Looking;
-pub type Looking = Pin<Box<dyn Future<Output = Option<Computer>> + Send>>;
+pub type Looking = Pin<Box<dyn Future<Output = Whose> + Send>>;
 
 pub fn look(ip: IpAddr, iphone: IpAddr) -> Looking {
     Box::pin(async move {
         if ip == iphone {
-            return None;
+            return Whose::Other;
         }
-        way::own_computer(ip).await
+        way::whose(ip).await
     })
 }
 
@@ -57,6 +72,40 @@ struct Asks {
     look: Look,
     /// Looking starts a program, so only one looks at a time.
     looking: Arc<tokio::sync::Mutex<()>>,
+    /// The devices that cannot ask, until when, and what they hear. So none of them can
+    /// keep others waiting. Tailscale gives each device only two addresses.
+    refused: Arc<Mutex<HashMap<IpAddr, (Instant, Whose)>>>,
+}
+
+impl Asks {
+    fn known(&self, device: IpAddr) -> Option<Whose> {
+        let refused = self.refused.lock().unwrap();
+        let (until, whose) = refused.get(&device)?;
+        (*until > Instant::now()).then(|| whose.clone())
+    }
+
+    /// Looks one at a time. `None` when others take too long.
+    async fn whose(&self, device: IpAddr) -> Option<Whose> {
+        if let Some(whose) = self.known(device) {
+            return Some(whose);
+        }
+        let _looking = timeout(TURN, self.looking.lock()).await.ok()?;
+        // It may have asked more than once.
+        if let Some(whose) = self.known(device) {
+            return Some(whose);
+        }
+        let whose = (self.look)(device, self.iphone).await;
+        let life = match whose {
+            Whose::Own(_) => return Some(whose),
+            Whose::Other => REFUSED,
+            Whose::Unknown => UNKNOWN,
+        };
+        let now = Instant::now();
+        let mut refused = self.refused.lock().unwrap();
+        refused.retain(|_, (until, _)| *until > now);
+        refused.insert(device, (now + life, whose.clone()));
+        Some(whose)
+    }
 }
 
 pub fn routes(store: Store, iphone: IpAddr, look: Look) -> Router {
@@ -70,6 +119,7 @@ pub fn routes(store: Store, iphone: IpAddr, look: Look) -> Router {
             iphone,
             look,
             looking: Arc::default(),
+            refused: Arc::default(),
         })
 }
 
@@ -92,9 +142,10 @@ async fn help(Extension(site): Extension<Site>) -> String {
          computer of the same owner.\n\n\
          1. The owner has to run `ohand invite` on this computer and open its page on the iPhone.\n\
          2. Ask: curl -sS -X POST {site}/ask\n\
-         3. Show your user the number that comes back. The iPhone shows the same one.\n\
+         3. Show your user the number that comes back. The iPhone shows the same one. Do not wait \
+         for an answer from your user, and go on at once.\n\
          4. Wait: curl -sS --data '<key>' {site}/answer\n\
-         \x20  Repeat this while it says \"wait\". When the owner allowed it, you get a text. It is a \
+         \x20  Repeat this at once while it says \"wait\". When the owner allowed it, you get a text. It is a \
          secret: do what it says. If the owner refused, do not ask again.\n"
     )
 }
@@ -103,25 +154,30 @@ async fn ask(State(asks): State<Asks>, Extension(Peer(device)): Extension<Peer>)
     let refuse = |status: StatusCode, why: &'static str| (status, why).into_response();
     let closed = "Nobody waits for you. Ask the owner to run `ohand invite` and to open its page on \
                   the iPhone, then ask again.\n";
-    // Before anything else, so that nobody keeps this computer busy.
-    match asks.store.read() {
-        Ok(state) if state.may_be_asked(asks.store.now()) => {}
-        Ok(_) => return refuse(StatusCode::CONFLICT, closed),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-    let busy = "Another request is waiting. Try again in half a minute.\n";
-    let Ok(_looking) = asks.looking.try_lock() else {
-        return refuse(StatusCode::TOO_MANY_REQUESTS, busy);
+    let busy = "Another request is waiting. Try again in two minutes.\n";
+    let not_now = |why| match why {
+        NoAsk::Closed => refuse(StatusCode::CONFLICT, closed),
+        NoAsk::Busy => refuse(StatusCode::TOO_MANY_REQUESTS, busy),
+        NoAsk::Enough => refuse(StatusCode::FORBIDDEN, USE_INVITATION),
     };
-    let Some(computer) = (asks.look)(device, asks.iphone).await else {
-        return refuse(StatusCode::FORBIDDEN, USE_INVITATION);
+    // Before anything else, so that nobody keeps this computer busy.
+    let Ok(state) = asks.store.read() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if let Err(why) = state.may_ask_welcome(asks.store.now(), device) {
+        return not_now(why);
+    }
+    let computer = match asks.whose(device).await {
+        Some(Whose::Own(computer)) => computer,
+        Some(Whose::Other) => return refuse(StatusCode::FORBIDDEN, USE_INVITATION),
+        Some(Whose::Unknown) | None => {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, NOT_KNOWN);
+        }
     };
     let now = asks.store.now();
     match asks.store.update(|s| s.ask_welcome(now, device, computer)) {
         Ok(Ok((key, number))) => Json(json!({ "number": number, "key": key })).into_response(),
-        Ok(Err(NoAsk::Closed)) => refuse(StatusCode::CONFLICT, closed),
-        Ok(Err(NoAsk::Busy)) => refuse(StatusCode::TOO_MANY_REQUESTS, busy),
-        Ok(Err(NoAsk::Enough)) => refuse(StatusCode::FORBIDDEN, USE_INVITATION),
+        Ok(Err(why)) => not_now(why),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }

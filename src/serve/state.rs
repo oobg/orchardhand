@@ -53,9 +53,9 @@ pub const INVITATION_LIFE: u64 = 10 * MINUTE;
 pub const WELCOME_LIFE: u64 = 5 * MINUTE;
 const GUESSES: u8 = 5;
 /// How many times computers can ask while one page is open.
-const PLEAS: u8 = 3;
+const PLEAS: usize = 3;
 /// Whoever asked and is not heard of for this long, is gone.
-const PLEA_LIFE: u64 = 30;
+const PLEA_LIFE: u64 = 2 * MINUTE;
 /// How long the page can still hear what became of it.
 const WELCOME_MEMORY: u64 = 2 * MINUTE;
 /// More at once are a mistake. The oldest ones end.
@@ -244,6 +244,8 @@ pub enum Step {
 /// Another computer of the owner that asks to be let in, see [`super::welcome`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plea {
+    /// The page answers with it, so that a button is only for the one that it shows.
+    pub id: String,
     /// The hash of what only the one who asked has.
     key: String,
     device: IpAddr,
@@ -296,8 +298,9 @@ pub struct Welcome {
     pub invitation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plea: Option<Plea>,
-    #[serde(default)]
-    pleas: u8,
+    /// Of all who asked. None comes twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    numbers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refused: Vec<IpAddr>,
     /// The take that keeps the agents out.
@@ -586,7 +589,7 @@ impl State {
             is_open: false,
             invitation: None,
             plea: None,
-            pleas: 0,
+            numbers: Vec::new(),
             refused: Vec::new(),
             take,
             gives_back,
@@ -627,6 +630,19 @@ impl State {
         self.welcome.as_ref().is_some_and(waits)
     }
 
+    /// Whether this device can ask now, if it is a computer of the owner.
+    pub fn may_ask_welcome(&self, now: u64, device: IpAddr) -> std::result::Result<(), NoAsk> {
+        let welcome = self.welcome.as_ref().filter(|_| self.may_be_asked(now));
+        let welcome = welcome.ok_or(NoAsk::Closed)?;
+        if welcome.refused.contains(&device) || welcome.numbers.len() >= PLEAS {
+            return Err(NoAsk::Enough);
+        }
+        match welcome.plea(now) {
+            Some(_) => Err(NoAsk::Busy),
+            None => Ok(()),
+        }
+    }
+
     /// Puts it on the page. Returns a key for the answer, and the number to compare.
     pub fn ask_welcome(
         &mut self,
@@ -634,21 +650,19 @@ impl State {
         device: IpAddr,
         computer: Computer,
     ) -> std::result::Result<(String, String), NoAsk> {
-        if !self.may_be_asked(now) {
-            return Err(NoAsk::Closed);
-        }
+        self.may_ask_welcome(now, device)?;
         let welcome = self.welcome.as_mut().ok_or(NoAsk::Closed)?;
-        if welcome.refused.contains(&device) || welcome.pleas >= PLEAS {
-            return Err(NoAsk::Enough);
-        }
-        if welcome.plea(now).is_some() {
-            return Err(NoAsk::Busy);
-        }
         let key = secret();
-        // The last two of six are as random as all.
-        let number = six_digits()[4..].to_owned();
-        welcome.pleas += 1;
+        let number = loop {
+            // The last two of six are as random as all.
+            let number = six_digits()[4..].to_owned();
+            if !welcome.numbers.contains(&number) {
+                break number;
+            }
+        };
+        welcome.numbers.push(number.clone());
         welcome.plea = Some(Plea {
+            id: secret(),
             key: hash(&key),
             device,
             computer,
@@ -680,9 +694,9 @@ impl State {
         }
     }
 
-    /// The owner's answer on the page. The number says to which one, because another
-    /// one may have come in between. `false` when it is gone.
-    pub fn answer_plea(&mut self, now: u64, number: &str, allows: bool) -> bool {
+    /// The owner's answer on the page, to the one with this [`Plea::id`]. `false` when it
+    /// is gone, also when another one came since.
+    pub fn answer_plea(&mut self, now: u64, id: &str, allows: bool) -> bool {
         let waits = |w: &&mut Welcome| w.step == Step::Waiting && w.until > now;
         let Some(welcome) = self.welcome.as_mut().filter(waits) else {
             return false;
@@ -690,7 +704,7 @@ impl State {
         let Some(plea) = welcome.plea.as_mut() else {
             return false;
         };
-        if !plea.is_there(now) || plea.number != number {
+        if !plea.is_there(now) || plea.is_allowed || !same(&plea.id, id) {
             return false;
         }
         if allows {
