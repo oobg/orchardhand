@@ -210,7 +210,7 @@ const ENGLISH: Words = Words {
         ("over", "This invitation is over"),
         (
             "again",
-            "To make a new one, run “ohand invite” on the computer.",
+            "To make a new one, do what the computer says, or run “ohand invite” there.",
         ),
         (
             "lost",
@@ -243,8 +243,8 @@ const ENGLISH: Words = Words {
         ("gone", "That agent is not waiting any more."),
         (
             "not_connected",
-            "If your agent does not connect, press Control-C on the computer, run “ohand invite” \
-             again, and let the agent ask again.",
+            "If your agent does not connect, press Control-C on the computer, run the same \
+             command again, and let the agent ask again.",
         ),
     ],
 };
@@ -279,7 +279,7 @@ const KOREAN: Words = Words {
         ("over", "이 초대는 끝났습니다"),
         (
             "again",
-            "새로 초대하려면 컴퓨터에서 ohand invite를 실행하세요.",
+            "새로 초대하려면 컴퓨터에 나온 안내를 따르거나, 컴퓨터에서 ohand invite를 실행하세요.",
         ),
         (
             "lost",
@@ -309,7 +309,7 @@ const KOREAN: Words = Words {
         ("gone", "그 에이전트는 더 기다리지 않습니다."),
         (
             "not_connected",
-            "에이전트가 연결되지 않으면 컴퓨터에서 Control-C를 누르고 ohand invite를 다시 실행한 뒤, \
+            "에이전트가 연결되지 않으면 컴퓨터에서 Control-C를 누르고 같은 명령을 다시 실행한 뒤, \
              에이전트에게 다시 물어보라고 하세요.",
         ),
     ],
