@@ -8,7 +8,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::words::{Line, Words};
 use crate::{
-    cli::terminal::{Terminal, letter},
+    cli::{
+        speak::{
+            News,
+            agents::{Act, Ended},
+        },
+        terminal::{Terminal, letter},
+    },
     ending::asked_to_end,
     phone::Result,
     serve::{
@@ -55,6 +61,8 @@ pub trait Home {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstUse {
     Done,
+    /// It did something, but nobody saw that its last step worked.
+    Began,
     /// It was disconnected before.
     Ended,
     /// Nobody saw it connected, and its login is over.
@@ -63,6 +71,10 @@ pub enum FirstUse {
 
 /// How long an app can take from the invitation to its connection, and a bit more.
 const COMING: Duration = Duration::from_secs(CODE_LIFE + 5);
+
+/// How long an agent can take from the Calculator to the 7. An agent has to think and to
+/// look in between.
+const PRESSING: Duration = Duration::from_secs(90);
 
 /// Returns whether the server was left running or ended as the owner wanted. `is_new`:
 /// the iPhone was paired just now.
@@ -225,6 +237,7 @@ async fn first_agent(home: &impl Home, is_served_here: bool) {
                 }
                 match home.first_use(&invitation).await {
                     FirstUse::Done => return home.say(&Line::AllSet.into()),
+                    FirstUse::Began => return home.say(&Line::OnlyBegan.into()),
                     FirstUse::Ended => {}
                     FirstUse::NeverCame => home.say(&Line::NeverCame.into()),
                 }
@@ -323,11 +336,18 @@ impl Home for Real<'_> {
 
     async fn first_use(&self, invitation: &str) -> FirstUse {
         let mut came = false;
+        let mut began: Option<Instant> = None;
         let start = Instant::now();
         loop {
             match agent(&self.store, invitation) {
                 Some(Agent::Used) => return FirstUse::Done,
                 Some(Agent::Waits) => came = true,
+                Some(Agent::Began) => {
+                    came = true;
+                    if began.get_or_insert_with(Instant::now).elapsed() >= PRESSING {
+                        return FirstUse::Began;
+                    }
+                }
                 Some(Agent::Ended) => return FirstUse::Ended,
                 Some(Agent::Away) if came => return FirstUse::Ended,
                 Some(Agent::Away) if start.elapsed() >= COMING => {
@@ -364,7 +384,9 @@ enum Agent {
     /// And it cannot get one with this invitation.
     Ended,
     Waits,
-    /// The iPhone got something from it.
+    /// It opened an app, or something of it arrived only in part.
+    Began,
+    /// All of an input after that arrived.
     Used,
 }
 
@@ -378,9 +400,18 @@ fn agent(store: &Store, invitation: &str) -> Option<Agent> {
         return Some(if may_come { Agent::Away } else { Agent::Ended });
     };
     let entries = journal::read(store, 1000).unwrap_or_default();
-    let mut entries = entries.iter();
-    let used = entries.any(|entry| entry.connection == *id && entry.result.starts_with("sent"));
-    Some(if used { Agent::Used } else { Agent::Waits })
+    let its = entries.iter().filter(|entry| entry.connection == *id);
+    let mut now = Agent::Waits;
+    for entry in its {
+        match News::of_entry(entry) {
+            Some(News::Agent(Act::Open, Ended::Sent) | News::Agent(_, Ended::Partly)) => {
+                now = Agent::Began;
+            }
+            Some(News::Agent(_, Ended::Sent)) => return Some(Agent::Used),
+            _ => {}
+        }
+    }
+    Some(now)
 }
 
 #[cfg(test)]
@@ -433,7 +464,22 @@ mod tests {
             let agent = agent(&store, "one");
             assert_eq!(agent, Some(Agent::Waits), "{connection} {result}");
         }
-        journal::write(&store, Kind::Action, &id, "-", "tap", "sent");
+        for (action, result) in [
+            ("iphone_open_app", "sent"),
+            ("iphone_tap", "not_sent"),
+            ("iphone_batch", "sent 1 of 3"),
+        ] {
+            journal::write(&store, Kind::Action, &id, "-", action, result);
+            assert_eq!(agent(&store, "one"), Some(Agent::Began), "{action}");
+        }
+        journal::write(
+            &store,
+            Kind::Action,
+            &id,
+            "-",
+            "iphone_batch",
+            "sent 3 of 3",
+        );
         assert_eq!(agent(&store, "one"), Some(Agent::Used));
         assert_eq!(agent(&store, "two"), Some(Agent::Ended));
     }
@@ -490,6 +536,15 @@ mod tests {
             assert_eq!(home.first_use(&invitation).await, FirstUse::Ended);
             assert_eq!(start.elapsed(), Duration::ZERO, "{again}");
         }
+
+        // It opened the Calculator and never pressed anything.
+        let invitation = store.update(invite).unwrap();
+        let id = store.update(|s| connect(s, &invitation)).unwrap();
+        journal::write(&store, Kind::Action, &id, "-", "iphone_open_app", "sent");
+        let start = Instant::now();
+        assert_eq!(home.first_use(&invitation).await, FirstUse::Began);
+        assert!(start.elapsed() >= PRESSING);
+        store.update(|s| s.disconnect_all()).unwrap();
 
         // One that came meanwhile stays.
         let invitation = store.update(invite).unwrap();

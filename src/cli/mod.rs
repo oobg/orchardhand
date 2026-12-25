@@ -341,6 +341,9 @@ pub enum Command {
     Open {
         /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
+        /// A link for this app to open, such as https://maps.apple.com/?q=coffee for com.apple.Maps. It needs the bundle ID
+        #[arg(long)]
+        link: Option<String>,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
@@ -469,9 +472,10 @@ pub enum Command {
         #[arg(long)]
         json: bool,
         /// Also say aloud on this computer when commands start, end or are refused
-        /// and who has control. Never says the name of an app or typed text
-        #[arg(long)]
-        speak: bool,
+        /// and who has control. Never says the name of an app or typed text. In a
+        /// terminal in the language of this computer, or choose with --speak=ko
+        #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true)]
+        speak: Option<Option<elements::Language>>,
     },
     /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
     /// hint, because it may have changed since
@@ -1253,7 +1257,13 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             });
         }
         Command::Events { json, speak } => {
-            let speaker = speak.then(Speaker::start).transpose()?;
+            let speaker = match speak {
+                Some(language) => {
+                    let language = language.unwrap_or_else(language_of_a_command);
+                    Some(Speaker::start(language).await?)
+                }
+                None => None,
+            };
             let each = |event: &serde_json::Value| {
                 if let Some(speaker) = &speaker {
                     speaker.hear(event);
@@ -1291,7 +1301,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     ended?;
                     eprintln!("The connection was closed.");
                     if let Some(speaker) = speaker {
-                        speaker.finish(News::Control("The connection was closed.")).await;
+                        speaker.finish(News::Control(speak::CLOSED)).await;
                     }
                 }
                 _ = tokio::signal::ctrl_c() => {}
@@ -1736,10 +1746,10 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
 /// IDs have a dot, and names never do.
 fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     let mut apps: Vec<&mut String> = match request {
-        Request::Open { app, .. } => vec![app],
+        Request::Open { app, .. } | Request::Follow { app, .. } => vec![app],
         Request::Batch { steps, .. } => {
             let each = steps.iter_mut().filter_map(|step| match step {
-                answer::Move::Open { app } => Some(app),
+                answer::Move::Open { app, .. } => Some(app),
                 _ => None,
             });
             each.collect()
@@ -2541,8 +2551,17 @@ fn language_of_the_reader() -> elements::Language {
 }
 
 fn language_of_this_computer() -> elements::Language {
+    spoken(setup::words::Language::of_this_computer())
+}
+
+/// English unless somebody reads it in a terminal.
+fn language_of_a_command() -> elements::Language {
+    spoken(terminal::Terminal::of_a_command().language())
+}
+
+fn spoken(language: setup::words::Language) -> elements::Language {
     use setup::words::Language;
-    match Language::of_this_computer() {
+    match language {
         Language::Korean => elements::Language::Korean,
         Language::English => elements::Language::English,
     }
@@ -2756,9 +2775,18 @@ fn request(command: Command) -> Result<Asked> {
             };
             (Request::Login { entry, submit }, None, out)
         }
-        Command::Open { app, image, out } => {
+        Command::Open {
+            app,
+            link,
+            image,
+            out,
+        } => {
             let show = image.is_some();
-            (Request::Open { app, show }, image, out)
+            let request = match link {
+                Some(link) => Request::Follow { app, link, show },
+                None => Request::Open { app, show },
+            };
+            (request, image, out)
         }
         Command::Home { image, out } => {
             let request = Request::Go {
@@ -2995,7 +3023,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
         value.to_string()
     } else {
-        describe(answer)
+        describe(&told_in(answer, Terminal::of_a_command().language()))
     };
     // Standard output belongs to the picture then.
     if to_stdout {
@@ -3039,6 +3067,19 @@ fn forget_picture(file: &Path) -> bool {
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start))
         .is_ok_and(|()| start == *b"\x89PNG\r\n\x1a\n");
     is_picture && std::fs::remove_file(file).is_ok()
+}
+
+/// With the reason in the language of whoever reads it, where that is known. The code and
+/// all other words stay.
+fn told_in(answer: &Answer, language: setup::words::Language) -> Answer {
+    let mut answer = answer.clone();
+    if language == setup::words::Language::Korean
+        && let Some(why) = &mut answer.reason
+        && let Some(korean) = why::in_korean(&why.message)
+    {
+        why.message = korean;
+    }
+    answer
 }
 
 pub(crate) fn describe(answer: &Answer) -> String {
