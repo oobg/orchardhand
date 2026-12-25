@@ -14,12 +14,14 @@ use tokio::time::sleep;
 use super::{
     SWIPE_SECONDS,
     answer::{
-        Answer, Ending, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request, Step,
-        Wait, Way, Why,
+        Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request,
+        Step, Wait, Way, Why,
     },
     calls::{Calls, Measured},
     devices::Found,
-    links, names, picture,
+    links,
+    logins::{self, Went},
+    names, picture,
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
@@ -41,6 +43,7 @@ use crate::{
     guide,
     phone::Point,
     serve::state::is_bundle_id,
+    vault::{self, Failure, OnePassword, Vault},
 };
 
 /// How often a running input looks whether the owner took control.
@@ -106,6 +109,9 @@ pub struct Session {
     /// The last lists of what can be tapped.
     lists: Lists,
     steps: Steps,
+    /// Where `ohand login` gets passwords. `None` while the server shares the connection,
+    /// because its page shows the screen all the time.
+    vault: Option<Arc<dyn Vault>>,
 }
 
 /// An app that was looked up by name.
@@ -177,7 +183,15 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        Self::over(control, calls, rules, switcher, fresh, Steps::default())
+        let session = Self::over(control, calls, rules, switcher, fresh, Steps::default());
+        session.with_vault(Arc::new(OnePassword))
+    }
+
+    /// Takes passwords from there instead.
+    #[must_use]
+    pub fn with_vault(self, vault: Arc<dyn Vault>) -> Self {
+        let vault = Some(vault);
+        Self { vault, ..self }
     }
 
     /// On a connection that others use too. `calls` and `switcher` have to hear of
@@ -205,6 +219,7 @@ impl Session {
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
+            vault: None,
         }
     }
 
@@ -310,6 +325,11 @@ impl Session {
         self.steps.note(|trail| trail.command(request, &answer));
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
+        if let Request::Login { .. } = request {
+            // One call for each key would say how long the password is.
+            answer.timing.clear();
+            answer.calls.clear();
+        }
         answer
     }
 
@@ -334,7 +354,9 @@ impl Session {
             Request::Apps => self.apps(timer).await,
             Request::Screen => self.screen(timer).await,
             Request::Read { json, ids, part } => match self.read(*json, *ids, part, timer).await {
-                Err(why) if self.is_guided(&why).await => self.read_guided(*json, timer).await,
+                Err(why) if self.is_guided(&why).await => {
+                    self.read_guided(*json, part, timer).await
+                }
                 read => read,
             },
             Request::Check { json } => self.check(*json, timer).await,
@@ -386,11 +408,16 @@ impl Session {
                     tapped => tapped,
                 }
             }
+            Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
             Request::SwipeRead { way, screen, show } => {
                 self.swipe_read(*way, screen, *show, timer).await
             }
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
+            Request::Glance { named } => match self.glance(named, timer).await {
+                Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
+                glance => glance,
+            },
             Request::TapSpot {
                 spot,
                 press,
@@ -667,17 +694,7 @@ impl Session {
         answer.text = Some(if json {
             elements::json(&tree)
         } else {
-            elements::part(&tree, part, false).map_err(|none| match none {
-                NoSection::Unknown => Why::new(
-                    Code::Invalid,
-                    "no section has this name now; see them with `ohand screen --outline`",
-                ),
-                NoSection::Incomplete => Why::new(
-                    Code::NoData,
-                    "a part of the screen did not arrive, and what did has no section with this \
-                     name; repeat the command",
-                ),
-            })?
+            text_of(&tree, part)?
         });
         tree.told.set();
         Ok(answer)
@@ -693,8 +710,9 @@ impl Session {
             && matches!(self.control.front().await, Ok(front) if is_guided(&policy, &front))
     }
 
-    /// Reads a protected app that agents may open, and tells only what [`guide`] knows.
-    async fn read_guided(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    /// Reads a protected app that agents may open. Comes back with only what [`guide`]
+    /// knows of it, and what marks the reading as told.
+    async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         self.allowed(&Front::Home)?;
         let how = Read {
@@ -715,18 +733,33 @@ impl Session {
             unread => Why::from(unread),
         })?;
         let policy = self.still_permitted()?;
-        let front = tree.front.as_ref();
-        if !front.is_some_and(|front| is_guided(&policy, front)) {
-            return Err(changed());
-        }
-        let view = guide::told(&tree);
+        let front = tree.front.clone();
+        let front = front.filter(|front| is_guided(&policy, front));
+        Ok((front.ok_or_else(changed)?, guide::told(&tree)))
+    }
+
+    async fn read_guided(
+        &mut self,
+        json: bool,
+        part: &Part,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let (_, view) = self.guided_tree(timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.text = Some(match json {
             true => elements::json(&view),
-            false => elements::text(&view),
+            false => text_of(&view, part)?,
         });
-        tree.told.set();
+        view.told.set();
         Ok(answer)
+    }
+
+    /// Only the known rows that are on or off. For everything else the answer is the same
+    /// as when nothing has this name, whether it is there or not.
+    async fn glance_guided(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, mut view) = self.guided_tree(timer).await?;
+        view.elements.retain(|element| element.on.is_some());
+        glance_at(&front, &view, named)
     }
 
     /// Taps only what leads to another screen of the app, see [`guide`].
@@ -762,9 +795,8 @@ impl Session {
         };
         let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
         let pick = move |tree: &Tree| {
-            let picked = guide::reference(tree, &pick(&guide::told(tree))?);
-            let picked = picked.filter(|picked| guide::may_press(tree, picked));
-            picked.ok_or_else(|| ONLY_ROWS.into())
+            let picked = pick(&guide::told(tree))?;
+            guide::to_press(tree, &picked).ok_or_else(|| ONLY_ROWS.into())
         };
         self.seen = None;
         let control = self.asking();
@@ -1169,6 +1201,11 @@ impl Session {
                 None => Err(Why::new(Code::ValueUnknown, "the slider was not moved")),
             },
         }
+    }
+
+    async fn glance(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, tree) = self.tree(false, true, timer).await?;
+        glance_at(&front, &tree, named)
     }
 
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
@@ -1749,6 +1786,81 @@ impl Session {
         Ok(answer)
     }
 
+    /// Types the password of an entry into the app that the owner allowed it for. It is only
+    /// asked for once there is a field for it, and nothing here is tried twice.
+    async fn log_in(
+        &mut self,
+        entry: &str,
+        submit: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let program = self.vault.clone().ok_or_else(|| {
+            Why::new(
+                Code::NeverHere,
+                "`ohand login` does not work while `ohand serve` runs yet",
+            )
+        })?;
+        let dir = self.rules.folder().to_owned();
+        let allowed = logins::find(&dir, entry)?;
+        self.recheck_switcher(timer).await;
+        let front = self.front().await?;
+        if front != Front::App(allowed.app.clone()) {
+            return Err(match front {
+                Front::Locked => Why::new(Code::Locked, "the iPhone is locked"),
+                _ => Why::new(
+                    Code::WrongApp,
+                    "the app that the owner allowed this entry for is not in front",
+                ),
+            });
+        }
+        let expect = Expect::App(allowed.app.clone());
+        let control = self.asking();
+        let field = control.password_field(expect.clone()).await;
+        field.map_err(|reason| Why::from(&reason))?;
+        let place = allowed.place();
+        logins::asking(&dir, &allowed)?;
+        vault::leave_no_dump();
+        let secret = program.password(&allowed.program, &place);
+        let secret = self.while_permitted(secret).await?;
+        if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
+            logins::came(&dir, &allowed)?;
+        }
+        let secret = secret.map_err(|e| Why::new(Code::VaultFailed, e.to_string()))?;
+        // The owner may have taken it back meanwhile.
+        logins::begin(&dir, &allowed)?;
+        self.seen = None;
+        let typing = control.type_password(expect, secret, submit);
+        let (report, stopped) = self.watched(typing).await;
+        let went = match report.outcome {
+            Outcome::Sent => Some(Went::Out),
+            Outcome::NotSent => Some(Went::Nowhere),
+            // It counts as cut off.
+            Outcome::Unknown => None,
+        };
+        let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        let mut answer = self.conclude((report, stopped), false, timer).await;
+        // Whether something changed on the screen says nothing about the login.
+        answer.state = None;
+        if let Err(e) = noted
+            && answer.reason.is_none()
+        {
+            answer.reason = Some(Why::new(Code::RulesUnreadable, e.to_string()));
+        }
+        Ok(answer)
+    }
+
+    /// Gives up on what sends nothing once the owner changes the rules.
+    async fn while_permitted<T>(&self, work: impl Future<Output = T>) -> Result<T, Why> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut work => return self.still_permitted().map(|_| done),
+                () = sleep(WATCH) => { self.still_permitted()?; }
+            }
+        }
+    }
+
     /// Runs an input, and stops it when the owner changes the rules meanwhile.
     async fn watched<T: Interrupted>(&self, input: impl Future<Output = T>) -> (T, Option<Why>) {
         tokio::pin!(input);
@@ -2211,6 +2323,22 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
     })
 }
 
+/// What the one element with this name says, unless that is withheld.
+fn glance_at(front: &Front, tree: &Tree, named: &Named) -> Result<Answer, Why> {
+    let says = elements::says(tree, named).map_err(|why| Why::from(&why))?;
+    let says = says.ok_or_else(|| Why::new(Code::Withheld, "its value is not shown"))?;
+    let mut answer = Answer::new(Ending::Ok, None);
+    answer.app = name_of(front);
+    answer.glance = Some(Glance {
+        app: answer.app.clone(),
+        kind: says.kind,
+        value: says.value,
+        on: says.on,
+        enabled: says.enabled,
+    });
+    Ok(answer)
+}
+
 /// A protected app that agents may open.
 fn is_guided(policy: &Policy, front: &Front) -> bool {
     matches!(front, Front::App(id) if policy.protects(id) && policy.may_open(id))
@@ -2219,8 +2347,22 @@ fn is_guided(policy: &Policy, front: &Front) -> bool {
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
                       reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
                       home or open another app";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here. Ask the owner to \
-                         do the rest";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
+                         owner types. Ask the owner to do the rest";
+
+fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
+    elements::part(tree, part, false).map_err(|none| match none {
+        NoSection::Unknown => Why::new(
+            Code::Invalid,
+            "no section has this name now; see them with `ohand screen --outline`",
+        ),
+        NoSection::Incomplete => Why::new(
+            Code::NoData,
+            "a part of the screen did not arrive, and what did has no section with this name; \
+             repeat the command",
+        ),
+    })
+}
 
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {

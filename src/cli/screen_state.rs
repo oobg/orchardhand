@@ -10,14 +10,17 @@ use std::{
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout},
+};
 
 use super::{
     answer::Why,
     rules::{Policy, Rules},
 };
 use crate::control::{
-    Changes, Front,
+    Changes, Front, Scene,
     keys::Layout,
     tree::{Keys, Surface},
 };
@@ -296,6 +299,30 @@ impl Shown {
     /// Tells when something was noted, which may say the same as before.
     pub(crate) fn news(&self) -> watch::Receiver<()> {
         self.news.subscribe()
+    }
+
+    /// Comes back when the screen moved after `since` and is still again, or goes on moving
+    /// for a while. Never while nothing tells when it moves.
+    pub(crate) async fn moved(&self, since: Instant) {
+        let mut news = self.news();
+        loop {
+            let changes = self.inner().watching.as_ref().map(|(c, _)| c.clone());
+            let moved = async {
+                let has_moved = |scene: &Scene| scene.last_moved().is_some_and(|at| at > since);
+                if let Some(mut changes) = changes
+                    && changes.wait_for(has_moved).await.is_ok()
+                {
+                    let _ = timeout(DRAWS, changes.wait_for(|scene| scene.is_still)).await;
+                } else {
+                    std::future::pending().await
+                }
+            };
+            tokio::select! {
+                () = moved => return,
+                // It may be watched only now, or again.
+                _ = news.changed() => {}
+            }
+        }
     }
 
     pub(crate) fn is_in_front(&self, front: &Front, asked: When) {

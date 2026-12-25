@@ -63,6 +63,7 @@ use crate::{
         tree::{Read, Told, Tree, Unread},
     },
     elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
+    guide,
     phone::Point,
 };
 
@@ -1236,9 +1237,13 @@ fn unclear(front: &Front) -> &'static str {
 }
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
-const GUIDED: &str = "the user lets you open this app for them, but you can neither see nor use it. Ask the user \
-to do the rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened it, or \
-within 5 minutes after the user gave control back in it with `ohand take` and `ohand give`";
+const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
+the rows that are known, and iphone_tap with `name` opens some of them. There is no picture. Ask the user to do the \
+rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened or last read it, for \
+at most 5 minutes after you opened it, or within 5 minutes after the user gave control back in it with `ohand take` \
+and `ohand give`";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, and nothing \
+while the user types. Ask the user to do the rest";
 const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -1705,6 +1710,12 @@ fn protects_any(access: &dyn Access) -> bool {
     !access.protected().is_ok_and(|apps| apps.is_empty())
 }
 
+/// These apps, but for one that agents may open.
+fn without(mut apps: Vec<String>, guided: Option<&str>) -> Vec<String> {
+    apps.retain(|app| guided.is_none_or(|guided| !app.eq_ignore_ascii_case(guided)));
+    apps
+}
+
 fn check_guided(access: &dyn Access, app: Option<&str>) -> Result<(), String> {
     match app {
         Some(app) if !access.may_open(app)? => Err(PROTECTED_TO_OPEN.into()),
@@ -1879,9 +1890,9 @@ impl Hands<'_> {
         }
     }
 
-    /// Like [`Self::front`], for an input that only leaves it. Also says whether that is
-    /// Settings while agents may only open it, see [`Guiding`].
-    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
+    /// Like [`Self::front`], but it can also be the protected app that agents may open.
+    /// Then it is named, because [`guide`] says what may be told and pressed there.
+    async fn front_there(&mut self, run: &Run<'_>) -> Result<(Front, Option<String>), String> {
         let front = self.phone.front().await.map_err(|reason| {
             *self.dead = reason == Reason::Stopped;
             explain(&reason)
@@ -1889,14 +1900,22 @@ impl Hands<'_> {
         self.switcher.saw(&front);
         match &front {
             Front::App(id) if self.access.is_protected(id)? && self.access.may_open(id)? => {
-                if !self.guiding.may_leave(&run.caller.connection).await {
-                    return Err(GUIDED.into());
-                }
                 run.apps.borrow_mut().clear();
-                Ok((front, true))
+                let guided = id.clone();
+                Ok((front, Some(guided)))
             }
-            _ => Ok((self.may_use(run, front)?, false)),
+            _ => Ok((self.may_use(run, front)?, None)),
         }
+    }
+
+    /// For an input that only leaves what is in front. Also says whether that is the app
+    /// that agents may only open, see [`Guiding`].
+    async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
+        let (front, guided) = self.front_there(run).await?;
+        if guided.is_some() && !self.guiding.may_leave(&run.caller.connection).await {
+            return Err(GUIDED.into());
+        }
+        Ok((front, guided.is_some()))
     }
 
     /// The same, unless it is or could be a protected app.
@@ -2028,16 +2047,39 @@ impl Hands<'_> {
     }
 
     /// What is on the screen, and the app that was in front all the time. The same
-    /// rules as for a picture.
+    /// rules as for a picture, but [`guide`] tells a part of an app that agents may open.
     async fn tree(
         &mut self,
         run: &Run<'_>,
         ids: bool,
         is_part: bool,
     ) -> Result<(Front, Tree), String> {
+        match self.tree_of(run, ids, is_part, None).await {
+            Err(why) if why == GUIDED => {}
+            read => return read,
+        }
+        let (_, guided) = self.front_there(run).await?;
+        let guided = guided.ok_or(CHANGED_WHILE_READING)?;
+        let asked = Instant::now();
+        let (front, tree) = self.tree_of(run, true, true, Some(&guided)).await?;
+        self.guiding.read(&run.caller.connection, asked, &tree);
+        Ok((front, guide::told(&tree)))
+    }
+
+    /// With `guided`, only that protected app is read, and all of it.
+    async fn tree_of(
+        &mut self,
+        run: &Run<'_>,
+        ids: bool,
+        is_part: bool,
+        guided: Option<&str>,
+    ) -> Result<(Front, Tree), String> {
         // The reading itself makes sure of the app in front, but knows no app switcher.
         if self.switcher.is_open() || self.switcher.memory.watch.is_leaving() {
-            let before = self.front(run).await?;
+            let before = match guided {
+                Some(_) => self.front_there(run).await?.0,
+                None => self.front(run).await?,
+            };
             if self.switcher.memory.watch.is_leaving() {
                 self.wait_for_switcher(&before).await;
             }
@@ -2049,7 +2091,7 @@ impl Hands<'_> {
         *run.keep_out.borrow_mut() = Some(keep_out.clone());
         let gone = self.access.ended(self.readers);
         let how = Read {
-            keep_out,
+            keep_out: without(keep_out, guided),
             gone: gone.clone(),
             quick: !ids,
             reader: run.caller.connection.clone(),
@@ -2075,8 +2117,14 @@ impl Hands<'_> {
         let tree = match tree {
             Ok(tree) => tree,
             Err(Unread::Refused(reason)) => {
+                if let Some(front) = reason.front() {
+                    self.guiding.saw(front);
+                }
                 // What is in front now says more.
-                self.front(run).await?;
+                match guided {
+                    Some(_) => self.front_there(run).await?.0,
+                    None => self.front(run).await?,
+                };
                 return Err(match &reason {
                     Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_) => {
                         CHANGED_WHILE_READING.into()
@@ -2089,8 +2137,18 @@ impl Hands<'_> {
         };
         let front = tree.front.clone().ok_or(CHANGED_WHILE_READING)?;
         self.switcher.saw(&front);
-        let front = self.may_use(run, front)?;
-        self.switcher.memory.was_told(&tree, asked);
+        self.guiding.saw(&front);
+        let front = match guided {
+            Some(app) if matches!(&front, Front::App(id) if id.eq_ignore_ascii_case(app)) => {
+                check_guided(&**self.access, Some(app))?;
+                front
+            }
+            Some(_) => return Err(CHANGED_WHILE_READING.into()),
+            None => self.may_use(run, front)?,
+        };
+        if guided.is_none() {
+            self.switcher.memory.was_told(&tree, asked);
+        }
         Ok((front, tree))
     }
 
@@ -2113,10 +2171,9 @@ impl Hands<'_> {
     /// The control module, which leaves the protected apps alone. From here on,
     /// protecting another one ends the request. `guided` is the one that is being opened.
     fn apart(&self, run: &Run<'_>, guided: Option<&str>) -> Result<Control, String> {
-        let mut apps = self.access.protected()?;
+        let apps = self.access.protected()?;
         *run.keep_out.borrow_mut() = Some(apps.clone());
-        apps.retain(|app| guided.is_none_or(|guided| !app.eq_ignore_ascii_case(guided)));
-        Ok(self.phone.keeping_out(apps))
+        Ok(self.phone.keeping_out(without(apps, guided)))
     }
 
     /// Asks for all of the owner's rules again right before every input.
@@ -2303,16 +2360,12 @@ impl Hands<'_> {
             Order::Open { app, .. } => Some(self.app_called(app).await?),
             _ => None,
         };
-        // Agents may open it, and then neither see nor use it.
-        let guided = match &opened {
+        // Agents may open it, and then only show the way in it.
+        let mut guided = match &opened {
             Some(app) if !self.access.may_open(app)? => return Err(PROTECTED_TO_OPEN.into()),
             Some(app) if self.access.is_protected(app)? => Some(app.clone()),
             _ => None,
         };
-        if guided.is_some() {
-            then = Then::Nothing;
-            *run.guided.borrow_mut() = guided.clone();
-        }
         let named = match run.order {
             Order::Tap { capture, .. }
             | Order::Scroll { capture, .. }
@@ -2321,16 +2374,31 @@ impl Hands<'_> {
         };
         let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
+            None if chosen.is_some() => {
+                let (front, app) = self.front_there(run).await?;
+                guided = app;
+                (front, false)
+            }
             None => (self.front_for(run, named).await?, false),
         };
-        // Nobody can look at an app that may only be opened.
+        // It is left without a look, see [`Guiding`].
         if must_look && !in_guided {
             return Err(LEFT.into());
         }
         if front == Front::Locked {
             return Err(LOCKED.into());
         }
-        if guided.is_none() {
+        let mut hides_picture = false;
+        if guided.is_some() {
+            if chosen.as_ref().is_some_and(|c| c.press != Press::Once) {
+                return Err(ONLY_ROWS.into());
+            }
+            hides_picture = then == Then::Picture;
+            if hides_picture {
+                then = Then::Nothing;
+            }
+            *run.guided.borrow_mut() = guided.clone();
+        } else {
             run.apps.borrow_mut().extend(opened.clone());
         }
         let seen = match run.order {
@@ -2381,7 +2449,11 @@ impl Hands<'_> {
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
         let grants = match guided {
-            Some(_) => None,
+            Some(_) if opened.is_some() => None,
+            Some(_) => {
+                self.guiding.tapped(&run.caller.connection);
+                None
+            }
             None => Some(self.guiding.end()),
         };
         run.give(&**self.access);
@@ -2405,10 +2477,12 @@ impl Hands<'_> {
                     again,
                 }),
             ) => {
+                let keep_out = run.keep_out.borrow().clone().unwrap_or_default();
+                let is_guided = guided.is_some();
                 let tap = TapRead {
                     how: Read {
-                        keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
-                        quick: true,
+                        keep_out: without(keep_out, guided.as_deref()),
+                        quick: !is_guided,
                         reader: run.caller.connection.clone(),
                         ..Read::default()
                     },
@@ -2419,21 +2493,48 @@ impl Hands<'_> {
                 };
                 let (mut pick, why) = elements::picker(elements::Wanted::Named(named));
                 let (steps, app) = (task.clone(), learn::app_of(&front));
+                let is_typing = Arc::new(AtomicBool::new(false));
+                let typing = is_typing.clone();
                 let pick = move |tree: &Tree| {
-                    let picked = pick(tree)?;
-                    let named = elements::named(tree, &picked);
+                    typing.store(is_guided && guide::is_typing(tree), Ordering::Relaxed);
+                    let known = is_guided.then(|| guide::told(tree));
+                    let mut picked = pick(known.as_ref().unwrap_or(tree))?;
+                    let named = elements::named(known.as_ref().unwrap_or(tree), &picked);
+                    if is_guided {
+                        picked = guide::to_press(tree, &picked).ok_or(ONLY_ROWS)?;
+                    }
                     steps.note(|trail| trail.aims(app.clone(), named));
                     Ok(picked)
                 };
                 let mut report = control.tap_read(tap, pick).await;
+                // When nothing was tapped, it can come with a newer reading.
+                let newer = report.tree.as_ref().filter(|_| is_guided);
+                if is_typing.load(Ordering::Relaxed) || newer.is_some_and(guide::is_typing) {
+                    self.guiding.typing();
+                }
+                if is_guided && report.outcome == Outcome::NotSent && newer.is_none() {
+                    // Its reason need not say that another app came to the front.
+                    self.front_there(run).await?;
+                }
+                if is_guided {
+                    // They could show more than is told.
+                    (report.screen, report.capture) = (None, None);
+                    if matches!(report.reason, Some(Reason::Overlapped(_))) {
+                        report.reason = Some(Reason::Covered);
+                    }
+                }
                 if report.outcome == Outcome::NotSent && report.reason == Some(Reason::ScreenMoved)
                 {
                     // Its own words are about a picture.
                     report.reason = Some(Reason::Moved);
                 }
                 found = match (&report.reason, report.tree.take()) {
-                    (Some(Reason::NotPicked(_)), _) => why().map(|why| (NOT_ONE, why.to_string())),
+                    (Some(Reason::NotPicked(_)), _) => match why() {
+                        Some(why) => Some((NOT_ONE, why.to_string())),
+                        None => return Err(ONLY_ROWS.into()),
+                    },
                     (_, Some(tree)) => {
+                        let tree = if is_guided { guide::told(&tree) } else { tree };
                         let list = again.and_then(|goal| self.list(run, &tree, &goal).ok());
                         let text = match list {
                             Some(list) => list.text,
@@ -2488,23 +2589,33 @@ impl Hands<'_> {
         };
         run.ended.set(Some(report.outcome));
         run.left_behind.replace(report.left_behind().collect());
+        let is_opened = opened.is_some();
         task.note(|trail| learn::ended(trail, run.order, &report, opened));
+        let seen = [
+            report.reason.as_ref().and_then(Reason::front),
+            report.front.as_ref(),
+        ];
+        let seen: Vec<Front> = seen.into_iter().flatten().cloned().collect();
         if run.stopping.get() {
+            seen.iter().for_each(|front| self.guiding.saw(front));
             return Err("it was stopped".into());
         }
         let is_still = is_still_after(&mut events, report.input).await;
         match (report.outcome, grants) {
             (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
-            (Outcome::Sent, None) if !in_guided => self.guiding.opened(&run.caller.connection),
+            (Outcome::Sent, None) if is_opened && !in_guided => {
+                self.guiding.opened(&run.caller.connection)
+            }
             _ => {}
         }
+        seen.iter().for_each(|front| self.guiding.saw(front));
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
-        if guided.is_some() && acted.outcome == Outcome::Sent {
+        if guided.is_some() && (is_opened || hides_picture) && acted.outcome == Outcome::Sent {
             acted.add(GUIDED);
         }
         if let Some((why, found)) = found {
             // A protected app could have come to the front.
-            self.front(run).await?;
+            self.front_there(run).await?;
             acted.detail = Some(why.into());
             acted.found = Some(found);
         }
@@ -2744,7 +2855,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 29] = [
+const FOR_OWNER: [(&str, &str); 30] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -2785,7 +2896,14 @@ const FOR_OWNER: [(&str, &str); 29] = [
     (NO_SUCH_APP, "No single installed app has this name."),
     (PROTECTED, "You protect the app that is in front."),
     (PROTECTED_TO_OPEN, "You protect this app."),
-    (GUIDED, "Agents may only open the app that is in front."),
+    (
+        GUIDED,
+        "Agents may only show you the way in the app that is in front.",
+    ),
+    (
+        ONLY_ROWS,
+        "You protect this app, and this would do more than open another screen.",
+    ),
     (HIDDEN, "The iPhone does not say which app is in front."),
     (UNCLEAR, "It is not clear which app is in front."),
     (ASKS_LOCATION, "iOS asked something about the location."),

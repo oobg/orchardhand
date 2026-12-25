@@ -506,7 +506,10 @@ impl<C: Connect> Worker<C> {
     }
 
     /// `None` when the phone does not show it.
-    async fn wait_for_tree(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+    pub(super) async fn wait_for_tree(
+        &mut self,
+        reading: TreeReading,
+    ) -> Result<Option<RawTree>, Reason> {
         let over = over(self.turn.clone(), self.closing.clone());
         let result = tokio::select! {
             biased;
