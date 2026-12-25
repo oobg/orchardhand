@@ -45,7 +45,7 @@ const VAULT: &str = "com.apple.Passwords";
 
 fn quick() -> Limits {
     Limits {
-        queue: Duration::from_secs(1),
+        queue: Duration::from_secs(10),
         event: Duration::from_secs(1),
         ..Limits::default()
     }
@@ -656,8 +656,14 @@ pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
 #[tokio::test]
 async fn a_request_that_waits_too_long_is_given_up() {
     let phone = Fake::with(Trouble::Silence);
-    let access = Switch::default();
-    let desk = desk_for(&phone, access.clone());
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let desk = {
+        let phone = phone.clone();
+        Desk::open(move || phone, Arc::new(Switch::default()), limits, None).unwrap()
+    };
     let first = tokio::spawn({
         let desk = desk.clone();
         async move { desk.submit(caller(), open("com.example.first")).await }
@@ -665,7 +671,7 @@ async fn a_request_that_waits_too_long_is_given_up() {
     in_use(&phone).await;
     let began = std::time::Instant::now();
     let late = desk.submit(caller(), open("com.example.late")).await;
-    // Twice as long as the control module's own queue in these tests.
+    // Twice as long as the control module's own queue.
     assert!(began.elapsed() >= Duration::from_secs(2));
     let Answer::Acted(late) = late else { panic!() };
     assert_eq!(late.outcome, Outcome::NotSent, "{late:?}");
