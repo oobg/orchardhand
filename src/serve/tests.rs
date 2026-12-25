@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     control::{
-        App, Direction, Front, Outcome, Press,
+        App, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
     },
@@ -493,6 +493,73 @@ async fn says_that_only_apps_get_no_answer() {
     result(server.call("iphone_open_app", open)).await;
     let status = result(server.call("iphone_status", json!({}))).await;
     assert_eq!(status["content"][0]["text"], "ready");
+}
+
+#[tokio::test]
+async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
+    let server = start(Fake::default()).await;
+    let iphone = async || {
+        let status = result(server.call("iphone_status", json!({}))).await;
+        status["structuredContent"]["iphone"].clone()
+    };
+    let unknown = iphone().await;
+    assert_eq!(
+        (&unknown["connected"], &unknown["locked"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        (&unknown["battery"], &unknown["way"]),
+        (&json!("unknown"), &json!("unknown"))
+    );
+    assert_eq!(unknown["stops"], json!([]));
+    assert!(
+        unknown["answered_ms_ago"].as_u64().unwrap() < 5000,
+        "{unknown}"
+    );
+
+    server.phone.power(Power {
+        percent: Some(12),
+        charging: Some(false),
+    });
+    server.phone.show(Front::Locked);
+    let looks = server.phone.looks();
+    let bad = iphone().await;
+    assert_eq!(
+        (&bad["battery"], &bad["charging"]),
+        (&json!(12), &json!(false))
+    );
+    assert_eq!(bad["stops"], json!(["locked", "low_battery"]));
+    assert_eq!(bad["cause"]["code"], "locked");
+    assert!(server.phone.actions().is_empty());
+    assert_eq!(
+        (server.phone.looks(), server.phone.preparations()),
+        (looks, 0)
+    );
+
+    // Which protected app is in front is not said, only that it is one.
+    server.store.update(|s| s.protect(VAULT.into())).unwrap();
+    server.phone.show(app_in_front(VAULT));
+    let status = result(server.call("iphone_status", json!({}))).await;
+    assert!(!status.to_string().contains(VAULT), "{status}");
+}
+
+#[tokio::test]
+async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
+    let server = start(Fake::with(Trouble::Unreachable)).await;
+    let status = async || result(server.call("iphone_status", json!({}))).await;
+    while status().await["structuredContent"]["iphone"]["cause"]["code"] == "connecting" {
+        sleep(Duration::from_millis(20)).await;
+    }
+    let status = status().await;
+    let iphone = &status["structuredContent"]["iphone"];
+    assert_eq!(iphone["stops"], json!(["unreachable"]));
+    assert_eq!(iphone["answered_ms_ago"], "unknown");
+    assert_eq!(iphone["cause"]["code"], "unknown");
+    assert!(iphone["cause"]["next"].is_string(), "{iphone}");
+    assert!(
+        !status.to_string().contains("there is no iPhone"),
+        "{status}"
+    );
 }
 
 #[tokio::test]
@@ -2327,6 +2394,65 @@ fn keypad_tree() -> RawTree {
         ],
         has_ended: true,
         ..RawTree::default()
+    }
+}
+
+/// As with `ohand serve --fake`, which the README gives to try the server.
+#[tokio::test]
+async fn the_pretend_iphone_can_be_tapped_by_name() {
+    let server = start(Fake::default()).await;
+    let tap = json!({ "name": "Pick", "screen": read_now(&server).await, "show": false });
+    let tapped = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+}
+
+#[tokio::test]
+async fn a_refusal_says_what_to_do_next() {
+    let phone = Fake::default();
+    phone.shows(RawTree {
+        orientation: None,
+        ..keypad_tree()
+    });
+    let server = start(phone).await;
+    let screen = &read_now(&server).await;
+    let text = json!({ "text": "hi", "keyboard": "english" });
+    for (tool, arguments, next) in [
+        (
+            "iphone_scroll",
+            json!({ "direction": "down" }),
+            "iphone_screenshot",
+        ),
+        ("iphone_enter_text", text, "iphone_screenshot"),
+        (
+            "iphone_open_app",
+            json!({ "app": "Nowhere" }),
+            "iphone_names",
+        ),
+        (
+            "iphone_tap",
+            json!({ "name": "Secret plan", "screen": screen }),
+            "tap a point",
+        ),
+    ] {
+        let refused = result(server.call(tool, arguments)).await;
+        let report = &refused["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent", "{refused}");
+        assert!(
+            report["detail"].as_str().unwrap().contains(next),
+            "{refused}"
+        );
+    }
+    assert!(server.phone.actions().is_empty());
+
+    // Agents are still told beforehand that it is needed.
+    let tools = result(server.modern(Some(&server.tokens.access), "tools/list", json!({}))).await;
+    for tool in tools["tools"].as_array().unwrap() {
+        if ["iphone_scroll", "iphone_enter_text"].contains(&tool["name"].as_str().unwrap()) {
+            let schema = &tool["inputSchema"];
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("capture")), "{schema}");
+            assert_eq!(schema["properties"]["capture"]["type"], "integer");
+        }
     }
 }
 

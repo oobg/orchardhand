@@ -226,7 +226,9 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
-            Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
+            Request::Swipe { .. } | Request::SwipeRead { .. } | Request::Slide { .. } => {
+                event("input.swipe")
+            }
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
             Request::Open { .. } | Request::Link { .. } => event("input.open"),
