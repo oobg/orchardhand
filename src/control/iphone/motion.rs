@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use crate::control::Scene;
 
 /// The type of the video packets.
-const VIDEO: u8 = 100;
+pub const VIDEO: u8 = 100;
 /// This many frames of the same size in a row are a still screen.
 const STILL_FRAMES: u32 = 5;
 /// Sizes this close are the same. Seen on a still screen: 646 to 657 bytes.

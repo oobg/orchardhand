@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
-    Reading, Say, Touch, TreeReading,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -121,6 +121,10 @@ impl<C: Connect> Connect for Measured<C> {
         let _running = self.calls.begin("connect");
         let inner = self.inner.connect(say).await?;
         Ok(Measured::new(inner, self.calls.clone()))
+    }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
     }
 }
 

@@ -463,6 +463,19 @@ fn given(store: &Store, known: &Known) -> Result<bool> {
     Ok(given)
 }
 
+/// Returns only the control that the owner has now, and none that they take later.
+pub struct Returns(Known);
+
+pub fn returns(store: &Store) -> Result<Returns> {
+    store.known().map(Returns)
+}
+
+impl Returns {
+    pub fn give(&self, store: &Store) -> Result<bool> {
+        given(store, &self.0)
+    }
+}
+
 /// Notes in the activity log what the owner changed.
 pub fn owner_did(store: &Store, what: &str, result: &str) {
     journal::write(store, journal::Kind::Login, "-", "owner", what, result);

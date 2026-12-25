@@ -209,7 +209,7 @@ pub const MORE: &[More] = &[
             "next",
         ],
         notes: &[
-            "Finds buttons without a name, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
+            "Finds buttons and pictures without a name or with one that says nothing, small touch areas, names that are used twice and jumps in the reading order, on this one screen. Open the screen first.",
             "It shows no names, because they can be private. To see one, look in `ohand screen` for the same place: 195 across and 120 down is @195,120 there.",
             "In JSON, each of the `findings` has a `level` (problem, confirm or advice), a `rule` and its `elements`. `reason` is only there when nothing could be checked.",
             "To compare, save a report first, and later open the same screen in the same state. Things are matched by kind, size and place, so a person has to judge what changed.",
@@ -880,10 +880,12 @@ pub const MORE: &[More] = &[
         command: "update",
         group: "Help",
         notes: &[
-            "Asks GitHub for the newest release and installs nothing. While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
+            "Asks GitHub for the newest release. In a terminal, the owner can then install it, skip it, or end the daily question. This works for an ohand that the install script installed. Otherwise the answer says how to do it by hand.",
+            "Before anything is replaced, it proves that the release workflow of this project built exactly this file for this version. While it is replaced, agents can do nothing. When the new version does not start or no longer reaches the iPhone, the old one comes back.",
+            "While ohand is in use, it asks by itself once a day and says so once for each new version, at the end of a command in a terminal. `ohand status` says it too.",
             "The request does not say your version, and nothing about you, this computer or the iPhone. GitHub sees your address, as with every download.",
             "`ohand update off` ends the daily question, and `ohand update on` begins it again.",
-            "Agents: only tell the owner that there is a new version. Whether to install it is up to the owner.",
+            "Agents: only tell the owner that there is a new version. Never answer the question yourself.",
         ],
         examples: &["ohand update"],
         ..NONE
