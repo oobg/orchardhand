@@ -129,7 +129,8 @@ async fn an_answer_says_where_the_time_went_and_nothing_else() {
         "{line}"
     );
     let status = result(server.call("iphone_status", json!({}))).await;
-    let line = status["content"][1]["text"].as_str().unwrap();
+    let line = status["content"].as_array().unwrap().last().unwrap();
+    let line = line["text"].as_str().unwrap();
     assert!(
         line.starts_with("Time: ") && line.contains("front "),
         "{line}"
@@ -170,6 +171,19 @@ async fn a_picture_is_small_enough_to_send_quickly() {
     let png = BASE64_STANDARD.decode(small).unwrap();
     let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     assert_eq!((number(16), number(20)), (402, 874));
+}
+
+/// Only then the desk looks at the rules for the last time.
+#[tokio::test]
+async fn the_desk_makes_pictures_smaller() {
+    let desk = desk_for(&Fake::at_pace(AT_ONCE), Switch::default());
+    let look = desk.submit_timed(caller(), Order::Screenshot, Some(960), None);
+    let (Answer::View(view), times) = look.await else {
+        panic!()
+    };
+    let number = |at: usize| u32::from_be_bytes(view.png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+    assert!(times.shrink > 0, "{times:?}");
 }
 
 /// What comes after an app was opened does not have to wait for it.

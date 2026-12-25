@@ -50,5 +50,12 @@ What nobody knows is `unknown`. `null` means that there is none.
   missed.
 - It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
+## For agents
+
+`iphone_status` gives the same object as `screen`, only to agents that may see the screen. To find out whether the iPhone
+can be controlled, it asks for the app in front anyway. So `app` is new then, and the rest can be older.
+
+It does not count as a look. A tap, a scroll or a text still needs a new picture or a new reading.
+
 **How it was tested:** `ohand state` itself only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
 `system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.
