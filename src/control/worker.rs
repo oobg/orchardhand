@@ -29,7 +29,7 @@ use super::{
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
-use crate::phone::Point;
+use crate::{elements::is_read_twice, phone::Point};
 
 use checking::Planned;
 
@@ -2470,6 +2470,8 @@ impl<C: Connect> Worker<C> {
                 return Ok(moved);
             }
         };
+        // The tap could still be on another number than the one that was read.
+        let is_read_twice = slide.is_none() && is_read_twice(&shown.tree, &picked);
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
@@ -2479,7 +2481,7 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
-            if self.may_go(&shown, readings) {
+            if self.may_go(&shown, readings) && (readings > 1 || !is_read_twice) {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {

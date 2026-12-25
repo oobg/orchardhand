@@ -6785,6 +6785,7 @@ async fn without_a_stream_a_text_takes_two_readings_and_the_rest_stays_the_same(
         let mut counts = Vec::new();
         for how in [Read::default(), keep_out(WEB)] {
             let phone = phone();
+            tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
             if !is_on {
                 at(&phone).stream = None;
                 at(&phone).at_arm = [streams].into();
@@ -7587,6 +7588,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
     for expect in [here(), None] {
         let phone = phone();
         at(&phone).covered = None;
+        tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
         let control = start(&phone);
         let tap = TapRead {
             expect,
@@ -7899,6 +7901,8 @@ fn watched() -> Shared {
     };
     at(&phone).stream = Some(Arc::new(watch::Sender::new(still)));
     at(&phone).read_delay = Duration::from_secs(1);
+    // Nothing that is always read twice.
+    tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
     phone
 }
 
@@ -8014,6 +8018,42 @@ async fn a_watched_screen_is_read_again_only_after_a_change() {
     let report = start(&phone).tap_read(reading(), first).await;
     assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
     assert_eq!(at(&phone).trees_read, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_has_a_number_or_a_risk_is_read_again_before_the_tap() {
+    let named: fn(&mut Phone, &str) = |p, name| tree_of(p).elements[0].name = Some(name.into());
+    let question: Then = |p| add(p, "계정을 삭제할까요?", TOP);
+    for (name, value, around, readings) in [
+        ("사진", None, None, 1),
+        ("사진 3장", None, None, 2),
+        ("사진", Some("12"), None, 2),
+        ("삭제", None, None, 2),
+        ("확인", None, None, 2),
+        ("사진", None, Some(question), 2),
+    ] {
+        let phone = watched();
+        named(&mut at(&phone), name);
+        tree_of(&mut at(&phone)).elements[0].value = value.map(str::to_owned);
+        if let Some(around) = around {
+            around(&mut at(&phone));
+        }
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        assert_eq!(at(&phone).trees_read, readings, "{name} {value:?}");
+    }
+    // Another number, and nothing told that the screen changed.
+    let of_the_name: Then = |p| tree_of(p).elements[0].name = Some("90달러".into());
+    let of_the_value: Then = |p| tree_of(p).elements[0].value = Some("90달러".into());
+    for change in [of_the_name, of_the_value] {
+        let phone = watched();
+        named(&mut at(&phone), "10달러");
+        tree_of(&mut at(&phone)).elements[0].value = Some("10달러".into());
+        at(&phone).at_arm = [change].into();
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Moved));
+    }
 }
 
 /// A watched phone that takes this long for each answer about the app in front, and was
