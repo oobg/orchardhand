@@ -23,6 +23,7 @@ use super::{
     reason::Code,
     rules::{Policy, Rules},
     status::{self, Health},
+    steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
 };
@@ -101,6 +102,7 @@ pub struct Session {
     halt: Halt,
     /// The last lists of what can be tapped.
     lists: VecDeque<Listed>,
+    steps: Steps,
 }
 
 /// What the numbers of a list mean.
@@ -179,7 +181,7 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        Self::over(control, calls, rules, switcher, fresh)
+        Self::over(control, calls, rules, switcher, fresh, Steps::default())
     }
 
     /// On a connection that others use too. `calls` and `switcher` have to hear of
@@ -190,6 +192,7 @@ impl Session {
         rules: Rules,
         switcher: Memory,
         fresh: Duration,
+        steps: Steps,
     ) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
         Self {
@@ -205,7 +208,13 @@ impl Session {
             policy: None,
             lists: VecDeque::new(),
             halt: Halt::default(),
+            steps,
         }
+    }
+
+    /// What was done here, for a draft.
+    pub(super) fn steps(&self) -> Steps {
+        self.steps.clone()
     }
 
     /// For the next request.
@@ -218,6 +227,7 @@ impl Session {
     pub(crate) fn others_were_here(&mut self, sent: bool) {
         if sent {
             self.seen = None;
+            self.steps.note(Trail::forget);
         } else if let Some(seen) = &mut self.seen {
             seen.is_used = true;
         }
@@ -277,11 +287,15 @@ impl Session {
         if self.pauses != pauses {
             // The owner may have used the iPhone meanwhile.
             self.seen = None;
+            self.steps.note(Trail::forget);
             self.pauses = pauses;
         }
         let mut timer = Timer::default();
         let start = tokio::time::Instant::now();
         self.calls.clear();
+        if request.is_input() {
+            self.steps.note(Trail::begins);
+        }
         let mut answer = match self.work(request, say, &mut timer).await {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
@@ -293,6 +307,7 @@ impl Session {
         {
             answer.reason = Some(why);
         }
+        self.steps.note(|trail| trail.command(request, &answer));
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
         answer
@@ -710,16 +725,25 @@ impl Session {
                 press_of(*press)?;
             }
             Request::Swipe {
-                path: Path::Points { from, to, seconds },
+                path:
+                    Path::Points {
+                        from,
+                        to,
+                        seconds,
+                        hold,
+                    },
                 ..
             } => {
                 point(from.0, from.1)?;
                 point(to.0, to.1)?;
                 seconds_of(*seconds)?;
+                seconds_of(*hold)?;
             }
             _ => {}
         }
         let expect = Some(self.app_in(&seen)?);
+        let app = name_of(&seen.front);
+        self.steps.note(|trail| trail.aims(app, None));
         let points = match request {
             Request::Tap { x, y, .. } => vec![point(*x, *y)?],
             Request::Swipe {
@@ -767,7 +791,13 @@ impl Session {
                     .await
             }
             Request::Swipe {
-                path: Path::Points { from, to, seconds },
+                path:
+                    Path::Points {
+                        from,
+                        to,
+                        seconds,
+                        hold,
+                    },
                 ..
             } => {
                 let swipe = Swipe {
@@ -775,6 +805,7 @@ impl Session {
                     seen: shot,
                     from: point(from.0, from.1)?,
                     to: point(to.0, to.1)?,
+                    hold: seconds_of(*hold)?,
                     time: seconds_of(*seconds)?,
                 };
                 timer
@@ -950,7 +981,14 @@ impl Session {
             press,
             wait: wait_of(wait, show),
         };
-        let (pick, unclear) = elements::picker(wanted);
+        let (mut pick, unclear) = elements::picker(wanted);
+        let (steps, app) = (self.steps.clone(), name_of(&front));
+        let pick = move |tree: &Tree| {
+            let picked = pick(tree)?;
+            let named = elements::named(tree, &picked);
+            steps.note(|trail| trail.aims(app.clone(), named));
+            Ok(picked)
+        };
         let seen = self.seen.take();
         let control = self.asking();
         let mut done = timer

@@ -53,7 +53,9 @@ sent and the reason is `screen_changed`. To tap several times quickly, use `run`
 someone else may have taken a picture in between.
 
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
-half a second, or in `--time SECONDS`.
+half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at the first point before it moves, which is
+how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
+options. Holding first was only tried with a pretend iPhone.
 
 `home` goes to the Home Screen, `back` to the app that was in front before, and `recents` to the app switcher. The
 switcher can show protected apps, so there is no picture of it and no input until you `open` an app, also after
@@ -446,6 +448,46 @@ ohand do family "I am on my way"
   not in another language. They do not run in `ohand shell`.
 
 **Only tried with a pretend iPhone.** Whether real apps name their buttons well enough is not known yet.
+
+### Keep a task that worked
+
+Do a task once with the commands, and turn its steps into a preset:
+
+```sh
+ohand open com.example.chat
+ohand tap --name Family
+ohand tap --name Message
+ohand screen --image now.png
+ohand type "Hello" --keyboard english
+ohand tap --name Send
+ohand skill draft family     # right after the task
+ohand skill accept family    # only you, at a terminal
+ohand do family "On my way"
+```
+
+- **A draft is not used before you accept it.** `ohand do` does not find it. An agent may make a draft and show it to you.
+- `accept` goes through the steps and asks one question at a time, like `ohand setup`. For each button, you can choose to
+  be asked before every tap. What it saves is one of [your own presets](#your-own-presets), with the same rules and
+  questions. It allows nothing more. As with presets, that only you accept is a rule and no lock.
+- **Typed text is never kept**, also not in memory. The draft has a blank like `{text1}` for it.
+- **Names of buttons and fields can be private**, such as the name of a chat. A draft only holds names from a short list
+  of ordinary ones in `ohand`, like Search, Message or Send. Any other name becomes a blank like `{name1}`.
+- When you accept, `ohand` tells you such a name at the terminal, and Return saves it. It is only in the memory of the
+  background process or of `ohand serve`, for up to a day. When that process has ended, you type the name yourself.
+  **From then on the preset holds the name**, in its file and in `ohand skill show`, like any preset that you write.
+- **The steps begin at the last `ohand open`**, and only those that were sent count. Going to the Home Screen or locking
+  ends the task. If you take control or an agent uses the iPhone in between, the steps are forgotten.
+- A tap at a [named place](#named-places) such as `@chat.new` counts as a tap by name. `@screen.center` is a point.
+- **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
+  at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, text without
+  `--keyboard` or into a field that was not tapped by name, another app, and a step that may not have arrived.
+- **A button like OK, Next or Done makes no draft either.** A preset needs the question that it answers, and a draft keeps no
+  text of the screen. Write that preset yourself.
+- `ohand` cannot tell whether the task did what you wanted.
+- `ohand skill list`, `show` and `remove` work with drafts and with your presets. Removing a draft asks nobody.
+- What agents do through `ohand serve` makes no drafts yet.
+
+**Only tried with a pretend iPhone.**
 
 ### The calculator
 

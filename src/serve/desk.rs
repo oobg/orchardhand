@@ -43,6 +43,7 @@ use crate::{
         saved::Address,
         session::Session,
         setup::words::Line,
+        steps::Steps,
         switcher::{Memory, Watched},
         times,
     },
@@ -541,6 +542,8 @@ pub struct Desk {
     started: Arc<OnceLock<Control>>,
     /// The owner's page reads this too.
     switcher: Memory,
+    /// What the commands did.
+    steps: Steps,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -584,6 +587,8 @@ impl Desk {
         let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
         let known = limits.clone();
         let shared = switcher.clone();
+        let steps = Steps::default();
+        let noted = steps.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -614,6 +619,7 @@ impl Desk {
                         switcher: Switcher::new(shared),
                         home,
                         session: None,
+                        steps: noted,
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -658,6 +664,7 @@ impl Desk {
             places: Places::default(),
             started,
             switcher,
+            steps,
             closing,
             released,
             stopped,
@@ -667,6 +674,11 @@ impl Desk {
     /// What happens right now.
     pub fn live(&self) -> &Live {
         &self.live
+    }
+
+    /// What the commands did, for a draft.
+    pub(super) fn steps(&self) -> &Steps {
+        &self.steps
     }
 
     /// The control module, once it is started.
@@ -832,6 +844,8 @@ struct Worker<F> {
     home: Option<(PathBuf, Address)>,
     /// Carries out the commands, on the same control module.
     session: Option<Session>,
+    /// Of the commands.
+    steps: Steps,
 }
 
 /// The app switcher shows other apps, also protected ones, while the app from before
@@ -1318,7 +1332,14 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     control.events(),
                 ));
                 let (rules, memory) = (Rules::in_folder(folder), self.switcher.memory.clone());
-                Session::over(control.clone(), calls, rules, memory, self.limits.seen)
+                Session::over(
+                    control.clone(),
+                    calls,
+                    rules,
+                    memory,
+                    self.limits.seen,
+                    self.steps.clone(),
+                )
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
@@ -2179,6 +2200,7 @@ mod tests {
             clock: Clock::default(),
             home: None,
             session: None,
+            steps: Steps::default(),
         };
         (worker, jobs)
     }

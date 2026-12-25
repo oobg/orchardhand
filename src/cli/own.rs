@@ -82,7 +82,7 @@ pub struct Own {
     disable_version_flag = true,
     disable_help_flag = true
 )]
-enum Step {
+pub(super) enum Step {
     /// Has to be on the screen before the next tap or text, or at the end
     See {
         #[command(flatten)]
@@ -110,7 +110,7 @@ enum Step {
 }
 
 #[derive(clap::Args)]
-struct Thing {
+pub(super) struct Thing {
     #[arg(long = "type")]
     kind: Kind,
     #[arg(long)]
@@ -146,7 +146,7 @@ impl Step {
         matches!(self, Self::Tap { thing, .. } if asks(&thing.name) == Asks::NearRisk)
     }
 
-    fn wants(&self) -> (Kind, &str) {
+    pub(super) fn wants(&self) -> (Kind, &str) {
         match self {
             Self::See { thing } | Self::Tap { thing, .. } => (thing.kind, &thing.name),
             Self::Type { kind, name, .. } => (*kind, name),
@@ -176,7 +176,7 @@ impl Step {
     }
 }
 
-fn word(kind: Kind) -> String {
+pub(super) fn word(kind: Kind) -> String {
     let value = kind.to_possible_value();
     value.map_or_else(String::new, |v| v.get_name().into())
 }
@@ -268,6 +268,18 @@ impl Own {
         saved::replace(&file(dir, name), &saved)
     }
 
+    pub(super) fn app(&self) -> &str {
+        &self.app
+    }
+
+    pub(super) fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub(super) fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
     /// The blanks in the order of the values.
     fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
@@ -284,7 +296,7 @@ impl Own {
 
     /// Whether this step always asks a person, because of its name or of what the
     /// `see` steps right before it say.
-    fn asks_at(&self, at: usize) -> bool {
+    pub(super) fn asks_at(&self, at: usize) -> bool {
         let Some(step) = self.steps.get(at) else {
             return false;
         };
@@ -309,7 +321,7 @@ impl Own {
     }
 
     /// Makes these steps ask, from a line with their numbers.
-    fn ask_before(&mut self, numbers: &str) -> Result<()> {
+    pub(super) fn ask_before(&mut self, numbers: &str) -> Result<()> {
         let quiet: Vec<usize> = self.quiet().iter().map(|(number, _)| *number).collect();
         let mut lines = self.lines.clone();
         let words = numbers.split(|c: char| c.is_whitespace() || c == ',');
@@ -438,12 +450,19 @@ pub async fn remove(dir: &Path, name: &str, person: Option<&Person>) -> Result<b
     if !agrees(person, format!("Remove the preset {name}? [y/N] ")).await {
         return Ok(false);
     }
-    fs::remove_file(file(dir, name))
-        .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
-    Ok(true)
+    delete(dir, name).map(|()| true)
 }
 
-fn by_owner(person: Option<&Person>) -> Result<&Person> {
+pub(super) fn exists(dir: &Path, name: &str) -> bool {
+    file(dir, name).exists()
+}
+
+/// Without a question.
+pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
+    fs::remove_file(file(dir, name)).map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))
+}
+
+pub(super) fn by_owner(person: Option<&Person>) -> Result<&Person> {
     person.ok_or_else(|| {
         Error::Invalid(
             "only the owner changes presets, at a terminal, because this asks a question".into(),
