@@ -467,6 +467,15 @@ impl Session {
         {
             return Err(Why::from(&Reason::AppChoice(Vec::new())));
         }
+        // The iPhone may not answer with a list, and still open what is known already.
+        let known = self.control.known_apps();
+        let sure = wanted.iter().map(|name| match is_bundle_id(name) {
+            true => Some(Located::sure(name)),
+            false => names::known(&known, name).map(|app| Located::sure(&app.bundle_id)),
+        });
+        if let Some(sure) = sure.collect::<Option<Vec<_>>>() {
+            return Ok(sure);
+        }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
         let find = |name: &&str| {
             if is_bundle_id(name) {
