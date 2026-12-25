@@ -2427,7 +2427,6 @@ fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
     })
 }
 
-/// The rules, unless the owner made them stricter since the request began.
 /// Asks about a link again right before its step. The owner may have taken it back since the
 /// batch began.
 #[derive(Debug)]
@@ -2460,6 +2459,7 @@ impl Gate for Links {
     }
 }
 
+/// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
     let now = rules.permit()?;
     match before {
