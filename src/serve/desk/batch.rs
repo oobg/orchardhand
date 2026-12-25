@@ -14,8 +14,8 @@ use crate::{
 const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
-pub const NO_CAPTURE: &str =
-    "a batch that taps, types or scrolls needs the number of your newest screenshot";
+pub const NO_CAPTURE: &str = "a batch that taps, types or scrolls needs the number of your newest screenshot as `capture`. \
+     Take one with iphone_screenshot";
 
 const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
@@ -138,6 +138,8 @@ pub struct Batched {
     pub done: usize,
     /// The steps among them that a condition left out, counted from 0.
     pub left_out: Vec<usize>,
+    /// How long each step took. `None` when it did not begin or did not end.
+    pub took: Vec<Option<Duration>>,
     /// How many whole rounds each [`Move::Until`] had, if any, with its number from 0.
     pub rounds: Vec<(usize, u32)>,
     pub of: usize,
@@ -177,6 +179,7 @@ impl Batched {
             outcome,
             done: 0,
             left_out: Vec::new(),
+            took: Vec::new(),
             rounds: Vec::new(),
             of,
             stopped: Some(Stopped {
@@ -232,6 +235,17 @@ struct Counts {
     again: bool,
     /// How the step ended that was not done.
     failed: Option<Outcome>,
+    /// When each step began that has not ended, and how long it took.
+    times: Vec<(Option<Instant>, Option<Duration>)>,
+}
+
+impl Counts {
+    fn time(&mut self, step: usize) -> &mut (Option<Instant>, Option<Duration>) {
+        if self.times.len() <= step {
+            self.times.resize(step + 1, (None, None));
+        }
+        &mut self.times[step]
+    }
 }
 
 /// How far a batch got, also when nobody waits for its report any more.
@@ -243,8 +257,15 @@ impl Progress {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// How long each of so many steps took. `None` when it did not begin or did not end.
+    fn took(&self, steps: usize) -> Vec<Option<Duration>> {
+        let mut counts = self.counts();
+        (0..steps).map(|step| counts.time(step).1).collect()
+    }
+
     /// The answer when the server ended the batch.
     pub fn cut(&self, steps: &[Move], why: String) -> Batched {
+        let took = self.took(steps.len());
         let counts = self.counts();
         let (done, begun) = (counts.done, counts.begun);
         let open = steps.get(done..begun).unwrap_or_default();
@@ -268,6 +289,7 @@ impl Progress {
             ),
             done,
             left_out: counts.left_out.clone(),
+            took,
             stopped: Some(stopped),
             ..Batched::failed(steps.len(), false, why)
         }
@@ -317,6 +339,7 @@ impl Gate for Guard {
         &'a self,
         next: Next<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        self.progress.counts().time(next.step).0 = Some(Instant::now());
         Box::pin(async move {
             Apart::before(&self.watch, next.action).await;
             self.check(&next)?;
@@ -332,6 +355,11 @@ impl Gate for Guard {
 
     fn after(&self, step: usize, report: &Report) {
         let mut counts = self.progress.counts();
+        let time = counts.time(step);
+        if let Some(began) = time.0.take() {
+            // All rounds of a step that came again.
+            *time.1.get_or_insert_default() += began.elapsed();
+        }
         let is_done = report.outcome != Outcome::Unknown
             && matches!(
                 report.reason,
@@ -558,6 +586,7 @@ impl Hands<'_> {
             ),
             done,
             left_out,
+            took: run.progress.took(steps.len()),
             rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
