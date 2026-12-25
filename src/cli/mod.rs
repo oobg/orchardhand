@@ -228,6 +228,10 @@ pub enum Command {
         /// Up or down inside of this zone from `ohand zone`
         #[arg(long = "in", value_name = "ZONE", conflicts_with_all = ["time", "hold"])]
         zone: Option<String>,
+        /// Up or down without a picture: the number after "screen" in what `ohand screen`
+        /// printed. Swipes only if the screen still says the same, and once for each number
+        #[arg(long, value_name = "SCREEN", conflicts_with_all = ["time", "hold", "zone", "capture"])]
+        screen: Option<String>,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -884,6 +888,10 @@ impl Command {
                 }
                 | Self::Tap { name: Some(_), .. }
                 | Self::Tap { zone: Some(_), .. }
+                | Self::Swipe {
+                    screen: Some(_),
+                    ..
+                }
                 | Self::Tap {
                     at: Some(Target::Place(_) | Target::Beside(..)),
                     ..
@@ -2528,14 +2536,27 @@ fn request(command: Command) -> Result<Asked> {
             path,
             time,
             hold,
+            screen,
             zone: _,
             look,
             out,
         } => {
-            let request = Request::Swipe {
-                path: swipe_path(&path, time, hold)?,
-                capture: look.capture,
-                show: look.image.is_some(),
+            let path = swipe_path(&path, time, hold)?;
+            let show = look.image.is_some();
+            let request = match (screen, path) {
+                (Some(screen), answer::Path::Way(way)) => Request::SwipeRead { way, screen, show },
+                (Some(_), _) => {
+                    return Err(Error::Invalid(
+                        "--screen is only for a swipe up or down. Between two points, a swipe \
+                         needs a picture"
+                            .into(),
+                    ));
+                }
+                (None, path) => Request::Swipe {
+                    path,
+                    capture: look.capture,
+                    show,
+                },
             };
             (request, look.image, out)
         }
