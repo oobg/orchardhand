@@ -37,7 +37,7 @@ use tokio::{
 /// Tells callers why connecting takes long, for example that the owner has to
 /// unlock the phone.
 pub use crate::image_restore::Say;
-use crate::phone::Point;
+use crate::{phone::Point, vault::Secret};
 use event::{Events, Hub, Kind as EventKind, Track};
 use keys::{Layout, Verdict};
 use screen::{Element, Frame, Kind, RawScreen, Screen, Selector};
@@ -610,6 +610,12 @@ pub enum Reason {
         "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
     )]
     SameFields,
+    /// For [`Control::type_password`]. The words are always the same.
+    #[error("{0}")]
+    PasswordField(&'static str),
+    /// The same, for what may never get a password.
+    #[error("{0}")]
+    NoPasswordHere(&'static str),
     #[error("the current keyboard is not known, and the text depends on it")]
     KeyboardUnknown,
     #[error("cannot type this text: {0}")]
@@ -714,6 +720,14 @@ pub enum Reason {
 pub const APPS_SILENT: &str = "the iPhone answers, but not when it is asked to open an app";
 
 impl Reason {
+    /// Whether waiting for the screen to change does not help.
+    fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::NoPasswordHere(_) | Self::Interrupted | Self::CallerLeft | Self::OutOfTime
+        )
+    }
+
     /// What was in front instead. It may name a private app, so the text of the
     /// error leaves it out and the caller decides who gets to see it.
     pub fn front(&self) -> Option<&Front> {
@@ -953,6 +967,23 @@ pub struct SwipeRead {
     pub seen: String,
     pub direction: Direction,
     pub wait: Wait,
+}
+
+/// For [`Control::type_read`].
+#[derive(Clone)]
+pub struct TypeRead {
+    pub how: Read,
+    /// As in [`SwipeRead::seen`].
+    pub seen: String,
+    pub text: String,
+    pub wait: Wait,
+}
+
+impl fmt::Debug for TypeRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not the text.
+        f.debug_struct("TypeRead").finish_non_exhaustive()
+    }
 }
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
@@ -1566,12 +1597,15 @@ enum Ask {
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     SwipeRead(SwipeRead, oneshot::Sender<Report>),
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
+    TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
     Swipe(Swipe, oneshot::Sender<Report>),
     Gesture(Gesture, oneshot::Sender<Report>),
     Go(Go, Vec<String>, oneshot::Sender<Report>),
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
+    PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
+    Password(Expect, Secret, bool, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
 }
 
@@ -1581,11 +1615,10 @@ impl Ask {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
-            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::Batch(..) | Self::TapRow(..) => {
-                true
-            }
+            Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
+            Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
-            Self::Look(..) | Self::Tree(..) | Self::Capture(..) => false,
+            Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
         }
     }
 }
@@ -2054,6 +2087,13 @@ impl Control {
         self.input(|tx| Ask::SwipeRead(swipe, tx)).await
     }
 
+    /// Types without a capture, only into the field that had the cursor when the caller read
+    /// the screen, and never into one that may be for a password. Otherwise like
+    /// [`Control::swipe_read`].
+    pub async fn type_read(&self, typed: TypeRead) -> Report {
+        self.input(|tx| Ask::TypeRead(typed, tx)).await
+    }
+
     pub async fn scroll(&self, scroll: Scroll) -> Report {
         self.input(|tx| Ask::Scroll(scroll, tx)).await
     }
@@ -2099,6 +2139,22 @@ impl Control {
     /// before are no longer accepted.
     pub async fn type_text_and(&self, text: Type, wait: Wait) -> Report {
         self.input(|tx| Ask::Type(text, wait, tx)).await
+    }
+
+    /// Whether the app shows exactly one password field, which has the keyboard and is
+    /// empty. Nothing is typed.
+    pub async fn password_field(&self, app: Expect) -> Result<(), Reason> {
+        self.ask(|tx| Ask::PasswordField(app, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Types it into that field, once, and Return after it with `submit`. No other request
+    /// runs until the last key is up, so nobody gets to see the screen meanwhile. The
+    /// report never says how many keys there were, or what the field holds.
+    pub async fn type_password(&self, app: Expect, secret: Secret, submit: bool) -> Report {
+        self.input(|tx| Ask::Password(app, secret, submit, tx))
+            .await
     }
 
     fn queue_batch(&self, batch: &Batch) -> Tracks {

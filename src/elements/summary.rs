@@ -255,7 +255,11 @@ fn told(control: &Element, language: Language) -> String {
         (Kind::Switch, None) => language.say(", on or off is not known", ", 켜졌는지 알 수 없음"),
         _ => String::new(),
     };
-    line + &state
+    let cursor = match control.focused {
+        Some(true) => language.say(", has the cursor", ", 커서가 있음"),
+        _ => String::new(),
+    };
+    line + &state + &cursor
 }
 
 fn is_control(element: &Element) -> bool {
