@@ -89,14 +89,25 @@ impl Asks {
         if let Some(whose) = self.known(device) {
             return Some(whose);
         }
-        let _looking = timeout(TURN, self.looking.lock()).await.ok()?;
+        let looking = self.looking.clone().lock_owned();
+        let looking = timeout(TURN, looking).await.ok()?;
         // It may have asked more than once.
         if let Some(whose) = self.known(device) {
             return Some(whose);
         }
+        // Goes on when the device hangs up, so that it is remembered.
+        let asks = self.clone();
+        let look = tokio::spawn(async move {
+            let _looking = looking;
+            asks.look_at(device).await
+        });
+        look.await.ok()
+    }
+
+    async fn look_at(&self, device: IpAddr) -> Whose {
         let whose = (self.look)(device, self.iphone).await;
         let life = match whose {
-            Whose::Own(_) => return Some(whose),
+            Whose::Own(_) => return whose,
             Whose::Other => REFUSED,
             Whose::Unknown => UNKNOWN,
         };
@@ -104,7 +115,7 @@ impl Asks {
         let mut refused = self.refused.lock().unwrap();
         refused.retain(|_, (until, _)| *until > now);
         refused.insert(device, (now + life, whose.clone()));
-        Some(whose)
+        whose
     }
 }
 
@@ -142,6 +153,7 @@ async fn help(Extension(site): Extension<Site>) -> String {
          computer of the same owner.\n\n\
          1. The owner has to run `ohand invite` on this computer and open its page on the iPhone.\n\
          2. Ask: curl -sS -X POST {site}/ask\n\
+         \x20  If you missed the answer, ask again. That works only a few times.\n\
          3. Show your user the number that comes back. The iPhone shows the same one. Do not wait \
          for an answer from your user, and go on at once.\n\
          4. Wait: curl -sS --data '<key>' {site}/answer\n\
