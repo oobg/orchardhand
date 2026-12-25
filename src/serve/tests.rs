@@ -653,6 +653,34 @@ pub(super) fn take_and_give(store: &Store) -> impl FnOnce() + Send + 'static {
     }
 }
 
+#[tokio::test]
+async fn a_request_that_waits_too_long_is_given_up() {
+    let phone = Fake::with(Trouble::Silence);
+    let access = Switch::default();
+    let desk = desk_for(&phone, access.clone());
+    let first = tokio::spawn({
+        let desk = desk.clone();
+        async move { desk.submit(caller(), open("com.example.first")).await }
+    });
+    in_use(&phone).await;
+    let began = std::time::Instant::now();
+    let late = desk.submit(caller(), open("com.example.late")).await;
+    // Twice as long as the control module's own queue in these tests.
+    assert!(began.elapsed() >= Duration::from_secs(2));
+    let Answer::Acted(late) = late else { panic!() };
+    assert_eq!(late.outcome, Outcome::NotSent, "{late:?}");
+    let why = late.detail.unwrap();
+    assert!(why.contains("safe to try again"), "{why}");
+    assert!(!first.is_finished(), "it gave up only the one that waited");
+    phone.trouble(Trouble::None);
+    first.await.unwrap();
+    // The other one does not run now either.
+    assert!(is_view(&desk.submit(caller(), Order::Screenshot).await));
+    let actions = phone.actions().join(" ");
+    assert!(!actions.contains("late"), "{actions}");
+    desk.close().await;
+}
+
 /// Waits until the iPhone received something. With [`Trouble::Slow`] it is then
 /// busy for [`SLOW`].
 pub(super) async fn in_use(phone: &Fake) {

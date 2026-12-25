@@ -70,6 +70,9 @@ pub(super) use command::{Coming, News};
 /// Requests that wait or run, of all agents and of one connection.
 const QUEUE: usize = 32;
 const QUEUE_OF_ONE: usize = 4;
+/// How often the longest wait of the control module's own queue a request waits here for
+/// its turn. That is a minute, in which a capture gets too old too.
+const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
 /// The control module has its own limits. This one is for when they fail.
@@ -419,10 +422,44 @@ impl Acted {
 
 type Reply = oneshot::Sender<(Answer, Times)>;
 
+/// Whether a request that waits begins or is given up. Whoever asks first decides, so
+/// nothing begins after its caller heard that nothing was sent.
+#[derive(Clone, Default)]
+struct Fate(Arc<AtomicBool>);
+
+impl Fate {
+    fn decide(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// The answer, or `None` when its turn did not come in time.
+async fn in_time<T>(
+    answer: oneshot::Receiver<T>,
+    fate: &Fate,
+    most: Duration,
+) -> Option<Result<T, oneshot::error::RecvError>> {
+    let mut answer = std::pin::pin!(answer);
+    tokio::select! {
+        biased;
+        answer = &mut answer => return Some(answer),
+        () = sleep(most) => {}
+    }
+    if fate.decide() {
+        return None;
+    }
+    Some(answer.await)
+}
+
+/// To an agent and to a command.
+const WAITED: &str =
+    "other requests took too long, so this one was given up. It is safe to try again";
+
 struct Job {
     caller: Caller,
     order: Order,
     reply: Reply,
+    fate: Fate,
     /// How often the owner had taken control when it was asked for.
     takes: u64,
     came: Instant,
@@ -459,6 +496,20 @@ enum Turn {
 }
 
 impl Turn {
+    /// `false` when it waited too long and was answered.
+    fn begins(&self) -> bool {
+        match self {
+            Self::Agent(job) => {
+                let begins = job.fate.decide();
+                if let Some(run) = job.run.as_ref().filter(|_| !begins) {
+                    let _ = run.send(runs::State::NotSent);
+                }
+                begins
+            }
+            Self::Command(ask) => ask.begins(),
+        }
+    }
+
     fn is_taken_over(&self, access: &dyn Access) -> bool {
         match self {
             Self::Agent(job) => is_taken_over(access, job.takes),
@@ -467,6 +518,9 @@ impl Turn {
     }
 
     fn refuse_taken(self, live: &Live, access: &dyn Access) {
+        if !self.begins() {
+            return;
+        }
         match self {
             Self::Agent(job) => {
                 let answer = refuse(access, &job.caller, &job.order, TAKEN, true);
@@ -477,6 +531,9 @@ impl Turn {
     }
 
     fn refuse_stopping(self, live: &Live, access: &dyn Access) {
+        if !self.begins() {
+            return;
+        }
         match self {
             Self::Agent(job) => {
                 let answer = job.order.failed(false, "the server is stopping");
@@ -699,6 +756,9 @@ impl Desk {
                         let Some(turn) = turn else { break };
                         // Control may be back since, which is told before this runs.
                         worker.notice_take().await;
+                        if !turn.begins() {
+                            continue;
+                        }
                         match turn {
                             Turn::Agent(job) => worker.handle(*job, &close).await,
                             Turn::Command(ask) => worker.command(ask, &close).await,
@@ -811,8 +871,18 @@ impl Desk {
         let input = self.live.queued(&caller, &order);
         let lost = order.failed(true, "the server stopped while working on this");
         let (run, written) = run.map(|run| (run.news, run.written)).unzip();
+        let late = order.failed(false, WAITED);
+        let (who, action, came) = (caller.clone(), order.name(), Instant::now());
         let done = match self.enter(caller, order, (input, longest), run) {
-            Ok(answer) => answer.await.unwrap_or_else(|_| (lost, Times::default())),
+            Ok((answer, fate)) => match in_time(answer, &fate, self.patience()).await {
+                Some(answer) => answer.unwrap_or_else(|_| (lost, Times::default())),
+                None => {
+                    self.live.ended(input, &late);
+                    self.access.record(&who, action, &result_name(&late));
+                    // A batch keeps its name until it would have had its turn.
+                    return (late, Clock::default().stop(came, Instant::now()));
+                }
+            },
             Err(refused) => {
                 self.live.ended(input, &refused);
                 (refused, Times::default())
@@ -825,6 +895,10 @@ impl Desk {
         done
     }
 
+    fn patience(&self) -> Duration {
+        self.limits.queue * PATIENCE
+    }
+
     /// Puts a request into the queue, or says why not.
     fn enter(
         &self,
@@ -832,7 +906,7 @@ impl Desk {
         order: Order,
         (input, longest): (Option<u64>, Option<usize>),
         run: Option<mpsc::UnboundedSender<runs::State>>,
-    ) -> Result<oneshot::Receiver<(Answer, Times)>, Answer> {
+    ) -> Result<(oneshot::Receiver<(Answer, Times)>, Fate), Answer> {
         let takes = match self.access.takes() {
             Ok((takes, false)) => takes,
             // Not even into the queue, which may be busy letting go.
@@ -846,10 +920,12 @@ impl Desk {
             return Err(order.failed(false, TOO_MANY));
         };
         let (reply, answer) = oneshot::channel();
+        let fate = Fate::default();
         let job = Job {
             caller,
             order,
             reply,
+            fate: fate.clone(),
             takes,
             came: Instant::now(),
             input,
@@ -858,7 +934,7 @@ impl Desk {
             _place: place,
         };
         let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
-            Ok(()) => return Ok(answer),
+            Ok(()) => return Ok((answer, fate)),
             Err(mpsc::error::TrySendError::Full(turn)) => {
                 (turn, "too many requests are waiting for the iPhone")
             }
@@ -2457,6 +2533,7 @@ mod tests {
             caller: caller(),
             order: open("com.example.app"),
             reply,
+            fate: Fate::default(),
             takes: 0,
             came: Instant::now(),
             input: None,
@@ -2489,6 +2566,7 @@ mod tests {
                 part: Part::All,
             },
             reply,
+            fate: Fate::default(),
             takes: 0,
             came: Instant::now(),
             input: None,
@@ -2513,6 +2591,7 @@ mod tests {
             caller: caller(),
             order: Order::Screenshot,
             reply,
+            fate: Fate::default(),
             takes: 0,
             came: Instant::now(),
             input: None,
