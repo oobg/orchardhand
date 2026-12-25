@@ -651,18 +651,21 @@ const KEYBOARD: usize = 10;
 const SUGGESTIONS: f64 = 80.0;
 /// So many points of a list have to be off the screen. An effect may go a little over it.
 const CUT_OFF: f64 = 20.0;
+/// Frames may miss each other by so many points. On an iPhone, the last row of keys ended a
+/// third of a point below what is around all keys.
+const ROUNDING: f64 = 1.0;
 
 impl Frame {
     fn area(self) -> f64 {
         self.width * self.height
     }
 
-    /// Whether all of `other` is in it.
+    /// Whether all of `other` is in it, but for [`ROUNDING`].
     fn holds(self, other: Self) -> bool {
-        self.x <= other.x
-            && self.y <= other.y
-            && other.x + other.width <= self.x + self.width
-            && other.y + other.height <= self.y + self.height
+        self.x <= other.x + ROUNDING
+            && self.y <= other.y + ROUNDING
+            && other.x + other.width <= self.x + self.width + ROUNDING
+            && other.y + other.height <= self.y + self.height + ROUNDING
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "it is only shown")]
@@ -1962,6 +1965,16 @@ mod tests {
         };
         let around = [0.0, 622.0, 428.0, 304.0];
         assert_eq!(with(placed(&[], None, around)), Ok(()));
+        // As on an iPhone, where the key for the next keyboard ended a little below it.
+        let next = |height| {
+            let mut all = keyboard(630.0);
+            all.push(placed(&[], None, [0.0, 623.0, 428.0, 303.0]));
+            all.push(placed(&[KEY], Some("Next"), [2.4, 857.9, 79.8, height]));
+            all.push(enter());
+            taps_last(all)
+        };
+        assert_eq!(next(68.4), Ok(()));
+        assert!(next(72.0).is_err());
         // Not something with a name, or that covers the app too, or only some keys.
         for (name, frame) in [
             (Some("닫기"), around),
