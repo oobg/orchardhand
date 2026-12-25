@@ -457,11 +457,12 @@ async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
 
     assert!(ran[0].by.is_some());
 
-    // The same name of the person is another routine.
+    // It is the same routine when the person runs it.
     let held = runs::Run::start(&folder, None, "morning", None).unwrap();
     let held = held.unwrap();
     let both = result(server.call("iphone_batch", named("morning"))).await;
-    assert_eq!(both["structuredContent"]["outcome"], "sent", "{both}");
+    assert_eq!(both["structuredContent"]["outcome"], "not_sent", "{both}");
+    assert_eq!(both["structuredContent"]["reason"], "already_running");
     drop(held);
     let wrong = result(server.call("iphone_batch", named("../x"))).await;
     assert_eq!(wrong["structuredContent"]["outcome"], "not_sent", "{wrong}");
@@ -479,6 +480,94 @@ async fn a_batch_with_a_name_does_not_run_twice_at_a_time() {
         !said.contains(path) && !said.contains("runs.json"),
         "{said}"
     );
+    assert_eq!(server.phone.actions(), ["home"]);
+}
+
+#[tokio::test]
+async fn a_batch_with_a_name_runs_only_once_in_its_time() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let folder = server.store.dir().to_owned();
+    let daily = |name: &str| json!({ "steps": [act("home")], "name": name, "once_per": "12h" });
+    let send = |token: &str, batch: Value| {
+        let call = server.call_as(Some(token), "iphone_batch", batch);
+        async { result(call).await["structuredContent"].clone() }
+    };
+    let why = |report: &Value| report["stopped"]["reason"].as_str().unwrap().to_owned();
+    let person = |once_per: Option<u64>| {
+        let once_per = once_per.map(Duration::from_secs);
+        runs::Run::start(&folder, None, "morning", once_per).unwrap()
+    };
+
+    // Then an agent has to look first.
+    let returned = || async {
+        let look = server.call_as(Some(&other.access), "iphone_screenshot", json!({}));
+        result(look).await;
+    };
+
+    // What is refused does not use up the name.
+    let mut blind = daily("morning");
+    blind["steps"] = json!([tap(0.1)]);
+    let refused = send(&other.access, blind).await;
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
+    server.store.update(|s| s.take()).unwrap();
+    let refused = send(&other.access, daily("morning")).await;
+    assert_eq!(refused["reason"], "taken_over", "{refused}");
+    server.store.update(|s| s.give()).unwrap();
+    let refused = send(&other.access, daily("morning")).await;
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
+    returned().await;
+
+    let first = send(&other.access, daily("morning")).await;
+    assert_eq!(first["outcome"], "sent", "{first}");
+    let again = send(&other.access, daily("Morning")).await;
+    assert_eq!(
+        (&again["outcome"], &again["reason"]),
+        (&"not_sent".into(), &"already_done".into())
+    );
+    assert!(!why(&again).contains("not yours"), "{again}");
+    server.store.update(|s| s.take()).unwrap();
+    let refused = send(&other.access, daily("morning")).await;
+    assert_eq!(refused["reason"], "taken_over", "{refused}");
+    assert!(!why(&refused).contains("morning"), "{refused}");
+    server.store.update(|s| s.give()).unwrap();
+    returned().await;
+    // Every other one sees it too, but not who it was.
+    let report = result(server.call("iphone_batch", daily("morning"))).await;
+    let report = &report["structuredContent"];
+    assert_eq!(report["reason"], "already_done", "{report}");
+    assert!(why(report).contains("not yours"), "{report}");
+    assert!(!why(report).contains("Test"), "{report}");
+    assert_eq!(person(Some(60)).unwrap_err().code, "already_done");
+    assert_eq!(server.phone.actions(), ["home"]);
+
+    // Nobody knows how far these came.
+    for state in [runs::State::Partial, runs::State::Unknown] {
+        person(None).unwrap().finish(state);
+        let report = send(&other.access, daily("morning")).await;
+        assert_eq!(report["outcome"], "not_sent", "{report}");
+        assert_eq!(report["reason"], "run_unclear", "{report}");
+        let why = why(&report);
+        assert!(
+            why.contains(state.as_str()) && why.contains("Ask the user to look"),
+            "{why}"
+        );
+    }
+    assert_eq!(server.phone.actions(), ["home"]);
+    let named = json!({ "steps": [act("home")], "name": "morning" });
+    assert_eq!(send(&other.access, named).await["outcome"], "sent");
+
+    for (key, value) in [
+        ("name", Value::Null),
+        ("once_per", json!("31d")),
+        ("once_per", json!("x")),
+    ] {
+        let mut wrong = daily("evening");
+        wrong[key] = value;
+        let report = send(&other.access, wrong).await;
+        assert_eq!(report["outcome"], "not_sent", "{report}");
+        assert!(why(&report).contains("once_per"), "{report}");
+    }
     assert_eq!(server.phone.actions(), ["home", "home"]);
 }
 

@@ -587,11 +587,12 @@ ohand run steps.txt --name morning --once-per 12h
 - A run that ended in `unknown` or `partial` counts too (`run_unclear`), because it may have done something. The same is
   true for one whose process was killed. Look at the iPhone first.
 - `ohand runs` lists the runs that wait or run, the last 5 for each name, and who ran them.
-- An agent can also give a name to [`iphone_batch`](serve.md#several-steps-at-once). Its names are its own: the same name
-  of yours or of another agent is another routine.
-- You and each agent have up to 50 names. The oldest one makes room for a new one, but never while the time of its
+- An agent can also give a name and a time to [`iphone_batch`](serve.md#several-steps-at-once). A name is the same
+  routine for you and for every agent. So when an agent did your `morning`, `--once-per` skips yours, and says which
+  agent it was. Give a routine that must not depend on agents a name that they do not use.
+- You and each agent have room for 50 names. A name that you used is always in your room. The oldest one makes room for a new one, but never while the time of its
   `--once-per` has not passed. If all 50 are kept like this, a new name is refused with `too_many_names`. The runs of an
-  agent are forgotten after 30 days. An agent that is approved again starts with no names.
+  agent are forgotten after 30 days.
 - If the clock of the computer was set back, `--once-per` can refuse with `clock_changed`. Run it once without
   `--once-per`, and the times fit again.
 
