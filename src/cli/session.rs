@@ -163,7 +163,8 @@ impl Interrupted for BatchReport {
 
 impl Interrupted for RowReport {
     fn was_interrupted(&self) -> bool {
-        self.taps.was_interrupted()
+        // Also during the look after the last tap.
+        self.taps.was_interrupted() || self.unsure == Some(Reason::Interrupted)
     }
 }
 

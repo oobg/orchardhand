@@ -1641,7 +1641,7 @@ impl By {
     ) -> Result<Answer> {
         match self {
             Self::Itself(waits) => Ok(waits.wait(began).await),
-            Self::Iphone(address, None) => ask_and(dir, address, request, began).await,
+            Self::Iphone(address, None) => ask_since(dir, address, request, None, began).await,
             Self::Iphone(address, Some(waits)) => {
                 let waited = waits.wait(began).await;
                 if waited.outcome != Ending::Ok {
@@ -1678,18 +1678,48 @@ async fn run_named(
 }
 
 async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
-    ask_and(dir, address, request, &|| {}).await
+    ask_since(dir, address, request, None, &|| {}).await
 }
 
-async fn ask_and(
+/// For a command that asks several times. Once the owner took control, none of the later
+/// requests is carried out, even if control was returned before it.
+struct Asker<'a> {
+    dir: &'a Path,
+    address: &'a Address,
+    /// How often the owner had taken control when the first request came.
+    since: Option<u64>,
+}
+
+impl<'a> Asker<'a> {
+    fn new(dir: &'a Path, address: &'a Address) -> Self {
+        Self {
+            dir,
+            address,
+            since: None,
+        }
+    }
+
+    async fn ask(&mut self, request: &Request) -> Result<Answer> {
+        if self.since.is_none() {
+            match Rules::in_folder(self.dir.to_owned()).arrive() {
+                Ok(since) => self.since = Some(since),
+                Err(why) => return Ok(Answer::refused(request, why)),
+            }
+        }
+        ask_since(self.dir, self.address, request, self.since, &|| {}).await
+    }
+}
+
+async fn ask_since(
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
     let stop = CancellationToken::new();
-    let asked = keeper::ask_until(&stop, dir, address, request, &say, began);
+    let asked = keeper::ask_until(&stop, dir, address, request, since, &say, began);
     let stops = async {
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
