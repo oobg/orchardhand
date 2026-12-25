@@ -45,12 +45,13 @@ pub(crate) fn warn(words: impl Into<Words>, otherwise: impl FnOnce()) {
     otherwise();
 }
 
-/// The same, but the setup says it only once.
-pub(crate) fn warn_once(line: Line, otherwise: impl FnOnce()) {
+/// The same, but the setup says each line only once, with the first detail.
+pub(crate) fn warn_once(words: impl Into<Words>, otherwise: impl FnOnce()) {
     if let Some(voice) = &mut *voice() {
-        if !voice.told.contains(&line) {
-            voice.told.push(line);
-            (voice.say)(&line.into());
+        let words = words.into();
+        if !voice.told.contains(&words.line) {
+            voice.told.push(words.line);
+            (voice.say)(&words);
         }
         return;
     }
@@ -78,6 +79,7 @@ mod tests {
             warn_once(Line::RefusedAway, || panic!("the setup says it"));
         }
         crate::serve::tests::invite::a_used_invitation_comes_back().await;
+        crate::hooks::tests::hooks_fail_twice().await;
         no_more();
         assert!(!is_quiet());
 
@@ -86,5 +88,6 @@ mod tests {
         assert_eq!(count(Line::RefusedAway), 1, "{heard:?}");
         assert!(count(Line::Reused) >= 1, "{heard:?}");
         assert!(count(Line::InvitationUsed) >= 1, "{heard:?}");
+        assert_eq!(count(Line::HookFailed), 1, "{heard:?}");
     }
 }

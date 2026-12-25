@@ -257,7 +257,9 @@ pub fn answer(store: &Store, take: u64, released: bool) {
         })
     };
     if let Err(e) = save() {
-        complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        warn(Line::TakeUnsure, || {
+            complain!("warning: cannot tell `ohand take` that everything stopped: {e}");
+        });
     }
 }
 

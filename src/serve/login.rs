@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// How long an app has to pick up its tokens.
-const CODE_LIFE: u64 = 60;
+pub(crate) const CODE_LIFE: u64 = 60;
 /// How long a used code is remembered, to notice that it was stolen.
 const MEMORY: u64 = 10 * 60;
 /// How long one request may take, with its body and the app's document.

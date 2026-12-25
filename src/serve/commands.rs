@@ -16,14 +16,18 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::desk::{Coming, Desk, News};
-use crate::cli::{
-    answer::{Answer, Request},
-    devices::Found,
-    keeper::{HEARING, RECEIVING, pass_on},
-    rules::Rules,
-    saved::Address,
-    session::describe,
-    wire::{self, FromKeeper, Listener, Server, ToKeeper},
+use crate::{
+    aloud::warn_once,
+    cli::{
+        answer::{Answer, Request},
+        devices::Found,
+        keeper::{HEARING, RECEIVING, pass_on},
+        rules::Rules,
+        saved::Address,
+        session::describe,
+        setup::words::{Line, Words},
+        wire::{self, FromKeeper, Listener, Server, ToKeeper},
+    },
 };
 
 const RUNNING: &str = "`ohand serve` keeps the connection to the iPhone. To end it, stop the \
@@ -72,7 +76,9 @@ pub async fn serve(
                     clients.spawn(async move { door.answer(client).await });
                 }
                 Err(e) => {
-                    complain!("warning: a command could not reach the server: {e}");
+                    warn_once(Words::because(Line::CommandLost, &e), || {
+                        complain!("warning: a command could not reach the server: {e}");
+                    });
                     sleep(AFTER_AN_ERROR).await;
                 }
             },

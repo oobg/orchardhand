@@ -408,6 +408,9 @@ lines! {
     LeftOut
         "Agents that were let in before cannot use this iPhone. Each one needs a new invitation."
         "전에 초대한 에이전트는 이 아이폰을 쓸 수 없습니다. 쓰게 하려면 다시 초대하세요.";
+    NeverCame
+        "The invitation was used, but no agent is connected."
+        "초대는 쓰였지만 연결된 에이전트가 없습니다.";
     InviteAgain
         "For a new invitation, press Return."
         "새로 초대하려면 Return을 누르세요.";
@@ -470,6 +473,36 @@ lines! {
     ControlUnchanged
         "The page in the browser could not change who has control. Run `{ohand} take` to take the iPhone back."
         "브라우저 페이지에서 제어권을 바꾸지 못했습니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+    NoneCanConnect
+        "No agent can connect now. {detail}"
+        "지금은 에이전트가 연결할 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
+    NotKept
+        "A file from Apple that the iPhone needs could not be kept on this computer. It will be downloaded again next time."
+        "아이폰에 필요한 Apple 파일을 이 컴퓨터에 저장하지 못했습니다. 다음에 다시 내려받습니다.";
+    HookFailed
+        "A hook did not work. {detail}"
+        "이벤트에 맞춰 실행하는 훅이 작동하지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
+    KeyboardLate
+        "The iPhone may not show its own keyboard for a moment."
+        "아이폰 키보드가 잠시 나오지 않을 수 있습니다.";
+    TakeUnsure
+        "You took the iPhone back, but the command for that may not say whether everything stopped. Look at the screen of the iPhone."
+        "아이폰을 되찾았지만, 모두 멈췄는지 그 명령이 알려 주지 못할 수 있습니다. 아이폰 화면을 확인하세요.";
+    CommandLost
+        "A command from another window did not reach ohand. {detail}"
+        "다른 창에서 실행한 명령이 ohand에 닿지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+    NoCommands
+        "Other commands that use the iPhone do not work while this window is open. {detail}"
+        "이 창이 열려 있는 동안 아이폰을 쓰는 다른 명령은 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";
+    ListRefused
+        "A list of steps from an agent was refused, because it could not be saved. {detail}"
+        "에이전트가 보낸 작업 목록을 저장하지 못해서 거절했습니다. 이유는 영어로 이렇습니다. {detail}";
+    ShortcutClosed
+        "The shortcut on the iPhone cannot take control now. Do not count on it, even if it says something else. {detail}"
+        "지금은 아이폰의 단축어로 제어권을 되찾을 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
+    NoView
+        "The page that shows the iPhone in a browser does not work now. {detail}"
+        "아이폰을 브라우저에서 보는 페이지가 지금 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";
     NotServed
         "ohand stopped. {detail} To start it again, run `{ohand} serve`."
         "ohand가 멈췄습니다. 이유는 영어로 이렇습니다. {detail} 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
@@ -502,6 +535,11 @@ impl Words {
     pub fn with(line: Line, detail: impl Into<String>) -> Self {
         let detail = Some(detail.into());
         Self { line, detail }
+    }
+
+    /// The reason is only known in English.
+    pub fn because(line: Line, why: impl std::fmt::Display) -> Self {
+        Self::with(line, super::sentence(&why.to_string()))
     }
 
     /// `ohand` is how the owner has to call this program.

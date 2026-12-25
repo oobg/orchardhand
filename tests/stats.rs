@@ -1,5 +1,6 @@
 //! `ohand stats` and `ohand forget` as real programs, with a pretend iPhone.
 
+#[macro_use]
 mod common;
 
 use std::time::Duration;
@@ -102,9 +103,7 @@ async fn a_change_before_the_lift_and_a_failed_open_teach_nothing() {
     phone.at().reacts = false;
     let hold = ["tap", "0.5", "0.5", "--hold", "1", "--json"];
     let pressed = async {
-        while !phone.is_held() {
-            sleep(Duration::from_millis(5)).await;
-        }
+        wait_while!(!phone.is_held());
         sleep(Duration::from_millis(300)).await;
         phone.at().stops_moving();
     };

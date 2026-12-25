@@ -442,10 +442,10 @@ mod tests {
             let keeping = tokio::spawn(async move {
                 keeper::keep(&folder, saved, phone, Duration::from_secs(60)).await
             });
-            while keeper::describe(&dir).await.is_none() {
+            wait_while!({
                 assert!(!keeping.is_finished());
-                sleep(Duration::from_millis(5)).await;
-            }
+                keeper::describe(&dir).await.is_none()
+            });
             Self {
                 dir,
                 address,

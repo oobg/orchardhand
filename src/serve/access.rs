@@ -3,7 +3,7 @@
 use super::{
     handover,
     journal::{self, Kind},
-    state::Store,
+    state::{State, Store},
 };
 
 /// The connection a request belongs to.
@@ -26,6 +26,16 @@ pub trait Access: Send + Sync + 'static {
     /// Asked before a request starts and all the time while it runs, so that
     /// taking control and disconnecting stop it.
     fn permit(&self, caller: &Caller, need: Need) -> Result<(), String>;
+
+    /// The last question before an input, about all rules at one moment. `takes` is from
+    /// when it was asked for, and `kept_out` are the apps that it leaves alone.
+    fn may_begin(
+        &self,
+        caller: &Caller,
+        needs: &[Need],
+        takes: u64,
+        kept_out: Option<&[String]>,
+    ) -> Result<(), String>;
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
@@ -54,24 +64,25 @@ pub trait Access: Send + Sync + 'static {
 impl Access for Store {
     fn permit(&self, caller: &Caller, need: Need) -> Result<(), String> {
         let state = self.read().map_err(|_| REFUSED)?;
-        let now = self.now();
-        let connection = state
-            .connections
-            .get(&caller.connection)
-            .filter(|c| c.is_live(now))
-            .ok_or(DISCONNECTED)?;
-        if state.is_taken() {
+        permits(&state, self.now(), caller, need)
+    }
+
+    fn may_begin(
+        &self,
+        caller: &Caller,
+        needs: &[Need],
+        takes: u64,
+        kept_out: Option<&[String]>,
+    ) -> Result<(), String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        if state.is_taken() || state.takes() != takes {
             return Err(TAKEN.into());
         }
-        let allowed = match need {
-            Need::Look => connection.rights.read,
-            Need::Act => connection.rights.control,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(NO_PERMISSION.into())
+        let now = self.now();
+        for need in needs {
+            permits(&state, now, caller, *need)?;
         }
+        check_kept_out(&state.protected, kept_out)
     }
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
@@ -112,6 +123,39 @@ impl Access for Store {
             Kind::Other
         };
         journal::write(self, kind, &caller.connection, &caller.app, action, result);
+    }
+}
+
+fn permits(state: &State, now: u64, caller: &Caller, need: Need) -> Result<(), String> {
+    let connection = state
+        .connections
+        .get(&caller.connection)
+        .filter(|c| c.is_live(now))
+        .ok_or(DISCONNECTED)?;
+    if state.is_taken() {
+        return Err(TAKEN.into());
+    }
+    let allowed = match need {
+        Need::Look => connection.rights.read,
+        Need::Act => connection.rights.control,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(NO_PERMISSION.into())
+    }
+}
+
+/// Refuses when the owner protected another app than those that are left alone.
+pub fn check_kept_out<'a>(
+    protected: impl IntoIterator<Item = &'a String>,
+    kept_out: Option<&[String]>,
+) -> Result<(), String> {
+    match kept_out {
+        Some(kept_out) if !protected.into_iter().all(|app| kept_out.contains(app)) => {
+            Err("the user protected another app meanwhile".into())
+        }
+        _ => Ok(()),
     }
 }
 
