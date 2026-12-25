@@ -1022,13 +1022,22 @@ impl Session {
                     .time("input", self.watched(control.press_key_and(press, wait)))
                     .await
             }
-            Request::Type { text, keyboard, .. } => {
+            Request::Type {
+                text,
+                keyboard,
+                keep_words,
+                ..
+            } => {
                 let text = control::Type {
                     expect,
                     seen: shot,
                     text: text.clone(),
                     field: field(*keyboard),
-                    method: Method::Keys,
+                    method: if *keep_words {
+                        Method::KeepWords
+                    } else {
+                        Method::Keys
+                    },
                     clear: false,
                     submit: false,
                 };
@@ -1333,11 +1342,17 @@ impl Session {
                 let swiping = self.watched(control.swipe_read(swipe));
                 timer.time("input", swiping).await
             }
-            Request::TypeRead { text, screen, .. } => {
+            Request::TypeRead {
+                text,
+                screen,
+                keep_words,
+                ..
+            } => {
                 let typed = TypeRead {
                     how,
                     seen: screen.clone(),
                     text: text.clone(),
+                    keep_words: *keep_words,
                     wait: match show {
                         true => control::Wait::Settled,
                         false => control::Wait::Checked,

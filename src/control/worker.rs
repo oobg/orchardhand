@@ -363,6 +363,8 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// See [`Report::cursor_left`].
+    cursor_left: bool,
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
@@ -496,6 +498,7 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            cursor_left: false,
             keyboard_left: false,
             text_deleted: false,
             handed_over: false,
@@ -1090,6 +1093,7 @@ impl<C: Connect> Worker<C> {
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
         report.keyboard_left = std::mem::take(&mut self.keyboard_left);
+        report.cursor_left = std::mem::take(&mut self.cursor_left);
         report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
@@ -3081,10 +3085,15 @@ impl<C: Connect> Worker<C> {
     /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
     async fn type_text(
         &mut self,
-        request: Type,
+        mut request: Type,
         after: After,
         found: Option<checking::Ready>,
     ) -> Result<Report, Reason> {
+        let keeps = request.method == Method::KeepWords;
+        if keeps {
+            // Whoever looked cannot tell what the field is for.
+            request.field = Field::Focused;
+        }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = request.field != Field::Read;
@@ -3094,8 +3103,26 @@ impl<C: Connect> Worker<C> {
             Field::Focused => {
                 let (field, layout) = match found {
                     Some(found) => found,
-                    None => self.find_field(&expect, &request.text, None, None).await?,
+                    None => {
+                        let found = self.find_field(&expect, &request.text, None, None).await;
+                        found.map_err(|why| match why {
+                            Reason::FieldUnclear | Reason::KeyboardUnknown if keeps => {
+                                Reason::NoWordsKept { suggests: false }
+                            }
+                            why => why,
+                        })?
+                    }
                 };
+                if keeps {
+                    match field.may_suggest() {
+                        Some(false) => {}
+                        suggests => {
+                            return Err(Reason::NoWordsKept {
+                                suggests: suggests.is_some(),
+                            });
+                        }
+                    }
+                }
                 focused = Some(field);
                 (None, layout)
             }
@@ -3119,8 +3146,9 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let has_keys = request.method == Method::Keys && !request.text.is_empty();
-        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        let has_keys = request.method.has_keys() && !request.text.is_empty();
+        let keys = if has_keys { &*request.text } else { "" };
+        let mut planned = Planned::new(keys, layout, request.method)?;
         // Before the first key, so that a text that is refused changes nothing.
         let mut slow = planned.strokes.clone();
         if self.caps_switches != Some(true) {
@@ -3136,7 +3164,7 @@ impl<C: Connect> Worker<C> {
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
-        if has_emoji && request.method == Method::Keys && layout.is_some() {
+        if has_emoji && request.method.has_keys() && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
@@ -3152,7 +3180,7 @@ impl<C: Connect> Worker<C> {
             }
             let (now, there) = self.arm_for(&expect, wanted).await?;
             (known, field) = (Some(now), there);
-            planned = Planned::new(&request.text, up)?;
+            planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
             let up = self.try_caps_lock(&expect).await?;
@@ -3160,7 +3188,7 @@ impl<C: Connect> Worker<C> {
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
             if up.is_some() {
-                planned = Planned::new(&request.text, up)?;
+                planned = Planned::new(&request.text, up, request.method)?;
             }
         }
         // What it held is gone then.
@@ -3651,12 +3679,12 @@ fn check_text(request: &Type) -> Result<(), Reason> {
             "emptying a field and pressing Return need the screen to be read".into(),
         ));
     }
-    if request.method != Method::Keys && request.field == Field::Focused {
+    if !request.method.has_keys() && request.field == Field::Focused {
         return Err(Reason::Invalid(
             "only keys go into a field that nobody has seen".into(),
         ));
     }
-    if request.method == Method::Keys {
+    if request.method.has_keys() {
         keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
     }
     Ok(())

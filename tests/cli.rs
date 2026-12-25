@@ -51,6 +51,7 @@ fn typing(text: &str) -> Request {
     Request::Type {
         text: text.into(),
         keyboard: Some(Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     }
@@ -2627,6 +2628,7 @@ fn type_on(screen: &str) -> Request {
     Request::TypeRead {
         text: "hi".into(),
         screen: screen.into(),
+        keep_words: false,
         show: false,
     }
 }
@@ -2644,6 +2646,32 @@ async fn a_text_needs_no_picture_of_a_screen_that_was_read() {
     let again = ask(&mut session, type_on(&read)).await;
     assert_refused(&again, "old_screen");
     assert_eq!(phone.at().keys, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_are_only_kept_in_an_ordinary_field() {
+    for (name, code, keys) in [
+        ("Message", None, 8),
+        ("Address", Some("no_words_kept"), 0),
+        ("Text field", Some("field_unclear"), 0),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        phone.at().tree = Some(message_field(name));
+        let mut session = start(&phone, &folder);
+        let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+        let text = Request::TypeRead {
+            text: "hi you".into(),
+            screen: read,
+            keep_words: true,
+            show: false,
+        };
+        let answer = ask(&mut session, text).await;
+        match code {
+            Some(code) => assert_refused(&answer, code),
+            None => assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason),
+        }
+        assert_eq!(phone.at().keys, keys, "{name}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2688,6 +2716,7 @@ async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
     let single = || Request::Type {
         text: "hi".into(),
         keyboard: None,
+        keep_words: false,
         capture: None,
         show: false,
     };

@@ -40,6 +40,9 @@ impl Stroke {
     /// Alone it writes nothing, but it cancels the capital that iOS puts at the
     /// start of a sentence.
     pub const SHIFT: Self = Self::plain(LEFT_SHIFT);
+    /// iOS corrects a word when the next one or Return comes, but not after the cursor has
+    /// moved in between.
+    const KEEP_WORD: [Self; 2] = [Self::LEFT, Self::RIGHT];
     pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
     pub const PASTE: Self = Self::with(LEFT_COMMAND, KEY_V);
 
@@ -136,12 +139,29 @@ impl fmt::Display for Refused {
 
 /// Plan the key presses for `text`, starting on the keyboard `start`.
 pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
+    plan_words(text, start, false)
+}
+
+/// The same, and with `keep` the cursor moves back and forth after each word that something
+/// follows. iOS leaves the last one alone until then.
+pub(super) fn plan_words(text: &str, start: Option<Layout>, keep: bool) -> Result<Plan, Refused> {
     let text = compose(text);
     let mut strokes = Vec::new();
     let mut refused = Vec::new();
     let mut layout = start;
     let mut unknown = false;
+    let mut has_letter = false;
+    let mut rest = text.chars();
     for (i, c) in text.chars().enumerate() {
+        rest.next();
+        let mut next = rest.clone();
+        let is_end = match next.next() {
+            None => false,
+            // As in `don't`.
+            Some('\'') if c.is_alphabetic() => !next.next().is_some_and(char::is_alphabetic),
+            Some(next) => !next.is_alphanumeric(),
+        };
+        has_letter = c.is_alphabetic() || has_letter && c.is_alphanumeric();
         let Some((needs, keys)) = keys_for(c) else {
             refused.push(i + 1);
             continue;
@@ -157,6 +177,9 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
             }
         }
         strokes.extend(keys);
+        if keep && has_letter && c.is_alphanumeric() && is_end {
+            strokes.extend(Stroke::KEEP_WORD);
+        }
     }
     if !refused.is_empty() {
         return Err(Refused::Characters(refused));
@@ -175,6 +198,20 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
         return Err(Refused::WouldJoin(same + 1));
     }
     Ok(Plan { strokes, layout })
+}
+
+/// Whether these only write characters. The cursor may move away and back after a word, but an
+/// arrow key alone is no text.
+pub(super) fn is_text(strokes: &[Stroke]) -> bool {
+    let mut rest = strokes;
+    while let Some((first, others)) = rest.split_first() {
+        rest = match rest.strip_prefix(&Stroke::KEEP_WORD) {
+            Some(rest) => rest,
+            None if first.is_text() => others,
+            None => return false,
+        };
+    }
+    true
 }
 
 /// The keys for one character and the keyboard they need, if it matters.
@@ -861,6 +898,29 @@ mod tests {
         ] {
             assert_ne!(first(text, start), Stroke::SHIFT, "{text}");
         }
+    }
+
+    #[test]
+    fn the_cursor_moves_back_and_forth_after_each_word_with_letters() {
+        let keys = |text| {
+            let plan = plan_words(text, Some(Layout::English), true).unwrap();
+            let shown = plan.strokes.iter().filter_map(|s| match *s {
+                Stroke::SHIFT => None,
+                Stroke::LEFT => Some('<'),
+                Stroke::RIGHT => Some('>'),
+                Stroke::SWITCH => Some('^'),
+                s => english_char(s.key, false),
+            });
+            assert_eq!(play(&plan.strokes, Layout::English), text);
+            assert!(is_text(&plan.strokes));
+            shown.collect::<String>()
+        };
+        assert_eq!(keys("use grep, now"), "use<> grep<>, now");
+        assert_eq!(keys("7 a1 가b."), "7 a1<> ^rk^b<>.");
+        assert_eq!(keys("don't 'a' go "), "don't<> 'a<>' go<> ");
+        assert_eq!(keys("a-b -- 12. 3"), "a<>-b<> -- 12. 3");
+        assert!(!is_text(&[Stroke::LEFT]));
+        assert!(!is_text(&[Stroke::RIGHT, Stroke::LEFT]));
     }
 
     #[test]

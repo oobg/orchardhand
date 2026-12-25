@@ -587,6 +587,8 @@ pub const MORE: &[More] = &[
             "It adds to what the field holds already, and it does not send or submit.",
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
+            "--keep-words is for commands and names that auto-correction would change. It costs two more keys for each word, Left and Right. The last word gets none when nothing follows it, so Return may still change that one.",
+            "It works only in an ordinary text or message field that ohand can read. For a search, an address or an unclear field it ends with no_words_kept, and nothing is typed.",
             "After a stop, letters that were already sent may still appear for a moment.",
             "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
@@ -594,6 +596,7 @@ pub const MORE: &[More] = &[
             "ohand type \"hello\" --image now.png",
             "ohand type \"안녕하세요\" --keyboard korean --image now.png",
             "ohand type \"hello\" --screen 7f3a9c21-12",
+            "ohand type \"grep -r ohand\" --keep-words --image now.png",
         ],
     },
     More {

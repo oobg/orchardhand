@@ -108,6 +108,7 @@ pub enum Request {
     TypeRead {
         text: String,
         screen: String,
+        keep_words: bool,
         show: bool,
     },
     Swipe {
@@ -123,6 +124,7 @@ pub enum Request {
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        keep_words: bool,
         capture: Option<String>,
         show: bool,
     },
@@ -567,6 +569,7 @@ impl From<&Reason> for Why {
             Reason::AppNotChecked => Code::AppNotChecked,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::NoWordsKept { .. } => Code::NoWordsKept,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,

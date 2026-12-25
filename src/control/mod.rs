@@ -593,6 +593,14 @@ pub enum Reason {
         "it is not certain that the text would go into the right field, or that this one is not for a password; look at it first"
     )]
     FieldUnclear,
+    /// For [`Method::KeepWords`].
+    #[error(
+        "{}, so nothing was typed; type without keeping words, and compare the field with the text", not_kept(*.suggests)
+    )]
+    NoWordsKept {
+        /// It is for a search or an address. Otherwise nobody can tell.
+        suggests: bool,
+    },
     /// For [`Field::Focused`] in a batch.
     #[error(
         "several fields here have the same name and place, so nothing was tapped; send one tap on its own, look at a picture, and then type"
@@ -778,6 +786,9 @@ pub struct Report {
     /// Typing was stopped, and the other keyboard may be up now or the capitals may be
     /// locked.
     pub keyboard_left: bool,
+    /// Typing was stopped between the two keys that keep a word, so the cursor may be one
+    /// letter further back.
+    pub cursor_left: bool,
     /// Letters that came out wrong were being deleted when typing stopped, so some of
     /// the text in the field may be gone.
     pub text_deleted: bool,
@@ -785,6 +796,16 @@ pub struct Report {
     pub restarted: Option<bool>,
     /// For opening an app: its bundle ID.
     pub opened: Option<String>,
+}
+
+fn not_kept(suggests: bool) -> &'static str {
+    match suggests {
+        true => {
+            "this field is for a search or an address, and the keys that keep a word can take what \
+             is suggested there"
+        }
+        false => "it is not certain that this is an ordinary text field",
+    }
 }
 
 /// For example "words 2, 5 and 6".
@@ -826,6 +847,10 @@ impl Report {
                 self.keyboard_left,
                 "The other keyboard may be up now, or the capitals may be locked",
             ),
+            (
+                self.cursor_left,
+                "The cursor may be before the last letter of the text",
+            ),
         ]
         .into_iter()
         .filter_map(|(is_so, words)| is_so.then_some(words))
@@ -849,6 +874,7 @@ impl Report {
             typed: None,
             letters_follow: false,
             keyboard_left: false,
+            cursor_left: false,
             text_deleted: false,
             restarted: None,
             opened: None,
@@ -946,6 +972,8 @@ pub struct TypeRead {
     /// As in [`SwipeRead::seen`].
     pub seen: String,
     pub text: String,
+    /// See [`Method::KeepWords`].
+    pub keep_words: bool,
     pub wait: Wait,
 }
 
@@ -1156,9 +1184,20 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Keys,
+    /// Keys too, and Left and Right after each word that something follows, so that
+    /// auto-correction leaves the word alone. In a field that suggests how the text goes
+    /// on, such as the address of a web page, these keys take the suggestion. So the field
+    /// is always read first, as for [`Field::Focused`], and only an ordinary one will do.
+    KeepWords,
     /// Replaces the clipboard, and iOS asks the owner to allow it. Only for
     /// callers who chose it, for text that has no keys.
     Paste,
+}
+
+impl Method {
+    fn has_keys(self) -> bool {
+        self != Self::Paste
+    }
 }
 
 #[derive(Clone)]

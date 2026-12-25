@@ -146,6 +146,9 @@ codes! {
     FieldUnclear "field_unclear"
         "The name of the field does not say what it is for, no field is where the tap before the text goes, or another field has the cursor. Nothing was typed."
         "Look with `ohand screen --image now.png`. If the right field has the cursor and it is not for a password, add --keyboard korean or --keyboard english.";
+    NoWordsKept "no_words_kept"
+        "--keep-words is only for an ordinary text or message field. This one is for a search or an address, where the same keys can take what is suggested, or ohand cannot tell what it is for. Nothing was typed."
+        "Type without --keep-words, look at a picture, and correct the words that changed.";
     NotFound "not_found"
         "Nothing on the screen has exactly this name, or not that many do."
         "See the names with `ohand screen`. It may also be further down: swipe, then try again.";

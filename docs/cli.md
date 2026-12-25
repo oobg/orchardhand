@@ -150,6 +150,19 @@ it was. Otherwise it stops and leaves the field as it is. If it has to stop whil
 the text may be deleted. It never types into a field that hides its text, and it stops if the keyboard goes to another field. If the iPhone cannot be read and the
 second press of Caps Lock gets lost, the capitals may stay locked, and `ohand` cannot see that.
 
+To keep words as they are, such as commands and names, add `--keep-words`. Then `type` presses Left and Right after each word, and
+auto-correction leaves the word alone. That is two more keys for each word, which took about 0.03 seconds on a real iPhone.
+
+- It is only for an ordinary text or message field that `ohand` can read. For a search, an address, somebody to write to or a
+  field without a clear name, nothing is typed and it ends with `no_words_kept`. In an address bar the same keys take the
+  address that is suggested.
+- Numbers and signs get no extra keys, and neither does the last word when nothing follows it. Return may still change that word.
+- A capital at the start of a sentence can still come. The field is compared with the text as always.
+- On a real iPhone, the two keys were only tried in Notes, with an earlier version and a space after the word. **Not known:** a full stop
+  right after the word, and other apps. This option itself was only tried with a pretend iPhone.
+- If typing stops between the two keys, the message says that the cursor may be before the last letter.
+- It is not available in `ohand run` and in presets.
+
 At most 30 keys go out before the iPhone has confirmed again that the right app is in front. If it does not answer, typing
 stops and ends as `unknown`. After a stop, letters that were already sent may still appear for a moment, and the other
 keyboard may be up or the capitals may be locked. The message says so.
