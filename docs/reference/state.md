@@ -37,8 +37,8 @@ What nobody knows is `unknown`. `null` means that there is none.
 | `sure` | boolean | `true` when the screen was watched ever since, did not change, and nothing was sent. `false` when `app` is `hidden` |
 | `reason` | object or null | Why nothing is said, for example `taken_over` while you have control. The exit code is 1 then |
 
-- **`system` does not say which.** Control Center, Notification Center and an app switcher that you opened by hand look the
-  same so far. Whether an alert of iOS shows up here was not tested.
+- **`system` does not say which.** Control Center, Notification Center, an app switcher that you opened by hand and a
+  question of iOS for a permission look the same so far.
 - `covered_by` and `keyboard` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
   `unknown` until the next one. On the Home Screen, `covered_by` is always `unknown`.
 - `app_switcher` needs a reading too, and only counts when `ohand` opened it. Until it is surely gone, `place` can be
@@ -50,4 +50,5 @@ What nobody knows is `unknown`. `null` means that there is none.
   missed.
 - It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
-**How it was tested:** only with a pretend iPhone.
+**How it was tested:** `ohand state` itself only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
+`system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.
