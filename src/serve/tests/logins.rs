@@ -665,9 +665,14 @@ fn row() -> Request {
 
 const CALCULATOR: &str = "com.apple.calculator";
 
-#[tokio::test]
-async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
-    let both = ready(Pretend::new(Duration::ZERO)).await;
+/// A login, and `others` once it types. Nothing of them reaches the iPhone and no news comes
+/// before it is over. `then` changes the iPhone while the login waits for its last letter.
+/// Gives their answers and when the login ended.
+async fn during_a_login<T>(
+    both: &Both,
+    others: impl Future<Output = T>,
+    then: impl FnOnce(&Fake),
+) -> (T, std::time::Instant) {
     let phone = &both.server.phone;
     slow_keys(phone, Duration::from_millis(50));
     both.ask(Request::Screen).await;
@@ -685,20 +690,18 @@ async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
         let answer = both.ask(login()).await;
         assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
     };
-    let pressing = async {
+    let others = async {
         in_use(phone).await;
-        let answer = both.ask(row()).await;
-        (answer, std::time::Instant::now())
+        others.await
     };
     let watching = async {
         in_use(phone).await;
         let began = std::time::Instant::now();
         wait_while!(phone.actions().len() < PASSWORD.len());
-        // The login is not over yet, and the row finds its app when it has its turn.
+        // The login is not over yet.
         sleep(Duration::from_secs(1)).await;
         assert!(both.desk.logins().is_running());
-        phone.show(app_in_front(CALCULATOR));
-        phone.shows(calculator());
+        then(phone);
         while both.desk.logins().is_running() {
             assert_eq!(phone.actions().len(), PASSWORD.len());
             sleep(Duration::from_millis(5)).await;
@@ -706,23 +709,100 @@ async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
         (began, std::time::Instant::now())
     };
     let all = async {
-        let ((), (answer, answered), (began, ended)) = tokio::join!(login, pressing, watching);
-        // What the row did is heard.
+        let ((), answers, (began, ended)) = tokio::join!(login, others, watching);
+        // What they did is heard.
         sleep(Duration::from_millis(1500)).await;
-        (answer, answered, began, ended)
+        (answers, began, ended)
     };
-    let (answer, answered, began, ended) = tokio::select! {
+    let (answers, began, ended) = tokio::select! {
         done = all => done,
         () = following => panic!("it hung up"),
     };
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
-    assert!(answered > ended);
-    assert_eq!(phone.actions().len(), PASSWORD.len() + 2 * 3);
     // The end is seen a few milliseconds late here.
     let soon = Duration::from_millis(50);
     let is_meanwhile = |at: &&std::time::Instant| **at > began && **at + soon < ended;
     assert_eq!(news.iter().filter(is_meanwhile).count(), 0);
     assert!(news.iter().any(|at| *at + soon >= ended));
+    (answers, ended)
+}
+
+#[tokio::test]
+async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let pressing = async { (both.ask(row()).await, std::time::Instant::now()) };
+    // The row finds its app when it has its turn.
+    let calculator = |phone: &Fake| {
+        phone.show(app_in_front(CALCULATOR));
+        phone.shows(calculator());
+    };
+    let ((answer, answered), ended) = during_a_login(&both, pressing, calculator).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert!(answered > ended);
+    let actions = both.server.phone.actions();
+    assert_eq!(actions.len(), PASSWORD.len() + 2 * 3);
+}
+
+#[tokio::test]
+async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
+    const MAPS: &str = "com.apple.Maps";
+    const LINK: &str = "https://maps.apple.com/?q=coffee";
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let store = both.server.store.clone();
+    // Then nothing else keeps the picture back.
+    store.update(|s| s.protected.clear()).unwrap();
+    let window = window_of(both.server.phone.clone(), store, both.desk.clone()).await;
+    let (app, link) = (MAPS.to_owned(), LINK.to_owned());
+    let alone = Request::Follow {
+        app: app.clone(),
+        link: link.clone(),
+        show: true,
+    };
+    let batch = Request::Batch {
+        steps: vec![Step::Open {
+            app,
+            link: Some(link),
+        }],
+        capture: None,
+        show: true,
+    };
+    let command = async |request| {
+        let answer = both.ask(request).await;
+        let answered = std::time::Instant::now();
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        // The owner's page still waits, because a picture may be from before.
+        let still = window.get("/still").send().await.unwrap().status();
+        (answered, std::time::Instant::now(), still)
+    };
+    let agent = async |tool, arguments| {
+        let answer = result(both.server.call(tool, arguments)).await;
+        let outcome = &answer["structuredContent"]["outcome"];
+        assert_eq!(outcome, "sent", "{answer}");
+        std::time::Instant::now()
+    };
+    let step = json!({ "action": "open_app", "app": MAPS, "link": LINK });
+    let others = async {
+        tokio::join!(
+            command(alone),
+            command(batch),
+            agent("iphone_open_app", json!({ "app": MAPS, "link": LINK })),
+            agent("iphone_batch", json!({ "steps": [step] })),
+        )
+    };
+    let ((alone, batch, one, several), ended) = during_a_login(&both, others, |_| {}).await;
+    assert!(
+        [alone.0, batch.0, one, several]
+            .iter()
+            .all(|at| *at > ended)
+    );
+    let mut looks = [alone, batch].into_iter();
+    let early = looks.find(|(_, looked, _)| *looked < ended + Duration::from_millis(1500));
+    let (.., still) = early.expect("the test is too slow");
+    assert_eq!(still, 404);
+    let actions = both.server.phone.actions();
+    assert_eq!(
+        actions[PASSWORD.len()..],
+        vec![format!("open {MAPS} {LINK}"); 4]
+    );
 }
 
 #[tokio::test]
