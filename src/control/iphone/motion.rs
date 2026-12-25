@@ -9,8 +9,12 @@
 //! bar that pulses all the time. Its frames were between 950 and 1750 bytes, and the
 //! first ones after a tap at least 3600. So small frames count as still too, and a
 //! change has to stand out from the largest of them.
+//!
+//! After a key frame that was asked for, the frames of a still screen are larger for a
+//! moment, as if something had changed. So until they are small again nobody can tell,
+//! and whatever really changed meanwhile counts as changed at the end of it.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use idevice::core_device::{RtpPacket, is_rtcp};
 use tokio::time::Instant;
@@ -34,6 +38,8 @@ const SMALL_FRAMES_FIRST: u32 = 30;
 const FLICKER: usize = 150;
 /// One pulse took about 41 frames.
 const PULSE: usize = 45;
+/// A key frame came 0.1 to 0.15 seconds after the request. After this long, it is lost.
+const KEY_LATEST: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Motion {
@@ -45,6 +51,10 @@ pub struct Motion {
     small: VecDeque<usize>,
     small_in_a_row: u32,
     scene: Scene,
+    /// When a key frame was asked for that has not come yet.
+    asked: Option<Instant>,
+    /// The frames are not back to normal after that.
+    is_unsure: bool,
 }
 
 struct Frame {
@@ -73,10 +83,12 @@ impl Motion {
                 bytes: 0,
                 is_key: false,
             };
-            if let Some(old) = self.frame.replace(new)
-                && !old.is_key
-            {
-                self.finish(old.bytes);
+            if let Some(old) = self.frame.replace(new) {
+                if !old.is_key {
+                    self.finish(old.bytes, now);
+                } else if self.asked.take().is_some() {
+                    (self.same, self.small_in_a_row) = (0, 0);
+                }
             }
         }
         let frame = self.frame.as_mut()?;
@@ -99,6 +111,21 @@ impl Motion {
         (self.scene != before).then_some(self.scene)
     }
 
+    /// A key frame is about to be asked for. Gives the scene when it is another one now.
+    pub fn asks_for_key(&mut self, now: Instant) -> Option<Scene> {
+        let before = self.scene;
+        self.asked = Some(now);
+        self.is_unsure = true;
+        if self.scene.is_still {
+            self.scene = Scene {
+                is_still: false,
+                changed: Some(now),
+                ..self.scene
+            };
+        }
+        (self.scene != before).then_some(self.scene)
+    }
+
     /// The frames of a still screen are not all about the same size, so a small
     /// change does not stand out.
     pub fn is_flickering(&self) -> bool {
@@ -109,7 +136,7 @@ impl Motion {
             .is_some_and(|(smallest, largest)| largest - smallest > FLICKER)
     }
 
-    fn finish(&mut self, bytes: usize) {
+    fn finish(&mut self, bytes: usize, now: Instant) {
         if bytes.abs_diff(self.size) <= SAME {
             self.same += 1;
         } else {
@@ -131,7 +158,11 @@ impl Motion {
         };
         // A frame that is a little larger now and then changes nothing. What is
         // normal stays as it was until there is something new to compare with.
-        if self.same >= STILL_FRAMES || self.small_in_a_row >= enough {
+        let is_coming = self.asked.is_some_and(|asked| now < asked + KEY_LATEST);
+        if !is_coming && (self.same >= STILL_FRAMES || self.small_in_a_row >= enough) {
+            if std::mem::take(&mut self.is_unsure) {
+                self.scene.changed = Some(now);
+            }
             self.scene.is_still = true;
         }
         if !self.scene.is_still || self.same > 0 {
@@ -282,6 +313,115 @@ mod tests {
             assert_eq!(motion.take(&packet(100, &PLAIN, 1400), now), None);
             assert_eq!(count(&mut motion, &TAP), (1, false));
         }
+    }
+
+    /// A frame every sixtieth of a second, from this time on.
+    struct Screen {
+        motion: Motion,
+        time: u32,
+        now: Instant,
+    }
+
+    impl Screen {
+        fn still() -> Self {
+            let mut screen = Self {
+                motion: Motion::default(),
+                time: 0,
+                now: Instant::now(),
+            };
+            screen.shows(&PLAIN, &STILL);
+            assert!(screen.motion.scene.is_still);
+            screen
+        }
+
+        fn shows(&mut self, header: &[u8], sizes: &[usize]) {
+            for size in sizes {
+                self.time += 400;
+                self.now += Duration::from_micros(16_667);
+                self.motion
+                    .take(&packet(self.time, header, *size), self.now);
+            }
+        }
+    }
+
+    const KEY: [u8; 2] = [20 << 1, 1];
+
+    #[test]
+    fn nobody_can_tell_while_a_key_frame_that_was_asked_for_comes() {
+        // Also when the frames after it are not larger.
+        for after in [&TAP[..], &STILL[..2]] {
+            let mut screen = Screen::still();
+            let asked = screen.now;
+            let scene = screen.motion.asks_for_key(asked).unwrap();
+            assert!(!scene.is_still);
+            assert_eq!(scene.changed, Some(asked));
+            screen.shows(&PLAIN, &STILL);
+            assert!(!screen.motion.scene.is_still, "it is on its way");
+            screen.shows(&KEY, &[30_000]);
+            screen.shows(&PLAIN, after);
+            assert!(!screen.motion.scene.is_still);
+            screen.shows(&PLAIN, &STILL);
+            assert!(screen.motion.scene.is_still);
+            let settled = screen.motion.scene.changed.unwrap();
+            assert!(settled > asked && settled < screen.now);
+            // A change after that is one like any other.
+            let tapped = screen.now;
+            screen.shows(&PLAIN, &TAP);
+            assert!(!screen.motion.scene.is_still);
+            assert!(screen.motion.scene.changed > Some(tapped));
+        }
+    }
+
+    #[test]
+    fn a_real_change_right_when_the_key_frame_comes_is_not_missed() {
+        for before_key in [true, false] {
+            let mut screen = Screen::still();
+            screen.motion.asks_for_key(screen.now);
+            screen.shows(&PLAIN, &STILL[..3]);
+            if before_key {
+                screen.shows(&PLAIN, &TAP);
+            }
+            screen.shows(&KEY, &[30_000]);
+            if !before_key {
+                screen.shows(&PLAIN, &TAP);
+            }
+            // Whatever was read by now may be from before the change.
+            let changed = screen.now;
+            assert!(!screen.motion.scene.is_still);
+            screen.shows(&PLAIN, &STILL);
+            assert!(screen.motion.scene.is_still);
+            assert!(screen.motion.scene.changed > Some(changed));
+        }
+    }
+
+    #[test]
+    fn a_change_while_the_screen_moves_already_is_not_missed_either() {
+        let mut screen = Screen::still();
+        screen.shows(&PLAIN, &TAP);
+        let began = screen.motion.scene.changed;
+        assert!(!screen.motion.scene.is_still);
+        assert_eq!(screen.motion.asks_for_key(screen.now), None);
+        screen.shows(&KEY, &[30_000]);
+        screen.shows(&PLAIN, &TAP);
+        let changed = screen.now;
+        screen.shows(&PLAIN, &STILL);
+        assert!(screen.motion.scene.is_still);
+        assert!(screen.motion.scene.changed > Some(changed));
+        assert!(screen.motion.scene.changed > began);
+    }
+
+    #[test]
+    fn a_key_frame_that_never_comes_is_not_waited_for_long() {
+        let mut screen = Screen::still();
+        screen.motion.asks_for_key(screen.now);
+        for _ in 0..5 {
+            screen.shows(&PLAIN, &STILL);
+            assert!(!screen.motion.scene.is_still);
+        }
+        for _ in 0..2 {
+            screen.shows(&PLAIN, &STILL);
+        }
+        assert!(screen.motion.scene.is_still);
     }
 
     #[test]
