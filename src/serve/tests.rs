@@ -2356,6 +2356,65 @@ fn keypad_tree() -> RawTree {
     }
 }
 
+/// As with `ohand serve --fake`, which the README gives to try the server.
+#[tokio::test]
+async fn the_pretend_iphone_can_be_tapped_by_name() {
+    let server = start(Fake::default()).await;
+    let tap = json!({ "name": "Pick", "screen": read_now(&server).await, "show": false });
+    let tapped = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+}
+
+#[tokio::test]
+async fn a_refusal_says_what_to_do_next() {
+    let phone = Fake::default();
+    phone.shows(RawTree {
+        orientation: None,
+        ..keypad_tree()
+    });
+    let server = start(phone).await;
+    let screen = &read_now(&server).await;
+    let text = json!({ "text": "hi", "keyboard": "english" });
+    for (tool, arguments, next) in [
+        (
+            "iphone_scroll",
+            json!({ "direction": "down" }),
+            "iphone_screenshot",
+        ),
+        ("iphone_enter_text", text, "iphone_screenshot"),
+        (
+            "iphone_open_app",
+            json!({ "app": "Nowhere" }),
+            "iphone_names",
+        ),
+        (
+            "iphone_tap",
+            json!({ "name": "Secret plan", "screen": screen }),
+            "tap a point",
+        ),
+    ] {
+        let refused = result(server.call(tool, arguments)).await;
+        let report = &refused["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent", "{refused}");
+        assert!(
+            report["detail"].as_str().unwrap().contains(next),
+            "{refused}"
+        );
+    }
+    assert!(server.phone.actions().is_empty());
+
+    // Agents are still told beforehand that it is needed.
+    let tools = result(server.modern(Some(&server.tokens.access), "tools/list", json!({}))).await;
+    for tool in tools["tools"].as_array().unwrap() {
+        if ["iphone_scroll", "iphone_enter_text"].contains(&tool["name"].as_str().unwrap()) {
+            let schema = &tool["inputSchema"];
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("capture")), "{schema}");
+            assert_eq!(schema["properties"]["capture"]["type"], "integer");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_agent_taps_something_by_its_name_without_a_picture() {
     let server = start(keypad()).await;
