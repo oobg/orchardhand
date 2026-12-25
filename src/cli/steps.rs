@@ -32,6 +32,8 @@ use crate::{
 pub(super) const MOST: usize = 30;
 /// How many drafts of each maker are remembered with their names, and for how long.
 const DRAFTS: usize = 8;
+/// How many names of taps are remembered. Nobody listens longer than for so many.
+const TAPPED: usize = 1000;
 const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The only names that a draft holds, in small letters. A whole name has to be here, because
@@ -356,6 +358,10 @@ impl Trail {
             let is_there = answer.outcome == Ending::Sent && answer.reason.is_none();
             return self.opened(answer.app.clone().filter(|_| is_there));
         }
+        // It leads to a screen that `ohand open` alone does not.
+        if let Request::Link { .. } = request {
+            return self.forget();
+        }
         if answer.outcome != Ending::Sent {
             return self.other(UNCLEAR);
         }
@@ -364,7 +370,7 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
-            Request::Tap { .. } => {
+            Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }
             Request::Swipe { .. } => self.other(SWIPED),
@@ -502,6 +508,8 @@ impl std::fmt::Debug for Kept {
 #[derive(Default)]
 struct Inner {
     trail: Trail,
+    /// Ordinary names of taps, with the numbers of their inputs.
+    tapped: VecDeque<(u64, String)>,
     drafts: VecDeque<Remembered>,
 }
 
@@ -533,6 +541,25 @@ impl Steps {
     /// The app of the task.
     pub fn app(&self) -> Option<String> {
         self.inner().trail.app().map(Into::into)
+    }
+
+    /// The input with this number was a tap at the last aim. The name is only kept if anybody
+    /// may see it.
+    pub fn tapped(&self, input: Option<u64>) {
+        let mut inner = self.inner();
+        let aim = inner.trail.aim.as_ref();
+        let name = aim.and_then(|(_, named)| Some(named.as_ref()?.name.clone()));
+        if let (Some(input), Some(name)) = (input, name.filter(|name| is_ordinary(name))) {
+            inner.tapped.truncate(TAPPED - 1);
+            inner.tapped.push_front((input, name));
+        }
+    }
+
+    /// The name of what this input tapped, if anybody may see it.
+    pub fn name_of(&self, input: u64) -> Option<String> {
+        let inner = self.inner();
+        let found = inner.tapped.iter().find(|(other, _)| *other == input);
+        found.map(|(_, name)| name.clone())
     }
 
     /// A draft of the steps so far, or why there can be none.

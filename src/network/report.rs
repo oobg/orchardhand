@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use serde::{Deserialize, Serialize};
 
-use super::Tab;
+use super::{Tab, Tap};
 use crate::check::visible_json;
 
 /// The version of the JSON. It changes when a field changes its meaning.
@@ -27,6 +27,9 @@ pub struct Report {
     pub heard: bool,
     /// In the order in which they were sent.
     pub requests: Vec<Request>,
+    /// Those that `ohand` made in Safari meanwhile. Nobody knows about others.
+    #[serde(default)]
+    pub taps: Vec<Tap>,
     /// `None` when they were not asked for or did not come.
     pub cookies: Option<Vec<Cookie>>,
     pub counts: Counts,
@@ -64,7 +67,16 @@ pub struct Request {
     /// Whose values are in it, for the hider.
     #[serde(skip)]
     pub(super) site: String,
+    /// When what led to it was sent: for a redirect, the first request.
+    #[serde(skip)]
+    pub(super) cause_ms: Option<u64>,
     pub number: usize,
+    /// When it was heard of, since listening began.
+    #[serde(default)]
+    pub at_ms: Option<u64>,
+    /// The number of the tap right before it. It may have another cause.
+    #[serde(default)]
+    pub after_tap: Option<usize>,
     pub method: Option<String>,
     pub address: String,
     pub kind: Option<String>,
@@ -134,7 +146,10 @@ impl Request {
     pub(super) fn new(number: usize) -> Self {
         Self {
             site: String::new(),
+            cause_ms: None,
             number,
+            at_ms: None,
+            after_tap: None,
             method: None,
             address: String::new(),
             kind: None,
@@ -225,6 +240,9 @@ impl Request {
         let slow = if self.is_slow() { ", slow" } else { "" };
         let ms = self.ms.map(|ms| time(ms) + slow);
         line("Time", ms.unwrap_or_else(|| "not known".into()));
+        if let Some(tap) = self.after_tap {
+            line("After", format!("tap {tap}"));
+        }
         let origin = self.origin().map(String::from);
         let size: Vec<_> = self.size().into_iter().chain(origin).collect();
         if !size.is_empty() {
@@ -357,27 +375,14 @@ impl Report {
             }
             Ended::SafariClosed => out.push_str("Safari was closed, so the end is missing.\n"),
         }
-        // Each one only once. The numbers tell the order.
-        let mut heard = false;
-        for (title, belongs) in [
-            ("Failed", Request::has_failed as fn(&Request) -> bool),
-            ("Slow, 1 second or more", |r| r.is_slow() && !r.has_failed()),
-            ("in order", |r| !r.is_slow() && !r.has_failed()),
-        ] {
-            let mut requests = self.requests.iter().filter(|r| belongs(r)).peekable();
-            if requests.peek().is_none() {
-                continue;
-            }
-            let _ = match (title, heard) {
-                ("in order", true) => writeln!(out, "The others, in order:"),
-                ("in order", false) => writeln!(out, "All, in order:"),
-                _ => writeln!(out, "{title}:"),
-            };
-            heard = true;
-            for request in requests {
-                let _ = writeln!(out, "{request}");
+        if !self.taps.is_empty() {
+            let _ = writeln!(out, "Taps by ohand: {}.", self.taps.len());
+            for tap in &self.taps {
+                let _ = writeln!(out, "{}", self.about(tap));
             }
         }
+        let all: Vec<_> = self.requests.iter().collect();
+        list(&mut out, &all, |_| None);
         let has_body = |r: &&Request| r.request_body.is_some() || r.response_body.is_some();
         let read = self.requests.iter().filter(has_body);
         let read: Vec<_> = read.map(|r| r.number.to_string()).collect();
@@ -403,8 +408,55 @@ impl Report {
         out
     }
 
+    /// One line about what came after this tap.
+    fn about(&self, tap: &Tap) -> String {
+        let requests = self.requests_after(tap);
+        let failed = requests.iter().filter(|r| r.has_failed()).count();
+        let after = match requests.len() {
+            0 => "no requests".into(),
+            1 if failed == 1 => "1 request, and it failed".into(),
+            1 => "1 request".into(),
+            n => format!("{n} requests, {failed} failed"),
+        };
+        let when = time(tap.at_ms);
+        format!("{}, {when} after listening began: {after}.", tap.title())
+    }
+
+    /// What was called after this tap.
+    pub fn after_tap(&self, tap: &Tap) -> String {
+        let mut out = self.about(tap) + "\n";
+        list(&mut out, &self.requests_after(tap), |r| tap.gap(r));
+        out
+    }
+
     pub fn json(&self) -> String {
         visible_json(self)
+    }
+}
+
+/// Each one only once, what went wrong first. The numbers tell the order. `more` is said
+/// after a request.
+fn list(out: &mut String, requests: &[&Request], more: impl Fn(&Request) -> Option<String>) {
+    let mut heard = false;
+    for (title, belongs) in [
+        ("Failed", Request::has_failed as fn(&Request) -> bool),
+        ("Slow, 1 second or more", |r| r.is_slow() && !r.has_failed()),
+        ("in order", |r| !r.is_slow() && !r.has_failed()),
+    ] {
+        let mut requests = requests.iter().filter(|r| belongs(r)).peekable();
+        if requests.peek().is_none() {
+            continue;
+        }
+        let _ = match (title, heard) {
+            ("in order", true) => writeln!(out, "The others, in order:"),
+            ("in order", false) => writeln!(out, "All, in order:"),
+            _ => writeln!(out, "{title}:"),
+        };
+        heard = true;
+        for request in requests {
+            let more = more(request).map(|more| format!(" {more}"));
+            let _ = writeln!(out, "{request}{}", more.unwrap_or_default());
+        }
     }
 }
 
@@ -412,7 +464,7 @@ fn format_name() -> &'static str {
     FORMAT
 }
 
-fn time(ms: u64) -> String {
+pub(super) fn time(ms: u64) -> String {
     if ms < SLOW {
         format!("{ms} milliseconds")
     } else {

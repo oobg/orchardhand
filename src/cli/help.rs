@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     alias::{Alias, Aliases},
     answer::Ending,
-    labs, own, preset,
+    labs, links, own, preset,
     reason::Code,
     rules::Rules,
     saved::Address,
@@ -309,6 +309,7 @@ pub const MORE: &[More] = &[
             "ended",
             "heard",
             "requests",
+            "taps",
             "cookies",
             "counts",
             "notes",
@@ -332,8 +333,13 @@ pub const MORE: &[More] = &[
         command: "net show",
         notes: &[
             "Shows the last recording again, without the iPhone. With a number, all about that request.",
+            "With --tap, what was called after a tap that `ohand` made in Safari while it listened. Only their order in time ties them together.",
         ],
-        examples: &["ohand net show", "ohand net show 2"],
+        examples: &[
+            "ohand net show",
+            "ohand net show 2",
+            "ohand net show --tap Pay",
+        ],
         ..NONE
     },
     More {
@@ -362,6 +368,7 @@ pub const MORE: &[More] = &[
             "ohand tap --name Reply --number 2",
             "ohand tap --type search_field",
             "ohand tap @calc.7",
+            "ohand tap \"@calc.7 + (0, 0.05)\"",
         ],
     },
     More {
@@ -492,7 +499,7 @@ pub const MORE: &[More] = &[
             "Emoji and other characters without a key are refused with cannot_type.",
             "While the emoji keyboard is open, nothing is typed and it ends with screen_unreadable. Close that keyboard first.",
             "After a stop, letters that were already sent may still appear for a moment.",
-            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text or spaces_missing look at the picture.",
+            "Afterwards ohand compares the field with the text, and never shows what the field holds. Without a reason in the result, the text is there. For not_confirmed, other_text, words_changed or spaces_missing look at the picture.",
         ],
         examples: &[
             "ohand type \"hello\" --image now.png",
@@ -591,8 +598,9 @@ pub const MORE: &[More] = &[
             "Use it when you know every step and need not look in between.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
-            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name and has no point, swipe or --keyboard.",
+            "It needs no picture when it begins with open, home, back or recents and has no tap or swipe. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
             "tap --name reads the screen right before, so it also works after a type. It stops when not exactly one thing fits, and at names like Send, Delete or OK.",
+            "tap @calc.7 taps a place from `ohand point`. It is found by its name like with tap --name, and stops the run at the same names. A place of another app than the one that the steps open is refused before the first step.",
             "For the only search field on the screen, tap --type search_field works without a name. type --type search_field types only if it has the cursor.",
             "For a button that opens a field, name the field: type --name To \"Kim\" types only if that field has the cursor.",
             "Put type first, or right after the tap on its field, and then without --keyboard. It waits for the cursor and the keyboard. If the field ends up with another text, the run stops.",
@@ -645,10 +653,15 @@ pub const MORE: &[More] = &[
         ],
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
+            "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
         ],
-        examples: &["ohand do calc \"12+3\" --image now.png"],
+        examples: &[
+            "ohand do calc \"12+3\" --image now.png",
+            "ohand do web example.com --image now.png",
+            "ohand do maps \"coffee\"",
+        ],
         ..NONE
     },
     More {
@@ -1853,6 +1866,11 @@ fn here(dir: &Path) -> Value {
             });
             json!({"name": name, "about": about, "measured": measured})
         })
+        .chain(
+            links::ALL
+                .iter()
+                .map(|link| json!({"name": link.name, "about": link.about, "measured": null})),
+        )
         .chain(own::list(dir).into_iter().map(|(name, about)| {
             // Nothing to measure.
             json!({"name": name, "about": about, "measured": null})

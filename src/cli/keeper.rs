@@ -564,7 +564,15 @@ impl Keeper {
             let _ = wire::receive::<ToKeeper>(&mut from).await;
         };
         let services = self.services.as_ref();
-        let work = net::answer(ask, &self.rules, &self.control, services, tell, left);
+        let work = net::answer(
+            ask,
+            &self.rules,
+            &self.control,
+            services,
+            &self.steps,
+            tell,
+            left,
+        );
         let mut work = std::pin::pin!(work);
         let done = loop {
             tokio::select! {

@@ -61,6 +61,7 @@ pub(super) struct Ask {
     coming: Arc<Coming>,
     input: Option<u64>,
     reply: oneshot::Sender<Reply>,
+    fate: Fate,
 }
 
 /// The kind of a request, as it is sent to another process.
@@ -118,6 +119,10 @@ fn left() -> Why {
 impl Ask {
     fn only_locks(&self) -> bool {
         self.coming.request.only_locks()
+    }
+
+    pub(super) fn begins(&self) -> bool {
+        self.fate.decide()
     }
 
     /// Turning the screen off is always allowed.
@@ -196,10 +201,12 @@ impl Desk {
         };
         loop {
             let (reply, answer) = oneshot::channel();
+            let fate = Fate::default();
             let ask = Ask {
                 coming: coming.clone(),
                 input,
                 reply,
+                fate: fate.clone(),
             };
             let sent = match only_locks {
                 true => self.halting.send(&self.locks, Turn::Command(ask)),
@@ -213,7 +220,16 @@ impl Desk {
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => return refused(stopping()),
             }
-            let control = match answer.await {
+            // Turning the screen off is never given up.
+            let most = if only_locks {
+                Duration::MAX
+            } else {
+                self.patience()
+            };
+            let Some(answer) = in_time(answer, &fate, most).await else {
+                return refused(Why::new(Code::Busy, WAITED));
+            };
+            let control = match answer {
                 Ok(Reply::Done(answer)) => return *answer,
                 Ok(Reply::NotConnected(control)) => control,
                 Err(_) => {
@@ -376,6 +392,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if request.is_input() && answer.outcome != Ending::NotSent {
             self.captures.clear();
             self.tasks.clear();
+            self.looks.clear();
             self.switcher.under = None;
         }
         if !self.handed_over && access.takes().is_ok_and(|(_, taken)| taken) {

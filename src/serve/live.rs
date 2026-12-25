@@ -179,9 +179,10 @@ impl Live {
         }
         let event = match request {
             // Not its name, which is on the screen.
-            Request::TapNamed { .. } | Request::TapSpot { .. } | Request::Pick { .. } => {
-                event("input.tap")
-            }
+            Request::TapNamed { .. }
+            | Request::TapSpot { .. }
+            | Request::TapBeside { .. }
+            | Request::Pick { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
                 point: Some(Place {
                     x: *x,
@@ -192,7 +193,8 @@ impl Live {
             },
             Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
-            Request::Open { .. } => event("input.open"),
+            // Not the address.
+            Request::Open { .. } | Request::Link { .. } => event("input.open"),
             Request::Type { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")

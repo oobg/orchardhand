@@ -543,8 +543,15 @@ pub enum Reason {
     SpacesMissing,
     #[error("the field holds something else than the text")]
     OtherText,
-    #[error("the iPhone or the app changed quotes, dots, dashes or capitals of the text")]
+    #[error(
+        "the iPhone or the app changed quotes, dots or dashes of the text, or how a sentence starts"
+    )]
     Restyled,
+    /// Counted from 1. The text has no words in it, because it may be kept.
+    #[error(
+        "the iPhone or the app changed {} of the text, as auto-correction does; compare the field with the text before you go on", words_in(.0)
+    )]
+    WordsChanged(Vec<usize>),
     #[error("the keyboard went to another field")]
     FieldChanged,
     #[error("Caps Lock went up late, so typing stopped there")]
@@ -688,11 +695,28 @@ pub struct Report {
     pub opened: Option<String>,
 }
 
+/// For example "words 2, 5 and 6".
+fn words_in(numbers: &[usize]) -> String {
+    const MOST: usize = 10;
+    let mut shown: Vec<_> = numbers.iter().take(MOST).map(usize::to_string).collect();
+    if numbers.len() > MOST {
+        shown.push(format!("{} more", numbers.len() - MOST));
+    }
+    let last = shown.pop().unwrap_or_default();
+    match shown.is_empty() {
+        true => format!("word {last}"),
+        false => format!("words {} and {last}", shown.join(", ")),
+    }
+}
+
 impl Report {
     /// Whether keys went out, but the field does not hold all of the text.
     pub fn is_partial(&self) -> bool {
         self.outcome == Outcome::Sent
-            && matches!(self.reason, Some(Reason::OtherText | Reason::SpacesMissing))
+            && matches!(
+                self.reason,
+                Some(Reason::OtherText | Reason::SpacesMissing | Reason::WordsChanged(_))
+            )
     }
 
     /// What typing may have left behind when it stopped, in words.
@@ -983,6 +1007,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    /// A web address for the app. That it was told does not mean that the page is there.
+    pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.
     pub ready: bool,
@@ -1002,6 +1028,7 @@ impl fmt::Debug for Launch {
             .field("restarts", &self.restarts())
             .field("arguments", &self.arguments.len())
             .field("environment", &self.environment.keys())
+            .field("has_link", &self.link.is_some())
             .finish()
     }
 }

@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     cli::switcher::{Apart, Watch},
     control::{Batch, Condition, Gate, Go, Next, Step},
-    elements::{Kind as ElementKind, WhyNot},
+    elements::{Kind as ElementKind, Wanted, WhyNot},
 };
 
 /// Each picture is a few megabytes.
@@ -442,6 +442,7 @@ impl Hands<'_> {
         };
         if batched.outcome != Outcome::NotSent {
             self.captures.clear();
+            self.looks.clear();
         }
         let left = |(step, report): (&Move, &Report)| {
             step.leaves(&front) && report.outcome == Outcome::Sent && report.reason.is_none()
@@ -502,7 +503,8 @@ impl Hands<'_> {
     async fn plan(&mut self, run: &Run<'_>, step: &Move) -> Result<(Step, Option<WhyNot>), String> {
         let step = match step {
             Move::TapNamed { name, kind, press } => {
-                let (pick, why) = elements::picker_for_batch(Named::only(name.clone(), *kind));
+                let (pick, why) =
+                    elements::picker_for_batch(Wanted::Named(Named::only(name.clone(), *kind)));
                 let press = *press;
                 return Ok((Step::TapRead { pick, press }, Some(why)));
             }

@@ -16,6 +16,7 @@ Lists the tabs that are open in Safari on the iPhone, and what one of them sends
 ohand net tabs          # which tabs are open, with their numbers
 ohand net listen 3      # listen to tab 3 for 20 seconds
 ohand net show 2        # all about request 2
+ohand net show --tap Pay   # what was called after the tap on "Pay"
 ```
 
 **Load the page on the iPhone when `listen` says so.** What came before is not reported. Other commands work meanwhile, so an agent can tap while it listens. Ctrl-C ends it early and still shows the result.
@@ -58,6 +59,23 @@ Received: under 1 KB
 - When a tab moves to another process of Safari, often on the way to another site, its first requests can be missing. A note says so.
 - 2,000 requests are kept, with 100 headers each way. Messages over 16 MB are dropped. Notes say what is missing.
 - The messages between the computer and the iPhone are partly a guess, and what others reported about them counts as not confirmed. Names that are not known are listed at the end, without their contents, and stop nothing.
+
+## What a tap called
+
+Tap with `ohand` while it listens, for example `ohand tap --name Pay` in a second terminal. The recording then lists the taps with their numbers, and `ohand net show --tap Pay` or `--tap 1` answers what came after one:
+
+```text
+Tap 1, "Pay", 6.2 seconds after listening began: 2 requests, 1 failed.
+Failed:
+5. POST shop.example/api/pay: 500 server error, 210 milliseconds, under 1 KB. Sent 120 milliseconds after the tap.
+The others, in order:
+4. GET shop.example/api/cart: 200 OK, 90 milliseconds, 2.1 KB. Sent 80 milliseconds after the tap.
+Requests are tied to a tap by their time only. The page may have sent them anyway.
+```
+
+- A request belongs to the last tap before it, up to 5 seconds later, or from 0.1 seconds before the finger was lifted. A redirect stays with its first request. After a swipe, a typed text or another command that is no tap, requests belong to no tap.
+- **Only taps by `ohand` in Safari are known,** not those by hand.
+- A name is kept only if it is a common word such as "Pay", "Search" or "결제". Any other could be the name of a person. Such a tap, a tap on a place and a tap in a batch have only their number.
 
 ## Private data
 
