@@ -571,7 +571,10 @@ impl Session {
         match front {
             Front::App(id) if policy.protects(id) => Err(Why::new(
                 Code::Protected,
-                "the owner protects the app in front",
+                match policy.may_open(id) {
+                    true => GUIDED,
+                    false => "the owner protects the app in front",
+                },
             )),
             Front::App(_) | Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
@@ -813,6 +816,19 @@ impl Session {
                 seconds_of(*seconds)?;
             }
             _ => {}
+        }
+        if let Request::Swipe { path, .. } = request
+            && !matches!(path, Path::Way(_))
+            && !self.still_permitted()?.protected().is_empty()
+        {
+            let begins_at_the_top = match fingers(path, None, None)? {
+                control::Step::Swipe(swipe) => swipe.begins_at_the_top(),
+                control::Step::Gesture(gesture) => gesture.begins_at_the_top(),
+                _ => false,
+            };
+            if begins_at_the_top {
+                return Err(Why::from(&Reason::TopEdge));
+            }
         }
         let expect = Some(self.app_in(&seen)?);
         let app = name_of(&seen.front);
@@ -1512,8 +1528,16 @@ impl Session {
             bundle_id,
             by_sound,
         } = found.remove(0);
-        if self.rules.permit()?.protects(&bundle_id) {
+        let policy = self.rules.permit()?;
+        if !policy.may_open(&bundle_id) {
             return Err(Why::new(Code::Protected, "the owner protects this app"));
+        }
+        let is_guided = policy.protects(&bundle_id);
+        if link.is_some() && !policy.may_follow_links(&bundle_id) {
+            return Err(Why::new(
+                Code::Protected,
+                "the owner protects this app, and it may only be opened without a link",
+            ));
         }
         let mut launch = Launch {
             app: bundle_id,
@@ -1551,6 +1575,17 @@ impl Session {
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
+        if is_guided
+            && answer
+                .reason
+                .as_ref()
+                .is_some_and(|w| w.code == Code::NoPicture.as_str())
+        {
+            answer.reason = Some(Why::new(
+                Code::NoPicture,
+                format!("there is no picture: {GUIDED}"),
+            ));
+        }
         if is_behind {
             answer.reason = Some(Why::new(
                 Code::NotInFront,
@@ -2000,6 +2035,9 @@ fn press_of(press: Press) -> Result<control::Press, Why> {
         }
     })
 }
+const GUIDED: &str = "the app in front may only be opened for the owner. You can neither see nor use it, but you \
+                      can go home or open another app";
+
 /// The rules, unless the owner made them stricter since the request began.
 fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
     let now = rules.permit()?;

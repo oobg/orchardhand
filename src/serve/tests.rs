@@ -34,6 +34,7 @@ use crate::{
 
 mod batch;
 mod commands;
+mod gates;
 pub(crate) mod invite;
 mod speed;
 mod times;
@@ -1862,6 +1863,213 @@ async fn protected_apps_can_be_neither_seen_nor_used() {
     let look = result(server.call("iphone_screenshot", json!({}))).await;
     assert_eq!(look["isError"], true);
     assert_eq!(look["content"][0]["type"], "text");
+}
+
+#[tokio::test]
+async fn settings_can_be_opened_and_neither_seen_nor_used() {
+    let server = start(Fake::default()).await;
+    let open = |app: &str| json!({ "app": app });
+    let refused = server.outcome("iphone_open_app", open(state::SETTINGS));
+    assert_eq!(refused.await.0, "not_sent");
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let refused = server.outcome("iphone_open_app", open(VAULT));
+    assert_eq!(refused.await.0, "not_sent");
+
+    let capture = server.look().await;
+    // However it is written.
+    for app in [state::SETTINGS, "com.apple.preferences"] {
+        let opened = result(server.call("iphone_open_app", open(app))).await;
+        let told = &opened["structuredContent"];
+        assert_eq!((&told["outcome"], images(&opened)), (&json!("sent"), 0));
+        assert!(told["detail"].to_string().contains("neither see nor use"));
+        server.phone.show(app_in_front(app));
+        for (tool, arguments) in [
+            ("iphone_screenshot", json!({})),
+            ("iphone_read_screen", json!({})),
+            (
+                "iphone_tap",
+                json!({ "x": 0.5, "y": 0.5, "capture": capture }),
+            ),
+            (
+                "iphone_scroll",
+                json!({ "direction": "up", "capture": capture }),
+            ),
+        ] {
+            let before = server.phone.actions();
+            let got = result(server.call(tool, arguments)).await;
+            assert!(got["isError"] == true && images(&got) == 0, "{tool}: {got}");
+            assert!(got.to_string().contains("neither see nor use"), "{got}");
+            assert_eq!(server.phone.actions(), before, "{tool}");
+        }
+    }
+    // Agents get out of it by themselves.
+    let (outcome, _) = server.outcome("iphone_open_app", open(APP)).await;
+    assert_eq!(outcome, "sent");
+    server.look().await;
+    // Nothing else goes on in it.
+    let steps = json!([
+        { "action": "open_app", "app": state::SETTINGS },
+        { "action": "tap", "name": "Pick" }
+    ]);
+    let before = server.phone.actions();
+    let batch = server.batch(steps).await;
+    assert_eq!(batch["structuredContent"]["outcome"], "not_sent", "{batch}");
+    assert_eq!(server.phone.actions(), before);
+}
+
+#[tokio::test]
+async fn agents_leave_settings_by_themselves() {
+    for (way, front) in [("home", Front::Home), ("back", app_in_front(APP))] {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+        for app in [APP, state::SETTINGS] {
+            let (outcome, _) = server
+                .outcome("iphone_open_app", json!({ "app": app }))
+                .await;
+            assert_eq!(outcome, "sent");
+        }
+        let steps = json!({ "steps": [{ "action": way }] });
+        let left = result(server.call("iphone_batch", steps)).await;
+        assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
+        assert_eq!(server.phone.front_now(), front, "{way}");
+    }
+}
+
+/// The ways to leave an app without touching anything in it, and without a picture of
+/// what comes next.
+fn leaving() -> [(&'static str, Value); 3] {
+    let steps = |way: &str| json!({ "steps": [{ "action": way }], "show": false });
+    [
+        ("iphone_batch", steps("home")),
+        ("iphone_batch", steps("back")),
+        ("iphone_open_app", json!({ "app": APP, "show": false })),
+    ]
+}
+
+#[tokio::test]
+async fn settings_that_an_agent_did_not_open_is_left_to_the_owner() {
+    let server = start(Fake::default()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let is_refused = async |token: &str, when: &str| {
+        let open = ("iphone_open_app", json!({ "app": state::SETTINGS }));
+        for (tool, arguments) in leaving().into_iter().chain([open]) {
+            let before = server.phone.actions();
+            let got = result(server.call_as(Some(token), tool, arguments)).await;
+            assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{when}");
+            assert!(got.to_string().contains("neither see nor use"), "{got}");
+            assert_eq!(server.phone.actions(), before, "{when}");
+        }
+    };
+    let settings = || server.phone.show(app_in_front(state::SETTINGS));
+    server.look().await;
+    settings();
+    is_refused(&server.tokens.access, "the owner opened it").await;
+
+    let open = json!({ "app": state::SETTINGS });
+    server.phone.show(Front::Home);
+    let opened = server.outcome("iphone_open_app", open.clone()).await;
+    assert_eq!(opened.0, "sent");
+    is_refused(&other.access, "another agent opened it").await;
+    server.phone.show(app_in_front(APP));
+    server.look().await;
+    settings();
+    is_refused(&server.tokens.access, "something else was in front").await;
+
+    server.phone.show(Front::Home);
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+    let home = json!({ "steps": [{ "action": "home" }] });
+    assert_eq!(server.outcome("iphone_batch", home).await.0, "sent");
+    settings();
+    is_refused(&server.tokens.access, "it left already").await;
+}
+
+#[tokio::test]
+async fn an_agent_leaves_settings_without_a_look_after_the_owner_gave_control_back() {
+    for (tool, arguments) in leaving() {
+        let server = start(Fake::default()).await;
+        server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+        for app in [APP, state::SETTINGS] {
+            let open = json!({ "app": app });
+            assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+        }
+        server.store.update(|s| s.take()).unwrap();
+        server.store.update(|s| s.give()).unwrap();
+        let left = result(server.call(tool, arguments)).await;
+        assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
+        // Every other input still needs it.
+        let before = server.phone.actions();
+        for (tool, arguments) in leaving() {
+            let refused = result(server.call(tool, arguments)).await;
+            assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+            let why = "the user had control of the iPhone";
+            assert!(refused.to_string().contains(why), "{refused}");
+        }
+        assert_eq!(server.phone.actions(), before);
+        server.look().await;
+        assert_eq!(
+            server.outcome("iphone_open_app", open_app()).await.0,
+            "sent"
+        );
+    }
+    // Control came back in another app.
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.look().await;
+    server.store.update(|s| s.take()).unwrap();
+    server.store.update(|s| s.give()).unwrap();
+    assert_eq!(
+        server.outcome("iphone_open_app", open_app()).await.0,
+        "not_sent"
+    );
+    server.phone.show(app_in_front(state::SETTINGS));
+    for (tool, arguments) in leaving() {
+        assert_eq!(server.outcome(tool, arguments).await.0, "not_sent");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_missed_the_answer_in_settings_can_leave_it() {
+    // It is still opening when the agent hangs up.
+    let server = start(Fake::with(Trouble::Slow)).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let tap = json!({ "x": 0.5, "y": 0.5, "capture": server.look().await });
+    let tap = ("iphone_tap", tap);
+    let is_refused = async |(tool, arguments): (&str, Value)| {
+        let before = server.phone.actions();
+        let refused = result(server.call(tool, arguments)).await;
+        assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+        let why = "your connection ended before";
+        assert!(refused.to_string().contains(why), "{refused}");
+        assert_eq!(server.phone.actions(), before);
+    };
+    let open = json!({ "app": state::SETTINGS });
+    abandon(&server, "iphone_open_app", open).await;
+    assert_eq!(server.phone.front_now(), app_in_front(state::SETTINGS));
+    is_refused(tap.clone()).await;
+    let [(tool, home), ..] = leaving();
+    assert_eq!(server.outcome(tool, home).await.0, "sent");
+    // Everywhere else it still has to look.
+    for order in leaving().into_iter().chain([tap]) {
+        is_refused(order).await;
+    }
+}
+
+#[tokio::test]
+async fn protecting_settings_again_stops_opening_it() {
+    let server = start(Fake::with(Trouble::Silence)).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.look().await;
+    let protect = async {
+        in_use(&server.phone).await;
+        let protect = |s: &mut state::State| s.protect(state::SETTINGS.into());
+        server.store.update(protect).unwrap();
+    };
+    let open = server.call("iphone_open_app", json!({ "app": state::SETTINGS }));
+    let (opened, ()) = tokio::join!(result(open), protect);
+    let told = &opened["structuredContent"];
+    assert_eq!(told["outcome"], "unknown", "{told}");
+    assert!(told["detail"].to_string().contains("protects"), "{told}");
 }
 
 #[tokio::test]
