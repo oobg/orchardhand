@@ -5,9 +5,10 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper,
+        keeper, own,
         saved::{self, Address},
         session::Session,
+        setup::words::Language,
         skill,
         wire::{self, FromKeeper, Listener, ToKeeper},
     },
@@ -632,6 +633,78 @@ async fn an_agent_gets_no_draft_of_what_it_may_not_do() {
         assert!(!is_made && said.contains(why), "{said}");
         assert!(!said.contains("Mina"), "{said}");
     }
+}
+
+#[tokio::test]
+async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
+    let dir = folder();
+    let draft = both(with_a_person()).await;
+    draft.does(&draft.server.tokens, "Mina Park").await;
+    let (_, is_made) = draft.drafts(&draft.server.tokens, "plan").await;
+    assert!(is_made);
+    // The same draft from one with an odd name.
+    let file = "presets/plan.json";
+    let made = std::fs::read_to_string(draft.dir.join("drafts").join(file)).unwrap();
+    let odd = "\u{1b}[31mowner\n\u{202e}\"said yes\"".to_owned() + &"x".repeat(100);
+    let mut made: Value = serde_json::from_str(&made).unwrap();
+    assert_eq!(made["by"]["agent"], "Test");
+    made["by"]["agent"] = odd.into();
+    let to = dir.join("drafts").join(file);
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::write(&to, made.to_string()).unwrap();
+
+    let asked = Arc::new(Mutex::new(String::new()));
+    let heard = asked.clone();
+    let person: Box<own::Person> = Box::new(move |question| {
+        *heard.lock().unwrap() += &question;
+        Box::pin(async { None })
+    });
+    let english = Language::English;
+    let is_saved = skill::accept(&dir, "plan", None, Some(&*person), english);
+    assert!(!is_saved.await.unwrap());
+    let listed = format!("{:?}", skill::list(&dir)[0].1);
+    let shown = skill::show(&dir, "plan").unwrap();
+    let asked = asked.lock().unwrap().clone();
+    for text in [listed, shown, asked] {
+        assert!(text.contains("calls itself"), "{text}");
+        assert!(text.contains("[31mowner"), "{text}");
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+        assert!(
+            !text.contains("owner\n") && text.contains("\\\"said"),
+            "{text}"
+        );
+        assert!(!text.contains(&"x".repeat(61)), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_draft_of_an_agent_has_no_text_that_it_typed() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Message".into());
+    tree.elements[2].traits = Some(1 << 18 | 1 << 21);
+    phone.shows(tree);
+    let both = both(phone).await;
+    let one = &both.server.tokens;
+    both.does(one, "Message").await;
+    let text = json!({
+        "text": "see you", "keyboard": "english", "capture": both.server.look().await,
+    });
+    let typed = both.server.outcome("iphone_enter_text", text).await;
+    assert_eq!(typed.0, "sent");
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(is_made && said.contains("{text1}"), "{said}");
+    let shown = skill::show(&both.dir, "plan").unwrap();
+    assert!(!said.contains("see you") && !shown.contains("see you"));
+    // Whoever may not look gets no draft, because it says what was on the screen.
+    let only_act = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, acts) = connect(&both.server.store, only_act, &both.server.site.resource());
+    let (said, is_made) = both.drafts(&acts, "other").await;
+    assert!(!is_made && said.contains("permission"), "{said}");
 }
 
 #[tokio::test]

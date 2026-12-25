@@ -564,9 +564,10 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
   when you take control.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
+  When it chooses a name that is taken, it hears that.
 - `ohand skill list` and `show` say which drafts an agent made. **What the agent calls itself and the draft is its own text**,
   so do not take it for a fact.
-- At most 8 drafts of an agent wait for you. Then it has to ask you to accept or remove some.
+- At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
 - Each tap has to be a request of its own. Steps in `iphone_batch` are not kept.
 
 **Only tried with a pretend iPhone.**

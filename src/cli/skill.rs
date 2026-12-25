@@ -14,6 +14,7 @@ use super::{
     terminal::letter,
 };
 use crate::{
+    check::is_hidden,
     elements::{Kind, written},
     phone::{Error, Result},
 };
@@ -76,8 +77,8 @@ pub fn check_new_by(dir: &Path, name: &str, connection: &str) -> Result<()> {
 /// Never without a word on who says so, and nothing in it can change a terminal.
 fn maker(by: &By) -> String {
     const MOST: usize = 60;
-    let name: String = by.agent.chars().filter(|c| !c.is_control()).collect();
-    let name: String = name.chars().take(MOST).collect();
+    let seen = by.agent.chars().filter(|c| !is_hidden(*c));
+    let name: String = seen.take(MOST).collect();
     format!("\"{}\"", written(&name))
 }
 
