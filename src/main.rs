@@ -895,7 +895,8 @@ mod tests {
 
     #[test]
     fn the_list_in_the_docs_has_every_command() {
-        let page = include_str!("../docs/reference/commands.md");
+        // Git can give Windows other ends of lines.
+        let page = include_str!("../docs/reference/commands.md").replace("\r\n", "\n");
         let from = page.find("\n## Commands\n").unwrap();
         let list = &page[from..from + page[from..].find("\n\n`start` has").unwrap()];
         // What stands between backticks, such as `skill draft\|list`.

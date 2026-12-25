@@ -29,6 +29,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | [`skill draft\|list\|show\|accept\|edit\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |
 | [`grid screen`, `grid tap <CELL>`, `grid swipe <FROM> <TO>`](../cli.md#a-grid-over-the-picture) | Tap and swipe by the cells of a grid, on screens that only a picture shows | Pretend iPhone | Not supported |
 | [`zone set <NAME> <CELLS>`, `zone list`, `zone remove <NAME>`](../cli.md#zones) | Names a part of an app, so that `swipe up --in <NAME>` scrolls only there and `tap --name <TEXT> --in <NAME>` taps only there | Pretend iPhone | Not supported |
+| [`login`, `vault allow`, `vault list`, `vault remove`](../cli.md#passwords) | Types a password from 1Password, only for an app and an entry that the owner allowed | Pretend iPhone | Not supported |
 | [`slide --name <NAME> --to <PERCENT>`](../cli.md#move-a-slider) | Moves a slider and reads its value again | Pretend iPhone | Not supported |
 | [`state [--json]`](state.md) | Says what `ohand` last knew about the screen, without asking the iPhone | Pretend iPhone | Not supported |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
