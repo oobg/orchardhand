@@ -40,8 +40,9 @@ pub trait Home {
     /// Runs the server in this process until `end`, and lets go of the iPhone then.
     fn serve(&self, end: impl Future<Output = ()>) -> impl Future<Output = Result<()>>;
     fn is_ready(&self) -> impl Future<Output = Result<()>>;
-    /// The hash of the invitation that an agent used.
-    fn let_in(&self) -> impl Future<Output = Result<Option<String>>>;
+    /// The hash of the invitation that an agent used. `starts`: the agent tries the
+    /// iPhone at once.
+    fn let_in(&self, starts: bool) -> impl Future<Output = Result<Option<String>>>;
     /// Until the agent with this invitation did something on the iPhone, or cannot
     /// anymore.
     fn first_use(&self, invitation: &str) -> impl Future<Output = FirstUse>;
@@ -210,10 +211,15 @@ fn not_at_login(why: &crate::phone::Error) -> Words {
 
 /// Until it has used the iPhone.
 async fn first_agent(home: &impl Home, is_served_here: bool) {
+    // Until one was used, so that no second agent does the same.
+    let mut starts = true;
     loop {
-        match home.let_in().await {
+        match home.let_in(starts).await {
             Ok(Some(invitation)) => {
-                home.say(&Line::AskIt.into());
+                home.say(&match std::mem::take(&mut starts) {
+                    true => Line::TriesIt.into(),
+                    false => Line::AskIt.into(),
+                });
                 if is_served_here {
                     home.say(&Line::WhileOpen.into());
                 }
@@ -304,12 +310,13 @@ impl Home for Real<'_> {
         begin::is_ready(&self.store).await
     }
 
-    async fn let_in(&self) -> Result<Option<String>> {
+    async fn let_in(&self, starts: bool) -> Result<Option<String>> {
         // A Return from before is not the one that opens the page.
         self.terminal.forget_lines().await;
         let invite = Invite {
             name: NAME.into(),
             rights: Rights::ALL,
+            starts,
         };
         welcome::let_in(&self.store, invite, self.terminal).await
     }
