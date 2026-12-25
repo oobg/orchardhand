@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::{process::Command, time::timeout};
 
-use super::session;
+use super::{session, setup::words::Language};
 use crate::serve::tailnet;
 
 /// It answers from memory, so anything longer means that it hangs.
@@ -241,6 +241,25 @@ impl fmt::Display for Device {
             Self::Tagged(name) => write!(f, "{}, a tagged device", shown(name)),
             Self::Between(device) => write!(f, "{device}, or a device behind it"),
             Self::Unknown(ip) => write!(f, "{ip} (Tailscale does not say whose it is)"),
+        }
+    }
+}
+
+impl Device {
+    /// For a sentence of [`words`](super::setup::words), before `에서`.
+    pub fn told_in(&self, language: Language) -> String {
+        if language == Language::English {
+            return self.to_string();
+        }
+        match self {
+            Self::This => "이 컴퓨터 또는 그 안의 프록시".into(),
+            Self::Own(name) => shown(name),
+            Self::Of(name, user) => format!("{}의 기기 {}", shown(user), shown(name)),
+            Self::Tagged(name) => format!("태그가 붙은 기기 {}", shown(name)),
+            Self::Between(device) => {
+                format!("{} 또는 그 뒤에 있는 기기", device.told_in(language))
+            }
+            Self::Unknown(ip) => format!("누구의 것인지 알 수 없는 기기 {ip}"),
         }
     }
 }
@@ -543,6 +562,19 @@ mod tests {
         assert_eq!(Device::Own("a".repeat(63)).to_string(), "a".repeat(63));
         let unknown = Device::Unknown([100, 64, 0, 1].into()).to_string();
         assert!(unknown.contains("does not say"), "{unknown}");
+    }
+
+    #[test]
+    fn a_korean_sentence_names_a_device_in_korean() {
+        let bad = "lap\u{202e}\ntop";
+        let of = Device::Of(bad.into(), "sam".into());
+        let between = Device::Between(Box::new(of.clone()));
+        assert_eq!(of.told_in(Language::Korean), "sam의 기기 lap  top");
+        assert_eq!(
+            between.told_in(Language::Korean),
+            "sam의 기기 lap  top 또는 그 뒤에 있는 기기"
+        );
+        assert_eq!(between.told_in(Language::English), between.to_string());
     }
 
     #[tokio::test]

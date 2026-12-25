@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     control::{Expect, Reason},
+    elements::Bounds,
     phone::{Error, Point, Result},
 };
 
@@ -215,6 +216,17 @@ impl Zones {
             let zones = zones.iter();
             zones.map(|(name, area)| (app.as_str(), name.as_str(), area))
         })
+    }
+
+    /// The same, for a tap that has to be in one of them.
+    pub fn bounds(&self, address: &Address, name: &str) -> Result<Vec<Bounds>> {
+        let zones = self.named(address, name)?.into_iter();
+        let bounds = zones.map(|Zone { app, area }| Bounds {
+            app,
+            from: (area.left, area.top),
+            to: (area.right, area.bottom),
+        });
+        Ok(bounds.collect())
     }
 
     /// In every app that has one of this name.

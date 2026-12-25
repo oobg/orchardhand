@@ -48,6 +48,9 @@ use tokio::{
 
 use listen::{Listener, Shown};
 use motion::Motion;
+#[cfg(test)]
+pub(crate) use video::Reel;
+#[cfg(not(test))]
 use video::Reel;
 
 use super::{
@@ -88,6 +91,11 @@ const EMOJI_KEYBOARD: &str = "StickerPickerService";
 const KEYBOARD_READY: Duration = Duration::from_millis(300);
 /// Without video for this long, the stream that input depends on may have ended.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// After an input, the frames may have to tell for this long whether it changed
+/// anything, longer than [`super::Limits::change`]. A key frame would look like a change.
+const TELLS: Duration = Duration::from_millis(1500);
+/// The same while a finger or key is down.
+const HELD: Duration = Duration::from_secs(10);
 
 /// Connects to one paired iPhone over Tailscale and never any other way.
 pub struct Tailscale {
@@ -244,6 +252,8 @@ pub struct IPhone {
     listener: Option<Listener>,
     has_emoji_keyboard: Arc<AtomicBool>,
     film: Film,
+    /// From when on no input needs to know what it changed.
+    quiet: watch::Sender<Instant>,
 }
 
 /// A keyboard that iOS believes is plugged in. Keys sent without one ignore the
@@ -301,6 +311,7 @@ impl IPhone {
         };
         Self {
             film,
+            quiet: watch::Sender::new(Instant::now()),
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
             last_list: questions.last_list.clone(),
             adapter,
@@ -822,6 +833,13 @@ async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Or
     }
 }
 
+impl IPhone {
+    fn acts(&self, is_down: bool) {
+        let quiet = if is_down { HELD } else { TELLS };
+        self.quiet.send_replace(Instant::now() + quiet);
+    }
+}
+
 impl Device for IPhone {
     fn ask_front(&mut self) -> Asking {
         let questions = self.questions.clone();
@@ -906,6 +924,7 @@ impl Device for IPhone {
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
+        self.acts(false);
         match self.try_launch(app).await {
             Ok(()) => Ok(()),
             Err(IdeviceError::CoreDevice(CoreDeviceError::DeviceError(_))) => Err(Fault::Failed(
@@ -927,7 +946,11 @@ impl Device for IPhone {
             match media::start(&mut self.adapter, &self.rsd).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
-                    self.stream = Some(LiveStream::keep(stream, self.film.clone()));
+                    self.stream = Some(LiveStream::keep(
+                        stream,
+                        self.film.clone(),
+                        self.quiet.subscribe(),
+                    ));
                 }
                 Err(e) => {
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
@@ -976,6 +999,7 @@ impl Device for IPhone {
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
+        self.acts(!matches!(touch, Touch::Up(_)));
         match self.try_touch(touch).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
@@ -983,6 +1007,7 @@ impl Device for IPhone {
     }
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
+        self.acts(down);
         match self.try_key(usage, down).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
@@ -990,6 +1015,7 @@ impl Device for IPhone {
     }
 
     async fn keys(&mut self, down: &[u8]) -> Result<(), Fault> {
+        self.acts(!down.is_empty());
         if let Some(k) = self.keyboard.as_mut() {
             k.held = down.to_vec();
         }
@@ -1000,6 +1026,7 @@ impl Device for IPhone {
     }
 
     async fn button(&mut self, button: Button, down: bool) -> Result<(), Fault> {
+        self.acts(down);
         match self.try_button(button, down).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
@@ -1030,7 +1057,7 @@ struct LiveStream {
 }
 
 impl LiveStream {
-    fn keep(stream: media::Stream, film: Film) -> Self {
+    fn keep(stream: media::Stream, film: Film, quiet: watch::Receiver<Instant>) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let last_packet = Arc::new(watch::Sender::new(Instant::now()));
         let seen = last_packet.clone();
@@ -1056,7 +1083,11 @@ impl LiveStream {
                             if let Some(scene) = scene {
                                 changed.send_replace(scene);
                             }
-                            if let Some(request) = reel.take(&data, now) {
+                            let may_ask = now >= *quiet.borrow();
+                            if let Some(request) = reel.take(&data, now, may_ask) {
+                                if let Some(scene) = motion.asks_for_key(now) {
+                                    changed.send_replace(scene);
+                                }
                                 stream.answer(port, request).await;
                             }
                         }
