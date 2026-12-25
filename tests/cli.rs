@@ -334,7 +334,10 @@ async fn the_app_switcher_needs_time_to_go_away() {
         app: APP.into(),
         show,
     };
-    let opens = || Move::Open { app: APP.into() };
+    let opens = || Move::Open {
+        app: APP.into(),
+        link: None,
+    };
     let steps = |steps, show| Request::Batch {
         steps,
         capture: None,
@@ -529,7 +532,13 @@ async fn without_a_sign_that_the_app_switcher_is_gone_it_counts_as_open() {
         phone.at().front = Front::App(APP.into());
         let captures = phone.at().captures;
         // A touch could still hit a card.
-        let steps = vec![Move::Open { app: APP.into() }, tap_step()];
+        let steps = vec![
+            Move::Open {
+                app: APP.into(),
+                link: None,
+            },
+            tap_step(),
+        ];
         assert_refused(&ask(&mut session, batch(steps)).await, "app_switcher");
         assert!(phone.at().launched.is_empty());
         match moves {
@@ -2061,7 +2070,10 @@ fn tap_step() -> Move {
 }
 
 fn open_step(app: &str) -> Move {
-    Move::Open { app: app.into() }
+    Move::Open {
+        app: app.into(),
+        link: None,
+    }
 }
 
 #[tokio::test(start_paused = true)]
