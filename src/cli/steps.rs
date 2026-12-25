@@ -359,7 +359,7 @@ impl Trail {
             return self.opened(answer.app.clone().filter(|_| is_there));
         }
         // It leads to a screen that `ohand open` alone does not.
-        if let Request::Link { .. } = request {
+        if let Request::Link { .. } | Request::Follow { .. } = request {
             return self.forget();
         }
         if answer.outcome != Ending::Sent {

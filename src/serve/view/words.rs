@@ -203,9 +203,19 @@ const WORDS: &[(&str, &str, &str)] = &[
         "아직 실제 아이폰의 화면은 보여 주지 못합니다. 나머지는 모두 쓸 수 있습니다.",
     ),
     (
+        "password",
+        "A login is running, so the screen is not shown here until it has ended.",
+        "로그인하는 중이라 끝날 때까지 화면을 보여 주지 않습니다.",
+    ),
+    (
         "protected",
         "You protect the app that is in front, so it is not shown here.",
         "보호하는 앱이 열려 있어서 화면을 보여 주지 않습니다.",
+    ),
+    (
+        "undated",
+        "Since the last login, only pictures that say when they were made are shown here. The iPhone does not say it now.",
+        "마지막 로그인 뒤로는 언제 만든 화면인지 알 수 있을 때만 보여 줍니다. 지금은 아이폰이 그 시각을 알려 주지 않습니다.",
     ),
     (
         "switcher",

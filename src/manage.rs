@@ -11,8 +11,9 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 use orchardhand::{
+    app_link::{self, Allowed},
     cli::{
-        saved,
+        own, saved,
         setup::words::{Language, Line, Words},
         terminal::Terminal,
         way::{self, Device},
@@ -105,6 +106,9 @@ pub enum Manage {
     /// Apps that agents can neither see nor use
     #[command(subcommand)]
     Protected(Protected),
+    /// Links that agents may have an app open, such as notes-example://open
+    #[command(subcommand)]
+    Links(Links),
     /// Programs that run when something happens
     #[command(subcommand)]
     Hook(Hook),
@@ -163,6 +167,26 @@ pub enum Protected {
     Remove {
         /// From `ohand protected list`
         bundle_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Links {
+    /// List the links that you allow, by app and scheme
+    List,
+    /// Let agents open links of one kind in one app
+    Allow {
+        /// The app's bundle ID, from `ohand apps`
+        bundle_id: String,
+        /// What is before the colon in the link
+        scheme: String,
+    },
+    /// No longer allow them
+    Remove {
+        /// From `ohand links list`
+        bundle_id: String,
+        /// From `ohand links list`
+        scheme: String,
     },
 }
 
@@ -287,6 +311,7 @@ pub async fn run(command: Manage) -> Result<()> {
             if setting == Setting::On {
                 let key = shortcut::turn_on(&store)?;
                 handover::owner_did(&store, "shortcut", "on");
+                eprintln!("{}", heard::shortcut_key(language()));
                 println!("{key}");
                 let place = match invite::look(&store).map(|serving| serving.shortcut) {
                     Ok(Ok(address)) => Ok(address),
@@ -307,10 +332,12 @@ pub async fn run(command: Manage) -> Result<()> {
             println!("{}", heard::view_closed(had_server, language()));
         }
         Manage::View { close: false } => {
-            println!("{}", view::address(&store)?);
+            let address = view::address(&store)?;
             eprintln!("{}", heard::view(language()));
+            println!("{address}");
         }
         Manage::Protected(command) => protected(&store, command)?,
+        Manage::Links(command) => links(store.dir(), command).await?,
         Manage::Hook(command) => hook(&store, command)?,
         Manage::Activity { limit } => {
             let entries = journal::read(&store, limit)
@@ -367,10 +394,12 @@ fn take(checked: bool) -> Result<()> {
     let trouble = match handover::wait_and_tell(store, &take, STOPPING, waits) {
         LetGo::NoServer => {
             terminal.say(&Line::NothingRan.into());
+            terminal.say(&Line::ToGiveBack.into());
             return Ok(());
         }
         LetGo::Released => {
             terminal.say(&Line::AllStopped.into());
+            terminal.say(&Line::ToGiveBack.into());
             return Ok(());
         }
         LetGo::NoAnswerFromCommands => Line::CommandsSilent,
@@ -378,6 +407,8 @@ fn take(checked: bool) -> Result<()> {
         LetGo::Unknown => Line::StopUnknown,
         LetGo::NoAnswer => Line::ServerSilent,
     };
+    // What is wrong comes last, so that nobody misses it.
+    terminal.say(&Line::ToGiveBack.into());
     Err(Error::Invalid(terminal.text(&trouble.into())))
 }
 
@@ -407,8 +438,9 @@ fn plain(name: &str) -> Result<&str> {
 fn invite(store: &Store, name: &str, only: Option<Only>) -> Result<()> {
     let rights = chosen(only);
     let message = invite::invite(store, name, rights)?;
+    eprintln!("{}", heard::invited(rights, language()));
     print!("{}", message.text);
-    eprintln!("{}", heard::invited(name, rights, language()));
+    eprintln!("{}", heard::after_the_invitation(name, language()));
     if message.trust == Trust::Nothing {
         eprintln!("{}", heard::plain_http(language()));
     }
@@ -555,6 +587,42 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
                 return Err(why::NOT_PROTECTED.error(&[]));
             }
             terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
+        }
+    }
+    Ok(())
+}
+
+async fn links(dir: &std::path::Path, command: Links) -> Result<()> {
+    let terminal = Terminal::of_a_command();
+    let named = |app: &str, scheme: &str| {
+        Allowed::new(app, scheme).map_err(|refused| match refused {
+            app_link::Refused::App => why::NEEDS_BUNDLE_ID.error(&[]),
+            app_link::Refused::Never(scheme) => why::LINK_NEVER.error(&[&scheme]),
+            app_link::Refused::Web => why::LINK_WEB.error(&[]),
+            _ => why::LINK_SCHEME.error(&[]),
+        })
+    };
+    match command {
+        Links::List => {
+            let allowed = app_link::saved::list(dir)?;
+            for one in &allowed {
+                println!("{}  {}", one.app, one.scheme);
+            }
+            if allowed.is_empty() {
+                terminal.say(&Line::NoLinks.into());
+            }
+        }
+        Links::Allow { bundle_id, scheme } => {
+            let one = named(&bundle_id, &scheme)?;
+            app_link::saved::allow(dir, one, own::person().as_ref()).await?;
+            println!("{}", heard::link_allowed(terminal.language()));
+        }
+        Links::Remove { bundle_id, scheme } => {
+            let one = named(&bundle_id, &scheme)?;
+            if !app_link::saved::remove(dir, &one)? {
+                return Err(why::LINK_NOT_ALLOWED.error(&[]));
+            }
+            terminal.say(&Words::with(Line::LinkTakenBack, one.app));
         }
     }
     Ok(())

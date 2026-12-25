@@ -380,7 +380,9 @@ function showMarks() {
 // --- The picture ---
 
 const HIDDEN = {
+  password: T.password,
   protected: T.protected,
+  undated: T.undated,
   switcher: T.switcher,
   unclear: T.unclear,
   not_connected: T.not_connected,

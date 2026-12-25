@@ -161,7 +161,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
-            "It does not end `ohand serve`. While that runs, the commands use its connection.",
+            "It does not end `ohand serve`. While that runs, the commands use its connection, and this only ends an `ohand login` that is running.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -241,12 +241,14 @@ pub const MORE: &[More] = &[
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
             "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
+            "In a terminal, --speak speaks Korean on a computer that is set to Korean, and else English. --speak=ko and --speak=en choose. What is printed stays English.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
         examples: &[
             "ohand events",
             "ohand events --json",
             "ohand events --speak",
+            "ohand events --speak=ko",
         ],
         ..NONE
     },
@@ -615,7 +617,8 @@ pub const MORE: &[More] = &[
             "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
             "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
-            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
+            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
+            "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
         examples: &["ohand login Shop", "ohand login Shop --return"],
         ..NONE
@@ -655,9 +658,11 @@ pub const MORE: &[More] = &[
         notes: &[
             "Works from any app. The app continues where it was left, for a messenger in the last chat.",
             "sent without a reason means that the app is in front.",
+            "--link has the app open a link, and needs the app's bundle ID or an alias. A search in Maps works. Other links work when the owner allowed them for this app. The iPhone does not say when an app ignores a link, so look at the screen.",
         ],
         examples: &[
             "ohand open calculator --image now.png",
+            "ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.png",
             "ohand open com.apple.Preferences --image now.png",
         ],
         ..NONE
@@ -1293,6 +1298,35 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "links",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Also counts for the commands here. Only the owner changes the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links list",
+        notes: &["A search in Maps is always allowed and not on the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links allow",
+        notes: &[
+            "Only the owner runs this. It asks a question at a terminal, and only a typed yes counts.",
+            "It allows every link of this kind in this app, for all agents, and an app can do something at once with a link.",
+            "Known links that call, write, pay, install, sign in, run a shortcut or change a setting are refused. So are web addresses and links to browsers.",
+        ],
+        examples: &["ohand links allow com.example.notes notes-example"],
+        ..NONE
+    },
+    More {
+        command: "links remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand links remove com.example.notes notes-example"],
+        ..NONE
+    },
+    More {
         command: "hook",
         group: "For the owner: agents that use the MCP server",
         notes: &["Only the owner adds hooks. They run as your user, with everything it may do."],
@@ -1310,7 +1344,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` and `control.lost` yet.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` yet, and for `control.lost` only while `ohand serve` runs.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE

@@ -985,7 +985,7 @@ fn fully_decoded(text: &str) -> String {
 }
 
 /// Reads `%20` and the like.
-fn decoded(text: &str) -> String {
+pub(crate) fn decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let digit = |at: usize| char::from(*bytes.get(at)?).to_digit(16);
     let mut out = Vec::with_capacity(bytes.len());

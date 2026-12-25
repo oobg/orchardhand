@@ -17,7 +17,8 @@ ohand invite                                     # in another terminal: a text f
 
 [`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
 
-The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
+The server says what you can do next, and last its address, such as `https://100.64.0.1:7717/mcp`. In a terminal it speaks
+English or Korean, like the computer. [`ohand certificate`](access.md#https) shows the fingerprint of the certificate. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
@@ -30,6 +31,10 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
+  back. It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
+  long a real iPhone stays silent then is not measured yet. An iPhone that is only being prepared, as after a restart, is
+  not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
 ## Who can connect
@@ -74,7 +79,7 @@ not supported.
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
@@ -197,7 +202,7 @@ facts of `ohand status`, but never an address, a name of a device or an account.
 | `locked`, `battery`, `charging` | the battery is in percent |
 | `developer_mode`, `developer_image` | what every input needs |
 | `answered_ms_ago` | how long ago the iPhone last answered this server anything |
-| `stops` | what would stop a task: `unreachable`, `locked`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `stops` | what would stop a task: `unreachable`, `locked`, `ios_asks`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
 | `cause` | why it cannot be controlled, with one step for you in `next` |
 
 `low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
@@ -273,7 +278,7 @@ the person who has the iPhone to tap it.
 | --- | --- |
 | `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
-| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
+| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
 | `if_name` | looks whether something with this `name`, `type` or both is on the screen, and does the steps in `then` or those in `else` |

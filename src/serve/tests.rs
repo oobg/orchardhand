@@ -37,6 +37,7 @@ mod batch;
 mod commands;
 mod gates;
 pub(crate) mod invite;
+mod logins;
 mod speed;
 mod times;
 mod welcome;
@@ -554,6 +555,22 @@ async fn says_that_only_apps_get_no_answer() {
     assert_eq!(status["content"][0]["text"], "ready");
 }
 
+/// The first status that does not say that it still connects, which a slow computer can
+/// do for a while.
+async fn status_after_connecting(server: &Server) -> Value {
+    let status = async {
+        loop {
+            let status = result(server.call("iphone_status", json!({}))).await;
+            if status["structuredContent"]["iphone"]["cause"]["code"] != "connecting" {
+                return status;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let status = timeout(Duration::from_secs(30), status).await;
+    status.expect("it still connects after 30 seconds")
+}
+
 #[tokio::test]
 async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
     let server = start(Fake::default()).await;
@@ -561,7 +578,8 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
         let status = result(server.call("iphone_status", json!({}))).await;
         status["structuredContent"]["iphone"].clone()
     };
-    let unknown = iphone().await;
+    let unknown = status_after_connecting(&server).await;
+    let unknown = &unknown["structuredContent"]["iphone"];
     assert_eq!(
         (&unknown["connected"], &unknown["locked"]),
         (&json!(true), &json!(false))
@@ -605,11 +623,7 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
 #[tokio::test]
 async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
     let server = start(Fake::with(Trouble::Unreachable)).await;
-    let status = async || result(server.call("iphone_status", json!({}))).await;
-    while status().await["structuredContent"]["iphone"]["cause"]["code"] == "connecting" {
-        sleep(Duration::from_millis(20)).await;
-    }
-    let status = status().await;
+    let status = status_after_connecting(&server).await;
     let iphone = &status["structuredContent"]["iphone"];
     assert_eq!(iphone["stops"], json!(["unreachable"]));
     assert_eq!(iphone["answered_ms_ago"], "unknown");
@@ -877,6 +891,7 @@ pub(super) async fn in_use(phone: &Fake) {
 pub(super) fn open(app: &str) -> Order {
     Order::Open {
         app: app.into(),
+        link: None,
         then: crate::serve::desk::Then::Picture,
     }
 }
@@ -4056,6 +4071,10 @@ async fn window() -> Window {
 async fn window_in(language: Language) -> Window {
     let (phone, store) = (Fake::default(), temporary());
     let desk = desk_for(&phone, store.clone());
+    window_of(phone, store, desk).await
+}
+
+async fn window_of(phone: Fake, store: Store, desk: Desk) -> Window {
     let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
     let view = view::open_in(language, store.clone(), desk.clone(), Some(screen));

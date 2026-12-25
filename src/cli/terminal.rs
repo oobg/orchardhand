@@ -137,6 +137,7 @@ pub fn letter(line: &str) -> String {
     let latin = match line.as_str() {
         "ㅁ" => "a",
         "ㅊ" => "c",
+        "ㅗ" => "h",
         "ㅂ" => "q",
         "ㄴ" => "s",
         "ㅛ" => "y",

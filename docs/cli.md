@@ -398,7 +398,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
   changed.
 - `ohand state` says what `ohand` [last knew about the screen](reference/state.md), without asking the iPhone.
   `--watch` goes on and prints what changes.
-- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer.
+- `ohand events --speak` also [says it aloud](reference/events.md#spoken) on the computer, in English or Korean.
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
@@ -496,7 +496,8 @@ reasons for a failure are in English.
 
 **An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
 is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. The time that the command takes also says how long it is.
+itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
+time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
@@ -520,9 +521,19 @@ itself when the app shows it. The time that the command takes also says how long
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only, and not while `ohand serve` runs. Agents on the MCP server have no such tool.
-- `ohand` starts `op` in the background process, so 1Password may ask you once more than in your terminal. If you sign in
-  with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run `ohand stop` first.
+- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
+  then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
+- **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
+  you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
+  2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.
+- **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
+  If you agree there afterwards, nothing is typed.
+- **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
+  `ohand vault allow`, and not the window of 1Password.
+- `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
+  in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
+  `ohand stop` first, or start the server with it.
 - The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
   after use. It cannot overwrite those in the buffers of the connection to the iPhone.
 - Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
@@ -893,10 +904,28 @@ ohand do weather
   its history, and Safari keeps its own.
 - Agents cannot use them through `ohand serve`.
 
-**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
-same way [did work](observations.md#opening-a-web-page).
+On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
 
 There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
+
+## Links
+
+`--link` has an app open a link. You name the app, so iOS never chooses one:
+
+```sh
+ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.png
+```
+
+- It needs the bundle ID or an alias, not the app's name. In `ohand run` it is the same: `open com.apple.Maps --link ...`
+- **From the start only a search in Maps is allowed**, with nothing in the link but `q`. The owner allows other links, one
+  kind in one app at a time, at a terminal: `ohand links allow com.example.notes notes-example`. See [Links](access.md#links).
+- Without that the reason is `link_not_allowed`. Protected apps get no link at all.
+- **`sent` means that the app got the link and is in front, not that the link worked.** The iPhone reports no error for a
+  link that the app does not know, so look at the screen.
+- If something else is in front afterwards, the reason is `not_in_front`. A link is sent only once, also when it is unclear
+  what came of it.
+- The link is not in the history, in events or in errors. Your shell may keep it in its history.
 
 ## History
 
@@ -994,8 +1023,8 @@ process. A command that runs then has up to 15 seconds to end, and those that wa
 - `ohand run` keeps its 2 minutes, and agents wait meanwhile. If the waits and the text alone take longer, nothing is sent.
 - `ohand view` shows your commands as `Your command` and writes `Agent` before the name of every agent. In
   `ohand activity` they are called `commands`, and no agent gets that name.
-- `ohand stop` does not end the server, and `ohand net` does not work. A command for another iPhone, or from another build
-  of `ohand`, is refused and says what to do.
+- `ohand stop` does not end the server, only an [`ohand login`](#passwords) that is running. `ohand net` does not work.
+  A command for another iPhone, or from another build of `ohand`, is refused and says what to do.
 - When the server ends, a running command is stopped, and one that only looks gets its answer first.
 
 This was only tried with a pretend iPhone.

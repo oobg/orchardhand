@@ -18,7 +18,7 @@ use std::{
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -322,6 +322,8 @@ struct Page {
     desk: Desk,
     screen: Option<Arc<dyn Screen>>,
     curtain: Curtain,
+    /// The last picture was left out because nobody knows when it was made.
+    is_undated: Arc<AtomicBool>,
     /// By the hashes of their tokens.
     tokens: Arc<Mutex<HashMap<String, Opened>>>,
     origin: Arc<str>,
@@ -366,6 +368,7 @@ pub(super) async fn open_in(
         desk,
         screen,
         curtain: Curtain::new(),
+        is_undated: Arc::default(),
         tokens: Arc::default(),
         origin: format!("http://127.0.0.1:{port}").into(),
         language,
@@ -596,9 +599,10 @@ impl Page {
         let png = screen.still()?;
         let made = Instant::now();
         let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
+        let is_typed = || !self.desk.logins().may_show(Some(made), made);
         let is_known = |seen: &Seen| allows(seen).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
-        (allows(&seen) == Some(true)).then_some(png)
+        (allows(&seen) == Some(true) && !is_typed()).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -611,6 +615,7 @@ impl Page {
             event.reason = why.map(|why| words::reason(why, self.language));
         }
         let seen = *self.curtain.seen.borrow();
+        let is_undated = self.is_undated.load(Ordering::SeqCst);
         // Read once, so that the two below never contradict each other.
         let released = state
             .as_ref()
@@ -627,7 +632,7 @@ impl Page {
             connected: live.is_connected(),
             has_picture: self.screen.is_some(),
             is_late: matches!(seen.fine, Fine::Between(..)),
-            hidden: seen.hidden,
+            hidden: seen.hidden.or(is_undated.then_some(Hidden::Undated)),
             names: live.names(&events),
             events,
         }
@@ -688,6 +693,8 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
     let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let logins = page.desk.logins().clone();
+    let is_undated = page.is_undated.clone();
     let mut frames = screen.watch();
     let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
@@ -724,6 +731,12 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                 && let Some(is_fine) = fine.allows(next.made, next.came)
                 && let Some(frame) = held.pop_front()
             {
+                // Asked right before it goes out, because the curtain can be a moment late.
+                let is_fine = is_fine && logins.may_show(frame.made, frame.came);
+                is_undated.store(
+                    frame.made.is_none() && logins.needs_times(),
+                    Ordering::SeqCst,
+                );
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
                     continue;
@@ -737,7 +750,9 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
             }
             // Only once a new one can be shown.
             let has_key = !needs_key || held.iter().any(|frame| frame.is_key);
-            if !has_key && fine.allows_new() && asked.is_none_or(|at| at.elapsed() > ASK_KEY) {
+            let now = Instant::now();
+            let is_due = fine.allows_new() && logins.may_show(Some(now), now);
+            if !has_key && is_due && asked.is_none_or(|at| at.elapsed() > ASK_KEY) {
                 screen.wants_key();
                 asked = Some(Instant::now());
             }

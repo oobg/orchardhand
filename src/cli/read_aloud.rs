@@ -26,6 +26,9 @@ use crate::{
 /// A summary takes about a minute, so the voice hangs then.
 const LONGEST: Duration = Duration::from_secs(300);
 const NO_KOREAN: &str = "This computer has no Korean voice, so Korean words are left out.";
+/// For what ohand says itself, which it can say in English too.
+pub(super) const NO_KOREAN_VOICE: &str = "이 컴퓨터에 한국어 목소리가 없어서 영어로 말합니다. This computer has no Korean \
+    voice, so it speaks English.";
 /// The words are in the environment, so they are no part of this.
 const WINDOWS: &str = "$ErrorActionPreference = 'Stop'; \
     Add-Type -AssemblyName System.Speech; \
@@ -252,8 +255,20 @@ fn is_hangul(c: char) -> bool {
     matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}')
 }
 
+pub(super) async fn has_korean_on_windows(voice: &Program) -> bool {
+    const ASK: &str = "Add-Type -AssemblyName System.Speech; \
+        $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+        $korean = $voice.GetInstalledVoices() | Where-Object { \
+            $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'ko*' }; \
+        if (-not $korean) { exit 1 }";
+    let mut command = command(voice);
+    command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
+    let asked = tokio::time::timeout(Duration::from_secs(20), command.status()).await;
+    asked.is_ok_and(|said| said.is_ok_and(|status| status.success()))
+}
+
 /// An English voice leaves Korean out without a word, and a Korean one reads both.
-async fn korean_voice(voice: &Program) -> Option<String> {
+pub(super) async fn korean_voice(voice: &Program) -> Option<String> {
     let mut command = command(voice);
     command.args(["-v", "?"]).stdout(Stdio::piped());
     let said = tokio::time::timeout(Duration::from_secs(20), command.output());

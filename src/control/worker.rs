@@ -18,11 +18,11 @@ use tokio::{
 
 use super::{
     App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, KnownApps,
-    Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit,
-    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
-    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed,
-    Wait,
+    Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job, Key, KeyPress,
+    KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves,
+    Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
+    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn,
+    Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -1003,7 +1003,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(image);
             }
             Ask::Open(app, tx) => {
-                let result = self.open(app).await;
+                let result = self.open(app, None).await;
                 self.finish(result, tx).await;
             }
             Ask::Tap(tap, track, tx) => {
@@ -2981,7 +2981,7 @@ impl<C: Connect> Worker<C> {
             app,
             ..Launch::default()
         };
-        let mut report = self.open(app).await?;
+        let mut report = self.open(app, None).await?;
         report.front_changed = report.front.as_ref().and_then(|front| match front {
             Front::Hidden | Front::Unclear(_) => None,
             _ => Some(true),
@@ -3510,9 +3510,9 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn open(&mut self, mut app: Launch) -> Result<Report, Reason> {
+    async fn open(&mut self, mut app: Launch, gate: Option<&dyn Gate>) -> Result<Report, Reason> {
         // Only bringing an app to the front does no harm when it is done again.
-        if app.restarts() {
+        if app.restarts() || app.link.is_some() {
             self.is_settled()?;
         } else if !self.held.is_empty() {
             return Err(Reason::StillDown);
@@ -3556,6 +3556,7 @@ impl<C: Connect> Worker<C> {
         }
         let watched = is_under.then(|| self.watch());
         self.permitted()?;
+        gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.may_send();
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
@@ -3579,7 +3580,9 @@ impl<C: Connect> Worker<C> {
             && self.switcher.is_none()
             && self.unwanted().is_none()
         {
-            let opening = (!is_expected(&front, &expect)).then_some(&expect);
+            // The app in front does not show that it got the link too.
+            let shows = !is_expected(&front, &expect) && app.link.is_none();
+            let opening = shows.then_some(&expect);
             return Err(self.without_answer(Reason::AppsSilent, opening).await);
         }
         launched.map_err(Reason::Phone)?;

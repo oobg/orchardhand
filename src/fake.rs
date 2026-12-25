@@ -128,9 +128,12 @@ struct State {
     screen: watch::Sender<Scene>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
+    /// Its video does not say when a picture was made.
+    is_undated: bool,
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    at_question: Option<(usize, Then)>,
     after_reading: Option<Then>,
 }
 
@@ -140,11 +143,12 @@ impl State {
     }
 
     fn frame(&self) -> Frame {
+        let now = std::time::Instant::now();
         Frame {
             is_key: true,
             data: self.picture().0.into(),
-            came: std::time::Instant::now(),
-            made: Some(std::time::Instant::now()),
+            came: now,
+            made: (!self.is_undated).then_some(now),
         }
     }
 
@@ -194,8 +198,10 @@ impl Default for Fake {
                 ..Scene::default()
             }),
             heard: None,
+            is_undated: false,
             before_input: None,
             during_input: None,
+            at_question: None,
             after_reading: None,
         })))
     }
@@ -370,10 +376,21 @@ impl Fake {
         self.state().during_input = Some(Box::new(act));
     }
 
+    /// Does this once, when it is asked for the app in front for this time, from 1.
+    #[cfg(test)]
+    pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_question = Some((number, Box::new(act)));
+    }
+
     /// Does this once, when the next list of elements was read and is about to arrive.
     #[cfg(test)]
     pub fn after_reading(&self, act: impl FnOnce() + Send + 'static) {
         self.state().after_reading = Some(Box::new(act));
+    }
+
+    #[cfg(test)]
+    pub fn leaves_out_times(&self, is_undated: bool) {
+        self.state().is_undated = is_undated;
     }
 
     #[cfg(test)]
@@ -559,7 +576,14 @@ impl Device for Fake {
         let (pace, asking) = {
             let mut state = self.state();
             state.questions += 1;
-            (state.pace, state.asking.clone())
+            let questions = state.questions;
+            let then = state.at_question.take_if(|(at, _)| *at == questions);
+            let found = (state.pace, state.asking.clone());
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+            found
         };
         let Some(pace) = pace else {
             let front = self.state().front.clone();
@@ -794,7 +818,10 @@ impl Device for Fake {
                 // It writes nothing on its own.
                 return Ok(());
             }
-            self.act(format!("key {usage}")).await
+            self.takes(|pace| pace.touch).await;
+            self.act(format!("key {usage}")).await?;
+            self.moves();
+            Ok(())
         } else {
             self.state().keys.remove(&usage);
             Ok(())

@@ -230,6 +230,44 @@ fn changes_the_protected_apps() {
 }
 
 #[test]
+fn allows_links_of_one_kind_in_one_app() {
+    let owner = Owner::new();
+    assert!(owner.ok("links list").starts_with("You allow no links."));
+    for (line, why) in [
+        // Nobody is there who could answer the question.
+        (
+            "links allow com.example.notes notes-example://",
+            "at a terminal",
+        ),
+        ("links allow notes notes-example", "bundle ID"),
+        ("links allow com.example.notes no/scheme", "colon"),
+        ("links allow com.example.notes tel", "tel cannot be allowed"),
+        ("links allow com.example.notes https", "web addresses"),
+        (
+            "links allow com.google.chrome.ios notes-example",
+            "browsers",
+        ),
+        ("links remove com.example.other notes-example", "links list"),
+    ] {
+        let (ok, text) = owner.run(line);
+        assert!(!ok && text.contains(why), "{text}");
+    }
+    let file = owner.0.join("app-links.json");
+    let one = r#"{"version":1,"allowed":[{"app":"com.example.notes","scheme":"notes-example"}]}"#;
+    std::fs::write(&file, one).unwrap();
+    let list = owner.ok("links list");
+    assert!(list.contains("com.example.notes  notes-example"), "{list}");
+    let said = owner.ok("links remove com.example.Notes notes-example");
+    assert!(said.contains("no longer open these links"), "{said}");
+    assert!(owner.ok("links list").starts_with("You allow no links."));
+    std::fs::write(&file, "{").unwrap();
+    let (ok, text) = owner.run("links list");
+    assert!(!ok && text.contains("damaged"), "{text}");
+    // Nothing else stops because of it.
+    owner.ok("protected list");
+}
+
+#[test]
 fn only_settings_can_be_protected_and_still_be_opened() {
     let owner = Owner::new();
     let line = |list: &str| {
@@ -438,7 +476,7 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
             let has_why = text.to_lowercase().contains(why);
             assert!(!ok && has_why, "{command}: {text}");
             assert!(text.contains("state.json") && text.contains("delete it"));
-            let is_told = text.contains("You have control") && text.contains("Look at the iPhone");
+            let is_told = text.contains("You have control") && text.contains("restart the iPhone");
             assert_eq!(is_told, command == "take", "{command}: {text}");
         }
         if file.is_dir() {

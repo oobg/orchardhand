@@ -1,0 +1,855 @@
+//! `ohand login` while the server runs, with a pretend vault and a pretend iPhone.
+
+use std::path::{Path, PathBuf};
+
+use super::{
+    commands::{Both, address, both_having, folder},
+    *,
+};
+use crate::{
+    cli::{
+        answer::{Answer as Told, Ending, Go, Move as Step, Request},
+        keeper, logins,
+        rules::Rules,
+        session::Session,
+        setup::words::Language,
+        wire::{self, FromKeeper, ToKeeper},
+    },
+    fake::Pace,
+    vault::{Asked, Entry, Failure, Place, Secret, Vault},
+};
+
+const PASSWORD: &str = "Xq7 ~Zebra";
+
+/// Stands in for 1Password.
+struct Pretend {
+    /// How long the owner takes to agree.
+    takes: Duration,
+    asked: AtomicBool,
+}
+
+impl Pretend {
+    fn new(takes: Duration) -> Arc<Self> {
+        let asked = AtomicBool::new(false);
+        Arc::new(Self { takes, asked })
+    }
+}
+
+impl Vault for Pretend {
+    fn program(&self) -> std::result::Result<PathBuf, Failure> {
+        Ok("/opt/pretend/op".into())
+    }
+
+    fn password<'a>(&'a self, _: &'a Path, _: &'a Place) -> Asked<'a, Secret> {
+        Box::pin(async {
+            self.asked.store(true, Ordering::SeqCst);
+            sleep(self.takes).await;
+            Secret::new(zeroize::Zeroizing::new(PASSWORD.into()))
+        })
+    }
+
+    fn entries<'a>(&'a self, _: &'a Path) -> Asked<'a, Vec<Entry>> {
+        let shop = Entry {
+            place: Place {
+                vault: "v1".into(),
+                item: "shop1".into(),
+            },
+            title: "Shop".into(),
+            vault: "Private".into(),
+            sites: Vec::new(),
+        };
+        Box::pin(async { Ok(vec![shop]) })
+    }
+}
+
+/// A page with an empty password field, and an English keyboard.
+fn sign_in() -> RawTree {
+    let element = |name: &str, traits, frame| RawElement {
+        name: Some(name.into()),
+        frame: Some(frame),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let (cursor, field, secret) = (1 << 21, 1 << 18, 1 << 24);
+    let mut elements = vec![element(
+        "Password",
+        field | secret | cursor,
+        [20.0, 200.0, 350.0, 40.0],
+    )];
+    for (y, row) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].iter().enumerate() {
+        for (x, key) in row.chars().enumerate() {
+            let (x, y) = ((x * 36 + y * 10) as f64, 600.0 + (y * 50) as f64);
+            let key = element(&key.to_string(), 1 << 33 | 1 << 5, [x, y, 30.0, 40.0]);
+            elements.push(key);
+        }
+    }
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Orchard".into()),
+        elements,
+        has_ids: true,
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+/// Every key takes this long.
+fn slow_keys(phone: &Fake, touch: Duration) {
+    phone.set_pace(Pace {
+        front: Duration::ZERO,
+        ready: Duration::ZERO,
+        touch,
+        launch: Duration::ZERO,
+        picture: Duration::ZERO,
+        change: Duration::ZERO,
+        settle: Duration::ZERO,
+    });
+}
+
+async fn allow(dir: &Path) {
+    let person = logins::Person::new(Language::English, |_| {
+        Box::pin(async { Some("yes".into()) })
+    });
+    let vault = Pretend::new(Duration::ZERO);
+    let allowed = logins::allow(dir, &*vault, Some(&person), "Shop", APP, Language::English);
+    allowed.await.unwrap();
+}
+
+/// The owner allowed it, and the app shows its page.
+async fn ready(vault: Arc<Pretend>) -> Both {
+    let (dir, phone) = (folder(), Fake::default());
+    phone.shows(sign_in());
+    allow(&dir).await;
+    both_having(dir, phone, quick(), |_| {}, vault).await
+}
+
+fn login() -> Request {
+    Request::Login {
+        entry: "Shop".into(),
+        submit: false,
+    }
+}
+
+fn code(answer: &Told) -> &str {
+    answer.reason.as_ref().map_or("", |why| &why.code)
+}
+
+fn line(action: &str, result: &str) -> (String, String, String) {
+    ("commands".into(), action.into(), result.into())
+}
+
+#[tokio::test]
+async fn a_password_is_typed_while_the_server_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let answer = both.ask(login()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    let phone = &both.server.phone;
+    assert_eq!(phone.actions().len(), PASSWORD.len());
+    assert!(!phone.is_held());
+
+    // Who and what, but neither the entry nor how long the password is.
+    assert_eq!(both.logged(), [line("login", "sent")]);
+    assert!(answer.timing.is_empty() && answer.calls.is_empty());
+    let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+    assert!(events.contains("input.text"), "{events}");
+    assert!(events.contains(r#""length":null"#), "{events}");
+    for secret in [PASSWORD, "Shop"] {
+        assert!(!events.contains(secret), "{events}");
+    }
+
+    // The one try is the same with and without the server.
+    let again = both.ask(login()).await;
+    assert_eq!(code(&again), "tried_already");
+    assert_eq!(phone.actions().len(), PASSWORD.len());
+}
+
+#[tokio::test]
+async fn an_entry_that_is_not_allowed_is_refused_by_the_server_too() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = ready(vault.clone()).await;
+    let other = Request::Login {
+        entry: "Bank".into(),
+        submit: false,
+    };
+    let answer = both.ask(other).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(both.server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn the_page_shows_nothing_from_while_a_password_is_typed() {
+    let both = ready(Pretend::new(Duration::from_millis(500))).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    // Then nothing else keeps the picture back.
+    store.update(|s| s.protected.clear()).unwrap();
+    slow_keys(&phone, Duration::from_millis(100));
+    let window = window_of(phone.clone(), store, both.desk.clone()).await;
+    both.ask(Request::Screen).await;
+    assert_eq!(frame(&window, EVER).await, Some(1));
+
+    let mut video = window.get("/video").send().await.unwrap();
+    first_frame(&mut video).await;
+    let ended = async {
+        let answer = both.ask(login()).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        std::time::Instant::now()
+    };
+    let hidden = async {
+        window.until(|now| now["hidden"] == "password").await;
+        // What was sent before that may still be on its way.
+        let on_its_way = async { while video.chunk().await.unwrap().is_some() {} };
+        let _ = timeout(Duration::from_millis(200), on_its_way).await;
+        assert!(both.desk.logins().is_running(), "the test is too slow");
+        // Without the signs of life, the next one is a picture.
+        first_frame(&mut video).await;
+        std::time::Instant::now()
+    };
+    let (ended, next) = tokio::join!(ended, hidden);
+    // A picture that comes sooner could be from before the last key.
+    let after = next.duration_since(ended);
+    assert!(after > Duration::from_millis(1500), "{after:?}");
+
+    // Afterwards the page goes on as before.
+    window.until(|now| now["hidden"].is_null()).await;
+    assert_eq!(window.get("/still").send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn no_still_picture_comes_out_while_a_password_is_typed() {
+    let both = ready(Pretend::new(Duration::from_secs(1))).await;
+    let store = both.server.store.clone();
+    store.update(|s| s.protected.clear()).unwrap();
+    let window = window_of(both.server.phone.clone(), store, both.desk.clone()).await;
+    let (answer, ()) = tokio::join!(both.ask(login()), async {
+        wait_while!(!both.desk.logins().is_running());
+        let still = window.get("/still").send().await.unwrap();
+        assert_eq!(still.status(), 404);
+    });
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+}
+
+/// Long before the owner would have agreed, or the last key would have gone out.
+const AT_ONCE: Duration = Duration::from_secs(5);
+
+/// Runs a login, does something meanwhile, and gives the answer. The question to the
+/// vault takes a minute.
+async fn while_asked(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
+    let vault = Pretend::new(Duration::from_secs(60));
+    let both = ready(vault.clone()).await;
+    let (answer, ()) = tokio::join!(both.ask(login()), async {
+        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        let began = std::time::Instant::now();
+        end(&both).await;
+        wait_while!(both.desk.logins().is_running());
+        assert!(began.elapsed() < AT_ONCE);
+    });
+    assert!(both.server.phone.actions().is_empty());
+    (both, answer)
+}
+
+/// The same after the first key, when all keys together take five seconds.
+async fn while_typed(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(500));
+    let (answer, ()) = tokio::join!(both.ask(login()), async {
+        in_use(&both.server.phone).await;
+        let began = std::time::Instant::now();
+        end(&both).await;
+        wait_while!(both.desk.logins().is_running());
+        assert!(began.elapsed() < AT_ONCE);
+    });
+    let typed = both.server.phone.actions().len();
+    assert!(typed < PASSWORD.len(), "{typed}");
+    assert!(!both.server.phone.is_held());
+    (both, answer)
+}
+
+async fn stop_the_login(both: &Both) {
+    assert!(keeper::end_login(&both.dir).await);
+}
+
+async fn take(both: &Both) {
+    both.server.store.update(|s| s.take()).unwrap();
+}
+
+#[tokio::test]
+async fn ohand_stop_ends_a_login_and_the_server_goes_on() {
+    let (both, answer) = while_asked(stop_the_login).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "stopped")
+    );
+    let why = &answer.reason.unwrap().message;
+    assert!(why.contains("ohand stop"), "{why}");
+    goes_on(&both).await;
+
+    let (both, answer) = while_typed(stop_the_login).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "stopped")
+    );
+    assert_eq!(both.logged(), [line("login", "unknown")]);
+    slow_keys(&both.server.phone, Duration::ZERO);
+    goes_on(&both).await;
+    // Only the owner starts it again, by allowing it once more.
+    assert_eq!(code(&both.ask(login()).await), "tried_already");
+}
+
+async fn goes_on(both: &Both) {
+    // Now there is no login any more, so nothing ends.
+    assert!(!keeper::end_login(&both.dir).await);
+    let home = Request::Go {
+        to: Go::Home,
+        show: false,
+    };
+    assert_eq!(both.ask(home).await.outcome, Ending::Sent);
+}
+
+/// Another command, which goes home and waits.
+fn two_seconds() -> Request {
+    Request::Batch {
+        steps: vec![Step::Go { to: Go::Home }, Step::Wait { seconds: 2.0 }],
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test]
+async fn ohand_stop_ends_nothing_but_a_login() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let (answer, ()) = tokio::join!(both.ask(two_seconds()), async {
+        in_use(&both.server.phone).await;
+        assert!(!keeper::end_login(&both.dir).await);
+    });
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+}
+
+#[tokio::test]
+async fn taking_control_ends_a_login_at_once() {
+    let (_, answer) = while_asked(take).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "taken_over")
+    );
+    let (_, answer) = while_typed(take).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "taken_over")
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_leaves_ends_its_login_at_once() {
+    let vault = Pretend::new(Duration::from_secs(60));
+    let both = ready(vault.clone()).await;
+    tokio::select! {
+        _ = both.ask(login()) => panic!("nobody agreed"),
+        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+    }
+    let began = std::time::Instant::now();
+    wait_while!(both.desk.logins().is_running());
+    assert!(began.elapsed() < AT_ONCE);
+}
+
+#[tokio::test]
+async fn others_do_not_wait_long_for_an_owner_who_does_not_agree() {
+    let (dir, phone) = (folder(), Fake::default());
+    phone.shows(sign_in());
+    allow(&dir).await;
+    let session = Session::start(phone.clone(), quick(), Rules::in_folder(dir.clone()));
+    let vault = Pretend::new(Duration::from_secs(60));
+    let soon = Duration::from_millis(100);
+    let mut session = session.with_vault(vault).agreeing_within(soon);
+    let answer = session.handle(&login(), &|_| {}).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "vault_failed")
+    );
+    assert!(phone.actions().is_empty());
+    // The owner is not asked again at once.
+    let again = session.handle(&login(), &|_| {}).await;
+    assert_eq!(code(&again), "tried_already");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// It would tell how many readings there are, and so about how long the password is.
+#[tokio::test]
+async fn nobody_hears_of_the_readings_in_between() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let (memory, stop) = (both.desk.screen_memory(), CancellationToken::new());
+    let (feed, _telling) = crate::hooks::open_feed(&both.dir, memory, stop.clone());
+    let _stop = stop.drop_guard();
+    both.ask(Request::Screen).await;
+    sleep(Duration::from_millis(300)).await;
+    let mut heard = feed.listen();
+    let answer = both.ask(login()).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    sleep(Duration::from_millis(300)).await;
+    let mut kinds = Vec::new();
+    while let Ok(notice) = heard.try_recv() {
+        kinds.push(notice.kind);
+    }
+    assert!(kinds.len() <= 1, "{kinds:?}");
+}
+
+/// Whatever ends a login, it stays ended when the owner agrees a moment later.
+#[tokio::test]
+async fn nothing_is_typed_when_the_vault_answers_after_the_end() {
+    let ways: [fn(&Both); 5] = [
+        |both| assert!(both.desk.logins().end()),
+        |both| {
+            let desk = both.desk.clone();
+            tokio::spawn(async move { desk.close().await });
+        },
+        |both| {
+            both.server.store.update(|s| s.take()).unwrap();
+        },
+        |both| {
+            both.server.store.update(|s| s.take()).unwrap();
+            both.server.store.update(|s| s.give()).unwrap();
+        },
+        |both| {
+            logins::remove(&both.dir, "Shop", Language::English).unwrap();
+        },
+    ];
+    let try_one = async |end: fn(&Both)| {
+        let vault = Pretend::new(Duration::from_secs(1));
+        let both = ready(vault.clone()).await;
+        let (answer, ()) = tokio::join!(both.ask(login()), async {
+            wait_while!(!vault.asked.load(Ordering::SeqCst));
+            end(&both);
+        });
+        assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+        sleep(Duration::from_millis(1500)).await;
+        assert!(both.server.phone.actions().is_empty());
+    };
+    let [a, b, c, d, e] = ways.map(try_one);
+    tokio::join!(a, b, c, d, e);
+
+    // The command leaves.
+    let vault = Pretend::new(Duration::from_secs(1));
+    let both = ready(vault.clone()).await;
+    tokio::select! {
+        _ = both.ask(login()) => panic!("nobody agreed yet"),
+        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+    }
+    sleep(Duration::from_millis(1500)).await;
+    assert!(both.server.phone.actions().is_empty());
+}
+
+#[tokio::test]
+async fn taking_the_entry_back_ends_the_typing() {
+    let (_, answer) = while_typed(async |both: &Both| {
+        logins::remove(&both.dir, "Shop", Language::English).unwrap();
+        wait_while!(both.desk.logins().is_running());
+    })
+    .await;
+    assert_eq!(answer.outcome, Ending::Unknown);
+}
+
+#[tokio::test]
+async fn a_login_that_waits_is_ended_too() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let now = std::time::Instant::now;
+    let ((waited, over), (answer, answered), ()) = tokio::join!(
+        async { (both.ask(two_seconds()).await, now()) },
+        async {
+            in_use(&both.server.phone).await;
+            (both.ask(login()).await, now())
+        },
+        async {
+            in_use(&both.server.phone).await;
+            wait_while!(both.desk.waiting() == 0);
+            stop_the_login(&both).await;
+        }
+    );
+    assert_eq!(waited.outcome, Ending::Sent, "{waited:?}");
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "stopped")
+    );
+    // It does not wait for its turn to say so.
+    assert!(answered + Duration::from_millis(500) < over);
+    // Only the other command did something, and the entry was not tried.
+    assert_eq!(both.server.phone.actions(), ["home"]);
+    both.server.phone.show(app_in_front(APP));
+    assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+}
+
+fn lock() -> Request {
+    Request::Key {
+        key: crate::cli::answer::Key::Lock,
+        capture: None,
+        show: false,
+    }
+}
+
+#[tokio::test]
+async fn turning_the_screen_off_does_not_wait_for_a_login() {
+    let locks = async |both: &Both| {
+        assert_eq!(both.ask(lock()).await.outcome, Ending::Sent);
+    };
+    let vault = Pretend::new(Duration::from_secs(60));
+    let both = ready(vault.clone()).await;
+    let began = std::time::Instant::now();
+    let (answer, ()) = tokio::join!(both.ask(login()), async {
+        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        locks(&both).await;
+    });
+    assert!(began.elapsed() < 2 * AT_ONCE);
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "stopped")
+    );
+    assert_eq!(both.server.phone.actions(), ["lock"]);
+
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(500));
+    let (answer, ()) = tokio::join!(both.ask(login()), async {
+        in_use(&both.server.phone).await;
+        locks(&both).await;
+    });
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "stopped")
+    );
+    let actions = both.server.phone.actions();
+    assert_eq!(actions.last().unwrap(), "lock");
+    assert!(actions.len() <= PASSWORD.len(), "{actions:?}");
+}
+
+/// The same without the server, where a process in the background types.
+#[tokio::test]
+async fn turning_the_screen_off_ends_a_login_without_the_server_too() {
+    for (takes, outcome) in [(60, Ending::NotSent), (0, Ending::Unknown)] {
+        let (dir, phone) = (folder(), Fake::default());
+        phone.shows(sign_in());
+        allow(&dir).await;
+        slow_keys(&phone, Duration::from_millis(500));
+        let vault = Pretend::new(Duration::from_secs(takes));
+        let address = address(&dir);
+        let idle = Duration::from_secs(60);
+        let keeping = keeper::keep_with(&dir, address.clone(), phone.clone(), idle, vault.clone());
+        let ask = async |request: Request| {
+            let answer = keeper::ask(&dir, &address, &request, &|_| {}, &|| {});
+            answer.await.unwrap()
+        };
+        let asking = async {
+            wait_while!(keeper::describe(&dir).await.is_none());
+            let began = std::time::Instant::now();
+            let (answer, ()) = tokio::join!(ask(login()), async {
+                match takes {
+                    0 => in_use(&phone).await,
+                    _ => wait_while!(!vault.asked.load(Ordering::SeqCst)),
+                }
+                assert_eq!(ask(lock()).await.outcome, Ending::Sent);
+            });
+            assert!(began.elapsed() < 2 * AT_ONCE);
+            assert_eq!((answer.outcome, code(&answer)), (outcome, "stopped"));
+        };
+        tokio::select! {
+            ended = keeping => panic!("{ended:?}"),
+            () = asking => {}
+        }
+        let actions = phone.actions();
+        assert_eq!(actions.last().unwrap(), "lock");
+        assert!(actions.len() <= PASSWORD.len(), "{actions:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(400));
+    let (answer, typed) = tokio::join!(both.ask(login()), async {
+        in_use(&both.server.phone).await;
+        logins::remove(&both.dir, "Shop", Language::English).unwrap();
+        both.server.phone.actions().len()
+    });
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "not_allowed")
+    );
+    // One key may be on its way. The next group would begin after five.
+    let after = both.server.phone.actions().len();
+    assert!(after <= typed + 1, "{typed} {after}");
+}
+
+/// Counts the messages while the login runs, and those until a second after its answer.
+async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
+    let mut client = wire::connect(&both.dir).await.unwrap();
+    wire::send(&mut client, &message, &[]).await.unwrap();
+    // What is so before.
+    let mut next = async |longest: Duration| {
+        let heard = wire::receive::<FromKeeper>(&mut client);
+        timeout(longest, heard)
+            .await
+            .is_ok_and(|heard| heard.is_ok())
+    };
+    while next(Duration::from_millis(300)).await {}
+    let login = both.ask(login());
+    tokio::pin!(login);
+    let (mut during, mut after) = (0, 0);
+    let answer = loop {
+        tokio::select! {
+            biased;
+            answer = &mut login => break answer,
+            is_told = next(Duration::from_secs(60)) => {
+                assert!(is_told, "it hung up");
+                match both.desk.logins().is_running() {
+                    true => during += 1,
+                    false => after += 1,
+                }
+            }
+        }
+    };
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    while next(Duration::from_secs(1)).await {
+        after += 1;
+    }
+    (during, after)
+}
+
+#[tokio::test]
+async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_millis(100));
+    both.ask(Request::Screen).await;
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let (during, after) = told_meanwhile(&both, ToKeeper::Moves { version, address }).await;
+    assert!(during == 0 && after <= 2, "{during} {after}");
+    allow(&both.dir).await;
+    // Then the state says more, and the first key changes that.
+    let read = Request::Read {
+        json: false,
+        ids: false,
+        part: super::Part::All,
+    };
+    assert!(both.ask(read).await.reason.is_none());
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let (during, after) = told_meanwhile(&both, ToKeeper::Follow { version, address }).await;
+    assert!(during == 0 && after <= 2, "{during} {after}");
+}
+
+/// Three keys next to each other.
+fn calculator() -> RawTree {
+    let key = |(n, name): (u8, &str)| RawElement {
+        name: Some(name.into()),
+        frame: Some([20.0 + 90.0 * f64::from(n), 600.0, 80.0, 80.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    RawTree {
+        orientation: Some(crate::control::tree::Orientation::Portrait),
+        app_name: Some("Calculator".into()),
+        elements: (0..).zip(["1", "2", "3"]).map(key).collect(),
+        ..sign_in()
+    }
+}
+
+/// Presses them in a row, with a picture afterwards.
+fn row() -> Request {
+    let names = ["1", "2", "3"].map(|name| vec![name.to_owned()]);
+    Request::Keys {
+        row: crate::elements::Row {
+            app: CALCULATOR.into(),
+            first: names[0].clone(),
+            keys: names.into(),
+            presses: vec![0, 1, 2],
+        },
+        show: true,
+    }
+}
+
+const CALCULATOR: &str = "com.apple.calculator";
+
+/// A login, and `others` once it types. Nothing of them reaches the iPhone and no news comes
+/// before it is over. `then` changes the iPhone while the login waits for its last letter.
+/// Gives their answers and when the login ended.
+async fn during_a_login<T>(
+    both: &Both,
+    others: impl Future<Output = T>,
+    then: impl FnOnce(&Fake),
+) -> (T, std::time::Instant) {
+    let phone = &both.server.phone;
+    slow_keys(phone, Duration::from_millis(50));
+    both.ask(Request::Screen).await;
+    let mut client = wire::connect(&both.dir).await.unwrap();
+    let (version, address) = (wire::VERSION.to_owned(), both.address.clone());
+    let follow = ToKeeper::Moves { version, address };
+    wire::send(&mut client, &follow, &[]).await.unwrap();
+    let mut news = Vec::new();
+    let following = async {
+        while wire::receive::<FromKeeper>(&mut client).await.is_ok() {
+            news.push(std::time::Instant::now());
+        }
+    };
+    let login = async {
+        let answer = both.ask(login()).await;
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    };
+    let others = async {
+        in_use(phone).await;
+        others.await
+    };
+    let watching = async {
+        in_use(phone).await;
+        let began = std::time::Instant::now();
+        wait_while!(phone.actions().len() < PASSWORD.len());
+        // The login is not over yet.
+        sleep(Duration::from_secs(1)).await;
+        assert!(both.desk.logins().is_running());
+        then(phone);
+        while both.desk.logins().is_running() {
+            assert_eq!(phone.actions().len(), PASSWORD.len());
+            sleep(Duration::from_millis(5)).await;
+        }
+        (began, std::time::Instant::now())
+    };
+    let all = async {
+        let ((), answers, (began, ended)) = tokio::join!(login, others, watching);
+        // What they did is heard.
+        sleep(Duration::from_millis(1500)).await;
+        (answers, began, ended)
+    };
+    let (answers, began, ended) = tokio::select! {
+        done = all => done,
+        () = following => panic!("it hung up"),
+    };
+    // The end is seen a few milliseconds late here.
+    let soon = Duration::from_millis(50);
+    let is_meanwhile = |at: &&std::time::Instant| **at > began && **at + soon < ended;
+    assert_eq!(news.iter().filter(is_meanwhile).count(), 0);
+    assert!(news.iter().any(|at| *at + soon >= ended));
+    (answers, ended)
+}
+
+#[tokio::test]
+async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let pressing = async { (both.ask(row()).await, std::time::Instant::now()) };
+    // The row finds its app when it has its turn.
+    let calculator = |phone: &Fake| {
+        phone.show(app_in_front(CALCULATOR));
+        phone.shows(calculator());
+    };
+    let ((answer, answered), ended) = during_a_login(&both, pressing, calculator).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert!(answered > ended);
+    let actions = both.server.phone.actions();
+    assert_eq!(actions.len(), PASSWORD.len() + 2 * 3);
+}
+
+#[tokio::test]
+async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
+    const MAPS: &str = "com.apple.Maps";
+    const LINK: &str = "https://maps.apple.com/?q=coffee";
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let store = both.server.store.clone();
+    // Then nothing else keeps the picture back.
+    store.update(|s| s.protected.clear()).unwrap();
+    let window = window_of(both.server.phone.clone(), store, both.desk.clone()).await;
+    let (app, link) = (MAPS.to_owned(), LINK.to_owned());
+    let alone = Request::Follow {
+        app: app.clone(),
+        link: link.clone(),
+        show: true,
+    };
+    let batch = Request::Batch {
+        steps: vec![Step::Open {
+            app,
+            link: Some(link),
+        }],
+        capture: None,
+        show: true,
+    };
+    let command = async |request| {
+        let answer = both.ask(request).await;
+        let answered = std::time::Instant::now();
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        // The owner's page still waits, because a picture may be from before.
+        let still = window.get("/still").send().await.unwrap().status();
+        (answered, std::time::Instant::now(), still)
+    };
+    let agent = async |tool, arguments| {
+        let answer = result(both.server.call(tool, arguments)).await;
+        let outcome = &answer["structuredContent"]["outcome"];
+        assert_eq!(outcome, "sent", "{answer}");
+        std::time::Instant::now()
+    };
+    let step = json!({ "action": "open_app", "app": MAPS, "link": LINK });
+    let others = async {
+        tokio::join!(
+            command(alone),
+            command(batch),
+            agent("iphone_open_app", json!({ "app": MAPS, "link": LINK })),
+            agent("iphone_batch", json!({ "steps": [step] })),
+        )
+    };
+    let ((alone, batch, one, several), ended) = during_a_login(&both, others, |_| {}).await;
+    assert!(
+        [alone.0, batch.0, one, several]
+            .iter()
+            .all(|at| *at > ended)
+    );
+    let mut looks = [alone, batch].into_iter();
+    let early = looks.find(|(_, looked, _)| *looked < ended + Duration::from_millis(1500));
+    let (.., still) = early.expect("the test is too slow");
+    assert_eq!(still, 404);
+    let actions = both.server.phone.actions();
+    assert_eq!(
+        actions[PASSWORD.len()..],
+        vec![format!("open {MAPS} {LINK}"); 4]
+    );
+}
+
+#[tokio::test]
+async fn a_login_ends_a_moment_after_the_last_key() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let last_key = async {
+        wait_while!(both.server.phone.actions().len() < PASSWORD.len());
+        std::time::Instant::now()
+    };
+    let (answer, last_key) = tokio::join!(both.ask(login()), last_key);
+    assert_eq!(answer.outcome, Ending::Sent);
+    let after = last_key.elapsed();
+    assert!(after > Duration::from_millis(1800), "{after:?}");
+
+    // Whoever ends it does not wait for that, and it was typed all the same.
+    allow(&both.dir).await;
+    let (answer, ended) = tokio::join!(both.ask(login()), async {
+        wait_while!(both.server.phone.actions().len() < 2 * PASSWORD.len());
+        // The last key goes up.
+        sleep(Duration::from_millis(500)).await;
+        stop_the_login(&both).await;
+        std::time::Instant::now()
+    });
+    assert!(ended.elapsed() < Duration::from_secs(1));
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+}
+
+#[tokio::test]
+async fn the_page_says_why_a_picture_without_a_time_is_left_out() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    store.update(|s| s.protected.clear()).unwrap();
+    let window = window_of(phone.clone(), store, both.desk.clone()).await;
+    both.ask(Request::Screen).await;
+    phone.leaves_out_times(true);
+    let mut video = window.get("/video").send().await.unwrap();
+    first_frame(&mut video).await;
+    window.until(|now| now["hidden"].is_null()).await;
+    let read = async { while video.chunk().await.unwrap().is_some() {} };
+    let look = async {
+        assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+        window.until(|now| now["hidden"] == "undated").await;
+        phone.leaves_out_times(false);
+        window.until(|now| now["hidden"].is_null()).await;
+    };
+    tokio::select! {
+        () = read => panic!("the video ended"),
+        () = look => {}
+    }
+}
