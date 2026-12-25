@@ -81,12 +81,18 @@ pub trait World {
     fn show_developer_mode(&self, trust: &dyn Fn()) -> impl Future<Output = Option<Result<()>>>;
     /// Whether the iPhone at this address is the one that was paired.
     fn prove(&self, address: &Address) -> impl Future<Output = Result<()>>;
-    /// Looks at the screen once. `tell` hears what it waits for.
-    fn look(&self, address: &Address, tell: &dyn Fn(Cause))
-    -> impl Future<Output = Result<Answer>>;
+    /// Looks at the screen once. `tell` hears why that takes long.
+    fn look(&self, address: &Address, tell: &dyn Fn(News)) -> impl Future<Output = Result<Answer>>;
     /// Whether the open connection says that the iPhone is locked. Without a connection
     /// it is `false`.
     fn is_locked(&self, address: &Address) -> impl Future<Output = bool>;
+}
+
+/// What a look at the iPhone tells while it takes long.
+pub enum News {
+    /// What it waits for.
+    Waits(Cause),
+    ThroughRelay,
 }
 
 enum Stop {
@@ -902,10 +908,11 @@ impl<W: World> Flow<'_, W> {
             return Ok(address.clone());
         }
         self.connecting();
-        let tell = |cause| match cause {
-            Cause::Preparing => self.once(Line::Preparing),
-            Cause::Locked => self.ask(Line::Locked.into()),
-            _ => {}
+        let tell = |news| match news {
+            News::Waits(Cause::Preparing) => self.once(Line::Preparing),
+            News::Waits(Cause::Locked) => self.ask(Line::Locked.into()),
+            News::Waits(_) => {}
+            News::ThroughRelay => self.once(Line::ThroughRelay),
         };
         let answer = self.during(self.world.look(address, &tell)).await;
         let here = || Watch::Iphone(Some(address.clone()));
@@ -971,7 +978,8 @@ fn explain(message: &str, address: Option<&Address>) -> Stop {
         Cause::InUse => Line::InUse,
         Cause::Proxy => Line::Proxy,
         Cause::Tunnel => Line::Tunnel,
-        Cause::NoCable | Cause::Unknown => Line::Unknown,
+        // Setup asks for no apps.
+        Cause::AppsSilent | Cause::NoCable | Cause::Unknown => Line::Unknown,
     };
     let words = match line {
         Line::Unknown => Words::with(line, sentence(message)),
@@ -1072,11 +1080,14 @@ impl World for Real<'_> {
         Ok(())
     }
 
-    async fn look(&self, address: &Address, tell: &dyn Fn(Cause)) -> Result<Answer> {
+    async fn look(&self, address: &Address, tell: &dyn Fn(News)) -> Result<Answer> {
         // The keeper wants something that threads can share.
         let (said, mut heard) = mpsc::unbounded_channel();
         let say = move |line: &str| {
-            let _ = said.send(Cause::of(line));
+            let _ = said.send(match line {
+                way::THROUGH_RELAY => News::ThroughRelay,
+                line => News::Waits(Cause::of(line)),
+            });
         };
         let mut asked = pin!(keeper::ask(
             self.dir,
@@ -1087,7 +1098,7 @@ impl World for Real<'_> {
         ));
         loop {
             tokio::select! {
-                Some(cause) = heard.recv() => tell(cause),
+                Some(news) = heard.recv() => tell(news),
                 answer = &mut asked => {
                     let mut answer = answer?;
                     answer.png = None;

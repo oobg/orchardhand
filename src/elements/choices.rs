@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Kind, Named, Unclear, find, visible, written};
 use crate::{
+    check::is_hidden,
     control::tree::{self, Element, Tree},
     risk::{self, Asks},
 };
@@ -77,7 +78,7 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
             // It may be a key for a code.
-            || app != Some(CALCULATOR) && is_digit(name_of(e))
+            || may_be_of_a_code(app, name_of(e))
             // It may be the answer.
             || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
             // Nothing to judge by.
@@ -179,8 +180,15 @@ fn takes_taps(element: &Element) -> bool {
     ) && !name_of(element).trim().is_empty()
 }
 
+/// Such a key may belong to a code, unless it is one of Calculator.
+pub(crate) fn may_be_of_a_code(app: Option<&str>, name: &str) -> bool {
+    app != Some(CALCULATOR) && is_digit(name)
+}
+
 fn is_digit(name: &str) -> bool {
-    let mut name = name.trim().chars();
+    let mut name = name
+        .chars()
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c));
     name.next().is_some_and(char::is_numeric) && name.next().is_none()
 }
 

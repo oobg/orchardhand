@@ -155,7 +155,10 @@ pub trait Device: Send + 'static {
     fn finish(&mut self) -> impl Future<Output = ()> + Send;
     /// The screen as a PNG.
     fn capture(&mut self) -> impl Future<Output = Result<Vec<u8>, Fault>> + Send;
-    fn apps(&mut self) -> impl Future<Output = Result<Vec<App>, Fault>> + Send;
+    /// Start asking which apps are installed. The returned future does not hold on to
+    /// the device. It is not dropped while the phone may still be answering, except to
+    /// end the connection or to begin again after a long silence.
+    fn apps(&mut self) -> Listing;
     /// `Failed` means that the phone refused and nothing happened. Anything less
     /// certain has to be `Slow` or `Lost`.
     fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
@@ -190,6 +193,7 @@ pub struct Power {
 }
 
 pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
+pub type Listing = Pin<Box<dyn Future<Output = Result<Vec<App>, Fault>> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 /// What the screen is doing, without saying what is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -516,9 +520,16 @@ pub enum Reason {
     OutOfTime,
     #[error("the screen could not be read: {0}")]
     NoScreen(Fault),
+    #[error("{APPS_SILENT}. Restarting the iPhone helped the one time that this was seen")]
+    AppsSilent,
     #[error("{0}")]
     Phone(Fault),
 }
+
+/// Seen on one phone: listing and opening apps got no answer, also over a new
+/// connection, while everything else worked.
+pub const APPS_SILENT: &str =
+    "the iPhone answers, but not when it is asked for its apps or to open one";
 
 impl Reason {
     /// What was in front instead. It may name a private app, so the text of the
@@ -1331,6 +1342,7 @@ pub struct Control {
     released: Arc<Mutex<bool>>,
     /// Not part of `jobs`, which may be full, and whose callers may leave.
     rests: mpsc::UnboundedSender<oneshot::Sender<bool>>,
+    apps_silent: Arc<AtomicBool>,
     hub: Arc<Hub>,
     keep_out: Vec<String>,
     permit: Option<Permit>,
@@ -1345,6 +1357,7 @@ impl Control {
         let (closing_tx, closing) = watch::channel(false);
         let released = Arc::new(Mutex::new(true));
         let worker = worker::Worker::new(connect, limits, link_tx, closing, released.clone());
+        let apps_silent = worker.apps_silent();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
@@ -1355,6 +1368,7 @@ impl Control {
             closing: Arc::new(closing_tx),
             released,
             rests,
+            apps_silent,
             hub: Arc::new(Hub::new()),
             keep_out: Vec::new(),
             permit: None,
@@ -1368,6 +1382,13 @@ impl Control {
 
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
+    }
+
+    /// The last request about apps got no answer in time, while the iPhone still said
+    /// what is in front. False again after any answer about apps, and over a new
+    /// connection until it is noticed there.
+    pub fn are_apps_silent(&self) -> bool {
+        self.apps_silent.load(Ordering::Acquire)
     }
 
     /// Stop every request made so far, running or waiting, and come back once no
@@ -1418,7 +1439,8 @@ impl Control {
     }
 
     /// Like [`Control::stop`], and then close the screen stream and the
-    /// connection for good. Every later request is refused.
+    /// connection for good. Every later request is refused. A list of apps that is still
+    /// arriving gets a moment to do so.
     pub async fn close(&self) -> bool {
         self.closing.send_replace(true);
         let released = self.stop().await;
