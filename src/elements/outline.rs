@@ -346,7 +346,8 @@ mod tests {
 
     /// Whether or not it is worth it.
     fn listed(tree: &Tree) -> String {
-        Page::of(tree, false).outline(&sections(&tree.elements))
+        let (sizes, numbers) = (false, true);
+        Page::of(tree, Form { sizes, numbers }).outline(&sections(&tree.elements))
     }
 
     /// 26 letters with shift between them.
