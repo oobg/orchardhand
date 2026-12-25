@@ -756,9 +756,9 @@ ohand preset check calc   # with the Calculator open: which button each key is. 
 - It knows the names in English and Korean. `ohand preset show calc` lists them.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
-**Tried on one real iPhone in Korean:** all 18 keys were found. Two sums took 41 and 52 seconds, when each key was still
-looked for by itself. Pressing them in a row was only tried with a pretend iPhone, and so were the English names, which
-come from the Calculator of macOS.
+**Tried on one real iPhone in Korean:** all 18 keys were found, and `12+3` and `7.5*2` both gave 15. They took 10 and
+7 seconds in a row, and 41 and 52 seconds when each key was still looked for by itself. The English names were only tried
+with a pretend iPhone. They come from the Calculator of macOS.
 
 ### Pages, maps and weather
 

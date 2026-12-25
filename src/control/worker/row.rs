@@ -95,6 +95,13 @@ impl<C: Connect> Worker<C> {
         self.settle_screens();
         let mut expect = row.expect.clone();
         let mut began = Instant::now();
+        if let Some(expect) = expect.as_ref().filter(|_| self.armed_at.is_none()) {
+            // Only then the phone tells whether the screen changes after the reading. If
+            // nobody knows, it has to be read twice.
+            self.arm_touch(expect).await?;
+            times.push(("get ready", began.elapsed()));
+            began = Instant::now();
+        }
         let mut shown = self.read_to_tap(&row.how, &mut expect).await?;
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
