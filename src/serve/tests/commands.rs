@@ -5,9 +5,11 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper, links,
+        keeper, links, own,
         saved::{self, Address},
         session::Session,
+        setup::words::Language,
+        skill,
         wire::{self, FromKeeper, Listener, ToKeeper},
     },
     elements::{Named, Part},
@@ -489,6 +491,260 @@ async fn a_task_of_the_commands_becomes_a_draft_unless_an_agent_comes_between() 
         panic!("the names of the draft are gone");
     };
     assert_eq!(kept.names, ["Mina Park"]);
+}
+
+impl Both {
+    /// One agent opens the app and taps this.
+    async fn does(&self, tokens: &Tokens, name: &str) {
+        let call = |tool: &'static str, arguments| {
+            let sent = self.server.call_as(Some(&tokens.access), tool, arguments);
+            async move {
+                let done = result(sent).await;
+                assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+            }
+        };
+        call("iphone_open_app", json!({ "app": APP, "show": false })).await;
+        let read = self
+            .server
+            .call_as(Some(&tokens.access), "iphone_read_screen", json!({}));
+        let screen = screen_of(&result(read).await);
+        let tap = json!({ "name": name, "screen": screen, "show": false });
+        call("iphone_tap", tap).await;
+    }
+
+    /// The answer and whether it is a draft.
+    async fn drafts(&self, tokens: &Tokens, name: &str) -> (String, bool) {
+        let arguments = json!({ "name": name });
+        let draft = self
+            .server
+            .call_as(Some(&tokens.access), "iphone_draft_skill", arguments);
+        let answer = result(draft).await;
+        (answer.to_string(), answer["isError"] != true)
+    }
+}
+
+fn with_a_person() -> Fake {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Mina Park".into());
+    phone.shows(tree);
+    phone
+}
+
+#[tokio::test]
+async fn an_agent_drafts_only_what_it_did_itself() {
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let resource = both.server.site.resource();
+    let one = &both.server.tokens;
+    let (_, two) = connect(store, Rights::ALL, &resource);
+    let two = &two;
+    let none = "there are no steps to keep";
+
+    // Nothing was done yet.
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(!is_made && said.contains(none), "{said}");
+
+    both.does(one, "Mina Park").await;
+    let (said, is_made) = both.drafts(two, "plan").await;
+    assert!(!is_made && said.contains(none), "{said}");
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(is_made && said.contains("{name1}"), "{said}");
+    assert!(!said.contains("Mina"), "{said}");
+    // The name is only for the owner, and not in the file.
+    let left_out = ToKeeper::LeftOut {
+        version: wire::VERSION.to_owned(),
+        name: "plan".into(),
+    };
+    let FromKeeper::LeftOut(Some(kept)) = both.hears(&left_out).await else {
+        panic!("the names of the draft are gone");
+    };
+    assert_eq!(kept.names, ["Mina Park"]);
+    let shown = skill::show(&both.dir, "plan").unwrap();
+    assert!(
+        shown.contains("an agent that calls itself \"Test\""),
+        "{shown}"
+    );
+    assert!(!shown.contains("Mina"), "{shown}");
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(!is_made && said.contains("already"), "{said}");
+
+    // Somebody else in between: another agent, a command, or the owner.
+    both.does(two, "Mina Park").await;
+    let (said, is_made) = both.drafts(one, "other").await;
+    assert!(!is_made && said.contains(none), "{said}");
+    let page = links::find("web").unwrap();
+    let page = page.request(&["example.com".into()], false).unwrap();
+    for command in [home(), page] {
+        both.does(one, "Mina Park").await;
+        assert_eq!(both.ask(command).await.outcome, Ending::Sent);
+        let (said, is_made) = both.drafts(one, "other").await;
+        assert!(!is_made && said.contains(none), "{said}");
+    }
+    both.does(one, "Mina Park").await;
+    handover::take(store).unwrap();
+    handover::give(store).unwrap();
+    let (said, is_made) = both.drafts(one, "other").await;
+    assert!(!is_made && said.contains(none), "{said}");
+}
+
+#[tokio::test]
+async fn an_agent_gets_no_draft_of_what_it_may_not_do() {
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let one = &both.server.tokens;
+    both.does(one, "Mina Park").await;
+    store
+        .update(|state| state.protected.insert(APP.into()))
+        .unwrap();
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(!is_made && said.contains("protects"), "{said}");
+    store.update(|state| state.protected.remove(APP)).unwrap();
+
+    let only_look = Rights {
+        read: true,
+        control: false,
+    };
+    let (_, looks) = connect(store, only_look, &both.server.site.resource());
+    let status = both
+        .server
+        .call_as(
+            Some(&looks.access),
+            "iphone_draft_skill",
+            json!({ "name": "plan" }),
+        )
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status.as_u16(), 403);
+    assert!(skill::list(&both.dir).is_empty());
+
+    // Neither a point nor several steps at once.
+    for (tool, arguments, why) in [
+        ("iphone_tap", json!({ "x": 0.5, "y": 0.25 }), "a point"),
+        (
+            "iphone_batch",
+            json!({ "steps": [{ "action": "tap", "x": 0.5, "y": 0.25 }] }),
+            "in a batch",
+        ),
+    ] {
+        both.does(one, "Mina Park").await;
+        let mut arguments = arguments;
+        arguments["capture"] = both.server.look().await.into();
+        assert_eq!(both.server.outcome(tool, arguments).await.0, "sent");
+        let (said, is_made) = both.drafts(one, "plan").await;
+        assert!(!is_made && said.contains(why), "{said}");
+        assert!(!said.contains("Mina"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn what_an_agent_calls_itself_cannot_pass_for_a_word_of_ohand() {
+    let dir = folder();
+    let draft = both(with_a_person()).await;
+    draft.does(&draft.server.tokens, "Mina Park").await;
+    let (_, is_made) = draft.drafts(&draft.server.tokens, "plan").await;
+    assert!(is_made);
+    // The same draft from one with an odd name.
+    let file = "presets/plan.json";
+    let made = std::fs::read_to_string(draft.dir.join("drafts").join(file)).unwrap();
+    let odd = "\u{1b}[31mowner\n\u{202e}\"said yes\"".to_owned() + &"x".repeat(100);
+    let mut made: Value = serde_json::from_str(&made).unwrap();
+    assert_eq!(made["by"]["agent"], "Test");
+    made["by"]["agent"] = odd.into();
+    let to = dir.join("drafts").join(file);
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::write(&to, made.to_string()).unwrap();
+
+    let asked = Arc::new(Mutex::new(String::new()));
+    let heard = asked.clone();
+    let person: Box<own::Person> = Box::new(move |question| {
+        *heard.lock().unwrap() += &question;
+        Box::pin(async { None })
+    });
+    let english = Language::English;
+    let is_saved = skill::accept(&dir, "plan", None, Some(&*person), english);
+    assert!(!is_saved.await.unwrap());
+    let listed = format!("{:?}", skill::list(&dir)[0].1);
+    let shown = skill::show(&dir, "plan").unwrap();
+    let asked = asked.lock().unwrap().clone();
+    for text in [listed, shown, asked] {
+        assert!(text.contains("calls itself"), "{text}");
+        assert!(text.contains("[31mowner"), "{text}");
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+        assert!(
+            !text.contains("owner\n") && text.contains("\\\"said"),
+            "{text}"
+        );
+        assert!(!text.contains(&"x".repeat(61)), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_draft_of_an_agent_has_no_text_that_it_typed() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some("Message".into());
+    tree.elements[2].traits = Some(1 << 18 | 1 << 21);
+    let mut written = tree.clone();
+    written.elements[2].value = Some("see you".into());
+    phone.shows(tree);
+    let both = both(phone).await;
+    let one = &both.server.tokens;
+    both.does(one, "Message").await;
+    let text = json!({
+        "text": "see you", "keyboard": "english", "capture": both.server.look().await,
+    });
+    let typed = async {
+        let typed = both.server.outcome("iphone_enter_text", text).await;
+        assert_eq!(typed.0, "sent");
+    };
+    let writes = async {
+        let is_key = |action: &String| action.starts_with("key");
+        while !both.server.phone.actions().iter().any(is_key) {
+            sleep(Duration::from_millis(5)).await;
+        }
+        both.server.phone.shows(written);
+    };
+    tokio::join!(typed, writes);
+    let (said, is_made) = both.drafts(one, "plan").await;
+    assert!(is_made && said.contains("{text1}"), "{said}");
+    let shown = skill::show(&both.dir, "plan").unwrap();
+    assert!(!said.contains("see you") && !shown.contains("see you"));
+    // Whoever may not look gets no draft, because it says what was on the screen.
+    let only_act = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, acts) = connect(&both.server.store, only_act, &both.server.site.resource());
+    let (said, is_made) = both.drafts(&acts, "other").await;
+    assert!(!is_made && said.contains("permission"), "{said}");
+}
+
+#[tokio::test]
+async fn the_drafts_of_one_agent_do_not_pile_up() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    both.does(one, "Mina Park").await;
+    for number in 0..8 {
+        let (said, is_made) = both.drafts(one, &format!("plan{number}")).await;
+        assert!(is_made, "{said}");
+    }
+    let (said, is_made) = both.drafts(one, "plan8").await;
+    assert!(!is_made && said.contains("wait for the user"), "{said}");
+    // Another one is not kept from it.
+    let (_, two) = connect(
+        &both.server.store,
+        Rights::ALL,
+        &both.server.site.resource(),
+    );
+    both.does(&two, "Mina Park").await;
+    assert!(both.drafts(&two, "plan8").await.1);
+    skill::remove(&both.dir, "plan0", None).await.unwrap();
+    both.does(one, "Mina Park").await;
+    assert!(both.drafts(one, "plan0").await.1);
 }
 
 #[tokio::test]
