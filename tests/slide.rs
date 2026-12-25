@@ -236,7 +236,7 @@ async fn some_sliders_are_left_to_the_owner() {
             "{name}"
         );
     }
-    for around in ["Delete this photo?", "사진을 삭제할까요?", "Slide to pay"] {
+    for around in ["Delete this photo?", "사진을 삭제할까요?"] {
         phone.at().tree = Some(page(vec![slider("Size", "20%"), label(around, 200.0)]));
         assert_eq!(
             refused(&folder, &phone, "Size").await,
@@ -335,4 +335,51 @@ async fn a_finger_that_may_still_be_down_is_unknown() {
     assert_eq!(answer["reason"]["code"], "iphone");
     assert_eq!(phone.taps(), 1);
     phone.at().keeps_finger = false;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_that_says_what_sliding_does_leaves_it_to_the_owner() {
+    let (folder, phone) = setup(Vec::new()).await;
+    for around in [
+        "Slide to pay",
+        "Slide to unlock",
+        "Slide to confirm",
+        "slide-to-call",
+        "Slide right to answer",
+        "Swipe right to confirm",
+        "밀어서 잠금 해제",
+        "밀어서 확인",
+        "옆으로 밀어 결제",
+    ] {
+        for name in ["Slider", "밀기"] {
+            phone.at().tree = Some(page(vec![slider(name, "20%"), label(around, 360.0)]));
+            assert_eq!(
+                refused(&folder, &phone, name).await,
+                "owners_slider",
+                "{around}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_sliders_are_moved_also_beside_prices() {
+    let (folder, phone) = setup(Vec::new()).await;
+    follows(&phone, 1.0);
+    for (name, around) in [
+        ("Brightness", "Brightness"),
+        ("밝기", "화면 밝기"),
+        ("Slider", "Volume"),
+        ("Maximum", "$20.00"),
+        ("Maximum", "Pay $20"),
+        ("최대", "결제하기"),
+    ] {
+        phone.at().tree = Some(page(vec![slider(name, "20%"), label(around, 360.0)]));
+        let (answer, code) = slide(&folder, name, "40").await;
+        assert_eq!(
+            (&answer["value"], code),
+            (&40.0.into(), Some(0)),
+            "{around}: {answer}"
+        );
+    }
 }

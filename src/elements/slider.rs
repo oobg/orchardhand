@@ -13,20 +13,22 @@ use super::{
     find::{Named, Unclear, find_among},
 };
 use crate::{
-    check::is_hidden,
     control::tree::{Element, Frame, Tree},
     risk::{self, Asks},
 };
 
 /// Apps show whole numbers, so nothing closer can be seen.
 const CLOSE_ENOUGH: f64 = 0.5;
-/// How a slider that does something at its end is called, without spaces.
-const DOES: [&str; 8] = [
+/// What stands on or beside a slider that does something at its end, with nothing but its
+/// letters.
+const DOES: [&str; 10] = [
     "slideto",
+    "sliderightto",
     "slidefor",
     "swipeto",
+    "swiperightto",
     "dragto",
-    "밀어서",
+    "밀어",
     "밀면",
     "슬라이드하여",
     "드래그하여",
@@ -144,10 +146,9 @@ fn find<'a>(
     if !dangers(tree).1.is_empty() {
         return Err(Unfit::Question);
     }
-    // The words may stand beside it.
-    let is_beside = |text: &str| does(text) && risk::is_risky(text);
     let name = element.name.as_deref().unwrap_or_default();
-    if risk::asks(name) != Asks::Never || does(name) || texts(tree).any(is_beside) {
+    // The words may stand beside it, whatever its name is.
+    if risk::asks(name) != Asks::Never || texts(tree).any(does) {
         return Err(Unfit::Risky);
     }
     if before.is_some_and(|before| before != slider.frame) {
@@ -162,7 +163,7 @@ fn of(element: &Element) -> Option<Slider> {
 }
 
 fn does(text: &str) -> bool {
-    let text = text.nfkc().filter(|c| !c.is_whitespace() && !is_hidden(*c));
+    let text = text.nfkc().filter(|c| c.is_alphanumeric());
     let text = text.collect::<String>().to_lowercase();
     DOES.iter().any(|words| text.contains(words))
 }

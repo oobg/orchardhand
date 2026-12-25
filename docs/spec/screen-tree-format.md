@@ -214,6 +214,7 @@ The first data also has names and positions, so elements of an incomplete screen
 | Value | Meaning |
 | --- | --- |
 | `cleanup_unconfirmed` | No answer came that the reading has ended. The iPhone may become slow, so do not read again and tell the user. |
+| `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If the screen cannot be read at all, this is returned instead of a tree. The command line uses an exit code that means failure.
 
