@@ -1252,8 +1252,8 @@ async fn next_to_a_dangerous_question_only_leaving_needs_no_name() {
         (&["Cancel your subscription?"], &["닫기"]),
         (&["Where to?", "Are you sure?"], &answers),
     ] {
-        let mut tree = menu(&[&answers[..], texts].concat());
-        for element in &mut tree.elements[answers.len()..] {
+        let mut tree = menu(&[texts, &answers[..]].concat());
+        for element in &mut tree.elements[..texts.len()] {
             element.traits = Some(1 << 6);
         }
         phone.at().tree = Some(tree);
@@ -1294,6 +1294,13 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         ),
         (&["구독 취소", "정말 진행할까요?"], cancel, false),
         (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
+        (&["예매를 취소합니다", "계속할까요?"], cancel, false),
+        (&["Canceling your plan", "Continue?"], cancel, false),
+        (
+            &["Canceling your plan", "Do you want to proceed?"],
+            cancel,
+            false,
+        ),
         (&["계좌를 닫을까요?"], close, false),
         (&["계정을 닫으시겠습니까?"], close, false),
         (&["Do you want to stop your membership?"], &["Stop"], false),
@@ -1332,6 +1339,138 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         for item in &list.items {
             assert_eq!(item.needs_name, !is_free, "{texts:?} {}", item.name);
         }
+    }
+}
+
+const B: u64 = 1;
+const T: u64 = 1 << 6;
+const F: u64 = 1 << 18;
+
+/// Each has a name, what it is, and where it begins from the left and from above.
+type Placed<'a> = (&'a str, u64, f64, f64);
+
+async fn free(things: &[Placed<'_>]) -> Vec<String> {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let names: Vec<_> = things.iter().map(|thing| thing.0).collect();
+    let mut tree = menu(&names);
+    for (element, (_, traits, x, y)) in tree.elements.iter_mut().zip(things) {
+        element.traits = Some(*traits);
+        element.frame = Some([*x, *y, 60.0, 30.0]);
+    }
+    phone.at().tree = Some(tree);
+    let list = list(&mut session, "").await;
+    let free = list.items.into_iter().filter(|item| !item.needs_name);
+    free.map(|item| item.name).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_stands_above_a_question_on_the_left_is_not_its_answer() {
+    let question = ("Delete all photos?", T, 20.0, 300.0);
+    let map = |x, y| ("Map", B, x, y);
+    assert_eq!(free(&[map(20.0, 100.0), question]).await, ["Map"]);
+    for answer in [
+        // The bar of a sheet has its answer there.
+        map(300.0, 100.0),
+        map(195.0, 100.0),
+        // Beside, below, and partly beside it.
+        map(120.0, 300.0),
+        map(20.0, 400.0),
+        map(20.0, 271.0),
+    ] {
+        assert!(free(&[answer, question]).await.is_empty(), "{answer:?}");
+    }
+    // The places say one thing and the order another.
+    assert!(free(&[question, map(20.0, 100.0)]).await.is_empty());
+    // It is below one of two questions.
+    let first = ("Delete this album?", T, 20.0, 50.0);
+    assert!(free(&[first, map(20.0, 100.0), question]).await.is_empty());
+    // What may be meant by the question.
+    let ride = ("Cancel ride", B, 20.0, 100.0);
+    let cancel = ("Do you want to cancel?", T, 20.0, 300.0);
+    assert!(free(&[ride, cancel]).await.is_empty());
+    let stop = ("Stop", B, 20.0, 100.0);
+    let member = ("Do you want to stop your membership?", T, 20.0, 300.0);
+    assert!(free(&[stop, member]).await.is_empty());
+    let close = ("Close", B, 20.0, 100.0);
+    let account = ("Do you want to close your account?", T, 20.0, 300.0);
+    assert!(free(&[close, account]).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_that_is_called_like_a_question_asks_nothing() {
+    let refund = "환불은 어떻게 하나요?";
+    let home = ("홈", B, 20.0, 400.0);
+    assert_eq!(free(&[(refund, B, 20.0, 100.0), home]).await, ["홈"]);
+    assert!(free(&[(refund, T, 20.0, 100.0), home]).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_screen_with_a_question_keeps_what_stands_above_it() {
+    for (things, open) in [
+        // A chat.
+        (
+            &[
+                ("뒤로", B),
+                ("영상 보기", B),
+                ("사진 보내줄래?", T),
+                ("더하기", B),
+                ("이모티콘", B),
+            ][..],
+            &["뒤로", "영상 보기"][..],
+        ),
+        (
+            &[
+                ("Back", B),
+                ("Email", F),
+                ("Forgot password?", B),
+                ("Next", B),
+                ("Don't have an account?", T),
+                ("Sign up", B),
+            ],
+            &["Back", "Email", "Forgot password?", "Next"],
+        ),
+        // Help.
+        (
+            &[
+                ("뒤로", B),
+                ("검색", B),
+                ("환불은 어떻게 하나요?", T),
+                ("홈", B),
+            ],
+            &["뒤로", "검색"],
+        ),
+    ] {
+        let rows = things.iter().zip(1..);
+        let things: Vec<_> = rows
+            .map(|((name, traits), row)| (*name, *traits, 20.0, 40.0 * f64::from(row)))
+            .collect();
+        assert_eq!(free(&things).await, open);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_answer_of_a_dialog_is_free() {
+    let ask = |text| (text, T, 100.0, 300.0);
+    let page = ("Map", B, 20.0, 60.0);
+    for (texts, buttons) in [
+        (&["Delete all photos?"][..], &["Sure thing", "Let's go"][..]),
+        (
+            &["Delete all photos?", "Sorry to see them go"],
+            &["Goodbye"],
+        ),
+        (&["Log out?", "You will lose your data."], &["Leave anyway"]),
+        (&["모두 삭제할까요?"], &["좋습니다", "그래요"]),
+        (&["송금할까요?", "민지에게 갑니다"], &["그럼요"]),
+    ] {
+        let mut things = vec![page];
+        things.extend(texts.iter().map(|text| ask(*text)));
+        for (thing, y) in things[1..].iter_mut().zip([300.0, 340.0]) {
+            thing.3 = y;
+        }
+        let rows = buttons.iter().zip([400.0, 440.0]);
+        things.extend(rows.map(|(name, y)| (*name, B, 100.0, y)));
+        assert_eq!(free(&things).await, ["Map"], "{texts:?}");
     }
 }
 

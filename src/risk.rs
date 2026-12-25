@@ -253,6 +253,8 @@ const NOT_KOREAN: [&str; 8] = [
 const TITLE: usize = 40;
 /// Such a question says itself not what it is about: "Are you sure?"
 const UNSURE: [&str; 3] = ["sure", "really", "certain"];
+/// Beginnings of words.
+const UNSURE_WORDS: [&str; 2] = ["continu", "proceed"];
 const UNSURE_KOREAN: [&str; 3] = ["정말", "진행", "계속"];
 
 /// The answer to a question that the name does not say. Beginnings of words.
@@ -680,10 +682,13 @@ pub fn dangerous_texts<'a>(texts: &[&'a str], plain: &[&'a str]) -> Vec<&'a str>
         is_short && !text.trim_end().ends_with(['.', '!']) && ends(&words) && words.are_risky()
     };
     let titles: Vec<_> = plain.iter().filter(|text| is_title(text)).collect();
-    let has_risk = texts.iter().any(|text| is_risky(text));
+    // "Continue?" is about what stands beside it.
+    let is_end = |text: &&str| text.chars().count() <= TITLE && ends(&Words::of(text));
+    let has_risk = texts.iter().any(|text| is_risky(text)) || plain.iter().any(is_end);
     let is_dangerous = |text: &&str| {
         let words = Words::of(text);
-        let is_unsure = || words.have(&UNSURE) || words.contain(&UNSURE_KOREAN);
+        let is_unsure =
+            || words.have(&UNSURE) || words.begin(&UNSURE_WORDS) || words.contain(&UNSURE_KOREAN);
         titles.contains(&text)
             || is_question(text)
                 && (words.are_risky() || is_risky(text) || ends(&words) || has_risk && is_unsure())
@@ -697,6 +702,12 @@ pub fn only_leaves(name: &str, texts: &[&str]) -> bool {
     let name = Words::of(name).joined;
     let leaves = LEAVES.iter().find(|(leaves, _)| *leaves == name);
     leaves.is_some_and(|(_, same)| !texts.iter().any(|text| Words::of(text).speak_of(same)))
+}
+
+/// Whether the name speaks of ending something, such as "Cancel ride" or "Close".
+pub fn may_end(name: &str) -> bool {
+    let words = Words::of(name);
+    words.speak_of(&ENDS) || LEAVES.iter().any(|(_, same)| words.speak_of(same))
 }
 
 /// The App Store writes only the price on the button that buys.

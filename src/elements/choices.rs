@@ -64,21 +64,21 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
-    let plain: Vec<&str> = tree
-        .elements
-        .iter()
-        .filter(|e| is_plain(e))
-        .flat_map(texts_of)
+    let plain: Vec<&Element> = tree.elements.iter().filter(|e| is_plain(e)).collect();
+    let around: Vec<&str> = plain.iter().copied().flat_map(texts_of).collect();
+    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &around);
+    let asks: Vec<&Element> = plain
+        .into_iter()
+        .filter(|e| texts_of(e).any(|text| dangerous.contains(&text)))
         .collect();
-    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
-    let around = [&plain[..], &dangerous].concat();
+    let is_asked = |e: &Element| asks.iter().any(|question| may_answer(tree, question, e));
     let is_risky = |e: &Element| {
         app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
             // It may be a key for a code.
             || app != Some(CALCULATOR) && is_digit(name_of(e))
             // It may be the answer.
-            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
+            || is_asked(e) && !risk::only_leaves(name_of(e), &around)
             // Nothing to judge by.
             || !name_of(e).contains(char::is_alphanumeric)
             || match risk::asks(name_of(e)) {
@@ -206,6 +206,24 @@ fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
 fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
     let both = [element.name.as_deref(), element.value.as_deref()];
     both.into_iter().flatten()
+}
+
+/// Whether this button may be the answer to a question. A dialog cannot be told from the
+/// rest of a screen, but its answers come after the question or stand below or beside it.
+/// Only the bar of a sheet has one above, on the right. What speaks of ending something, or
+/// has a word of the question, may be meant by it wherever it stands.
+fn may_answer(tree: &Tree, question: &Element, button: &Element) -> bool {
+    let index = |wanted: &Element| tree.elements.iter().position(|e| e.id == wanted.id);
+    let is_before = index(button) < index(question);
+    let is_above = match (button.frame, question.frame, tree.screen.width) {
+        (Some(button), Some(question), Some(width)) => {
+            button.y + button.height <= question.y && button.x < width / 2.0
+        }
+        _ => false,
+    };
+    let name = name_of(button);
+    let is_meant = risk::may_end(name) || texts_of(question).any(|text| fit(name, text) > 0);
+    !(is_before && is_above) || is_meant
 }
 
 /// No button, field or picture.
