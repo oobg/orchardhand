@@ -64,13 +64,11 @@ fn compare(own: &Own, page: &Page) -> (String, Option<(usize, String)>) {
         } else {
             "fits".into()
         };
-        let asks = if own.asks_at(at) {
-            "   ! asks a person each time"
-        } else if !step.asks_near_risk() {
-            ""
-        } else if !is_here {
-            "   ? asks if the screen has a word like delete"
-        } else if page.app.bundle_id.as_deref() == Some(&own.app) && page.risk().is_some() {
+        let is_tap = matches!(step, Step::Tap { .. });
+        let is_ours = page.app.bundle_id.as_deref() == Some(&own.app);
+        let asks = if !is_here || own.asks_at(at) {
+            own.when_it_asks(at, step)
+        } else if is_tap && is_ours && page.risk(step).is_some() {
             "   ! asks a person on this screen"
         } else {
             ""

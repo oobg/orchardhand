@@ -738,6 +738,25 @@ async fn a_check_says_that_this_screen_would_make_it_ask() {
         said.contains("fits   ! asks a person on this screen"),
         "{said}"
     );
+
+    // A name that ends something, when the screen asks about just that.
+    let steps = "tap --type button --name Cancel\ntap --type button --name Cancel";
+    let asks = page(&[("Cancel your subscription?", TEXT), ("Cancel", BUTTON)]);
+    on.phone.at().tree = Some(asks);
+    let (code, said) = check(&on, steps).await;
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        lines[0].ends_with("fits   ! asks a person on this screen"),
+        "{said}"
+    );
+    assert!(
+        lines[1].ends_with("? asks if the screen asks about ending something"),
+        "{said}"
+    );
+    on.phone.at().tree = Some(page(&[("Search", TEXT), ("Cancel", BUTTON)]));
+    let (_, said) = check(&on, steps).await;
+    assert!(said.contains("Cancel\": fits\n"), "{said}");
     assert_eq!((on.asked(), on.phone.taps()), (0, 0));
 }
 
