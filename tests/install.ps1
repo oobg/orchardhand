@@ -104,7 +104,40 @@ try {
         & $install -From $Ohand | Out-Null
         Assert (-not (Test-Path "$usual\ohand.exe")) 'used a folder that everyone can change'
         & $install -Uninstall
+        # Nor where everyone could replace the folder itself.
+        & icacls $usual /remove '*S-1-1-0' | Out-Null
+        $above = Split-Path -Parent $usual
+        & icacls $above /grant '*S-1-1-0:(DC)' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (-not (Test-Path "$usual\ohand.exe")) 'used a folder that everyone can replace'
+        & $install -Uninstall
+        & icacls $above /remove '*S-1-1-0' | Out-Null
+        & $install -From $Ohand | Out-Null
+        Assert (Test-Path "$usual\ohand.exe") 'did not use a folder that is safe again'
+        & $install -Uninstall
     } finally { $env:USERPROFILE, $env:Path = $before }
+
+    # Nothing starts by itself from such a folder, whoever chose it.
+    function Assert-Shared([string] $Folder, [string] $What) {
+        $why = ''
+        try { & $install -Check -Autostart -From $Ohand -InstallDir $Folder | Out-Null } catch { $why = "$_" }
+        Assert ($why -like 'Other users can change*') "$What`: $why"
+    }
+    $far = Join-Path $tmp 'far'
+    $link = Join-Path $tmp 'link'
+    New-Item -ItemType Directory "$far\bin" | Out-Null
+    New-Item -ItemType Junction -Path $link -Value "$far\bin" | Out-Null
+    & $install -Check -Autostart -From $Ohand -InstallDir $link
+    & icacls $far /grant '*S-1-1-0:(DC)' | Out-Null
+    Assert-Shared "$far\bin" 'a folder above'
+    Assert-Shared $link 'a link'
+    & icacls $far /remove '*S-1-1-0' | Out-Null
+    & $install -Check -Autostart -From $Ohand -InstallDir $link
+    # Only administrators can give a folder to someone else, here to the guests.
+    & icacls "$far\bin" /setowner '*S-1-5-32-546' | Out-Null
+    if ($LASTEXITCODE -eq 0) { Assert-Shared "$far\bin" 'the folder of someone else' }
+    [IO.Directory]::Delete($link)
+
     # The line to copy is one that PowerShell can read.
     $said = @(& $install -From $Ohand -InstallDir "$tmp\it's here")
     Assert ($said[-1] -like "*SetEnvironmentVariable*it''s here*") "no line to copy: $($said[-1])"

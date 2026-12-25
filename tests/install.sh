@@ -98,6 +98,34 @@ chmod 777 "$HOME/.local"
 refused "$install" --from "$ohand"
 grep -q 'other users' "$tmp/out" || fail "another reason: $(cat "$tmp/out")"
 chmod 755 "$HOME/bin" "$HOME/.cargo" "$HOME/.local"
+# Nothing starts by itself from such a folder, whoever chose it. Also when it is a folder
+# above it, or one where a link points.
+mkdir -p "$tmp/far/tools/bin" "$HOME/links" "$HOME/chosen"
+ln -s "$tmp/far/tools/bin" "$HOME/links/one"
+ln -s links/one "$HOME/linked"
+finds_shared() {
+  OHAND_INSTALL_DIR="$1" "$install" --check --autostart --from "$ohand" > "$tmp/out" 2>&1 || true
+  grep -q 'other users' "$tmp/out"
+}
+for dir in "$HOME/chosen" "$HOME/linked" "$HOME/chosen/new"; do
+  if finds_shared "$dir"; then fail "$dir is only for this user"; fi
+done
+chmod 777 "$HOME/chosen"
+for dir in "$HOME/chosen" "$HOME/chosen/new"; do
+  finds_shared "$dir" || fail "would start from $dir, which everyone can change"
+done
+for shared in "$tmp/far/tools/bin" "$tmp/far/tools" "$tmp/far" "$HOME/links"; do
+  chmod 777 "$shared"
+  finds_shared "$HOME/linked" || fail "would start from a link through $shared"
+  PATH="$HOME/linked:$PATH" OHAND_INSTALL_DIR="$HOME/linked" "$install" --from "$ohand" # without a login
+  OHAND_INSTALL_DIR="$HOME/linked" "$install" --uninstall
+  chmod 755 "$shared"
+done
+# In a folder like /tmp, only the owner of a folder can replace it.
+chmod 1777 "$tmp/far"
+if finds_shared "$HOME/linked"; then fail "nobody else can change it"; fi
+rm "$HOME/linked"
+rm -r "$tmp/far" "$HOME/links" "$HOME/chosen"
 # Looking first changes nothing.
 before=$(find "$HOME" | sort)
 "$install" --check --from "$ohand"
