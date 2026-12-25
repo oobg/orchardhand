@@ -341,8 +341,9 @@ mod tests {
             include_str!("../control/mod.rs"),
             include_str!("../elements/find.rs"),
         ];
-        // Without the breaks inside of a text.
+        // Without the breaks inside of a text. On Windows, git ends the lines differently.
         let sources = sources.map(|source| {
+            let source = source.replace("\r\n", "\n");
             let mut parts = source.split("\\\n");
             let first = parts.next().unwrap_or_default().to_owned();
             parts.fold(first, |all, part| all + part.trim_start())
