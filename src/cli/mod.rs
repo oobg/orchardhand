@@ -38,6 +38,7 @@ pub(crate) mod switcher;
 pub mod terminal;
 pub(crate) mod times;
 pub mod update;
+mod uses;
 pub mod versions;
 pub mod way;
 pub mod wire;
@@ -346,6 +347,10 @@ pub enum Command {
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        /// Also say what a screen reader gets at each step, and where it cannot go on. Only for
+        /// a preset of yours. It taps like without this
+        #[arg(long, conflicts_with = "image")]
+        walk: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -865,10 +870,17 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
-            let is_served = choose(&dir, &address).await?;
+            let chosen = choose(&dir, &address).await?;
             println!("Saved. Commands without options now use this iPhone.");
-            if is_served {
+            if chosen.is_served {
                 println!("`ohand serve` goes on with the iPhone that it was started with.");
+            }
+            if !chosen.left_behind.is_empty() {
+                println!(
+                    "These parts were off limits at the address from before, and are not here: \
+                     {}. If this is the same iPhone, set them again with `ohand zone set`.",
+                    chosen.left_behind.join(", ")
+                );
             }
             if let Some(proxy) = address.proxy {
                 let word = if proxy.is_trusted() { " (trusted)" } else { "" };
@@ -1026,12 +1038,16 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             name,
             values,
             image,
+            walk,
             out,
         } => {
             refuse_terminal(image.as_deref())?;
             let address = saved_or(find(given)?)?;
             let began = Instant::now();
-            let answer = run_preset(&dir, &address, &name, &values, image.is_some()).await;
+            let answer = match walk {
+                true => walk_preset(&dir, &address, &name, &values, out.json).await,
+                false => run_preset(&dir, &address, &name, &values, image.is_some()).await,
+            };
             return finish(&dir, "do", answer, image.as_deref(), out, began);
         }
         Command::Check { save, compare, out } if save.is_some() || compare.is_some() => {
@@ -1165,9 +1181,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     finish(&dir, kind, answer, image.as_deref(), out, began)
 }
 
-/// From now on, commands without options use this iPhone. True when a running server
-/// goes on with its own.
-async fn choose(dir: &Path, address: &Address) -> Result<bool> {
+/// What the owner should know about a newly saved iPhone.
+struct Chosen {
+    /// A running server goes on with its own.
+    is_served: bool,
+    /// From [`zones::left_behind`].
+    left_behind: Vec<String>,
+}
+
+/// From now on, commands without options use this iPhone.
+async fn choose(dir: &Path, address: &Address) -> Result<Chosen> {
+    let before = Address::load(dir).ok().flatten();
+    let left_behind = before.map(|before| zones::left_behind(dir, &before, address));
     // It may be connected to the iPhone that was saved before.
     let stopped = keeper::stop_unless_served(dir).await?;
     // The server can go on measuring the one from before, so nothing may be noted
@@ -1178,7 +1203,10 @@ async fn choose(dir: &Path, address: &Address) -> Result<bool> {
         cause::LastFailure::forget(dir);
     }
     address.save(dir)?;
-    Ok(matches!(stopped, keeper::Stopped::Refused(_)))
+    Ok(Chosen {
+        is_served: matches!(stopped, keeper::Stopped::Refused(_)),
+        left_behind: left_behind.unwrap_or_default(),
+    })
 }
 
 /// Notes the command in the history while its answer is printed.
@@ -1645,12 +1673,12 @@ async fn use_preset(
             for link in &links::ALL {
                 println!("{}  {}", link.name, link.about);
             }
-            for (name, about) in own::list(dir) {
+            for (name, about) in own::list_with_uses(dir) {
                 println!("{name}  {about}");
             }
         }
         PresetAction::Show { name } if !preset::is_built_in(&name) => {
-            println!("{}", own::Own::load(dir, &name)?.describe());
+            println!("{}", own::show(dir, &name)?);
         }
         PresetAction::Show { name } => println!(
             "{}",
@@ -1814,6 +1842,36 @@ async fn run_preset(
     let before = screen.timing.into_iter().chain([compared]);
     answer.timing.splice(0..0, before);
     answer.unchecked = screen.unchecked;
+    Ok(answer)
+}
+
+async fn walk_preset(
+    dir: &Path,
+    address: &Address,
+    name: &str,
+    values: &[String],
+    as_json: bool,
+) -> Result<Answer> {
+    if preset::is_built_in(name) {
+        return Err(Error::Invalid(format!(
+            "{name} is built in and does not go by names. Make a preset of your own, see `ohand help preset`"
+        )));
+    }
+    let own = own::Own::load(dir, name)?;
+    let person = own::person();
+    let (mut answer, walked) =
+        own::walk::walk(dir, address, &own, values, person.as_deref()).await?;
+    answer.text = Some(if as_json {
+        let broken = |e: serde_json::Error| Error::Invalid(e.to_string());
+        let mut value = serde_json::to_value(&answer).map_err(broken)?;
+        value["walk"] = serde_json::to_value(&walked).map_err(broken)?;
+        if let Some(next) = next_of(&answer) {
+            value["next"] = next.into();
+        }
+        value.to_string()
+    } else {
+        format!("{}\n{}", own::walk::plain(&walked), describe(&answer))
+    });
     Ok(answer)
 }
 

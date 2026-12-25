@@ -694,17 +694,20 @@ pub const MORE: &[More] = &[
             "screen",
             "reason",
             "next",
+            "walk",
         ],
         notes: &[
             "`calc` has to be measured on this iPhone first. See `ohand help preset`.",
             "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
             "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
+            "--walk says for each step of your preset whether a screen reader gets what it taps, and where it cannot go on. It taps like without it. It cannot tell where a screen reader is after something opens.",
         ],
         examples: &[
             "ohand do calc \"12+3\" --image now.png",
             "ohand do web example.com --image now.png",
             "ohand do maps \"coffee\"",
+            "ohand do family \"On my way\" --walk",
         ],
         ..NONE
     },
@@ -833,6 +836,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "preset list",
+        notes: &[
+            "For your own ones it says how often they worked and when they were used last. A ! marks one that did not fit the screen the last time, or that was not used for 30 days.",
+        ],
         examples: &["ohand preset list"],
         ..NONE
     },
@@ -981,6 +987,7 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "history clear",
+        notes: &["It also forgets how your own presets went."],
         examples: &["ohand history clear"],
         ..NONE
     },
@@ -1235,6 +1242,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "unchecked",
         "array",
         "What a preset relied on without being able to check it",
+    ),
+    (
+        "walk",
+        "array",
+        "Only with --walk, for each step: `reached` (yes, no, not_known or not_reached), how many elements come `before` it, `why` it cannot go on, `said_as` another type, how many of its type are `without_name`, and whether the reading `changed` after a tap",
     ),
     (
         "input",
