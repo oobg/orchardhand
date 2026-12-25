@@ -1287,6 +1287,11 @@ async fn next_to_a_question_about_ending_something_cancel_needs_its_name() {
         (&["Cancel your ride?"], cancel, false),
         (&["Cancel this appointment?"], cancel, false),
         (&["Cancel Subscription", "Are you sure?"], cancel, false),
+        (
+            &["Cancel subscription", "You will lose access on May 1."],
+            cancel,
+            false,
+        ),
         (&["구독 취소", "정말 진행할까요?"], cancel, false),
         (&["구독 취소", "5월 1일부터 쓸 수 없습니다."], cancel, false),
         (&["계좌를 닫을까요?"], close, false),
@@ -1706,6 +1711,27 @@ fn labs_are_empty_for_now() {
     assert!(out.status.success());
     assert!(String::from_utf8(out.stdout).unwrap().contains("nothing"));
     assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));
+}
+
+/// Windows gives no more than this, and every new command needs a little.
+#[test]
+#[cfg(unix)]
+fn the_arguments_are_read_with_a_small_stack() {
+    let folder = Folder::new();
+    let ohand = common::ohand(&folder);
+    for (args, code) in [(&["--help"][..], 0), (&["labs"], 0), (&["tap", "0.5"], 2)] {
+        let mut limited = std::process::Command::new("sh");
+        limited.args(["-c", "ulimit -s 1024 && exec \"$@\"", "sh"]);
+        limited.arg(ohand.get_program()).args(args);
+        for (name, value) in ohand.get_envs() {
+            match value {
+                Some(value) => limited.env(name, value),
+                None => limited.env_remove(name),
+            };
+        }
+        let out = limited.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ use crate::check::is_hidden;
 
 /// Beginnings of words, because of forms such as "Deleting". One too many only costs a
 /// question.
-const RISKY: [&str; 80] = [
+const RISKY: [&str; 81] = [
     "accept",
     "agree",
     "allow",
@@ -73,6 +73,7 @@ const RISKY: [&str; 80] = [
     "sign",
     "submit",
     "subscrib",
+    "subscript",
     "trade",
     "trading",
     "transfer",
@@ -205,9 +206,11 @@ const COMPANIES: [&str; 14] = [
 const EMERGENCY: [&str; 3] = ["112", "119", "911"];
 const EMERGENCY_KOREAN: &str = "긴급";
 /// It is a call when it stands alone or with one of these, unlike "Page 119" and "긴급 뉴스".
-const CALLS: [&str; 6] = ["ambulanc", "call", "dial", "emergenc", "fire", "police"];
-const CALLS_KOREAN: [&str; 9] = [
-    "전화", "통화", "신고", "연결", "연락", "호출", "구조", "경찰", "소방",
+const CALLS: [&str; 7] = [
+    "ambulanc", "call", "dial", "emergenc", "fire", "police", "text",
+];
+const CALLS_KOREAN: [&str; 11] = [
+    "전화", "통화", "신고", "연결", "연락", "호출", "구조", "구급", "경찰", "소방", "문자",
 ];
 /// Ways to pay end like this, as "카카오페이" does. "페이지" does not.
 const PAYS: &str = "페이";
@@ -518,9 +521,11 @@ impl Words {
 
     fn call_for_help(&self) -> bool {
         let is_alone = EMERGENCY.contains(&&*self.joined) || self.joined == EMERGENCY_KOREAN;
+        let has_number = self.have(&EMERGENCY);
+        let is_urgent = self.contain(&[EMERGENCY_KOREAN]);
         is_alone
-            || (self.have(&EMERGENCY) || self.contain(&[EMERGENCY_KOREAN]))
-                && (self.begin(&CALLS) || self.contain(&CALLS_KOREAN))
+            || has_number && is_urgent
+            || (has_number || is_urgent) && (self.begin(&CALLS) || self.contain(&CALLS_KOREAN))
     }
 
     /// Whether they speak of one of these. "This cannot be cancelled" does not speak of
@@ -907,6 +912,11 @@ mod tests {
             "112 신고",
             "긴급",
             "긴급 연락",
+            "긴급 119",
+            "119 구급대",
+            "Text 911",
+            "112에 문자",
+            "Manage subscription",
             "My Membership",
             "멤버십",
             "Power off",
