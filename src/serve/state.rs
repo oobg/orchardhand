@@ -940,6 +940,19 @@ impl State {
         invitation.is_some_and(|i| i.used && !i.ended)
     }
 
+    /// Ends a used invitation, so that its login cannot go on. `false` when its agent is
+    /// connected already: then nothing changes.
+    pub fn give_up(&mut self, invitation: &str) -> bool {
+        let mut all = self.connections.values();
+        if all.any(|c| c.invitation.as_deref() == Some(invitation)) {
+            return false;
+        }
+        if let Some(invitation) = self.invitations.get_mut(invitation) {
+            invitation.ended = true;
+        }
+        true
+    }
+
     /// Answers an open page with an invitation in place of the owner. `None` when
     /// the page is gone or was answered already.
     pub fn answer_invited(

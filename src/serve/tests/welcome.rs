@@ -300,9 +300,7 @@ async fn a_code_cannot_be_guessed_and_ends_after_a_while() {
         .unwrap()
         .to_owned();
     home.server.store.wait(INVITATION_LIFE);
-    while home.is_taken() {
-        sleep(Duration::from_millis(50)).await;
-    }
+    wait_while!(home.is_taken());
     assert_eq!(home.step(), Step::Over);
     assert_eq!(home.log_in(&text).await.0, 400);
 }
@@ -957,9 +955,7 @@ async fn shows_only_what_was_asked_for() {
         types.send("q").unwrap();
         someone.hears(Line::QrBelow).await;
         types.send("x").unwrap();
-        while someone.count(Line::OtherWays) < 2 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(someone.count(Line::OtherWays) < 2);
         assert!(someone.said().contains('█'));
         // Someone else ends it.
         handover::give(&home.server.store).unwrap();
@@ -1035,16 +1031,12 @@ async fn the_terminal_says_which_computer_asks() {
         assert!(someone.said().contains("is called laptop."));
         assert!(someone.said().contains(&said), "{}", someone.said());
         types.send("").unwrap();
-        while someone.count(Line::Asks) < 2 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(someone.count(Line::Asks) < 2);
         // Whoever asked went away, and asks again.
         home.server.store.wait(121);
         someone.hears(Line::AsksNoMore).await;
         let (_, asked) = home.asks().await;
-        while someone.count(Line::Asks) < 3 {
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_while!(someone.count(Line::Asks) < 3);
         let shown = home.send("/step", &code).await.1;
         let id = &shown["asks"]["id"];
         let waits = home.hears(asked["key"].as_str().unwrap());

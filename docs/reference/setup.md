@@ -7,7 +7,7 @@ missing.
 ohand setup
 ```
 
-After the first [installation](../start/install.md#install) in a terminal it begins by itself.
+This page has every detail. [First start](../start/first-start.md) has only what you do. After the first [installation](../start/install.md#install) in a terminal it begins by itself.
 
 It goes through these steps:
 

@@ -81,22 +81,55 @@ record() {
 
 in_path() { [[ ":$PATH:" == *":$1:"* || ":$PATH:" == *":$1/:"* ]]; }
 
-# Whether other users can change what is in this folder of the home folder.
+# Whether the access list of this folder on macOS lets someone else change it.
+is_listed() {
+  [ "$OS" = macos ] || return 1
+  /bin/ls -lde "$1/." | awk -v me="user:$(id -un)" -v place="$2" '
+    NR > 1 && sub(/^ [0-9]+: /, "") && match($0, / allow [a-z_,]+$/) {
+      can = "," substr($0, RSTART + 7) ","
+      who = substr($0, 1, RSTART - 1)
+      sub(/ inherited$/, "", who)
+      if (who == me || who == "user:root") next
+      # Some are only for what is made in it later.
+      if (place == "above" && can ~ /,only_inherit,/) next
+      if (can ~ /,(write|add_file|append|add_subdirectory|delete|delete_child|writesecurity|chown),/) found = 1
+    }
+    END { exit !found }'
+}
+
+# Whether other users can change what is in this folder, also through a folder above it
+# or where a link points. What is above the home folder is not looked at.
 is_shared() {
-  local dir=$1 group
+  local dir=$1 place=${2:-last} mode uid gid target
   while :; do
+    # With a slash at the end, a link does not look like one.
+    while [[ "$dir" == ?*/ ]]; do dir=${dir%/}; done
     if [ -d "$dir" ]; then
-      [ -z "$(find "$dir/." -prune -perm -0002)" ] || return 0
-      if [ -n "$(find "$dir/." -prune -perm -0020)" ]; then
+      # shellcheck disable=SC2012 # the name is not read
+      read -r mode _ uid gid _ < <(ls -ldn "$dir/.")
+      [ "$uid" = 0 ] || [ "$uid" = "$(id -u)" ] || return 0
+      # In a folder like /tmp, nobody can replace the folder of someone else.
+      if [ "$place" = last ] || [[ "$mode" != ?????????[tT]* ]]; then
+        [[ "$mode" != ????????w* ]] || return 0
         # On some systems every user has a group of their own.
-        # shellcheck disable=SC2012 # only the group is read
-        group=$(ls -ldn "$dir/." | awk '{ print $4 }')
-        [ "$group" = "$(id -g)" ] && [ "$(id -gn)" = "$(id -un)" ] || return 0
+        [[ "$mode" != ?????w* ]] ||
+          { [ "$gid" = "$(id -g)" ] && [ "$(id -gn)" = "$(id -un)" ]; } || return 0
+      fi
+      ! is_listed "$dir" "$place" || return 0
+      if [ "$dir" -ef "$HOME" ] || [ "$dir" -ef / ]; then return 1; fi
+      if [ -L "$dir" ]; then
+        target=$(readlink "$dir")
+        [[ "$target" == /* ]] || target="$(dirname "$dir")/$target"
+        ! is_shared "$target" "$place" || return 0
       fi
     fi
-    if [ "$dir" = "$HOME" ] || [ "$dir" = / ]; then return 1; fi
+    place=above
     dir=$(dirname "$dir")
   done
+}
+not_shared() {
+  ! is_shared "$1" ||
+    die "other users can change $1 or a folder above it, so ohand is not safe there. Look at it with: $LOOK"
 }
 
 # Folders of tools that come and go with a version or a project are not for this.
@@ -109,8 +142,7 @@ usual_folder() {
     fi
   done
   dir="$HOME/.local/bin"
-  ! is_shared "$dir" ||
-    die "other users can change $dir or a folder above it, so ohand is not safe there. Look at it with: ls -ld"
+  not_shared "$dir"
   echo "$dir"
 }
 
@@ -290,8 +322,8 @@ linux_hint() {
 # -----------------------------------------------------------------------------
 
 case "$(uname -s)" in
-  Darwin) OS=macos AUTOSTART=$PLIST ;;
-  Linux) OS=linux AUTOSTART=$UNIT_FILE ;;
+  Darwin) OS=macos AUTOSTART=$PLIST LOOK='ls -lde' ;;
+  Linux) OS=linux AUTOSTART=$UNIT_FILE LOOK='ls -ld' ;;
   *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" ;;
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
@@ -375,7 +407,10 @@ if [ "$action" = uninstall ]; then
   exit
 fi
 
+runs_at_login=$autostart
 if [ "$autostart" = on ]; then
+  # Also when it was installed there before, or the owner named the folder.
+  not_shared "$BIN_DIR"
   ! foreign_autostart ||
     die "$AUTOSTART was not made by this script, or was changed since. Move it away first"
   "${OS}_check"
@@ -385,6 +420,8 @@ if [ "$autostart" = on ]; then
     autostart=keep
     echo "Keeping the arguments of the autostart that is there."
   fi
+elif [ "$autostart" = keep ] && is_ours autostart "$AUTOSTART" && is_shared "$BIN_DIR"; then
+  echo "warning: ohand starts by itself from $BIN_DIR, but other users can change that folder or one above it. Look at it with: $LOOK" >&2
 fi
 # Whether this user can make FILE.
 can_make() {
@@ -419,6 +456,7 @@ fi
 # Copy, check, then swap in one step: a running ohand keeps its old file, and a
 # failure leaves the old version in place.
 mkdir -p "$BIN_DIR"
+[ "$runs_at_login" != on ] || not_shared "$BIN_DIR"
 new=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
 cp "$from" "$new"
 chmod 755 "$new"

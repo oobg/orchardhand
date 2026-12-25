@@ -38,8 +38,8 @@ your `PATH` already. Then you can call it as `ohand`, as the other pages do. If 
 `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
 end it shows one line to copy that adds the folder.
 
-After the first installation in a terminal, [`ohand setup`](../reference/setup.md) begins by itself and connects your
-iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
+After the first installation in a terminal, [`ohand setup`](first-start.md#2-do-what-the-setup-says) begins by itself and
+connects your iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
 
 An agent that installs `ohand` always needs `--no-setup` (`-NoSetup`). Setup waits for a person at the iPhone, so the
 command of the agent might never end.
@@ -72,4 +72,4 @@ The files are not signed by Apple or Microsoft. The commands above are not affec
 
 To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
 
-Next: [connect an iPhone](connect.md), or [set up without looking at the screen](without-looking.md) with VoiceOver.
+Next: [`ohand setup`](first-start.md#2-do-what-the-setup-says), or [connect an iPhone by hand](connect.md).

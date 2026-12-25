@@ -20,7 +20,7 @@ pub mod handover;
 pub mod invite;
 pub mod journal;
 pub mod live;
-mod login;
+pub(crate) mod login;
 mod names;
 pub(crate) mod private;
 pub mod shortcut;
@@ -67,7 +67,13 @@ use self::{
     tools::Tools,
 };
 use crate::{
-    cli::{saved::Address, way, wire::Listener},
+    aloud::{warn, warn_once},
+    cli::{
+        saved::Address,
+        setup::words::{Line, Words},
+        way,
+        wire::Listener,
+    },
     control::{Connect, Limits},
     ending::asked_to_end,
     hooks,
@@ -224,7 +230,9 @@ pub async fn run_until<C: Connect>(
     match &shortcut {
         _ if !shortcut::is_on(&store) => {}
         Ok(address) => say!("The shortcut on the iPhone uses {address}"),
-        Err(why) => complain!("warning: {}", shortcut::closed(why)),
+        Err(why) => warn(Words::because(Line::ShortcutClosed, why), || {
+            complain!("warning: {}", shortcut::closed(why));
+        }),
     }
     // Agents do not need it, so they do not have to wait for it.
     let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
@@ -233,7 +241,9 @@ pub async fn run_until<C: Connect>(
             Some(view)
         }
         Err(e) => {
-            complain!("warning: `ohand view` does not work: {e}");
+            warn_once(Words::because(Line::NoView, &e), || {
+                complain!("warning: `ohand view` does not work: {e}");
+            });
             None
         }
     };
@@ -261,7 +271,9 @@ pub async fn run_until<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => complain!("warning: commands do not work while the server runs: {e}"),
+            Err(e) => warn(Words::because(Line::NoCommands, &e), || {
+                complain!("warning: commands do not work while the server runs: {e}");
+            }),
         }
     }
     let app = app(sites, desk.clone(), store.clone(), feed, runs);

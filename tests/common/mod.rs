@@ -2,6 +2,9 @@
 //! its screen as text, so every input has to rely on a picture.
 #![allow(dead_code)] // each test program uses another part
 
+#[macro_use]
+mod wait;
+
 use std::{
     path::PathBuf,
     process::Output,
@@ -63,6 +66,8 @@ pub struct Phone {
     pub scrolls: bool,
     /// The app that comes to the front while the screen is read.
     pub front_after_tree: Option<Front>,
+    /// Happens once, when the screen was read.
+    pub after_tree: Option<Box<dyn FnOnce() + Send>>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -143,6 +148,7 @@ impl Fake {
             tree: None,
             scrolls: false,
             front_after_tree: None,
+            after_tree: None,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -307,6 +313,9 @@ impl Device for Fake {
             let mut phone = phone.at();
             if let Some(front) = phone.front_after_tree.take() {
                 phone.front = front;
+            }
+            if let Some(then) = phone.after_tree.take() {
+                then();
             }
             match (phone.no_tree.clone(), phone.tree.clone()) {
                 (Some(unread), _) => Err(unread),
@@ -564,10 +573,10 @@ pub async fn keep_claimed(
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
     let keeping = async move { keeper::keep_claimed(claim, &dir, address, phone, idle).await };
     let keeping = tokio::spawn(keeping);
-    while keeper::describe(&folder.0).await.is_none() {
+    wait_while!({
         assert!(!keeping.is_finished());
-        sleep(Duration::from_millis(5)).await;
-    }
+        keeper::describe(&folder.0).await.is_none()
+    });
     keeping
 }
 

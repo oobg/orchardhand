@@ -82,11 +82,12 @@ not supported.
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_tap` and `iphone_batch` with `"show": false` skip it, which is faster when the agent does not need to look.
+capture. `iphone_batch` with `"show": false` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app` answers with what `answer` says: `"picture"` (the default), `"text"` or `"nothing"`. The text is the one
-of `iphone_read_screen`, by the same rules and with the number of the screen, so a [tap by name](#tap-by-name) can follow
-without another request. The iPhone then does not have to share its screen. A point still needs a capture.
+`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"` or
+`"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
+[tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
+When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
@@ -239,6 +240,8 @@ scripts\install.ps1 -Uninstall
 - It installs for your user only: in `.local/bin`, `bin` or `.cargo/bin` of your home folder if that is in PATH already,
   and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
   and does not change PATH. A folder that other users can change is left out.
+- `--autostart` (`-Autostart`) refuses such a folder, also when you chose it. It looks at the folders above it and where
+  links point, up to your home folder. An update of an autostart that is there goes on, with a warning.
 - The scripts record what they installed, in `~/.config/orchardhand/installed` or
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.
