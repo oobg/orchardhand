@@ -864,7 +864,8 @@ The commands follow the same file as `ohand serve`.
   use the command line too. A running input stops, and `ohand take` says whether the iPhone confirmed that nothing is held
   down. It works without `ohand serve`. What was asked for or seen before does not count after `ohand give`.
 - While a protected app is in front, there is no picture and no input. `home` and `open` still work, so that you can leave
-  it. `open` refuses to open a protected app.
+  it. `open` refuses to open a protected app, except Settings when the owner
+  [allows that](access.md#protected-apps).
 - A locked iPhone gets no input.
 - `key lock` turns the screen off whatever is in front, also after `ohand take` or when the rules cannot be read.
 - If the iPhone does not say which app is in front, there is no picture and no input. `open` and `home` still work.
