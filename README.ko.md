@@ -38,7 +38,7 @@ ohand tap 0.5 0.25               # 화면 왼쪽 위에서부터 잰 비율
 모의 아이폰(컴퓨터에서 흉내 낸 아이폰)에서만 확인한 것
 
 - 조작할 수 없을 때 [원인과 할 일](docs/reference/status.md#causes) 알려 주기
-- 조작 권한이 바뀔 때까지 [기다리거나 프로그램 실행하기](docs/reference/events.md#wait-and-hooks)
+- 조작 권한이 바뀌기를 [기다리거나, 바뀔 때 프로그램 실행하기](docs/reference/events.md#wait-and-hooks)
 - 루틴을 [정해 둔 간격으로만](docs/cli.md#routines-that-run-by-the-clock) 실행하기
 - [Safari 탭이 보내는 것](docs/network.md) 목록 보기
 - [아이폰 단축어](docs/access.md#from-the-iphone)로 조작 권한 가져오기
@@ -63,9 +63,8 @@ scripts/install.sh               # Windows: scripts\install.ps1
 - **Windows:** 빌드에 [Strawberry Perl](https://strawberryperl.com), 케이블 연결에 Apple의 Apple Devices 앱이 필요해요.
 - **Linux:** 빌드에 `perl`, 케이블 연결에 `usbmuxd`가 필요해요.
 
-에이전트가 설치할 때는 `scripts/install.sh --no-setup`을 쓰세요. 이 옵션이 없으면 설정이 사람을 기다려서
-명령이 끝나지 않을 수 있어요.
-[설치 자세히 보기](docs/start/install.md)
+에이전트가 설치할 때는 `scripts/install.sh --no-setup`을 쓰세요. 이 옵션이 없으면 설정이 사람을 기다려서 명령이
+끝나지 않을 수 있어요. [설치 자세히 보기](docs/start/install.md)
 
 ## 첫 단계
 
