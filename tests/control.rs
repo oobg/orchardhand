@@ -2565,7 +2565,7 @@ async fn a_field_that_already_held_something_is_told_without_saying_what() {
 #[tokio::test(start_paused = true)]
 async fn a_batch_goes_on_and_names_the_text_that_was_added() {
     for (held, added) in [("old ", Some(0)), ("", None)] {
-        let (phone, control, seen) = on_a_page(Page::holding(held), Layout::English).await;
+        let (phone, control, seen) = on_a_page(message(held), Layout::English).await;
         let steps = seen_steps(Some(seen), [enter("one", Field::Focused), point()]);
         let report = control.batch(steps).await;
         assert!(report.stopped.is_none(), "{:?}", report.stopped);
