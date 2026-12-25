@@ -272,8 +272,8 @@ fn names(list: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     /// In characters. There is a little room for one or two more tools.
-    const TOOLS_AT_MOST: usize = 23_000;
-    const INSTRUCTIONS_AT_MOST: usize = 2_400;
+    const TOOLS_AT_MOST: usize = 22_500;
+    const INSTRUCTIONS_AT_MOST: usize = 2_200;
     let server = start(Fake::default()).await;
     let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
     let found = ask("server/discover").await;
