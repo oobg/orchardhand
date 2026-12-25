@@ -1708,6 +1708,27 @@ fn labs_are_empty_for_now() {
     assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));
 }
 
+/// Windows gives no more than this, and every new command needs a little.
+#[test]
+#[cfg(unix)]
+fn the_arguments_are_read_with_a_small_stack() {
+    let folder = Folder::new();
+    let ohand = common::ohand(&folder);
+    for (args, code) in [(&["--help"][..], 0), (&["labs"], 0), (&["tap", "0.5"], 2)] {
+        let mut limited = std::process::Command::new("sh");
+        limited.args(["-c", "ulimit -s 1024 && exec \"$@\"", "sh"]);
+        limited.arg(ohand.get_program()).args(args);
+        for (name, value) in ohand.get_envs() {
+            match value {
+                Some(value) => limited.env(name, value),
+                None => limited.env_remove(name),
+            };
+        }
+        let out = limited.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    }
+}
+
 #[test]
 fn a_runner_gets_nothing_while_the_owner_has_control() {
     let folder = Folder::new();
