@@ -16,13 +16,13 @@ pub struct Why {
 }
 
 macro_rules! whys {
-    ($($name:ident $english:literal $korean:literal;)*) => {
+    ($list:ident: $($name:ident $english:literal $korean:literal;)*) => {
         $(pub const $name: Why = Why { english: $english, korean: $korean };)*
-        const ALL: &[Why] = &[$($name,)*];
+        const $list: &[Why] = &[$($name,)*];
     };
 }
 
-whys! {
+whys! { ALL:
     NO_SERVER
         "`ohand serve` is not running. Start it first"
         "`ohand serve`가 실행 중이 아닙니다. 먼저 실행하세요.";
@@ -109,6 +109,104 @@ whys! {
         "그사이 제어권을 다시 가져왔으므로 아직 나에게 있습니다. 돌려주려면 `ohand give` 명령을 한 번 더 실행하세요.";
 }
 
+// What a command says about the iPhone. These are made in other files, and a test looks for
+// the English there.
+whys! { ANSWERS:
+    NO_SUCH_APP
+        "it is not clear which app that is; use a bundle ID from `ohand apps`"
+        "어느 앱인지 알 수 없습니다. `ohand apps` 명령으로 앱의 번들 ID를 찾아 넣으세요.";
+    SIMILAR_APPS
+        "it is not clear which app that is; use a bundle ID from `ohand apps`. Similar names: {0}"
+        "어느 앱인지 알 수 없습니다. 이름이 비슷한 앱의 번들 ID를 넣으세요. 비슷한 앱은 이렇습니다. {0}";
+    OPENED_BEHIND
+        "the app was opened and is not in front. Something on the iPhone may be waiting for an answer; look at it with `ohand screen --image`"
+        "앱을 열었지만 화면 맨 앞에 나오지 않았습니다. 아이폰에 답을 기다리는 창이 있을 수 있습니다. 아이폰 화면을 확인하세요.";
+    OPENED_TWICE
+        "the app was opened twice, the second time from the Home Screen, and is not in front. Something on the iPhone may be waiting for an answer; look at it with `ohand screen --image`"
+        "앱을 두 번 열었고 두 번째는 홈 화면에서 열었지만, 화면 맨 앞에 나오지 않았습니다. 아이폰에 답을 기다리는 창이 있을 수 있습니다. 아이폰 화면을 확인하세요.";
+    NOT_IN_FRONT
+        "the app was opened, but it is not in front"
+        "앱을 열었지만 화면 맨 앞에 나오지 않았습니다.";
+    OPENED_UNCLEAR
+        "the app was opened, but the iPhone does not clearly say which app is in front now, so nothing can be shown or pressed. `ohand home` still works"
+        "앱을 열었지만, 지금 맨 앞에 있는 앱이 무엇인지 아이폰이 분명히 알려 주지 않습니다. 그래서 화면을 보여 주거나 누를 수 없습니다. `ohand home` 명령은 쓸 수 있습니다.";
+    NOT_MOVED
+        "the button went out, but the iPhone is still somewhere else"
+        "버튼은 눌렀지만 아이폰이 그 화면으로 가지 않았습니다.";
+    NO_EARLIER_APP
+        "no earlier app has been seen in front; open the app by its name, or choose it in the app switcher (recents)"
+        "전에 맨 앞에 있던 앱을 알 수 없습니다. 이름으로 앱을 열거나, 앱 전환기에서 고르세요.";
+    PROTECTED_THAT
+        "the owner protects that app"
+        "주인이 보호한 앱입니다.";
+    PROTECTED_THIS
+        "the owner protects this app"
+        "주인이 보호한 앱이라 열지 않았습니다.";
+    PROTECTED_LINK
+        "the owner protects this app, and it may only be opened without a link"
+        "주인이 보호한 앱입니다. 링크 없이 여는 것만 됩니다.";
+    PROTECTED_FRONT
+        "the owner protects the app in front"
+        "지금 맨 앞에 있는 앱은 주인이 보호한 앱입니다.";
+    NO_SUCH_NAME
+        "nothing on the screen has exactly this name"
+        "화면에 정확히 이 이름을 가진 항목이 없습니다.";
+    NO_SUCH_FIELD
+        "no field of this type is on the screen"
+        "화면에 이런 종류의 입력 칸이 없습니다.";
+    SEVERAL_FIELDS
+        "several fields of this type are on the screen, so give the name of one"
+        "화면에 이런 종류의 입력 칸이 여러 개 있습니다. 하나의 이름을 넣으세요.";
+    FEWER_NAMES
+        "only {0} on the screen have this name"
+        "화면에 이 이름을 가진 항목은 {0}개뿐입니다.";
+    SEVERAL_NAMES
+        "several have this name, so choose one by its number: {0}"
+        "이 이름을 가진 항목이 여러 개입니다. 번호로 하나를 고르세요. 목록은 이렇습니다. {0}";
+    NOT_TAPPABLE
+        "it is turned off or not on the screen"
+        "꺼져 있거나 화면에 보이지 않는 항목입니다.";
+    PART_MISSING
+        "a part of the screen did not arrive, so there may be another one with this name"
+        "화면의 일부가 오지 않아서, 같은 이름의 항목이 더 있을 수 있습니다.";
+    LOOKS_DIFFERENT
+        "the screen does not look like your last picture any more, so nothing was sent"
+        "화면이 마지막 사진과 달라져서 아무것도 보내지 않았습니다.";
+    ELEMENT_MOVED
+        "the element is no longer where it was"
+        "항목이 있던 자리에 없습니다.";
+    KEPT_CHANGING
+        "the screen kept changing while it was read, so it is not clear which app the text is from. Try again"
+        "읽는 동안 화면이 계속 바뀌어서 어느 앱의 글인지 알 수 없습니다. 다시 하세요.";
+    APP_CHANGED
+        "the app in front changed while the screen was read"
+        "화면을 읽는 동안 맨 앞의 앱이 바뀌었습니다.";
+    PICTURE_OUTDATED
+        "something else came to the front while the picture was taken"
+        "사진을 찍는 동안 다른 화면이 맨 앞에 나왔습니다.";
+    OTHER_APP
+        "the app in front is not the one that you looked at"
+        "맨 앞에 있는 앱이 전에 본 앱이 아닙니다.";
+    OLD_PICTURE
+        "the last picture is too old or was already used"
+        "마지막 사진이 오래되었거나 이미 한 번 썼습니다.";
+    ARRIVED_OR_NOT
+        "an earlier input may or may not have arrived"
+        "앞서 보낸 입력이 아이폰에 닿았는지 알 수 없습니다.";
+    OWNER_HAS_CONTROL
+        "the owner has control. Only the owner returns it, with `ohand give`"
+        "제어권이 주인에게 있습니다. 주인만 `ohand give` 명령으로 돌려줄 수 있습니다.";
+    OWNER_TOOK_CONTROL
+        "the owner took control after this was asked for. Look again before you go on"
+        "이 명령을 보낸 뒤에 주인이 제어권을 가져갔습니다. 계속하기 전에 화면을 다시 확인하세요.";
+    LOCKED
+        "the iPhone is locked"
+        "아이폰이 잠겨 있습니다.";
+    LOCKED_THEN
+        "the iPhone was locked in that picture"
+        "그 사진을 찍을 때 아이폰이 잠겨 있었습니다.";
+}
+
 impl Why {
     pub fn text(&self, parts: &[&str]) -> String {
         fill(self.english, parts)
@@ -150,6 +248,12 @@ fn fill(text: &str, parts: &[&str]) -> String {
     filled
 }
 
+/// The same reason, if it is one of these.
+pub fn in_korean(text: &str) -> Option<String> {
+    let mut all = ALL.iter().chain(ANSWERS);
+    all.find_map(|why| Some(fill(why.korean, &why.parts(text)?)))
+}
+
 /// The whole line for whoever ran the command.
 fn told_in(error: &Error, language: Language) -> String {
     let text = error.to_string();
@@ -160,10 +264,7 @@ fn told_in(error: &Error, language: Language) -> String {
     if text.ends_with("다.") || text.ends_with("요.") {
         return format!("오류: {text}");
     }
-    let known = ALL
-        .iter()
-        .find_map(|why| Some(fill(why.korean, &why.parts(&text)?)));
-    if let Some(known) = known {
+    if let Some(known) = in_korean(&text) {
         return format!("오류: {known}");
     }
     let what = match error {
@@ -190,13 +291,16 @@ mod tests {
 
     #[test]
     fn every_reason_is_found_again_and_whole_in_korean() {
-        for why in ALL {
+        for why in ALL.iter().chain(ANSWERS) {
             let parts = ["/tmp/a b", "No such file (os error 2)"];
             let text = why.text(&parts);
             assert!(!text.contains(['{', '}']), "{text}");
             let count = why.english.matches('{').count();
             assert_eq!(why.parts(&text).as_deref(), Some(&parts[..count]), "{text}");
-            let found = ALL.iter().find(|other| other.parts(&text).is_some());
+            let found = ALL
+                .iter()
+                .chain(ANSWERS)
+                .find(|other| other.parts(&text).is_some());
             assert_eq!(found, Some(why), "{text}");
 
             let error = why.error(&parts);
@@ -209,6 +313,36 @@ mod tests {
             }
             let end = why.korean.trim_end_matches(" {0}").trim_end_matches(" {1}");
             assert!(end.ends_with("다.") || end.ends_with("요."), "{end}");
+        }
+    }
+
+    /// A sentence that is changed there would be heard in English again.
+    #[test]
+    fn what_a_command_says_is_still_said_like_this() {
+        let sources = [
+            include_str!("answer.rs"),
+            include_str!("rules.rs"),
+            include_str!("session.rs"),
+            include_str!("../control/mod.rs"),
+            include_str!("../elements/find.rs"),
+        ];
+        // Without the breaks inside of a text.
+        let sources = sources.map(|source| {
+            let mut parts = source.split("\\\n");
+            let first = parts.next().unwrap_or_default().to_owned();
+            parts.fold(first, |all, part| all + part.trim_start())
+        });
+        for why in ANSWERS {
+            // Put together from two texts.
+            let english = why.english.replace(", and is not", ",{} and is not");
+            let english = english.replace("opened and is not", "opened{} and is not");
+            let english = english.replace(". Similar", "{}. Similar");
+            for piece in english.split(['{', '}']) {
+                let piece = piece.trim();
+                let is_there = |source: &String| source.contains(piece);
+                let is_number = piece.parse::<u8>().is_ok();
+                assert!(is_number || sources.iter().any(is_there), "{piece}");
+            }
         }
     }
 
