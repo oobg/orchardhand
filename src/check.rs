@@ -6,6 +6,7 @@
 
 pub mod compare;
 mod english;
+mod unclear;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -197,6 +198,7 @@ pub enum Rule {
     SmallTarget,
     SameName,
     ReadingOrder,
+    UnclearName,
 }
 
 /// An element of the report. Its value is left out on purpose.
@@ -259,7 +261,8 @@ pub enum Unchecked {
     Contrast,
     CutOffText,
     PicturesWithoutDescription,
-    /// A button can be called "button" or like its file, such as "ic_close".
+    /// Only names that say nothing are found, such as "button" or "ic_close". A wrong
+    /// one that looks fine is not.
     MeaningOfNames,
     ElementsMissingFromTree,
 }
@@ -327,6 +330,7 @@ impl Report {
                 Rule::SmallTarget,
                 Rule::SameName,
                 Rule::ReadingOrder,
+                Rule::UnclearName,
             ],
             elements: tree.elements.len(),
             screen,
@@ -428,6 +432,11 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
                 }
             }
             Some(name) => {
+                // Not even that much is said about what may be a password. Keys belong to iOS.
+                let is_judged = element.kind != Kind::Key && !element.may_be_password();
+                if is_judged && unclear::says_nothing(name) {
+                    findings.push(Finding::one(Level::Confirm, Rule::UnclearName, element));
+                }
                 let at = *known.entry(name).or_insert(names.len());
                 if at == names.len() {
                     names.push(Vec::new());

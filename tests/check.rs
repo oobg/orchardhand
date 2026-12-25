@@ -73,7 +73,7 @@ fn says_the_result_first_and_the_most_serious_first() {
          3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
          4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n"
+         whether names that look fine make sense, elements that a screen reader does not get.\n"
     );
 }
 
@@ -88,7 +88,7 @@ fn json_has_the_same_findings_without_sentences() {
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
             "complete": true, "elements": 1, "controls": 1, "placed": 1,
-            "rules": ["no_name", "small_target", "same_name", "reading_order"],
+            "rules": ["no_name", "small_target", "same_name", "reading_order", "unclear_name"],
             "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
@@ -304,7 +304,7 @@ fn without_names_it_says_where_things_are() {
          4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
          Where: e1 at the top, 195 across and 0 down.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n\
+         whether names that look fine make sense, elements that a screen reader does not get.\n\
          Names are left out, because they can be private.\n"
     );
     let json: Value = serde_json::from_str(&report.json()).unwrap();
@@ -453,6 +453,63 @@ fn elements_that_differ_are_not_put_together() {
     let said = report.plain(Language::English);
     assert!(said.contains("1. Possible problem. 2 buttons are small, 20 by 20"));
     assert!(said.contains(" Where: e1, without a place; e5, without a place.\n"));
+}
+
+/// The name itself stays out, as it does for everything else.
+#[test]
+fn asks_about_a_name_that_says_nothing() {
+    let mut elements = vec![
+        element("e1", "button", json!("ic_close"), 44.0, 44.0),
+        element("e2", "button", json!("Button 3"), 50.0, 50.0),
+        element("e3", "link", json!("btn_more"), 44.0, 44.0),
+        element("e4", "button", json!("Close"), 44.0, 44.0),
+        // Neither the text of the app nor the keyboard of iOS.
+        element("e5", "text", json!("ic_open"), 44.0, 44.0),
+        element("e6", "key", json!("button"), 44.0, 44.0),
+        // It could be what somebody typed.
+        element("e7", "password_field", json!("img_02"), 44.0, 44.0),
+    ];
+    elements[0]["tap"] = json!({ "x": 350, "y": 80, "source": "device" });
+    let report = run(&tree(elements));
+    let one = |id| (Level::Confirm, Rule::UnclearName, vec![id]);
+    assert_eq!(found(&report), [one("e1"), one("e2"), one("e3")]);
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains("1. To confirm. Button \"ic_close\" has a name that seems"),
+        "{said}"
+    );
+
+    let report = report.without_names();
+    let said = report.plain(Language::English);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 7 elements. 3 to confirm in 2 lines, 1 not fully judged.\n\
+             1. To confirm. 2 buttons have a name that seems to say nothing, like the name of a \
+             file or only \"button\". Is it clear by ear what they do? WCAG 2.4.6. \
+             Where: e1 at the top right, 350 across and 80 down; e2, without a place.\n\
+             2. To confirm. Link has a name that seems to say nothing, "
+        ),
+        "{said}"
+    );
+    for name in ["ic_close", "Button 3", "btn_more", "img_02"] {
+        assert!(!(said.clone() + &report.json()).contains(name), "{name}");
+    }
+}
+
+/// A report from before this rule can still be compared.
+#[test]
+fn a_new_rule_is_not_compared_with_an_older_report() {
+    let screen = tree(vec![element("e1", "button", json!("ic_close"), 44.0, 44.0)]);
+    let mut old: Value = serde_json::from_str(&run(&screen).json()).unwrap();
+    old["findings"] = json!([]);
+    old["rules"].as_array_mut().unwrap().pop();
+    let old = compare::read(&old.to_string()).unwrap();
+    let it = compare::compare(old, run(&screen)).unwrap();
+    assert_eq!(it.rules_not_compared, [Rule::UnclearName]);
+    assert!(it.new.is_empty());
+    let said = it.plain(Language::English);
+    let line = "Not compared, because only one report has them: names that say nothing.\n";
+    assert!(said.contains(line), "{said}");
 }
 
 #[test]
@@ -1001,7 +1058,7 @@ fn says_what_is_new_still_there_and_not_found() {
          Not found any more can mean fixed, outside the screen, or not judged this time.\n\
          Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
          Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n"
+         whether names that look fine make sense, elements that a screen reader does not get.\n"
     );
     let json: Value = serde_json::from_str(&it.json()).unwrap();
     assert_eq!(json["format"], "ohand.check_comparison");
