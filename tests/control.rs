@@ -5932,6 +5932,188 @@ async fn an_app_to_keep_out_of_is_not_read() {
     }
 }
 
+fn says(names: &[&str]) -> Vec<RawElement> {
+    let element = |name: &&str| RawElement {
+        name: Some((*name).into()),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    names.iter().map(element).collect()
+}
+
+fn names(tree: &Tree) -> Vec<&str> {
+    tree.elements
+        .iter()
+        .filter_map(|e| e.name.as_deref())
+        .collect()
+}
+
+/// Something else shows during the first reading only, and the app in front stays the same.
+fn shows_for_a_moment(phone: &Shared) {
+    let mut p = at(phone);
+    p.during_second_tree = Some(|p| p.tree.as_mut().unwrap().elements = says(&["one", "two"]));
+    p.tree.as_mut().unwrap().elements = says(&["other", "two"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_apps_to_keep_out_of_only_text_of_a_still_screen_is_given() {
+    let at_once: Then = |p| flash(p, Duration::ZERO);
+    let soon_after: Then = |p| flash(p, Duration::from_millis(250));
+    let later: Then = |p| flash(p, Duration::from_millis(400));
+    let ends: Then = |p| p.stream = None;
+    // What the stream does during the first reading, and how many readings that takes.
+    for (then, readings) in [(at_once, 2), (soon_after, 2), (later, 1), (ends, 3)] {
+        for is_result in [false, true] {
+            let phone = phone();
+            at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+            at(&phone).during_tree = Some(then);
+            if readings > 1 {
+                shows_for_a_moment(&phone);
+            }
+            let how = Read {
+                is_result,
+                ..keep_out(WEB)
+            };
+            let tree = start(&phone).read_tree(how).await.unwrap();
+            assert!(!names(&tree).contains(&"other"), "{readings}");
+            assert!(tree.warnings.is_empty());
+            assert_eq!(at(&phone).trees_read, readings, "{is_result}");
+        }
+    }
+    // Nobody to keep out of.
+    let phone = phone();
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    at(&phone).during_tree = Some(at_once);
+    start(&phone).read_tree(Read::default()).await.unwrap();
+    assert_eq!(at(&phone).trees_read, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn of_a_screen_that_never_rests_only_what_stays_is_given() {
+    let moving = Scene {
+        is_still: false,
+        changed: None,
+    };
+    let screen = |names: &[&str]| says(names);
+    // What each of the three readings finds, and what the caller gets.
+    for (first, second, third, given, readings) in [
+        (
+            ["a", "b", "0:01"],
+            ["a", "b", "0:02"],
+            [""; 3],
+            Some(&["a", "b", "0:02"][..]),
+            2,
+        ),
+        (
+            ["a", "b", "x"],
+            ["a", "b", "y"],
+            ["a", "b", "z"],
+            Some(&["a", "b"][..]),
+            3,
+        ),
+        (
+            ["a", "b", "x"],
+            ["c", "d", "y"],
+            ["c", "d", "y"],
+            Some(&["c", "d", "y"][..]),
+            3,
+        ),
+        (["a", "b", "x"], ["c", "d", "y"], ["a", "b", "x"], None, 3),
+    ] {
+        let phone = phone();
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+        at(&phone).read_delay = Duration::from_millis(100);
+        at(&phone).tree.as_mut().unwrap().elements = screen(&first);
+        let control = start(&phone);
+        let changing = async {
+            for (read, next) in [(1, second), (2, third)] {
+                wait_while!(at(&phone).trees_read < read, Duration::from_millis(1));
+                at(&phone).tree.as_mut().unwrap().elements = screen(&next);
+            }
+        };
+        let tree = tokio::select! {
+            tree = control.read_tree(keep_out(WEB)) => tree,
+            () = async { changing.await; std::future::pending().await } => unreachable!(),
+        };
+        assert_eq!(at(&phone).trees_read, readings);
+        match given {
+            Some(given) => {
+                let tree = tree.unwrap();
+                assert_eq!(names(&tree), given);
+                assert!(tree.has_all_elements());
+                assert_eq!(tree.warnings.len(), usize::from(given.len() < 3));
+            }
+            None => assert_eq!(tree.unwrap_err(), Unread::Refused(Reason::KeptChanging)),
+        }
+    }
+}
+
+/// Reading, tapping by name and reading again, as an agent does. The stream begins with
+/// the tap and goes on for a while.
+#[tokio::test(start_paused = true)]
+async fn without_a_stream_a_text_takes_two_readings_and_the_rest_stays_the_same() {
+    let streams: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    // The readings of each step, without apps to keep out of and with one.
+    for (is_on, expected) in [
+        (false, [[1, 2, 2], [2, 2, 2]]),
+        (true, [[1, 1, 2], [1, 1, 2]]),
+    ] {
+        let mut counts = Vec::new();
+        for how in [Read::default(), keep_out(WEB)] {
+            let phone = phone();
+            if !is_on {
+                at(&phone).stream = None;
+                at(&phone).at_arm = [streams].into();
+            }
+            at(&phone).change_delay = Some(Duration::from_millis(50));
+            let control = start(&phone);
+            let mut readings = Vec::new();
+            let count = || at(&phone).trees_read;
+            let tree = control.read_tree(how.clone()).await.unwrap();
+            readings.push(count());
+            let tap = TapRead {
+                how: how.clone(),
+                seen: Some(tree.screen_id.clone()),
+                ..reading()
+            };
+            let report = control.tap_read(tap, first).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            readings.push(count() - readings[0]);
+            let result = Read {
+                is_result: true,
+                ..how
+            };
+            let before = count();
+            control.read_tree(result).await.unwrap();
+            readings.push(count() - before);
+            counts.push(readings);
+        }
+        assert_eq!(counts, expected, "{is_on}");
+    }
+}
+
+/// Also what a tap gives back to choose from, and what it says about the choice.
+#[tokio::test(start_paused = true)]
+async fn what_a_tap_that_was_not_sent_says_is_from_a_still_screen() {
+    let phone = phone();
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    at(&phone).during_tree = Some(|p| flash(p, Duration::ZERO));
+    shows_for_a_moment(&phone);
+    let tap = TapRead {
+        how: keep_out(WEB),
+        ..reading()
+    };
+    let (seen, last) = std::sync::mpsc::channel();
+    let pick = move |tree: &Tree| {
+        seen.send(names(tree).join(" ")).unwrap();
+        Err("there is no such button".to_owned())
+    };
+    let report = start(&phone).tap_read(tap, pick).await;
+    assert_not_sent(&report, &phone);
+    assert!(matches!(report.reason, Some(Reason::NotPicked(_))));
+    assert_eq!(last.try_iter().last().unwrap(), "one two");
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_app_switcher_is_not_read_when_there_are_apps_to_keep_out_of() {
     let phone = phone();
