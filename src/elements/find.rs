@@ -62,7 +62,8 @@ impl From<tree::Kind> for Kind {
 /// Which element is meant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
-    /// Exactly like on the screen.
+    /// Exactly like on the screen. Empty for the only field of its type, see
+    /// [`Self::by_type`].
     pub name: String,
     pub kind: Option<Kind>,
     /// Which one of several, from the top of the list, beginning with 1.
@@ -90,7 +91,34 @@ impl Named {
         named
     }
 
+    /// The only field of this type on the screen, whatever it is called. Some iPhones give a
+    /// search field no name, and what is in it may be what somebody typed. `None` for
+    /// something that is no field for a text.
+    pub fn by_type(kind: Kind) -> Option<Self> {
+        let named = Self::only(String::new(), Some(kind));
+        named.is_by_type().then_some(named)
+    }
+
+    /// Something by its name, or a field by its type alone.
+    pub fn chosen(name: Option<String>, kind: Option<Kind>) -> Result<Self, &'static str> {
+        match (name, kind) {
+            (Some(name), kind) => Ok(Self::only(name, kind)),
+            (None, Some(kind)) => Self::by_type(kind).ok_or(
+                "only a search_field or a text_field can be chosen by its type alone. Give the name too",
+            ),
+            (None, None) => Err("give the name of something on the screen"),
+        }
+    }
+
+    pub(super) fn is_by_type(&self) -> bool {
+        let is_field = matches!(self.kind, Some(Kind::SearchField | Kind::TextField));
+        self.name.is_empty() && is_field && self.number.is_none()
+    }
+
     fn fits(&self, element: &Element) -> bool {
+        if self.is_by_type() {
+            return self.kind == Some(element.kind.into());
+        }
         // Someone could copy it from the text of the screen.
         let is_called = |name: &str| name == self.name || written(name) == self.name;
         element.name.as_deref().is_some_and(is_called)
@@ -220,6 +248,9 @@ pub enum Unclear {
     Incomplete,
     NotFound,
     Ambiguous(Vec<Choice>),
+    /// Nothing or more than one thing of a type that was given without a name.
+    NoField,
+    SeveralFields,
     /// There are not that many.
     NoSuchNumber(usize),
     /// It is disabled, or nowhere on the screen.
@@ -251,6 +282,11 @@ impl fmt::Display for Unclear {
                 "a part of the screen did not arrive, so there may be another one with this name"
             ),
             Self::NotFound => write!(f, "nothing on the screen has exactly this name"),
+            Self::NoField => write!(f, "no field of this type is on the screen"),
+            Self::SeveralFields => write!(
+                f,
+                "several fields of this type are on the screen, so give the name of one"
+            ),
             Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
             Self::Risky => write!(
@@ -325,7 +361,9 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
         let found = find(tree, &wanted).and_then(|element| {
             // It can be written in another way on the screen.
             let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
-            match names.any(|name| is_risky(tree, element, name)) {
+            // A field that was chosen by its type may have a name that is not told.
+            let is_withheld = element.withheld.contains(&"name");
+            match is_withheld || names.any(|name| is_risky(tree, element, name)) {
                 true => Err(Unclear::Risky),
                 false => Ok(element.id.clone()),
             }
@@ -378,14 +416,17 @@ pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
 
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
-    if wanted.name.trim().is_empty() {
+    let by_type = wanted.is_by_type();
+    if wanted.name.trim().is_empty() && !by_type {
         return Err(Unclear::NoName);
     }
     check(tree)?;
     let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
     let element = match (found.as_slice(), wanted.number) {
+        ([], _) if by_type => return Err(Unclear::NoField),
         ([], _) => return Err(Unclear::NotFound),
         ([one], None) => *one,
+        (_, None) if by_type => return Err(Unclear::SeveralFields),
         (several, None) => {
             let choices = several.iter().zip(1..).map(|(e, number)| Choice {
                 number,
@@ -526,6 +567,45 @@ mod tests {
             };
             assert_eq!(id(&none), Err(Unclear::NoSuchNumber(3)));
         }
+    }
+
+    #[tokio::test]
+    async fn a_field_without_a_name_is_found_by_its_type_when_it_is_the_only_one() {
+        const SEARCH: u64 = 1 << 10;
+        const FIELD: u64 = 1 << 18;
+        let search = |name: &str, value: &str| RawElement {
+            value: Some(value.into()),
+            ..element(name, SEARCH, 100.0)
+        };
+        let others = [
+            element("New", BUTTON, 300.0),
+            element("Title", FIELD, 400.0),
+        ];
+        let screen = |mut fields: Vec<RawElement>| {
+            fields.extend(others.clone());
+            tree(fields, false)
+        };
+        let by_type = |kind| Named::by_type(kind).unwrap();
+        let one = screen(vec![search("", "검색")]).await;
+        assert_eq!(find(&one, &by_type(Kind::SearchField)).unwrap().id, "e1");
+        assert_eq!(find(&one, &by_type(Kind::TextField)).unwrap().id, "e3");
+        // What is in it is no name.
+        assert_eq!(find(&one, &named("검색")), Err(Unclear::NotFound));
+        assert_eq!(find(&one, &named("")), Err(Unclear::NoName));
+        let numbered = Named {
+            number: Some(1),
+            ..by_type(Kind::SearchField)
+        };
+        assert_eq!(find(&one, &numbered), Err(Unclear::NoName));
+        for kind in [Kind::Button, Kind::PasswordField, Kind::Key] {
+            assert_eq!(Named::by_type(kind), None);
+        }
+
+        let two = screen(vec![search("", "검색"), search("Contacts", "")]).await;
+        let search = by_type(Kind::SearchField);
+        assert_eq!(find(&two, &search), Err(Unclear::SeveralFields));
+        let none = screen(vec![]).await;
+        assert_eq!(find(&none, &search), Err(Unclear::NoField));
     }
 
     #[tokio::test]

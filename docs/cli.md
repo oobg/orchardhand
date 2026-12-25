@@ -183,12 +183,16 @@ It needs Developer Mode, and was tried with a pretend iPhone only.
 ohand tap --name Save
 ohand tap --name 7 --type key
 ohand tap --name Reply --number 2
+ohand tap --type search_field
 ```
 
 `ohand` reads the screen right before the tap, so this needs no picture. It is for agents that cannot see pictures, and
 for people who cannot.
 
 - The name has to be exactly like in `ohand screen`. `--type` takes the words from there, such as `button`.
+- **For a field without a name, give only its type**: `--type search_field` or `--type text_field`. The search in Settings
+  is like that. It works only when the screen has exactly one field of that type, whatever it is called. What `ohand
+  screen` shows as its value, such as "Search", is no name, because it may also be what somebody typed.
 - **Only when exactly one thing has the name, it is tapped.** Otherwise nothing is, and the reason is `not_found` or
   `ambiguous`. The answer then lists those that have it, in `choices` with `--json`. Choose one with `--number`, which
   counts in the order of the list.
@@ -229,7 +233,7 @@ text "Delete this recipe?"
 3! "Delete"
 0 none of these
 (8 elements are not in this list, such as texts and buttons without a name: see `ohand screen`)
-(! a number is not enough: ask the owner, then use `ohand tap --name`)
+(! a number is not enough: ask the owner, then use `ohand tap --name`, or `--type` for a field without a name)
 
 $ ohand pick 1f0c22ab-1:1 --look
 ```
@@ -253,7 +257,8 @@ $ ohand pick 1f0c22ab-1:1 --look
     with a question in it. "Search" and "Menu" do not have it there, unless a text speaks of them.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
     button with a harmless name or with that of a picture, such as "arrow.up", so it does not replace the owner's decision.
-- Things without a name, or with something else in the same place, are not in the list.
+- Things without a name, or with something else in the same place, are not in the list. The only search field or text field
+  is, also without a name.
 - Otherwise the rules of [tapping by name](#tap-by-name) apply. The server for agents does not have this yet.
 
 This was tried with a pretend iPhone only. How much time and text it saves, and how often agents choose wrong, was not
@@ -341,6 +346,7 @@ swipe up
 - A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
   after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
   name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
+- `tap --type search_field` works here too, and `type --type search_field "Wi-Fi"` types only if that field has the cursor.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
   the screen has two fields of the same type and name after the tap.

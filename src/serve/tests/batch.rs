@@ -705,6 +705,43 @@ fn name_step(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn an_agent_chooses_a_field_without_a_name_by_its_type() {
+    let phone = Fake::default();
+    let mut tree = keypad_tree();
+    tree.elements[2].name = Some(String::new());
+    tree.elements[2].value = Some("Search".into());
+    tree.elements[2].traits = Some(1 << 10);
+    phone.shows(tree);
+    let server = start(phone).await;
+    let screen = &read_now(&server).await;
+    let tap = |kind: &str| json!({ "type": kind, "screen": screen, "show": false });
+    let tapped = server.outcome("iphone_tap", tap("search_field")).await;
+    assert_eq!(tapped.0, "sent");
+    let step = |kind: &str| json!([{ "action": "tap", "type": kind }]);
+    let answer = server.batch(step("search_field")).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    let before = server.phone.actions().len();
+    // A button could do anything.
+    let refused = result(server.call("iphone_tap", tap("button"))).await;
+    assert!(
+        refused.to_string().contains("by its type alone"),
+        "{refused}"
+    );
+    let refused = server.batch(step("button")).await;
+    assert!(
+        refused.to_string().contains("by its type alone"),
+        "{refused}"
+    );
+    let without = json!({ "type": "search_field" });
+    let refused = result(server.call("iphone_tap", without)).await;
+    assert!(
+        refused.to_string().contains("iphone_read_screen"),
+        "{refused}"
+    );
+    assert_eq!(server.phone.actions().len(), before);
+}
+
+#[tokio::test]
 async fn a_batch_taps_by_name_and_says_only_what_fits() {
     let server = start(keypad()).await;
     let button = json!({ "action": "tap", "name": "7", "type": "button" });
