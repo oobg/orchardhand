@@ -814,7 +814,7 @@ impl<W: World> Flow<'_, W> {
             "app_hidden" => todo(Line::DeveloperModeOff, here()),
             "taken_over" => todo(Line::Taken, Watch::Control),
             // The iPhone answered, and what it shows is not for ohand.
-            "protected" | "app_unclear" | "app_switcher" | "app_changed" => {
+            "protected" | "app_unclear" | "ios_asks" | "app_switcher" | "app_changed" => {
                 self.world.say(&Line::ConnectedUnseen.into());
                 Ok(address.clone())
             }

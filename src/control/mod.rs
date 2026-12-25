@@ -63,6 +63,39 @@ pub enum Front {
     Unclear(String),
 }
 
+/// What a question of iOS is about. It is over every app until somebody answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    Location,
+    /// iOS does not say what.
+    Something,
+}
+
+impl Asks {
+    pub const ALL: [Self; 2] = [Self::Location, Self::Something];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Location => "iOS asks something about the location.",
+            Self::Something => "iOS asks something.",
+        }
+    }
+}
+
+impl Front {
+    pub(crate) fn asked(asks: Asks) -> Self {
+        Self::Unclear(asks.as_str().into())
+    }
+
+    /// When the app in front is unclear because iOS asks something.
+    pub fn asks(&self) -> Option<Asks> {
+        let Self::Unclear(why) = self else {
+            return None;
+        };
+        Asks::ALL.into_iter().find(|asks| asks.as_str() == why)
+    }
+}
+
 impl fmt::Display for Front {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

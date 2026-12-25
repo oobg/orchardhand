@@ -594,6 +594,10 @@ impl Session {
                 "this iPhone does not say which app is in front, so it could be a protected one. \
                  This happens when Developer Mode is off",
             )),
+            Front::Unclear(_) if front.asks().is_some() => {
+                let actual = front.clone();
+                Err(Why::from(&Reason::NotInFront(actual)))
+            }
             Front::Unclear(_) => Err(Why::new(
                 Code::AppUnclear,
                 "it is not clear which app is in front, so it could be a protected one",
@@ -1836,13 +1840,14 @@ pub(crate) async fn describe(control: &Control) -> Found {
             found.developer_image = Some(true);
             found.error = asked.as_ref().err().cloned();
             if let Ok(Some((front, power))) = asked {
+                found.error = front.asks().map(|asks| asks.as_str().into());
                 let health = Health::from(Some(front), power).await;
                 found.developer_mode = health.developer_mode;
                 found.locked = health.locked;
                 found.battery = health.power.percent;
                 found.charging = health.power.charging;
                 let is_usable = found.locked != Some(true) && found.developer_mode != Some(false);
-                if is_usable && control.are_apps_silent() {
+                if found.error.is_none() && is_usable && control.are_apps_silent() {
                     found.error = Some(APPS_SILENT.into());
                 }
             }

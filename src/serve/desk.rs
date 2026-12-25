@@ -1214,6 +1214,17 @@ const HIDDEN: &str = "blocked: this iPhone does not say which app is in front, s
 that the user protects. Ask the user to turn on Developer Mode";
 const UNCLEAR: &str = "blocked: it is not clear which app is in front, and it could be one that \
 the user protects";
+/// Why nothing can be done while it is not clear which app is in front.
+fn unclear(front: &Front) -> String {
+    front.asks().map_or(UNCLEAR.into(), |asks| {
+        format!(
+            "blocked: {} Ask the user to answer it on the iPhone. Until then nothing can be \
+             seen or pressed in any app",
+            asks.as_str()
+        )
+    })
+}
+
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user lets you open this app for them, but you can neither see nor use it. Ask the user \
@@ -1835,7 +1846,7 @@ impl Hands<'_> {
             }
             Front::Home | Front::Locked => Ok(front),
             Front::Hidden => Err(HIDDEN.into()),
-            Front::Unclear(_) => Err(UNCLEAR.into()),
+            Front::Unclear(_) => Err(unclear(&front)),
         }
     }
 
@@ -2492,7 +2503,7 @@ impl Hands<'_> {
         match reason {
             Reason::WrongApp { actual, .. } | Reason::NotInFront(actual) => match actual {
                 Front::Locked => LOCKED.into(),
-                Front::Unclear(_) => UNCLEAR.into(),
+                Front::Unclear(_) => unclear(actual),
                 Front::App(app) if self.access.is_protected(app).unwrap_or(true) => {
                     let may_open = self.access.may_open(app).unwrap_or(false);
                     if may_open { GUIDED } else { PROTECTED }.into()

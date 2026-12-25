@@ -68,6 +68,9 @@ codes! {
     NoEarlierApp "no_earlier_app"
         "This connection has not seen another app in front, so it does not know where back goes."
         "Open the app by name with `ohand open`.";
+    IosAsks "ios_asks"
+        "iOS asks something, such as whether an app may use the location. Until it is answered, nothing can be shown or pressed, in any app."
+        "Ask the owner to answer it on the iPhone. ohand never does, and `ohand home` does not close it.";
     AppUnclear "app_unclear"
         "The iPhone names several apps at once, so the one in front could be a protected one."
         "Leave with `ohand home`, or open another app.";

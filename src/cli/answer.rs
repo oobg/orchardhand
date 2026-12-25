@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
-    control::{self, Front, Outcome, Reason, tree::Unread},
+    control::{self, Asks, Front, Outcome, Reason, tree::Unread},
     elements::{
         self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
 
+const ON_THE_IPHONE: &str = "Answer it on the iPhone. Until then nothing can be shown or pressed";
 const ONLY_NAMED_INSIDE: &str =
     "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
@@ -570,6 +571,12 @@ impl From<&Reason> for Why {
                     Code::AppNotFound,
                     "it is not clear which app that is; use a bundle ID from `ohand apps`",
                 );
+            }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
             }
             Reason::NotInFront(Front::Unclear(_)) => {
                 return Self::new(
