@@ -1000,6 +1000,44 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "note",
+        group: "Your own names",
+        examples: &["ohand note list"],
+        ..NONE
+    },
+    More {
+        command: "note add",
+        notes: &[
+            "It asks a question, so it needs a person at a terminal.",
+            "At most 200 characters, 5 notes for one app and 50 in total.",
+        ],
+        examples: &[
+            "ohand note add com.apple.mobilenotes \"Search is above the list, after a swipe down\"",
+        ],
+        ..NONE
+    },
+    More {
+        command: "note list",
+        examples: &["ohand note list", "ohand note list --away"],
+        ..NONE
+    },
+    More {
+        command: "note show",
+        examples: &["ohand note show n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note restore",
+        examples: &["ohand note restore n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note remove",
+        notes: &["It asks a question, so it needs a person at a terminal."],
+        examples: &["ohand note remove n3f9a"],
+        ..NONE
+    },
+    More {
         command: "labs",
         group: "Your own names",
         examples: &["ohand labs"],
