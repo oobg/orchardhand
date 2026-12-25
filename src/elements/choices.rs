@@ -64,14 +64,21 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
     let app = tree.app.bundle_id.as_deref();
     let has_risk = has_risk(tree);
-    let dangerous = risk::dangerous_questions(&texts(tree).collect::<Vec<_>>());
+    let plain: Vec<&str> = tree
+        .elements
+        .iter()
+        .filter(|e| is_plain(e))
+        .flat_map(texts_of)
+        .collect();
+    let dangerous = risk::dangerous_texts(&texts(tree).collect::<Vec<_>>(), &plain);
+    let around = [&plain[..], &dangerous].concat();
     let is_risky = |e: &Element| {
         app == Some(SETTINGS)
             || e.kind == tree::Kind::Switch
             // It may be a key for a code.
             || app != Some(CALCULATOR) && is_digit(name_of(e))
             // It may be the answer.
-            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &dangerous)
+            || !dangerous.is_empty() && !risk::only_leaves(name_of(e), &around)
             // Nothing to judge by.
             || !name_of(e).contains(char::is_alphanumeric)
             || match risk::asks(name_of(e)) {
@@ -179,12 +186,10 @@ fn is_digit(name: &str) -> bool {
 /// be told from the rest of a screen, but this is what matters in one. The most dangerous
 /// come first, and the second part is how many are left out.
 fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
-    use tree::Kind::{Heading, Text, Unknown};
-    let elements = tree.elements.iter();
-    let elements = elements.filter(|e| matches!(e.kind, Heading | Text | Unknown));
+    let elements = tree.elements.iter().filter(|e| is_plain(e));
     let texts = elements.map(name_of);
     let mut texts: Vec<_> = texts
-        .filter(|text| risk::is_question(text) || risk::is_risky(text))
+        .filter(|t| dangerous.contains(t) || risk::is_question(t) || risk::is_risky(t))
         .collect();
     texts.sort_by_key(|text| (!dangerous.contains(text), !risk::is_risky(text)));
     let shown = texts.iter().take(QUESTIONS);
@@ -195,12 +200,18 @@ fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
 
 /// Every name and value.
 fn texts(tree: &Tree) -> impl Iterator<Item = &str> {
-    let elements = tree.elements.iter();
-    elements.flat_map(|e| {
-        [e.name.as_deref(), e.value.as_deref()]
-            .into_iter()
-            .flatten()
-    })
+    tree.elements.iter().flat_map(texts_of)
+}
+
+fn texts_of(element: &Element) -> impl Iterator<Item = &str> {
+    let both = [element.name.as_deref(), element.value.as_deref()];
+    both.into_iter().flatten()
+}
+
+/// No button, field or picture.
+fn is_plain(element: &Element) -> bool {
+    use tree::Kind::{Heading, Text, Unknown};
+    matches!(element.kind, Heading | Text | Unknown)
 }
 
 /// Whether a text on this screen may be about something that is hard to undo.

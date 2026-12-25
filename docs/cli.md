@@ -239,7 +239,7 @@ $ ohand pick 1f0c22ab-1:1 --look
   everything in Settings, and single digits outside of Calculator, which may be keys for a code. Ask the owner first.
   - A button like "Next" has it when a text on the screen speaks of such a thing.
   - **When a question does, such as "Delete all photos?", every button has it** except those that only leave, such as
-    "Cancel" and "Close".
+    "Cancel" and "Close". They have it too when the screen asks whether to cancel or close something.
   - This goes by words in Korean and English, and everything in other scripts is marked. **It can miss one**, for example a
     button with a harmless name, so it does not replace the owner's decision.
 - Things without a name, or with something else in the same place, are not in the list.
