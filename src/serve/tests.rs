@@ -22,6 +22,7 @@ use super::{
     *,
 };
 use crate::{
+    cli::setup::words::Language,
     control::{
         App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
@@ -3958,11 +3959,15 @@ struct Window {
 
 /// The page of a pretend iPhone, opened by its owner.
 async fn window() -> Window {
+    window_in(Language::English).await
+}
+
+async fn window_in(language: Language) -> Window {
     let (phone, store) = (Fake::default(), temporary());
     let desk = desk_for(&phone, store.clone());
     let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
-    let view = view::open(store.clone(), desk.clone(), Some(screen));
+    let view = view::open_in(language, store.clone(), desk.clone(), Some(screen));
     let view = view.await.unwrap();
     let address = view::address(&store).unwrap();
     let (origin, code) = address.split_once("/#").unwrap();
@@ -4155,13 +4160,39 @@ async fn the_page_takes_control_and_returns_it() {
 }
 
 #[tokio::test]
-async fn the_page_and_its_script_get_the_same_words() {
-    let window = window().await;
-    let get = async |path| window.get(path).send().await.unwrap().text().await.unwrap();
-    let (page, words) = (get("/").await, get("/words.js").await);
-    let take = words.split("\"take\":\"").nth(1).unwrap();
-    let take = take.split('"').next().unwrap();
-    assert!(page.contains(&format!(">{take}</button>")), "{page}");
+async fn the_page_its_script_and_the_reasons_are_in_one_language() {
+    for (language, lang, take, why) in [
+        (
+            Language::English,
+            "en",
+            "Take control",
+            "You protect this app.",
+        ),
+        (
+            Language::Korean,
+            "ko",
+            "아이폰 되찾기",
+            "보호하는 앱입니다.",
+        ),
+    ] {
+        let window = window_in(language).await;
+        let get = async |path| window.get(path).send().await.unwrap().text().await.unwrap();
+        let (page, words) = (get("/").await, get("/words.js").await);
+        assert!(page.contains(&format!("<html lang=\"{lang}\">")), "{page}");
+        assert!(page.contains(&format!(">{take}</button>")), "{page}");
+        assert!(words.contains(&format!("\"take\":\"{take}\"")), "{words}");
+        let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+        let caller = Caller {
+            connection: id,
+            app: "Test".into(),
+        };
+        let protected = window.store.read().unwrap().protected;
+        let app = protected.first().unwrap();
+        window.desk.submit(caller, open(app)).await;
+        let ended = |now: &Value| now["events"][0]["state"] == "not_sent";
+        let now = window.until(ended).await;
+        assert_eq!(now["events"][0]["reason"], why);
+    }
 }
 
 #[tokio::test]

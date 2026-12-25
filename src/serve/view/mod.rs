@@ -342,6 +342,15 @@ struct Opened {
 struct Token(String);
 
 pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> io::Result<View> {
+    open_in(Language::of_this_computer(), store, desk, screen).await
+}
+
+pub(super) async fn open_in(
+    language: Language,
+    store: Store,
+    desk: Desk,
+    screen: Option<Arc<dyn Screen>>,
+) -> io::Result<View> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     change_door(&store, |door| {
@@ -359,7 +368,7 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
         curtain: Curtain::new(),
         tokens: Arc::default(),
         origin: format!("http://127.0.0.1:{port}").into(),
-        language: Language::of_this_computer(),
+        language,
         stop: stop.clone(),
     };
     let closed = stop.clone();
