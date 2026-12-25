@@ -912,6 +912,14 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "skill edit",
+        notes: &[
+            "It opens the program in VISUAL or EDITOR, and then asks the same as `ohand preset save`. So it needs a person at a terminal.",
+        ],
+        examples: &["ohand skill edit note"],
+        ..NONE
+    },
+    More {
         command: "skill remove",
         notes: &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",

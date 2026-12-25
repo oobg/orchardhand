@@ -605,6 +605,9 @@ ohand do family "On my way"
 - **A button like OK, Next or Done makes no draft either.** A preset needs the question that it answers, and a draft keeps no
   text of the screen. Write that preset yourself.
 - `ohand` cannot tell whether the task did what you wanted.
+- `ohand skill edit family` opens the steps of a preset in your editor, the one in `VISUAL` or `EDITOR`. After you close it,
+  `ohand` asks the same questions as for a new preset. When a step is wrong, the preset stays as it was, and your text is kept in
+  a file. A draft has to be accepted first.
 - `ohand skill list`, `show` and `remove` work with drafts and with your presets. Removing a draft asks nobody.
 
 #### Drafts of an agent
