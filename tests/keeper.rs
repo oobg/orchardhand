@@ -695,6 +695,17 @@ async fn the_screen_is_read_as_text() {
         said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
         "{said}"
     );
+    // No terminal, so in English whatever the computer speaks.
+    for (summary, app) in [
+        ("--summary", "The app is \"Notes\"."),
+        ("--summary=ko", "앱은 \"Notes\"입니다."),
+    ] {
+        let said = text(&run(&folder, &["screen", summary]).await.stdout);
+        assert!(said.contains(app) && said.contains("\"Save\""), "{said}");
+        assert!(!said.contains("[e1]"), "{said}");
+    }
+    let both = run(&folder, &["screen", "--summary", "--outline"]).await;
+    assert_eq!(both.status.code(), Some(2));
     let none = run(&folder, &["screen", "--section", "Start"]).await;
     assert_eq!(none.status.code(), Some(1));
     assert!(text(&none.stdout).contains("no section has this name"));
