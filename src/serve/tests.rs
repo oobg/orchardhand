@@ -268,6 +268,60 @@ fn names(list: &Value) -> Vec<&str> {
     names
 }
 
+/// Every agent reads all of this before it does anything, in each new chat.
+#[tokio::test]
+async fn an_agent_does_not_have_to_read_much_before_it_begins() {
+    /// In characters. There is a little room for one or two more tools.
+    const TOOLS_AT_MOST: usize = 23_000;
+    const INSTRUCTIONS_AT_MOST: usize = 2_400;
+    let server = start(Fake::default()).await;
+    let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
+    let found = ask("server/discover").await;
+    let instructions = found["instructions"].as_str().unwrap().chars().count();
+    let list = ask("tools/list").await;
+    let tools = list["tools"].as_array().unwrap();
+    let size = |tool: &Value| tool.to_string().chars().count();
+    let all: usize = tools.iter().map(size).sum();
+    let mut sizes: Vec<_> = tools
+        .iter()
+        .map(|t| (size(t), t["name"].as_str().unwrap()))
+        .collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    assert!(
+        all <= TOOLS_AT_MOST && instructions <= INSTRUCTIONS_AT_MOST,
+        "Agents have to read {all} characters of tools (at most {TOOLS_AT_MOST}) and {instructions} \
+         of instructions (at most {INSTRUCTIONS_AT_MOST}). Say it shorter: leave out what the \
+         answer says anyway, say what several tools have in common once in INSTRUCTIONS, and \
+         move what is only for people to docs/serve.md. Never shorten a safety rule. If a new tool \
+         needs the room, raise the number here and say so in the PR. The largest: {:?}",
+        &sizes[..5]
+    );
+    for tool in tools {
+        assert!(tool["outputSchema"].is_null(), "{tool}");
+        let input = tool["inputSchema"].to_string();
+        let is_there = |what: &str| input.contains(what);
+        assert!(
+            !is_there("$schema") && !is_there("\"format\":\""),
+            "{input}"
+        );
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+
+    // Only what ohand notices. Another one still gets an answer that says why.
+    let is_waiting = |tool: &&Value| tool["name"] == "iphone_wait_event";
+    let wait = tools.iter().find(is_waiting).unwrap();
+    let kinds = wait["inputSchema"]["$defs"]["Kind"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let kinds: Vec<_> = kinds
+        .iter()
+        .map(|kind| kind["const"].as_str().unwrap())
+        .collect();
+    let known = crate::notices::Kind::ALL.into_iter();
+    let known = known.filter(|kind| kind.is_known() && !kind.is_for_hooks());
+    assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn works_with_the_current_protocol() {
     let server = start(Fake::default()).await;
