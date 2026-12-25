@@ -193,7 +193,8 @@ impl Live {
             },
             Request::Swipe { .. } | Request::Slide { .. } => event("input.swipe"),
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
-            Request::Open { .. } => event("input.open"),
+            // Not the address.
+            Request::Open { .. } | Request::Link { .. } => event("input.open"),
             Request::Type { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")

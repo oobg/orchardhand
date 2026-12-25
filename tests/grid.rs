@@ -192,3 +192,78 @@ async fn without_its_grid_no_picture_is_handed_out() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     on.refuses("grid tap H12", "old_capture").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swipe_stays_in_the_zone_of_the_app_in_front() {
+    let on = Setup::new().await;
+    let no_zone = on.run("zone set feed B6:O30").await;
+    assert!(!no_zone.status.success());
+    on.sends("grid screen --image FILE --size 10").await;
+    on.sends("zone set feed C5:F16").await;
+    on.sends("swipe up --in feed").await;
+    let (left, right) = (2.0 / 10.0, 6.0 / 10.0);
+    let (top, bottom) = (4.0 / 22.0, 16.0 / 22.0);
+    let ends = on.ends();
+    let [(x, from), (same, to)] = ends[..] else {
+        panic!("{ends:?}");
+    };
+    assert!(
+        (x - (left + right) / 2.0).abs() < 0.001 && x == same,
+        "{ends:?}"
+    );
+    assert!(top < to && to < from && from < bottom, "{ends:?}");
+    on.phone.at().touches.clear();
+    on.sends("screen --image FILE").await;
+    on.sends("swipe down --in feed").await;
+    assert!(
+        is_near(&on.ends(), &[(x, to), (x, from)]),
+        "{:?}",
+        on.ends()
+    );
+
+    // Another app has none.
+    on.phone.at().front = Front::App("com.example.other".into());
+    on.sends("screen --image FILE").await;
+    on.refuses("swipe up --in feed", "wrong_app").await;
+    // Its own can have the same name.
+    on.sends("grid screen --image FILE --size 10").await;
+    on.sends("zone set feed A1:J2").await;
+    on.refuses("swipe up --in feed", "invalid").await;
+    let list = on.sends("zone list").await;
+    assert_eq!(list.lines().count(), 2, "{list}");
+    assert!(
+        list.contains("feed  com.example.other  0-100% across, 0-9% down"),
+        "{list}"
+    );
+    on.sends("zone remove feed --app com.example.other").await;
+    assert_eq!(on.sends("zone list").await.lines().count(), 1);
+
+    for bad in [
+        "zone set feed C5",
+        "zone set feed C5:Z9",
+        "zone set feed C5:F16 --size 16",
+        "swipe up --in other",
+        "swipe 0.5 0.7 0.5 0.3 --in feed",
+        "swipe up --in feed --time 1",
+    ] {
+        let before = on.phone.taps();
+        assert!(!on.run(bad).await.status.success(), "{bad}");
+        assert_eq!(on.phone.taps(), before, "{bad}");
+    }
+    // The Home Screen is no app.
+    on.phone.at().front = Front::Home;
+    on.sends("grid screen --image FILE").await;
+    assert!(!on.run("zone set feed C5:F16").await.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swipe_in_a_zone_needs_a_picture_and_the_rules() {
+    let on = Setup::new().await;
+    on.sends("grid screen --image FILE").await;
+    on.sends("zone set feed B6:O30").await;
+    on.sends("swipe up --in feed").await;
+    on.refuses("swipe up --in feed", "no_capture").await;
+    on.sends("screen --image FILE").await;
+    on.folder.rules(true);
+    on.refuses("swipe up --in feed", "taken_over").await;
+}

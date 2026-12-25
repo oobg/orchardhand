@@ -139,8 +139,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 
 - `@195,120` is the place to tap in points. `ohand tap` takes fractions, so divide by the size in the second line: `ohand
   tap 0.5 0.142`.
-- `value=withheld` may be a password, so `ohand` never prints what is in there. `name=withheld` is
-  a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
+- `value=withheld` may be a password, so `ohand` never prints what is in there. That is so for every text field in an
+  app, because the iPhone does not say which of them takes a password. `name=withheld` is a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
 - `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
@@ -338,6 +338,27 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
   which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
 - `ohand run` does not know cells yet, and agents of `ohand serve` have no tool for them.
+
+### Zones
+
+A zone is a part of an app with a name, such as the list in the middle. A swipe inside of it does not move what is around
+it.
+
+```sh
+ohand grid screen --image now.png     # with the app in front
+ohand zone set feed B6:O30            # from the first cell to the last, both included
+ohand swipe up --in feed
+ohand zone list                       # the zones on this iPhone, in percent of the screen
+ohand zone remove feed
+```
+
+- A zone belongs to the app of the picture and to this iPhone. Several apps can have one with the same name, and
+  `--in feed` takes that of the app in front. If it has none, nothing is sent (`wrong_app`).
+- The finger stays inside the zone and away from the edges of the screen, where iOS would take it. It goes as far as
+  `swipe up` does, or less in a low zone. A zone that is too small for that is refused.
+- It is saved as a part of the screen. When the app moves its list, set the zone again.
+- Like every swipe, it needs a picture from just before. Everything that refuses a swipe refuses this one too.
+- `ohand run` and agents of `ohand serve` do not know zones yet. This was tried with a pretend iPhone only.
 
 ## Several steps
 
@@ -587,6 +608,28 @@ ohand do calc "12+3" --image result.png
 - **The text size, the iOS version and the app version cannot be read yet.** Every result says so.
 - The owner's rules count as for any input. Values are not saved or logged, but your shell may keep them in its history.
 
+### Pages, maps and weather
+
+These are built in too. They open an app and press nothing, so there is nothing to measure:
+
+```sh
+ohand do web example.com --image page.png
+ohand do maps "coffee near me"
+ohand do weather
+```
+
+- **`sent` means that the app is in front.** The iPhone does not say whether the page has loaded, so look.
+- `web` only opens `http` and `https`. Without either it takes `https`. An address with a password in it is refused.
+- `maps` searches in Apple Maps. `weather` shows what the app shows by itself.
+- If you protect the app, nothing is opened. The address is not saved or logged by `ohand`, but your shell may keep it in
+  its history, and Safari keeps its own.
+- Agents cannot use them through `ohand serve`.
+
+**Not tried on a real iPhone:** these commands, and whether Maps takes a search this way. Opening a page in Safari in the
+same way [did work](observations.md#opening-a-web-page).
+
+There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
+
 ## History
 
 `ohand history` shows what the commands did in the last 7 days:
@@ -632,11 +675,15 @@ otherwise says how to do it by hand. It does the same where the iPhone was saved
 2. It gets the file and its attestation from the release, and checks that **the release workflow of this repository built
    exactly this file, under this name, for this version**. The signature, the certificate and the entry in the public log
    of Sigstore have to be right. If anything is not, nothing changes. A checksum alone would not tell who made the file.
-3. You have control meanwhile, so agents do nothing. Input that was running stops first.
+3. You have control meanwhile, so agents do nothing. Input that was running stops first. When the old version comes back
+   and this cannot take control again, it goes on and tells you that agents may use the iPhone meanwhile.
 4. It replaces the program, and starts the server again if that starts at login. A server in another terminal has to be
    ended by you before.
 5. Once the new version runs, agents get control back, because the server only connects to the iPhone then. It has to
    reach the iPhone within two minutes. **Otherwise the old version comes back.**
+
+If an update was cut off, for example because the computer lost its power, the next one keeps the old version until the
+installed one works, and says where it is.
 
 The keys that it trusts are part of `ohand`. When Sigstore changes them, an old version may refuse a good release. Then use
 the install script.
