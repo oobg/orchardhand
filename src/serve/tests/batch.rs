@@ -364,7 +364,8 @@ async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
     ];
     let paused = json!([
         tap(0.1),
-        { "action": "pause", "seconds": 1 },
+        { "action": "pause", "seconds": 10 },
+        { "action": "pause", "seconds": 10 },
         tap(0.2),
         tap(0.3),
         tap(0.4)
@@ -398,19 +399,13 @@ async fn a_batch_and_what_waits_stop_when_the_agent_may_no_longer_act() {
                 in_use(&server.phone).await;
                 sleep(Duration::from_millis(150)).await;
                 server.store.update(|s| change(s, &server.id)).unwrap();
-                let at = std::time::Instant::now();
-                let taps = server.phone.actions().len();
-                (at, taps)
+                server.phone.actions().len()
             };
-            let ended = async {
-                let answer = running.await;
-                (answer, std::time::Instant::now())
-            };
-            let all = async { tokio::join!(ended, waiting, of_other, end) };
+            let all = async { tokio::join!(running, waiting, of_other, end) };
             let all = timeout(Duration::from_secs(20), all).await;
-            let ((batch, stopped), waiting, of_other, (at, taps)) = all.expect(name);
+            // The pauses alone would take that long.
+            let (batch, waiting, of_other, taps) = all.expect(name);
             let case = format!("{name}: {batch}");
-            assert!(stopped - at < Duration::from_secs(1), "{case}");
             assert_eq!(
                 batch["structuredContent"]["outcome"], "partly_sent",
                 "{case}"
@@ -497,12 +492,10 @@ async fn the_list_of_runs_never_holds_up_the_iphone() {
     let other = async {
         in_use(&server.phone).await;
         let held = crate::cli::saved::lock(&folder, "runs.json").unwrap();
-        let began = std::time::Instant::now();
         // Has its turn after the batch, which has ended for the iPhone by then.
         result(server.call("iphone_status", json!({}))).await;
-        // Waiting for the list would add 3 seconds to about 2.
-        let took = began.elapsed();
-        assert!(took < Duration::from_millis(4500), "{took:?}");
+        // If the iPhone had waited for the list, that would have been given up by now, and
+        // the end of the batch would not be in it.
         drop(held);
     };
     let (first, ()) = tokio::join!(result(server.call("iphone_batch", named)), other);

@@ -94,6 +94,8 @@ struct State {
     pace: Option<Pace>,
     /// Questions about the app in front.
     questions: usize,
+    /// Those of them that it was asked while it got ready.
+    asked_meanwhile: usize,
     asking: Arc<tokio::sync::Mutex<()>>,
     trouble: Trouble,
     front: Front,
@@ -107,6 +109,9 @@ struct State {
     homes: Vec<std::time::Instant>,
     connections: usize,
     looks: usize,
+    /// How often it began to get ready.
+    preparations: usize,
+    is_preparing: bool,
     ready: bool,
     finger: bool,
     keys: BTreeSet<u8>,
@@ -150,6 +155,7 @@ impl Default for Fake {
         Self(Arc::new(Mutex::new(State {
             pace: None,
             questions: 0,
+            asked_meanwhile: 0,
             asking: Arc::default(),
             trouble: Trouble::None,
             front: Front::App("com.example.orchard".into()),
@@ -160,6 +166,8 @@ impl Default for Fake {
             homes: Vec::new(),
             connections: 0,
             looks: 0,
+            preparations: 0,
+            is_preparing: false,
             ready: false,
             finger: false,
             keys: BTreeSet::new(),
@@ -201,6 +209,18 @@ impl Fake {
     /// How often it was asked what is in front.
     pub fn questions(&self) -> usize {
         self.state().questions
+    }
+
+    /// How many of these questions did not wait until it was ready for an input.
+    #[cfg(test)]
+    pub fn asked_while_getting_ready(&self) -> usize {
+        self.state().asked_meanwhile
+    }
+
+    /// How often it had to get ready for an input.
+    #[cfg(test)]
+    pub fn preparations(&self) -> usize {
+        self.state().preparations
     }
 
     async fn takes(&self, time: impl FnOnce(Pace) -> Duration) {
@@ -456,9 +476,17 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             let _turn = asking.lock().await;
+            let (was_preparing, before) = {
+                let state = phone.state();
+                (state.is_preparing, state.preparations)
+            };
             tokio::time::sleep(pace.front / 2).await;
             let front = phone.state().front.clone();
             tokio::time::sleep(pace.front / 2).await;
+            let mut state = phone.state();
+            if was_preparing || state.preparations > before {
+                state.asked_meanwhile += 1;
+            }
             Ok(front)
         })
     }
@@ -544,9 +572,16 @@ impl Device for Fake {
             then();
         }
         if !self.is_ready() {
+            {
+                let mut state = self.state();
+                state.preparations += 1;
+                state.is_preparing = true;
+            }
             self.takes(|pace| pace.ready).await;
         }
-        self.state().ready = true;
+        let mut state = self.state();
+        state.is_preparing = false;
+        state.ready = true;
         Ok(())
     }
 

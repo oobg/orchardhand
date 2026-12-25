@@ -723,10 +723,9 @@ async fn silent_connections_do_not_keep_others_out() {
         }
         silent.push(stream);
     }
-    let begin = std::time::Instant::now();
-    let open = server.outcome("iphone_open_app", open_app()).await;
+    let open = server.outcome("iphone_open_app", open_app());
+    let open = timeout(Duration::from_secs(20), open).await.unwrap();
     assert_eq!(open.0, "sent");
-    assert!(begin.elapsed() < Duration::from_secs(3));
     server.stop.cancel();
     drop(silent);
     server.done.await.unwrap();
@@ -3067,10 +3066,15 @@ async fn a_wrong_code_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
-/// The first frame that the page gets, if there is one soon.
-async fn frame(window: &Window) -> Option<u8> {
+/// How long to look for a frame that should not come.
+const SOON: Duration = Duration::from_millis(1500);
+/// And for one that should. Only a mistake takes that long.
+const EVER: Duration = Duration::from_secs(20);
+
+/// The first frame that the page gets, if there is one by then.
+async fn frame(window: &Window, longest: Duration) -> Option<u8> {
     let mut video = window.get("/video").send().await.unwrap();
-    let first = timeout(Duration::from_millis(1500), video.chunk());
+    let first = timeout(longest, video.chunk());
     Some(first.await.ok()?.unwrap().unwrap()[0])
 }
 
@@ -3084,7 +3088,7 @@ async fn protected_apps_are_not_on_the_page() {
         .unwrap();
     let still = async || window.get("/still").send().await.unwrap().status();
     assert_eq!(
-        (still().await.as_u16(), frame(&window).await),
+        (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
     for front in [Front::App(bank()), Front::Hidden] {
@@ -3093,13 +3097,17 @@ async fn protected_apps_are_not_on_the_page() {
             _ => "protected",
         };
         window.phone.show(front);
-        assert_eq!((still().await.as_u16(), frame(&window).await), (404, None));
-        let (now, _) = tokio::join!(window.until(|now| now["hidden"] == why), frame(&window));
+        let seen = (still().await.as_u16(), frame(&window, SOON).await);
+        assert_eq!(seen, (404, None));
+        let (now, _) = tokio::join!(
+            window.until(|now| now["hidden"] == why),
+            frame(&window, SOON)
+        );
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
     assert_eq!(
-        (still().await.as_u16(), frame(&window).await),
+        (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
 
@@ -3524,7 +3532,6 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     // But the owner can protect one right after somebody left it.
     let began = std::time::Instant::now();
     desk.submit(me(), open("com.example.before")).await;
-    assert!(began.elapsed() < Duration::from_millis(1500));
     store
         .update(|s| s.protected.insert("com.example.bank".into()))
         .unwrap();

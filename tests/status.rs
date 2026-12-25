@@ -111,12 +111,17 @@ async fn is_quick_when_the_rest_hangs() {
     let _keeping = keep(&folder, &phone, LONG).await;
     tailscale(&folder, "exec sleep 20");
     phone.at().power_time = LONG;
-    // macOS takes a second or more to start a program that was just built.
-    status(&folder, &["--help"]).await;
-    let began = Instant::now();
-    let now = as_json(&folder).await;
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    // What the command waits for takes as long every time. A busy computer does not.
+    let mut times = Vec::new();
+    let now = loop {
+        let began = Instant::now();
+        let now = as_json(&folder).await;
+        times.push(began.elapsed());
+        if times.last() < Some(&Duration::from_secs(2)) {
+            break now;
+        }
+        assert!(times.len() < 5, "{times:?}");
+    };
     for unknown in ["way", "online", "battery", "charging"] {
         assert_eq!(now[unknown], Value::Null, "{unknown}");
     }

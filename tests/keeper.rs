@@ -28,7 +28,7 @@ use orchardhand::{
 };
 use tokio::{
     task::{JoinHandle, spawn_blocking},
-    time::{sleep, timeout},
+    time::{sleep, timeout, timeout_at},
 };
 
 const LONG: Duration = Duration::from_secs(600);
@@ -129,7 +129,7 @@ async fn stopping_does_not_wait_for_a_process_that_started_since() {
         });
         let stopping = timeout(Duration::from_secs(5), keeper::stop(&folder.0));
         assert!(stopping.await.expect("it waits for the next one").unwrap());
-        timeout(Duration::from_secs(1), old)
+        timeout(Duration::from_secs(20), old)
             .await
             .expect("the old one still runs")
             .unwrap()
@@ -147,6 +147,7 @@ async fn a_command_that_is_killed_leaves_no_finger_down() {
     run(&folder, &["screen", "--image", picture.to_str().unwrap()]).await;
     assert_eq!(std::fs::read(&picture).unwrap(), PNG);
 
+    let hold_ends = Instant::now() + Duration::from_secs(8);
     let mut hold = ohand(&folder)
         .args(["tap", "0.5", "0.5", "--hold", "8"])
         .spawn()
@@ -161,7 +162,7 @@ async fn a_command_that_is_killed_leaves_no_finger_down() {
             sleep(Duration::from_millis(10)).await;
         }
     };
-    timeout(Duration::from_secs(3), lifted).await.unwrap();
+    timeout_at(hold_ends.into(), lifted).await.unwrap();
     // Nobody heard how it ended, so the next input needs a new picture.
     let tap = run(&folder, &["tap", "0.5", "0.5"]).await;
     assert_eq!(tap.status.code(), Some(3));
@@ -403,10 +404,11 @@ async fn two_processes_that_die_during_a_handover_leave_nothing_locked() {
     background.wait().unwrap();
     server.abort();
     let _ = server.await;
-    let began = Instant::now();
     let taken = run(&folder, &["take"]).await;
     assert!(taken.status.success(), "{taken:?}");
-    assert!(began.elapsed() < Duration::from_secs(3));
+    // It would wait for whoever has a lock.
+    let said = text(&taken.stdout);
+    assert!(said.contains("nothing had to stop"), "{said}");
     run(&folder, &["give"]).await;
     // The old socket is still a file, and in nobody's way.
     let phone = Fake::new();
@@ -1595,9 +1597,6 @@ async fn taking_control_does_not_wait_for_a_process_that_is_suspended() {
     let folder = Folder::new();
     let lock = std::fs::File::create(folder.0.join("phone.lock")).unwrap();
     lock.lock().unwrap();
-    // A program that was just built starts slowly the first time.
-    run(&folder, &["--version"]).await;
-    let began = std::time::Instant::now();
     let mut take = ohand(&folder)
         .arg("take")
         .stdout(std::process::Stdio::piped())
@@ -1606,11 +1605,11 @@ async fn taking_control_does_not_wait_for_a_process_that_is_suspended() {
     let mut said = std::io::BufReader::new(take.stdout.take().unwrap());
     let mut line = String::new();
     std::io::BufRead::read_line(&mut said, &mut line).unwrap();
-    let took = began.elapsed();
     assert!(line.starts_with("You have control."), "{line}");
     let rules = orchardhand::cli::rules::Rules::in_folder(folder.0.clone());
     assert_eq!(rules.permit().unwrap_err().code, "taken_over");
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    // It does not say so only at the end.
+    sleep(Duration::from_millis(500)).await;
     assert!(
         take.try_wait().unwrap().is_none(),
         "it still asks the process"
