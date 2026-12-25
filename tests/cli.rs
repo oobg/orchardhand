@@ -2400,6 +2400,23 @@ async fn a_search_field_without_a_name_is_chosen_by_its_type() {
         assert_eq!(phone.taps(), if code.is_none() { 2 } else { 0 });
     }
 
+    // One whose name is left out, because a password is in it, may be called anything.
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let mut tree = menu(&["hunter22", "Password"]);
+    tree.elements[0].traits = Some(1 << 10);
+    tree.elements[1].traits = Some(1 << 17 | 1 << 18 | 1 << 24);
+    tree.elements[1].value = Some("hunter22".into());
+    phone.at().tree = Some(tree);
+    let step = Move::TapNamed {
+        name: String::new(),
+        kind: Some(Kind::SearchField),
+        press: Press::Once,
+    };
+    let answer = ask(&mut session, batch(vec![step])).await;
+    let code = answer.reason.as_ref().map(|why| why.code.as_str());
+    assert_eq!((code, phone.taps()), (Some("risky"), 0));
+
     // What was typed goes into the one that has the cursor.
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut tree = message_field("");
@@ -2421,6 +2438,28 @@ async fn a_search_field_without_a_name_is_chosen_by_its_type() {
     let answer = ask(&mut session, batch(vec![tap, text])).await;
     assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
     assert_eq!(phone.at().keys, 2);
+
+    // Only a search says by its type what it is for, so a text field needs a name for a text.
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut tree = message_field("");
+    tree.orientation = Some(Orientation::Portrait);
+    phone.at().tree = Some(tree);
+    let mut session = start(&phone, &folder);
+    let kind = Kind::TextField;
+    let tap = Move::TapNamed {
+        name: String::new(),
+        kind: Some(kind),
+        press: Press::Once,
+    };
+    let text = Move::Type {
+        text: "hi".into(),
+        keyboard: None,
+        into: Named::by_type(kind),
+    };
+    let answer = ask(&mut session, batch(vec![tap, text])).await;
+    let code = answer.reason.as_ref().map(|why| why.code.as_str());
+    assert_eq!(code, Some("field_unclear"));
+    assert_eq!(phone.at().keys, 0);
 }
 
 #[tokio::test(start_paused = true)]

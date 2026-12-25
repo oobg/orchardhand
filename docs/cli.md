@@ -349,6 +349,7 @@ swipe up
   after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
   name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.
 - `tap --type search_field` works here too, and `type --type search_field "Wi-Fi"` types only if that field has the cursor.
+  A `text_field` without a name can be tapped, but gets no text (`field_unclear`), because nothing says what it is for.
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
   the screen has two fields of the same type and name after the tap.
