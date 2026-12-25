@@ -427,12 +427,12 @@ enum Step {
 /// One step, or a condition with steps of its own.
 #[derive(JsonSchema)]
 #[serde(untagged)]
-enum Line {
+enum Entry {
     Step(Step),
     If(If),
 }
 
-impl<'de> Deserialize<'de> for Line {
+impl<'de> Deserialize<'de> for Entry {
     /// Unlike what serde makes of it, this says what is wrong with a step.
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let step = serde_json::Value::deserialize(from)?;
@@ -476,7 +476,7 @@ enum IfName {
     IfName,
 }
 
-impl Line {
+impl Entry {
     /// In a row, as they are counted. An error has the number of its step from 0.
     fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
         let line = match self {
@@ -570,7 +570,7 @@ impl Step {
 #[derive(Deserialize, JsonSchema)]
 struct Batch {
     /// Between 1 and 20, done in this order. Those of an if_name count too.
-    steps: Vec<Line>,
+    steps: Vec<Entry>,
     /// The number of your newest screenshot. Needed when a step taps, types or
     /// scrolls.
     #[serde(default)]
