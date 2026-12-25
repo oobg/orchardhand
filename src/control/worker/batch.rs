@@ -524,7 +524,8 @@ impl<C: Connect> Worker<C> {
                 };
                 check_text(&request)?;
                 if sent && *field == Field::Focused {
-                    let planned = Planned::new(&request.text, Some(Layout::English))?;
+                    let planned =
+                        Planned::new(&request.text, Some(Layout::English), request.method)?;
                     typing::check_length(&planned.strokes, &self.limits, self.deadline)?;
                 }
                 Ok(())

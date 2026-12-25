@@ -1010,6 +1010,7 @@ impl Running<'_> {
         let typing = Request::Type {
             text: text.into(),
             keyboard: Some(*keyboard),
+            keep_words: false,
             capture: picture.capture,
             show,
         };

@@ -383,6 +383,11 @@ struct Type {
     /// cursor in an ordinary text field, not one for a password.
     #[schemars(required)]
     capture: Option<u64>,
+    /// Keep auto-correction away from the words, for commands, names and other text that has
+    /// to stay as it is. Costs two more keys for each word. Only in an ordinary text or
+    /// message field: for a search, an address or an unclear field, nothing is typed.
+    #[serde(default)]
+    keep_words: bool,
     /// "picture" is the default, "nothing" the fastest. "text" is as from
     /// iphone_read_screen. "choices" is a short list for `pick` in iphone_tap.
     #[serde(default)]
@@ -1067,7 +1072,8 @@ impl Tools {
         description = "Type Korean, English, digits and symbols with a keyboard, into the field \
                        that has the cursor. Tap the field first. Text that has no keys, such as \
                        emoji, is refused as a whole. The iPhone may correct words by itself, such as \
-                       names and commands, so look at what is there before you send it.",
+                       names and commands, so use keep_words for those, and look at what is there before \
+                       you send it.",
         annotations(title = "Enter text", read_only_hint = false, idempotent_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<Report>()
     )]
@@ -1079,6 +1085,7 @@ impl Tools {
             text,
             keyboard,
             capture,
+            keep_words,
             answer,
             goal,
             small,
@@ -1094,6 +1101,7 @@ impl Tools {
         let order = Order::Type {
             text,
             keyboard,
+            keep_words,
             capture,
             then: then(answer, goal, true),
         };

@@ -313,6 +313,9 @@ pub enum Command {
         /// only if the screen still says the same, and only into the field that is focused there
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["keyboard", "capture"])]
         screen: Option<String>,
+        /// Keep auto-correction away from the words, with two more keys for each. Not for a search or an address
+        #[arg(long)]
+        keep_words: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -2480,6 +2483,7 @@ pub async fn run_on(mut phone: impl Phone, command: Command) -> Result<()> {
         } => phone.tap(Point::new(x, y)?).await,
         Request::Type {
             text,
+            keep_words: false,
             capture: None,
             ..
         } => phone.type_text(&text).await,
@@ -2703,16 +2707,23 @@ fn request(command: Command) -> Result<Asked> {
             text,
             keyboard,
             screen,
+            keep_words,
             look,
             out,
         } => {
             let text = if text == "-" { read_text()? } else { text };
             let show = look.image.is_some();
             let request = match screen {
-                Some(screen) => Request::TypeRead { text, screen, show },
+                Some(screen) => Request::TypeRead {
+                    text,
+                    screen,
+                    keep_words,
+                    show,
+                },
                 None => Request::Type {
                     text,
                     keyboard,
+                    keep_words,
                     capture: look.capture,
                     show,
                 },

@@ -31,11 +31,13 @@ pub(super) struct Planned {
     pub(super) strokes: Vec<Stroke>,
     pub(super) start: Option<Layout>,
     pub(super) end: Option<Layout>,
+    method: Method,
 }
 
 impl Planned {
-    pub(super) fn new(text: &str, start: Option<Layout>) -> Result<Self, Reason> {
-        let plan = keys::plan(text, start).map_err(|e| match e {
+    pub(super) fn new(text: &str, start: Option<Layout>, method: Method) -> Result<Self, Reason> {
+        let keep = method == Method::KeepWords;
+        let plan = keys::plan_words(text, start, keep).map_err(|e| match e {
             keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
             e => Reason::CannotType(e),
         })?;
@@ -43,6 +45,7 @@ impl Planned {
             strokes: plan.strokes,
             start,
             end: plan.layout,
+            method,
         })
     }
 
@@ -60,8 +63,9 @@ impl Planned {
         let is_switch = |s: &Stroke| *s == Stroke::SWITCH;
         let first = self.strokes.iter().position(is_switch)?;
         let after = &self.strokes[first + 1..];
-        // iOS may correct a word once a space follows it.
-        let is_end = |s: &Stroke| is_switch(s) || *s == Stroke::SPACE;
+        // iOS may correct a word once a space follows it, and the cursor has to stay behind
+        // the letters in case they are deleted again.
+        let is_end = |s: &Stroke| is_switch(s) || [Stroke::SPACE, Stroke::LEFT].contains(s);
         let next = after.iter().position(is_end).unwrap_or(after.len());
         Some((first, first + 1 + next.min(FIRST_LETTERS)))
     }
@@ -154,7 +158,7 @@ impl<C: Connect> Worker<C> {
                 if !is_chosen || has_twin || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
-                Planned::new(text, keyboard).map(|_| (field, keyboard))
+                Planned::new(text, keyboard, Method::Keys).map(|_| (field, keyboard))
             });
             match found {
                 Ok(ready) if has_ids => return Ok(ready),
@@ -183,7 +187,7 @@ impl<C: Connect> Worker<C> {
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
             Focus::Field(now) if now.is_still(&field) => match now.is_for_a_secret() {
-                Some(false) if has_ids => Ok(Some((field, keyboard))),
+                Some(false) if has_ids => Ok(Some((field.identified_by(now), keyboard))),
                 Some(true) => Err(Reason::SecureField),
                 _ => Err(Reason::FieldUnclear),
             },
@@ -304,7 +308,7 @@ impl<C: Connect> Worker<C> {
                     self.caps_switches = Some(up != start);
                     let right = keys::play(&begun[..first], start);
                     let missing = text.strip_prefix(&*right).ok_or(Reason::NotConfirmed)?;
-                    let again = Planned::new(missing, Some(up))?;
+                    let again = Planned::new(missing, Some(up), planned.method)?;
                     (rest, end) = (again.strokes, again.end);
                 }
                 None => return Ok((Verdict::Different, None)),

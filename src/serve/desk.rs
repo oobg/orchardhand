@@ -164,6 +164,7 @@ pub enum Order {
     Type {
         text: String,
         keyboard: Layout,
+        keep_words: bool,
         capture: u64,
         then: Then,
     },
@@ -2619,13 +2620,24 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            (Order::Type { text, keyboard, .. }, _) => {
+            (
+                Order::Type {
+                    text,
+                    keyboard,
+                    keep_words,
+                    ..
+                },
+                _,
+            ) => {
                 let text = Type {
                     expect,
                     seen,
                     text,
                     field: Field::Vouched(keyboard),
-                    method: Method::Keys,
+                    method: match keep_words {
+                        true => Method::KeepWords,
+                        false => Method::Keys,
+                    },
                     clear: false,
                     submit: false,
                 };

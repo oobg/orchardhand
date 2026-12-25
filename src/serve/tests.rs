@@ -1060,6 +1060,7 @@ async fn long_input(desk: &Desk, typing: bool) -> Order {
         Order::Type {
             text: "long text ".repeat(20),
             keyboard: Layout::English,
+            keep_words: false,
             capture,
             then: crate::serve::desk::Then::Picture,
         }
@@ -3436,6 +3437,42 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     assert!(!detail.contains("the same as when"), "{typed}");
 }
 
+#[tokio::test]
+async fn an_agent_can_keep_words_but_not_in_a_field_that_suggests() {
+    for (name, is_sent) in [("Message", true), ("Address", false)] {
+        let server = start(Fake::default()).await;
+        let element = |name: &str, traits| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, 100.0, 300.0, 40.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        let mut elements = vec![element(name, 1 << 18 | 1 << 21)];
+        elements.extend(["a", "s", "d"].map(|key| element(key, 1 << 5)));
+        server.phone.shows(RawTree {
+            app_name: Some("Orchard".into()),
+            elements,
+            has_ids: true,
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let text = json!({
+            "text": "hi you",
+            "keyboard": "english",
+            "capture": server.look().await,
+            "keep_words": true,
+        });
+        let before = server.phone.actions().len();
+        let typed = result(server.call("iphone_enter_text", text)).await;
+        assert_eq!(server.phone.actions().len() > before, is_sent, "{typed}");
+        let is_refused = typed["structuredContent"]["outcome"] == "not_sent";
+        assert_eq!(is_refused, !is_sent, "{typed}");
+        let detail = typed["structuredContent"]["detail"].as_str();
+        let says_why = detail.is_some_and(|said| said.contains("a search or an address"));
+        assert_eq!(says_why, !is_sent, "{typed}");
+    }
+}
+
 /// What an action says besides its outcome.
 fn detail(answer: &Value) -> &str {
     let report = &answer["structuredContent"];
@@ -4102,6 +4139,7 @@ async fn the_page_takes_control_and_returns_it() {
     let text = Order::Type {
         text: "geheim ".repeat(30),
         keyboard: Layout::English,
+        keep_words: false,
         capture: seen.capture,
         then: crate::serve::desk::Then::Picture,
     };
@@ -4179,6 +4217,7 @@ async fn the_page_does_not_tell_the_owner_what_the_agent_should_do() {
     let text = Order::Type {
         text: "a".into(),
         keyboard: Layout::English,
+        keep_words: false,
         capture: 99,
         then: crate::serve::desk::Then::Picture,
     };

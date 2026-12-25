@@ -317,6 +317,59 @@ impl FocusedField {
     }
 }
 
+impl FocusedField {
+    /// With the identifier of a later reading of the same field.
+    pub(super) fn identified_by(self, later: Self) -> Self {
+        Self {
+            identifier: later.identifier,
+            ..self
+        }
+    }
+
+    /// Whether it may suggest how a text goes on, as for a search, an address or somebody to
+    /// write to. `None` when nobody here can tell.
+    pub(super) fn may_suggest(&self) -> Option<bool> {
+        if self.kind == Kind::SearchField {
+            return Some(true);
+        }
+        let name = self.name.as_deref().filter(|name| says_a_purpose(name))?;
+        let mut says = [Some(name), self.identifier.as_deref()]
+            .into_iter()
+            .flatten();
+        if says.any(names_suggestions) {
+            return Some(true);
+        }
+        let is_plain = self.kind == Kind::TextField && !self.is_odd;
+        (is_plain && !crate::risk::has_foreign_letters(name)).then_some(false)
+    }
+}
+
+/// Going by its name or identifier, in English and Korean.
+fn names_suggestions(text: &str) -> bool {
+    const PARTS: [&str; 15] = [
+        "address",
+        "search",
+        "website",
+        "webpage",
+        "email",
+        "recipient",
+        "location",
+        "주소",
+        "검색",
+        "웹사이트",
+        "링크",
+        "이메일",
+        "받는사람",
+        "받는이",
+        "수신",
+    ];
+    const WORDS: [&str; 7] = ["url", "uri", "web", "link", "to", "cc", "bcc"];
+    let letters = without_signs(&text.to_lowercase());
+    // `Add to note` is no field for a name.
+    let is_whole = |word: &str| WORDS.contains(&word) && (word.len() > 2 || letters == word);
+    PARTS.iter().any(|part| letters.contains(part)) || words(text).any(|word| is_whole(&word))
+}
+
 impl From<RawElement> for FocusedField {
     fn from(field: RawElement) -> Self {
         let value = field.value.unwrap_or_default();
