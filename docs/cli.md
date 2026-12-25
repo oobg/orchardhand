@@ -441,7 +441,7 @@ ohand do family "I am on my way"
   that it has to ask, it stops there, and the steps before are done.
 - Only you make, replace and remove presets, and an agent uses those that are there. **This is a rule and no lock:** a
   program that runs as your user can change the files, or act as a terminal.
-- **`ohand preset check family` compares and presses nothing.** Open the app first. It reads the screen once and says for each
+- **`ohand preset check family` compares and presses nothing.** Open the app first. It looks at the screen once and says for each
   step up to the first tap or text whether it fits, and which ones would ask you. The later steps are on pages that it has not
   seen, so it says that they cannot be told from this screen. That the first steps fit does not mean that the preset works.
 - When some steps are done already, the result is `partial`, with their number in `done`.

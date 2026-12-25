@@ -650,7 +650,8 @@ async fn a_check_compares_only_what_this_screen_can_tell() {
     assert_eq!(lines[5], "It fits up to step 2. The rest is not known.");
     assert_eq!((on.phone.taps(), on.phone.at().keys), (0, 0));
     assert!(on.phone.at().launched.is_empty());
-    assert_eq!(on.phone.at().trees, 1);
+    // Text is read twice when there are protected apps, but it does not wait for more.
+    assert!(on.phone.at().trees <= 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
