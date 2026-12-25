@@ -313,12 +313,15 @@ lines! {
     OthersWait
         "Until it is connected, your other agents cannot use the iPhone."
         "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
+    WillTry
+        "When you paste the invitation, your agent opens the Calculator and presses 7. Keep the iPhone unlocked for that."
+        "초대를 붙여 넣으면 에이전트가 계산기를 열고 7을 누릅니다. 그때까지 아이폰이 잠기지 않게 두세요.";
     PressReturn
         "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
         "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
     OtherWays
-        "If your agent is on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
-        "에이전트가 이 컴퓨터에 있으면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
+        "If you talk to your agent on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
+        "이 컴퓨터에서 에이전트와 대화한다면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
     NoPage
         "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
         "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
@@ -364,6 +367,9 @@ lines! {
     AgentConnectedFrom
         "Your agent is connected. It runs on {detail}."
         "에이전트가 연결됐습니다. 에이전트가 있는 곳은 {detail}.";
+    TriesIt
+        "Now it opens the Calculator and presses 7. If nothing happens, ask it to do that."
+        "이제 에이전트가 계산기를 열고 7을 누릅니다. 아무 일도 없으면 그렇게 해 달라고 하세요.";
     AskIt
         "Ask it to open the Calculator and press 7."
         "계산기를 열고 7을 눌러 달라고 해 보세요.";

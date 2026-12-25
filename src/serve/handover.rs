@@ -319,6 +319,7 @@ pub(super) fn take_to_invite(
     iphone: &str,
     name: String,
     rights: Rights,
+    starts: bool,
 ) -> Result<Inviting> {
     let failed = |e: io::Error| Error::Invalid(format!("nobody was invited: cannot lock: {e}"));
     let runs = open_named(store, INVITING_LOCK).map_err(failed)?;
@@ -339,7 +340,7 @@ pub(super) fn take_to_invite(
         }
     }
     let earlier = read(store).map(|answer| answer.id);
-    let (count, is_new, keys) = store.welcome(iphone, name, rights)?;
+    let (count, is_new, keys) = store.welcome(iphone, name, rights, starts)?;
     let taken = Taken {
         count: Some(count),
         is_new,
