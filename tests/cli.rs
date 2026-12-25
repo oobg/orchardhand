@@ -732,7 +732,7 @@ async fn a_swipe_gives_what_the_screen_says_afterwards() {
         number = next;
     }
     // Then there is nothing to read, and the swipe still went out.
-    phone.at().front_after_touch = Some(Front::App(BANK.into()));
+    phone.at().on_lift = Some(Box::new(|phone| phone.front = Front::App(BANK.into())));
     let sent = ask(&mut session, reading(&number)).await;
     assert_eq!(sent.outcome, Ending::Sent);
     assert!(sent.screen.is_none() && sent.app.is_none());
