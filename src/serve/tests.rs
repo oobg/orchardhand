@@ -2954,16 +2954,10 @@ async fn an_agent_hears_that_nothing_moved_after_a_tap() {
     let moved = result(tap(capture)).await;
     assert_eq!(detail(&moved), "", "{moved}");
     server.phone.trouble(Trouble::Frozen);
-    // A slow computer does not always know it by then, and nobody waits for it.
-    let mut still = Value::Null;
-    for _ in 0..5 {
-        let capture = server.look().await;
-        still = result(tap(capture)).await;
-        if detail(&still).contains("Nothing on the screen moved") {
-            return;
-        }
-    }
-    panic!("{}", detail(&still));
+    let capture = server.look().await;
+    let still = result(tap(capture)).await;
+    let detail = detail(&still);
+    assert!(detail.contains("Nothing on the screen moved"), "{detail}");
 }
 
 /// Waits until this is the last entry of the log. The answer comes before it.
