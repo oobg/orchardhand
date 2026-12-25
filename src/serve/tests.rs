@@ -1962,7 +1962,10 @@ async fn agents_read_a_part_of_settings_and_open_its_screens() {
             json!({ "name": "Airplane", "screen": screen }),
             "only a row",
         ),
-        (json!({ "name": "Somebody", "screen": screen }), "Somebody"),
+        (
+            json!({ "name": "Somebody", "screen": screen }),
+            "nothing on the screen",
+        ),
         (
             json!({ "name": "General", "screen": screen, "press": "long" }),
             "only a row",
