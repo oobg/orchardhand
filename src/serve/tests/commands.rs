@@ -252,7 +252,7 @@ fn number(text: &str) -> String {
 
 /// What a person or a program gets, without what is different each time.
 fn told(mut answer: Told) -> String {
-    let list = answer.list.take().map(|list| list.text());
+    let list = answer.list.take().map(|list| list.text("", ""));
     let text = answer.text.take().or(list).unwrap_or_default();
     answer.input = None;
     answer.timing.clear();
