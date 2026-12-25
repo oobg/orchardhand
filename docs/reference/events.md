@@ -173,7 +173,10 @@ name of an app or typed text.
 - When the voice does not work, a warning comes once in the terminal.
 - It is off unless you ask for it, and ends with Control-C or when the connection is closed.
 - It uses `say` on macOS, `spd-say` or `espeak` on Linux, and the voice of Windows.
-- While `ohand serve` runs, it only says who has control.
+- While `ohand serve` runs, it says who has control and what agents do, like "An agent tapped." or "Agents typed 3 times."
+  It never says the name of an agent or an app, typed text or anything from the screen. It does not tell when an agent
+  looks at the screen. It says when something was not sent, and when a finger may still be down.
+  This comes from the activity log, after each action has ended.
 
 **How it was tested:** only with a pretend iPhone and a stand-in for the voice, without sound. Not yet with a real voice.
 

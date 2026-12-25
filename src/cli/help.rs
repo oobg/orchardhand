@@ -239,7 +239,7 @@ pub const MORE: &[More] = &[
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
-            "While `ohand serve` runs, it only shows who has control.",
+            "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
         examples: &[
@@ -1000,6 +1000,44 @@ pub const MORE: &[More] = &[
             "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
         ],
         examples: &["ohand skill remove note"],
+        ..NONE
+    },
+    More {
+        command: "note",
+        group: "Your own names",
+        examples: &["ohand note list"],
+        ..NONE
+    },
+    More {
+        command: "note add",
+        notes: &[
+            "It asks a question, so it needs a person at a terminal.",
+            "At most 200 characters, 5 notes for one app and 50 in total.",
+        ],
+        examples: &[
+            "ohand note add com.apple.mobilenotes \"Search is above the list, after a swipe down\"",
+        ],
+        ..NONE
+    },
+    More {
+        command: "note list",
+        examples: &["ohand note list", "ohand note list --away"],
+        ..NONE
+    },
+    More {
+        command: "note show",
+        examples: &["ohand note show n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note restore",
+        examples: &["ohand note restore n3f9a"],
+        ..NONE
+    },
+    More {
+        command: "note remove",
+        notes: &["It asks a question, so it needs a person at a terminal."],
+        examples: &["ohand note remove n3f9a"],
         ..NONE
     },
     More {
