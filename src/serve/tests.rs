@@ -1934,9 +1934,10 @@ async fn agents_leave_settings_by_themselves() {
     }
 }
 
-/// The ways to leave an app without touching anything in it.
+/// The ways to leave an app without touching anything in it, and without a picture of
+/// what comes next.
 fn leaving() -> [(&'static str, Value); 3] {
-    let steps = |way: &str| json!({ "steps": [{ "action": way }] });
+    let steps = |way: &str| json!({ "steps": [{ "action": way }], "show": false });
     [
         ("iphone_batch", steps("home")),
         ("iphone_batch", steps("back")),
@@ -1997,8 +1998,8 @@ async fn an_agent_leaves_settings_without_a_look_after_the_owner_gave_control_ba
         assert_eq!(left["structuredContent"]["outcome"], "sent", "{left}");
         // Every other input still needs it.
         let before = server.phone.actions();
-        let tap = json!({ "steps": [{ "action": "tap", "name": "Pick" }] });
-        for (tool, arguments) in [("iphone_batch", tap), ("iphone_open_app", open_app())] {
+        let tap = json!({ "name": "Pick" });
+        for (tool, arguments) in [("iphone_tap", tap), ("iphone_open_app", open_app())] {
             let refused = result(server.call(tool, arguments)).await;
             let told = &refused["structuredContent"];
             assert_eq!(told["outcome"], "not_sent", "{refused}");
@@ -2042,19 +2043,19 @@ async fn an_agent_that_missed_the_answer_in_settings_can_leave_it() {
     )
     .await;
     let before = server.phone.actions();
-    let tap = json!({ "steps": [{ "action": "tap", "name": "Pick" }] });
+    let tap = json!({ "name": "Pick" });
     assert_eq!(
-        server.outcome("iphone_batch", tap.clone()).await.0,
+        server.outcome("iphone_tap", tap.clone()).await.0,
         "not_sent"
     );
     assert_eq!(server.phone.actions(), before);
-    let home = json!({ "steps": [{ "action": "home" }] });
+    let home = json!({ "steps": [{ "action": "home" }], "show": false });
     assert_eq!(server.outcome("iphone_batch", home.clone()).await.0, "sent");
     // Everywhere else it still has to look.
     let before = server.phone.actions();
     for (tool, arguments) in [
         ("iphone_batch", home),
-        ("iphone_batch", tap),
+        ("iphone_tap", tap),
         ("iphone_open_app", open_app()),
     ] {
         let refused = result(server.call(tool, arguments)).await;
