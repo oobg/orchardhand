@@ -20,6 +20,7 @@ enum Phase {
     Picture,
     Ready,
     Front,
+    Shrink,
     Other,
 }
 
@@ -65,9 +66,8 @@ fn ms(time: Duration) -> u64 {
 }
 
 impl Times {
-    /// Adds what came after the work on the iPhone.
-    pub fn finish(&mut self, shrink: Duration, total: Duration) {
-        self.shrink = ms(shrink);
+    /// Until the answer was ready for the agent.
+    pub fn finish(&mut self, total: Duration) {
         self.total = ms(total);
     }
 
@@ -132,6 +132,11 @@ impl Clock {
         split(came, began, Instant::now(), &spans)
     }
 
+    /// Pictures are being made smaller until what this gives is dropped.
+    pub fn shrinking(&self) -> impl Drop + use<> {
+        self.begin(Phase::Shrink)
+    }
+
     fn begin(&self, phase: Phase) -> Running {
         Running {
             clock: self.clone(),
@@ -172,14 +177,14 @@ fn split(
         .collect();
     edges.sort_unstable();
     edges.dedup();
-    let mut sums = [Duration::ZERO; 6];
+    let mut sums = [Duration::ZERO; 7];
     for edge in edges.windows(2) {
         let (from, to) = (edge[0], edge[1]);
         let running = spans.iter().filter(|(_, a, b)| *a <= from && *b >= to);
         let phase = running.map(|(phase, ..)| *phase).min();
-        sums[phase.map_or(5, |phase| phase as usize)] += to - from;
+        sums[phase.map_or(6, |phase| phase as usize)] += to - from;
     }
-    let [input, picture, ready, front, other, wait] = sums.map(ms);
+    let [input, picture, ready, front, shrink, other, wait] = sums.map(ms);
     Times {
         total: ms(end - came),
         queue: ms(began - came),
@@ -188,7 +193,7 @@ fn split(
         input,
         wait,
         picture,
-        shrink: 0,
+        shrink,
         other,
     }
 }
@@ -357,6 +362,7 @@ mod tests {
             (Phase::Input, at(800), at(850)),
             (Phase::Front, at(840), at(900)),
             (Phase::Picture, at(900), at(1400)),
+            (Phase::Shrink, at(1420), at(1490)),
         ];
         let times = split(came, at(100), at(1500), &spans);
         let expected = Times {
@@ -365,15 +371,15 @@ mod tests {
             front: 50 + 200 + 50,
             ready: 300,
             input: 50,
-            wait: 50 + 100 + 100,
+            wait: 50 + 100 + 20 + 10,
             picture: 500,
-            shrink: 0,
+            shrink: 70,
             other: 0,
         };
         assert_eq!(times, expected);
         assert_eq!(
             times.line(),
-            "Time: 1500 ms (queue 100, front 300, ready 300, input 50, wait 250, picture 500)"
+            "Time: 1500 ms (queue 100, front 300, ready 300, input 50, wait 180, picture 500, shrink 70)"
         );
         assert_eq!(Times::default().line(), "Time: 0 ms");
     }

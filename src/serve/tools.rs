@@ -29,7 +29,6 @@ use crate::{
     aloud::warn_once,
     cli::{
         alias::check_name,
-        picture,
         runs::{Agent, Kept, Run},
         setup::words::{Line, Words},
     },
@@ -902,15 +901,13 @@ impl Tools {
             return refused(UNCHECKED.into());
         };
         let came = Instant::now();
-        let (mut answer, mut times) = tokio::select! {
+        let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
+        let (answer, mut times) = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
-            answer = self.desk.submit_timed(caller.clone(), order, run) => answer,
+            answer = self.desk.submit_timed(caller.clone(), order, Some(longest), run) => answer,
         };
-        let began = Instant::now();
-        let longest = if small { SMALL_SIDE } else { LONGEST_SIDE };
-        shrink(answer.pictures(), longest).await;
-        times.finish(began.elapsed(), came.elapsed());
+        times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
         match answer {
             Answer::Status(text) | Answer::Text(Text { text, .. }) => {
@@ -926,22 +923,6 @@ impl Tools {
             Answer::Acted(acted) => report(acted, times),
             Answer::Batch(batch) => batch_report(*batch, times),
         }
-    }
-}
-
-/// All at once, on threads that may be busy for a while. One that cannot be read
-/// stays as it is.
-async fn shrink(pictures: Vec<&mut Vec<u8>>, longest: usize) {
-    let running: Vec<_> = pictures
-        .into_iter()
-        .map(|png| {
-            let from = std::mem::take(png);
-            let work = move || picture::shrink(&from, longest).unwrap_or(from);
-            (png, tokio::task::spawn_blocking(work))
-        })
-        .collect();
-    for (png, small) in running {
-        *png = small.await.unwrap_or_default();
     }
 }
 

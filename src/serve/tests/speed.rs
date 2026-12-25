@@ -172,6 +172,19 @@ async fn a_picture_is_small_enough_to_send_quickly() {
     assert_eq!((number(16), number(20)), (402, 874));
 }
 
+/// Only then the desk looks at the rules for the last time.
+#[tokio::test]
+async fn the_desk_makes_pictures_smaller() {
+    let desk = desk_for(&Fake::at_pace(AT_ONCE), Switch::default());
+    let look = desk.submit_timed(caller(), Order::Screenshot, Some(960), None);
+    let (Answer::View(view), times) = look.await else {
+        panic!()
+    };
+    let number = |at: usize| u32::from_be_bytes(view.png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+    assert!(times.shrink > 0, "{times:?}");
+}
+
 /// What comes after an app was opened does not have to wait for it.
 #[tokio::test]
 async fn gets_ready_while_an_app_opens() {
