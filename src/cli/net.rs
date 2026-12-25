@@ -162,7 +162,8 @@ impl Inputs {
     /// Ties the requests to the taps. Listening began at `began`.
     fn tie(mut self, report: &mut Report, began: Instant, steps: &Steps) {
         self.ends();
-        let until = Duration::from_secs_f64(report.seconds);
+        // The time in the report is rounded, and the last tap may not get lost by that.
+        let until = Duration::from_secs_f64(report.seconds) + LOOK;
         let mut inputs = Vec::new();
         for (at, what) in self.sent {
             // What came before belongs to no tap that is listed.
@@ -541,7 +542,7 @@ mod tests {
         },
         control::{
             Connect, Fault, Front, Limits, Say, event,
-            tree::{RawElement, RawTree},
+            tree::{Orientation, RawElement, RawTree},
         },
         elements::Named,
         fake::Fake,
@@ -701,6 +702,9 @@ mod tests {
         phone.show(Front::App(network::SAFARI.into()));
         phone.shows(RawTree {
             size: Some((390.0, 844.0)),
+            // Without these two, nothing is tapped.
+            orientation: Some(Orientation::Portrait),
+            app_name: Some("Safari".into()),
             elements: vec![button("Mina Park", 100.0), button("Pay", 200.0)],
             has_ended: true,
             ..RawTree::default()
@@ -724,13 +728,15 @@ mod tests {
                 show: false,
             };
             let done = keeper::ask(&setup.dir, &setup.address, &tap, &|_| {}, &|| {}).await;
-            assert_eq!(done.unwrap().outcome, Ending::Sent);
+            let done = done.unwrap();
+            assert_eq!(done.outcome, Ending::Sent, "{:?}", done.reason);
         }
         go_on.notify_one();
         let answer = listening.await.unwrap().unwrap();
         assert!(!String::from_utf8_lossy(&answer).contains("Mina"));
         let plain = heard(&setup.dir, &answer, 1, false).unwrap();
-        assert!(plain.contains("\nTaps by ohand: 2.\nTap 1, name not kept, "));
+        let taps = "\nTaps by ohand: 2.\nTap 1, name not kept, ";
+        assert!(plain.contains(taps), "{plain}");
 
         let after = show_tap(&setup.dir, "pay", false).unwrap();
         let lines: Vec<_> = after.lines().collect();
