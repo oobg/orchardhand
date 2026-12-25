@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod look;
+pub mod walk;
 
 pub use look::look;
 
@@ -89,6 +90,8 @@ pub struct Own {
     lines: Vec<String>,
     by: Option<By>,
     steps: Vec<Step>,
+    /// Where it was loaded from. `None` for steps that are not saved.
+    name: Option<String>,
 }
 
 #[derive(Parser)]
@@ -255,6 +258,7 @@ impl Own {
             lines,
             by: None,
             steps,
+            name: None,
         })
     }
 
@@ -287,7 +291,10 @@ impl Own {
         }
         // Somebody may have changed the file.
         let own = Self::new(saved.app, saved.steps).map_err(|e| damaged(e.to_string()))?;
-        Ok(own.made_by(saved.by))
+        Ok(Self {
+            name: Some(name.into()),
+            ..own.made_by(saved.by)
+        })
     }
 
     pub(super) fn made_by(self, by: Option<By>) -> Self {
@@ -601,7 +608,7 @@ pub fn person() -> Option<Box<Person>> {
 // --- Running one ---
 
 /// What is needed of a reading, which `ohand screen --json` gives too.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Page {
     screen_id: String,
     complete: bool,
@@ -609,12 +616,12 @@ struct Page {
     elements: Vec<Element>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct App {
     bundle_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Element {
     #[serde(rename = "type")]
     kind: Kind,
@@ -622,6 +629,7 @@ struct Element {
     value: Option<String>,
     enabled: Option<bool>,
     focused: Option<bool>,
+    on: Option<bool>,
 }
 
 impl Element {
@@ -701,6 +709,8 @@ struct Running<'a> {
     /// The step that was not on a whole screen of the right app.
     differed: Option<usize>,
     timing: Vec<super::answer::Step>,
+    /// The last reading before each step, for [`walk`].
+    seen: Option<&'a mut Vec<walk::Seen>>,
 }
 
 /// Why it did not go on.
@@ -793,6 +803,17 @@ impl Running<'_> {
                 let step = &own.steps[at];
                 page.differs(&own.app, step).map(|why| (at, why))
             });
+            let fits = differs.is_none();
+            if (fits || is_late)
+                && let Some(seen) = &mut self.seen
+            {
+                seen.retain(|seen| seen.at != *steps.end());
+                seen.push(walk::Seen {
+                    at: *steps.end(),
+                    page: page.clone(),
+                    fits,
+                });
+            }
             let Some((at, why)) = differs else {
                 return Ok(page);
             };
@@ -906,35 +927,10 @@ pub async fn run(
     show: bool,
     person: Option<&Person>,
 ) -> Result<Answer> {
-    let went = go_through(dir, address, own, values, show, person).await?;
-    Ok(went.0)
+    go_through(dir, address, own, values, show, person, None).await
 }
 
-/// The same for one that the owner saved, and remembers how it went.
-pub async fn run_saved(
-    dir: &Path,
-    address: &Address,
-    name: &str,
-    values: &[String],
-    show: bool,
-    person: Option<&Person>,
-) -> Result<Answer> {
-    let own = Own::load(dir, name)?;
-    let (answer, differed) = go_through(dir, address, &own, values, show, person).await?;
-    // Nothing else is about the preset, such as a protected app or a lost connection.
-    let went = match differed {
-        Some(at) => Some(Went::Differed(at + 1)),
-        None => (answer.outcome == Ending::Sent).then_some(Went::Worked),
-    };
-    if let Some(went) = went
-        && let Err(why) = uses::note(dir, name, &own.lines, went)
-    {
-        complain!("warning: cannot remember how {name} went: {why}");
-    }
-    Ok(answer)
-}
-
-/// Also the step that did not fit, if that is why it stopped.
+/// Remembers how one went that the owner saved.
 async fn go_through(
     dir: &Path,
     address: &Address,
@@ -942,7 +938,8 @@ async fn go_through(
     values: &[String],
     show: bool,
     person: Option<&Person>,
-) -> Result<(Answer, Option<usize>)> {
+    seen: Option<&mut Vec<walk::Seen>>,
+) -> Result<Answer> {
     let blanks = own.blanks();
     if values.len() != blanks.len() || values.iter().any(String::is_empty) {
         return invalid(match blanks.is_empty() {
@@ -958,6 +955,7 @@ async fn go_through(
         has_sent: false,
         differed: None,
         timing: Vec::new(),
+        seen,
     };
     let ended = match running.go(values, show, person).await {
         // An error does not say that some steps were done already.
@@ -968,8 +966,26 @@ async fn go_through(
         Ok(answer) => running.finish(answer),
     };
     match ended {
-        Ended::Answered(answer) => Ok((*answer, running.differed)),
+        Ended::Answered(answer) => {
+            if let Some(name) = &own.name {
+                note(dir, name, own, &answer, running.differed);
+            }
+            Ok(*answer)
+        }
         Ended::Failed(error) => Err(error),
+    }
+}
+
+/// `differed`: the step that did not fit, if that is why it stopped.
+fn note(dir: &Path, name: &str, own: &Own, answer: &Answer, differed: Option<usize>) {
+    // Nothing else is about the preset, such as a protected app or a lost connection.
+    let went = match differed {
+        Some(at) => Went::Differed(at + 1),
+        None if answer.outcome == Ending::Sent => Went::Worked,
+        None => return,
+    };
+    if let Err(why) = uses::note(dir, name, &own.lines, went) {
+        complain!("warning: cannot remember how {name} went: {why}");
     }
 }
 

@@ -159,7 +159,8 @@ async fn the_owner_sees_which_preset_stopped_fitting() {
     let file = dir.join("presets/note.json");
     let saved = std::fs::read(&file).unwrap();
     let does = async || {
-        own::run_saved(dir, &on.address, "note", &[], false, None)
+        let own = Own::load(dir, "note").unwrap();
+        own::run(dir, &on.address, &own, &[], false, None)
             .await
             .unwrap()
     };
@@ -192,6 +193,13 @@ async fn the_owner_sees_which_preset_stopped_fitting() {
     );
     let shown = own::show(dir, "note").unwrap();
     assert!(shown.contains("The preset was not changed"), "{shown}");
+    // A walk does the same steps, so it counts too.
+    let own = Own::load(dir, "note").unwrap();
+    let (answer, _) = own::walk::walk(dir, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(code(&answer), "screen_differs");
+    assert!(listed().contains("the last 2 times"), "{}", listed());
     // Nothing of the screen is kept, and an older ohand can still read the preset.
     let kept = std::fs::read_to_string(dir.join("preset-uses/note.json")).unwrap();
     assert!(!kept.contains("Mina") && !kept.contains("Write"), "{kept}");
@@ -832,4 +840,67 @@ async fn a_check_follows_the_rules_of_a_reading() {
         "{code:?} {said}"
     );
     assert!(!said.contains("1. tap"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walk_says_where_a_screen_reader_cannot_go_on() {
+    use own::walk::{Reached, plain, walk};
+    let on = Setup::new(&[
+        page(&[("Notes", TEXT), ("New", BUTTON)]),
+        page(&[("Body", FIELD), ("", BUTTON), ("Save", TEXT)]),
+    ])
+    .await;
+    let steps = "tap --type button --name New\ntap --type button --name Save";
+    let own = Own::read(APP, steps).unwrap();
+    let (answer, walked) = walk(&on.folder.0, &on.address, &own, &[], None)
+        .await
+        .unwrap();
+    // It ends like the same preset without this.
+    assert_eq!((answer.outcome, answer.done), (Ending::Partial, Some(1)));
+    assert_eq!((code(&answer), on.phone.taps()), ("screen_differs", 1));
+    let reached: Vec<_> = walked.iter().map(|it| it.reached).collect();
+    assert_eq!(reached, [Reached::Yes, Reached::No]);
+    assert_eq!((walked[0].before, walked[0].changed), (Some(1), Some(true)));
+    assert_eq!(walked[1].without_name, 1);
+    let said = plain(&walked);
+    assert!(said.contains("This name is there as text"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walk_asks_and_refuses_like_the_preset() {
+    use own::walk::{Reached, walk};
+    let on = Setup::new(&[
+        page(&[("Chat", TEXT), ("Send", BUTTON)]),
+        page(&[("Chat", TEXT), ("Send", BUTTON)]),
+    ])
+    .await;
+    let own = Own::read(APP, "tap --type button --name Send").unwrap();
+    let go = async |person: Option<bool>| {
+        let person = person.map(|says| on.person(says));
+        walk(&on.folder.0, &on.address, &own, &[], person.as_deref())
+            .await
+            .unwrap()
+    };
+    let (answer, walked) = go(None).await;
+    assert_eq!((code(&answer), on.phone.taps()), ("needs_person", 0));
+    assert_eq!(walked[0].reached, Reached::NotKnown);
+    let (answer, walked) = go(Some(false)).await;
+    assert_eq!((answer.outcome, on.phone.taps()), (Ending::NotSent, 0));
+    assert_eq!(walked[0].reached, Reached::NotKnown);
+    let (answer, walked) = go(Some(true)).await;
+    assert_eq!((answer.outcome, on.phone.taps()), (Ending::Sent, 1));
+    // The screen says the same as before, which is worth a question.
+    assert_eq!(walked[0].changed, Some(false));
+
+    on.phone.at().front = Front::App(BANK.into());
+    let taps = on.phone.taps();
+    let bank = Own::read(BANK, "tap --type button --name New").unwrap();
+    let (answer, walked) = walk(&on.folder.0, &on.address, &bank, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(
+        (walked[0].reached, on.phone.taps()),
+        (Reached::NotKnown, taps)
+    );
 }
