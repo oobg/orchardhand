@@ -7,7 +7,7 @@ use super::{calls::Call, reason::Code};
 use crate::{
     check::{Language, Refusal},
     control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, List, Named, Part, Spot, Unclear},
+    elements::{Choice, Kind, List, Named, Part, Spot, Unclear},
 };
 
 /// `capture` names the picture the caller has just looked at. Without it, the
@@ -111,12 +111,20 @@ pub enum Move {
         y: f64,
         press: Press,
     },
+    /// What has this name on the screen right before it.
+    TapNamed {
+        name: String,
+        kind: Option<Kind>,
+        press: Press,
+    },
     Swipe {
         way: Way,
     },
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        /// Only into the field with this name.
+        into: Option<Named>,
     },
     Open {
         app: String,
@@ -363,6 +371,7 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
+            Unclear::Risky => Code::Risky,
         };
         Self::new(code, unclear.to_string())
     }

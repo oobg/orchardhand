@@ -298,12 +298,23 @@ struct Type {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Step {
-    /// Tap one point, in the app that is expected in front.
+    /// Tap one point, or one thing by its name, in the app that is expected in front.
     Tap {
-        /// 0 is the left edge of the screen, 1 the right edge.
-        x: f64,
+        /// 0 is the left edge of the screen, 1 the right edge. Needs `y`.
+        #[serde(default)]
+        x: Option<f64>,
         /// 0 is the top edge of the screen, 1 the bottom edge.
-        y: f64,
+        #[serde(default)]
+        y: Option<f64>,
+        /// Instead of a point: exactly the name of one thing, like in
+        /// iphone_read_screen. The screen is read right before, so this also works after
+        /// a text. The batch stops when not exactly one thing fits, or when the name says
+        /// that it may not be undone.
+        #[serde(default)]
+        name: Option<String>,
+        /// Only something of this type, like in iphone_read_screen.
+        #[serde(default, rename = "type")]
+        kind: Option<ElementKind>,
         #[serde(default)]
         press: Press,
     },
@@ -311,9 +322,18 @@ enum Step {
     Scroll { direction: Direction },
     /// Type into the field that the step before it tapped. It waits for the cursor and
     /// the keyboard on the screen, and stops when there are none, when the field may be
-    /// for a password, or when the field ends up with another text. Look again before
-    /// you tap or scroll after it.
-    Type { text: String },
+    /// for a password, or when the field ends up with another text. After it, only
+    /// tap by name, or look again before you tap a point or scroll.
+    Type {
+        text: String,
+        /// Type only if the field with exactly this name has the cursor. Needed when the
+        /// step before tapped a button that opens the field.
+        #[serde(default)]
+        name: Option<String>,
+        /// Only a field of this type, like in iphone_read_screen.
+        #[serde(default, rename = "type")]
+        kind: Option<ElementKind>,
+    },
     /// Bring an app to the front. The next steps are for this app.
     OpenApp {
         /// Its bundle ID, its exact name or a name from iphone_names.
@@ -354,12 +374,35 @@ impl Step {
                 .ok_or("seconds must be between 0 and 10")
         };
         Ok(match self {
-            Self::Tap { x, y, press } => Move::Tap {
-                at: Point::new(x, y).map_err(|e| e.to_string())?,
-                press: press.into(),
-            },
+            Self::Tap {
+                x,
+                y,
+                name,
+                kind,
+                press,
+            } => {
+                let press = press.into();
+                match (name, x, y, kind) {
+                    (Some(name), None, None, kind) => Move::TapNamed { name, kind, press },
+                    (None, Some(x), Some(y), None) => Move::Tap {
+                        at: Point::new(x, y).map_err(|e| e.to_string())?,
+                        press,
+                    },
+                    _ => {
+                        return Err(
+                            "a tap needs either x and y, or name, which can have type".into()
+                        );
+                    }
+                }
+            }
             Self::Scroll { direction } => Move::Scroll(direction.into()),
-            Self::Type { text } => Move::Type(text),
+            Self::Type { text, name, kind } => {
+                if name.is_none() && kind.is_some() {
+                    return Err("the type of a field needs its name too".into());
+                }
+                let into = name.map(|name| Named::only(name, kind));
+                Move::Type { text, into }
+            }
             Self::OpenApp { app } => Move::Open(app),
             Self::Home => Move::Home,
             Self::Back => Move::Back,
