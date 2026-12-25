@@ -775,6 +775,39 @@ async fn a_server_that_stops_answers_its_commands() {
     assert!(ended.is_ok(), "nobody is left");
 }
 
+/// `ohand update` relies on both: a server that starts while the owner has control
+/// connects only once agents have it, and what is running shows.
+#[tokio::test]
+async fn a_new_server_connects_once_control_is_returned() {
+    let take = |store: &Store| {
+        store.take().unwrap();
+    };
+    let both = both_with(Fake::default(), take).await;
+    let look = async || {
+        let found = keeper::check(&both.dir, &both.address).await.unwrap();
+        crate::cli::status::Status::of(found.unwrap(), Default::default())
+    };
+    let status = look().await;
+    assert!(!status.connected);
+    let store = Store::open(&both.dir).unwrap();
+    crate::serve::handover::give(&store).unwrap();
+    let connects = async {
+        while !look().await.connected {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), connects).await.unwrap();
+    assert!(look().await.reason.is_none());
+    assert_eq!(both.ask(Request::Screen).await.outcome, Ending::Ok);
+    let busy = async {
+        in_use(&both.server.phone).await;
+        look().await
+    };
+    let (_, status) = tokio::join!(both.ask(long_text()), busy);
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["reason"]["code"], "in_use", "{status}");
+}
+
 /// The process ends with the last command when the iPhone did not answer. The next
 /// command can come before it let go.
 #[tokio::test]

@@ -328,11 +328,15 @@ case "$(uname -s)" in
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no given=no setup=yes check=no
+# What `ohand update` uses: --replaces FILE goes on only when this script installed that
+# program, and --has-autostart fails when it does not start at login.
+action=install replaces='' from='' autostart=keep download=no given=no setup=yes check=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift ;;
+    --replaces) [ $# -ge 2 ] || usage; replaces=$2; shift ;;
+    --has-autostart) action=has_autostart ;;
     --download) download=yes ;;
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
@@ -351,6 +355,11 @@ for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
 done
 
+if [ "$action" = has_autostart ]; then
+  is_ours autostart "$AUTOSTART" || die "ohand does not start at login"
+  exit
+fi
+
 if [ "$action" = remove_autostart ]; then
   [ "$check" = no ] || usage
   if is_ours autostart "$AUTOSTART"; then
@@ -367,6 +376,10 @@ if [ "$action" = remove_autostart ]; then
 fi
 
 installed=$(recorded program)
+if [ -n "$replaces" ]; then
+  [ -n "$installed" ] && [ "$installed" -ef "$replaces" ] ||
+    die "$replaces was not installed by this script"
+fi
 BIN_DIR=${OHAND_INSTALL_DIR:-}
 if [ -z "$BIN_DIR" ]; then
   if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR=$(usual_folder); fi
