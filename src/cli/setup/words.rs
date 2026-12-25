@@ -527,6 +527,57 @@ lines! {
     StartIt
         "To let an agent use it, run `{ohand} serve`. Then run `{ohand} invite` in another window."
         "에이전트가 쓰게 하려면 `{ohand} serve` 명령을 실행하세요. 그다음 다른 창에서 `{ohand} invite` 명령을 실행하세요.";
+
+    // `ohand take`, `ohand give` and who is connected.
+    TookIt
+        "You have control. Agents can do nothing until you run `{ohand} give`."
+        "이제 에이전트는 아이폰을 쓸 수 없습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    GiveNeeds
+        "Before you can give control back, something has to be solved. {detail}"
+        "에이전트가 다시 쓰게 하기 전에 해결할 것이 있습니다. 이유는 영어로 이렇습니다. {detail}";
+    WaitsForStop
+        "Waiting until everything has stopped."
+        "모두 멈출 때까지 기다리고 있습니다.";
+    NothingRan
+        "No server and no background process was running, so nothing had to stop. A command with --runner that is running goes on until it ends."
+        "실행 중인 서버나 다른 작업이 없어서 멈출 것이 없었습니다. --runner를 붙인 명령이 실행 중이면 그 명령은 끝까지 갑니다.";
+    AllStopped
+        "Everything that waited is cancelled, and nothing is held down. An input that was running may have arrived."
+        "기다리던 작업은 모두 취소했고, 눌린 채로 남은 것도 없습니다. 하고 있던 입력은 이미 들어갔을 수 있습니다.";
+    CommandsSilent
+        "The background process of the commands did not say that everything stopped. Check the iPhone's screen. If something still happens there, run `{ohand} stop`."
+        "모두 멈췄는지 명령의 백그라운드 작업에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 `{ohand} stop` 명령을 실행하세요.";
+    NotLifted
+        "Agents are stopped, but the iPhone did not confirm that the last finger or key was lifted. Look at the iPhone itself. Once nothing is pressed, run `{ohand} take --checked`. If you cannot see the screen, restart the iPhone first. An agent must not do this for you."
+        "에이전트는 멈췄지만, 마지막에 누른 손가락이나 키를 뗐는지 아이폰에서 확인되지 않았습니다. 아이폰을 직접 확인하세요. 눌린 것이 없으면 `{ohand} take --checked` 명령을 실행하세요. 화면을 볼 수 없으면 먼저 아이폰을 다시 시작하세요. 에이전트가 대신 하게 하지 마세요.";
+    StopUnknown
+        "You have control, but the settings cannot be read, so this cannot tell whether everything has stopped. Look at the iPhone itself."
+        "에이전트가 더는 아이폰을 쓸 수 없지만, 설정을 읽을 수 없어 모두 멈췄는지는 알 수 없습니다. 아이폰을 직접 확인하세요.";
+    ServerSilent
+        "The server did not say that everything stopped. Check the iPhone's screen. If something still happens there, stop the server."
+        "모두 멈췄는지 서버에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 서버를 멈추세요.";
+    GaveIt
+        "Agents have control. They have to look at the screen again first. An agent that may not see the screen can open apps right away."
+        "이제 에이전트가 아이폰을 쓸 수 있습니다. 에이전트는 먼저 화면을 다시 봐야 합니다. 화면을 볼 수 없는 에이전트는 바로 앱을 열 수 있습니다.";
+    GaveBefore
+        "Agents already have control."
+        "에이전트가 이미 아이폰을 쓸 수 있습니다.";
+    KeptOut
+        "You have control. To return it to the agents, run `{ohand} give`."
+        "지금은 에이전트가 아이폰을 쓸 수 없습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    OneAgent
+        "This agent is called {detail}."
+        "에이전트의 이름은 {detail}입니다.";
+    NoAgent
+        "No agent is connected to this iPhone."
+        "이 아이폰에 연결된 에이전트가 없습니다.";
+    ToDisconnect
+        "To disconnect one, run `{ohand} disconnect` with its ID."
+        "연결을 끊으려면 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    AgentsGone
+        "Number of agents disconnected: {detail}."
+        "연결을 끊은 에이전트는 {detail}개입니다.";
+
     // Accepting a draft with `ohand skill accept`.
     DraftOpens
         "This opens the app {detail}, and then does these steps."
@@ -570,7 +621,7 @@ lines! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
     pub line: Line,
-    detail: Option<Detail>,
+    detail: Option<Box<Detail>>,
 }
 
 /// The same in each language, unless it is made of words.
@@ -595,10 +646,10 @@ impl Words {
 
     /// For what is said differently in each language.
     pub fn of(line: Line, detail: impl Fn(Language) -> String) -> Self {
-        let detail = Some(Detail {
+        let detail = Some(Box::new(Detail {
             english: detail(Language::English),
             korean: detail(Language::Korean),
-        });
+        }));
         Self { line, detail }
     }
 
