@@ -198,10 +198,10 @@ whys! { ANSWERS:
         "앞서 보낸 입력이 아이폰에 닿았는지 알 수 없습니다.";
     OWNER_HAS_CONTROL
         "the owner has control. Only the owner returns it, with `ohand give`"
-        "제어권이 주인에게 있습니다. 주인만 `ohand give` 명령으로 돌려줄 수 있습니다.";
+        "주인이 아이폰을 되찾아서, 지금은 에이전트가 쓸 수 없습니다. 주인만 `ohand give` 명령으로 다시 쓰게 할 수 있습니다.";
     OWNER_TOOK_CONTROL
         "the owner took control after this was asked for. Look again before you go on"
-        "이 명령을 보낸 뒤에 주인이 제어권을 가져갔습니다. 계속하기 전에 화면을 다시 확인하세요.";
+        "이 명령을 보낸 뒤에 주인이 아이폰을 되찾았습니다. 계속하기 전에 화면을 다시 확인하세요.";
     LOCKED
         "the iPhone is locked"
         "아이폰이 잠겨 있습니다.";
