@@ -31,6 +31,7 @@ use crate::{
         alias::check_name,
         picture,
         runs::{Agent, Kept, Run},
+        screen_state::ScreenState,
         setup::words::{Line, Words},
     },
     control::{self, keys::Layout},
@@ -75,6 +76,14 @@ enum Outcome {
 enum Reason {
     /// The user took control. It is not sent later.
     TakenOver,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Status {
+    /// `ready`, or why it cannot be controlled.
+    status: String,
+    /// Only a hint, `age_ms` old. It does not count as a look for your next input.
+    screen: ScreenState,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -517,12 +526,14 @@ pub struct Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Check whether the iPhone can be controlled right now.",
+        description = "Check whether the iPhone can be controlled right now, and what was last known \
+                       about its screen.",
         annotations(
             title = "iPhone status",
             read_only_hint = true,
             open_world_hint = false
-        )
+        ),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<Status>()
     )]
     async fn iphone_status(
         &self,
@@ -913,7 +924,19 @@ impl Tools {
         times.finish(began.elapsed(), came.elapsed());
         let time = ContentBlock::text(times.line());
         match answer {
-            Answer::Status(text) | Answer::Text(Text { text, .. }) => {
+            Answer::Status(status, screen) => {
+                let said = [status.clone(), serde_json::json!(screen).to_string()];
+                let answer = Status {
+                    status,
+                    screen: *screen,
+                };
+                let mut result = CallToolResult::structured(serde_json::json!(answer));
+                // Not every agent gets the other form.
+                result.content = said.map(ContentBlock::text).into();
+                result.content.push(time);
+                result
+            }
+            Answer::Text(Text { text, .. }) => {
                 CallToolResult::success(vec![ContentBlock::text(text), time])
             }
             Answer::Failed(why) => CallToolResult::error(vec![ContentBlock::text(why), time]),

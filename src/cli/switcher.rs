@@ -93,6 +93,12 @@ impl Memory {
         }
     }
 
+    /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
+    pub fn known(&self) -> ScreenState {
+        let rules = self.folder.clone().map(Rules::in_folder);
+        rules.map_or_else(|| ScreenState::nothing(None), |rules| self.state(&rules))
+    }
+
     /// Right before a reading that goes to [`Self::was_told`].
     pub(crate) fn asks(&self) -> When {
         self.watch.shown.asks()

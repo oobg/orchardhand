@@ -1,6 +1,7 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code};
@@ -309,7 +310,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Why {
     pub code: String,
     pub message: String,

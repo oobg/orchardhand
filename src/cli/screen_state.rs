@@ -7,6 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::time::Instant;
@@ -32,7 +33,7 @@ const HOME_TWICE: Duration = Duration::from_secs(1);
 const DRAWS: Duration = Duration::from_secs(1);
 
 /// What nobody knows is `unknown`. `null` means that there is none.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenState {
     pub v: u32,
     /// When the oldest part of this was asked for. `unknown` when `app` is `hidden`.
@@ -49,20 +50,20 @@ pub struct ScreenState {
     pub reason: Option<Why>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Age {
     Known(u64),
     Unknown(Unknown),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Unknown {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     App,
@@ -72,7 +73,7 @@ pub enum Place {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cover {
     /// Something of iOS, such as Control Center. Nobody can tell which.
@@ -80,7 +81,7 @@ pub enum Cover {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Keyboard {
     Korean,
@@ -103,6 +104,17 @@ impl ScreenState {
             sure: false,
             reason,
         }
+    }
+
+    /// The bundle ID of the app that it names.
+    pub fn names(&self) -> Option<&str> {
+        let app = self.app.as_deref();
+        app.filter(|app| ![HIDDEN, UNKNOWN].contains(app))
+    }
+
+    /// Whether it says anything about the screen.
+    pub fn says_something(&self) -> bool {
+        *self != Self::nothing(self.reason.clone())
     }
 
     /// For a person.
