@@ -2178,7 +2178,7 @@ async fn an_agent_picks_by_number_and_gets_the_next_list() {
     let downs: Vec<_> = actions.iter().filter(|a| a.starts_with("down")).collect();
     assert_eq!(downs, ["down 0.5 0.5", "down 0.5 0.75", "down 0.5 0.25"]);
     assert_eq!(server.phone.looks(), 0);
-    let log = std::fs::read_to_string(server.store.dir().join("actions.jsonl")).unwrap();
+    let log = logged_actions(&server.store, "iphone_tap", "sent").await;
     for private in ["Recipes", "Delete", "Secret", "recipes", "secret"] {
         assert!(!log.contains(private), "{private}: {log}");
     }
