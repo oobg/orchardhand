@@ -150,8 +150,6 @@ pub struct Spot {
 }
 
 impl Spot {
-    /// Its name and type have to be there. Only when several have them, the one that is
-    /// where this was is meant.
     /// The point this far to the right of its middle and below it, all as fractions of the
     /// screen. It can be outside of the screen.
     pub fn beside(&self, tree: &Tree, by: (f64, f64)) -> Result<(f64, f64), Unclear> {
@@ -162,6 +160,8 @@ impl Spot {
         Ok((at.x / width + by.0, at.y / height + by.1))
     }
 
+    /// Its name and type have to be there. Only when several have them, the one that is
+    /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
         let mut named = Named {
             name: self.name.clone(),
@@ -228,6 +228,8 @@ pub enum Wanted {
 }
 
 impl Wanted {
+    /// Its name and type have to be there. Only when several have them, the one that is
+    /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
         match self {
             Self::Named(named) => find(tree, named),
