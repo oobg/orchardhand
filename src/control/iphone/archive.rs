@@ -123,6 +123,12 @@ impl<'a> Item<'a> {
         matches!(self.value, Value::Boolean(_))
     }
 
+    /// The value for a key that is a text.
+    pub fn entry(self, key: &str) -> Option<Self> {
+        let mut entries = self.entries()?.into_iter();
+        entries.find(|(k, _)| k.text() == Some(key))?.1
+    }
+
     pub fn shape(self) -> String {
         let class = self.field("$class").and_then(|c| c.field("$classname"));
         if let Some(class) = class.and_then(Self::text) {

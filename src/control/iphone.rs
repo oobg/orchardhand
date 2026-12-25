@@ -6,10 +6,14 @@
 //! quiet for a minute and come back. So a failed service is opened again inside
 //! the same tunnel, and only a closed tunnel counts as a lost connection.
 
+mod archive;
+mod dtx;
+mod listen;
 mod motion;
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
@@ -41,11 +45,12 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+use listen::{Listener, Shown};
 use motion::Motion;
 
 use super::{
-    App, Asking, Button, Changes, Connect, Device, Fault, Front, Input, Launch, Listing, Power,
-    Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch, Listing,
+    Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
     tree::{Orientation, RawTree, Unread},
 };
 use crate::{
@@ -55,8 +60,6 @@ use crate::{
     proxy::LocalProxy,
 };
 
-mod archive;
-mod dtx;
 mod tree;
 
 type Socket = Box<dyn ReadWrite>;
@@ -212,7 +215,9 @@ fn route_to(host: IpAddr, port: u16) -> Option<IpAddr> {
 pub struct IPhone {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
+    system_screens: Vec<String>,
     questions: Arc<Mutex<Questions>>,
+    last_list: LastList,
     /// Asks for the battery, apart from what inputs depend on.
     power: Arc<Mutex<Option<LockdownClient>>>,
     /// Apart from the rest, because reading the list of apps is not cut off.
@@ -225,6 +230,7 @@ pub struct IPhone {
     buttons: Option<IndigoHidClient<Socket>>,
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
+    listener: Option<Listener>,
     has_emoji_keyboard: Arc<AtomicBool>,
 }
 
@@ -274,15 +280,18 @@ impl IPhone {
         let questions = Questions {
             adapter: adapter.clone(),
             rsd: rsd.clone(),
-            system_screens,
+            system_screens: system_screens.clone(),
             processes: None,
             settings: None,
             has_emoji_keyboard: Arc::default(),
+            last_list: Arc::default(),
         };
         Self {
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
+            last_list: questions.last_list.clone(),
             adapter,
             rsd,
+            system_screens,
             questions: Arc::new(Mutex::new(questions)),
             power: Arc::default(),
             turns,
@@ -292,7 +301,32 @@ impl IPhone {
             buttons: None,
             keyboard: None,
             stream: None,
+            listener: None,
         }
+    }
+
+    /// Start to hear about the app in front, unless that is under way already.
+    fn listen(&mut self) {
+        if self.listener.as_ref().is_some_and(Listener::is_live) {
+            return;
+        }
+        let Some(service) = self.rsd.services.get(listen::SERVICE) else {
+            return;
+        };
+        let (mut opener, port) = (self.adapter.clone(), service.port);
+        let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+        self.listener = Some(Listener::start(
+            open,
+            Sidelines {
+                questions: self.questions.clone(),
+                adapter: self.adapter.clone(),
+                rsd: self.rsd.clone(),
+                system_screens: self.system_screens.clone(),
+                settings: Mutex::default(),
+                has_emoji_keyboard: self.has_emoji_keyboard.clone(),
+                last_list: self.last_list.clone(),
+            },
+        ));
     }
 
     /// For one look over a connection that the caller made.
@@ -323,6 +357,7 @@ impl IPhone {
             in_front: processes_in_front(&list)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|p| !p.is_page)
                 .map(|p| p.name)
                 .collect(),
         })
@@ -530,10 +565,25 @@ struct Questions {
     settings: Option<LockdownClient>,
     /// As of the last answer.
     has_emoji_keyboard: Arc<AtomicBool>,
+    last_list: LastList,
 }
+
+/// The last list that an input got.
+type LastList = Arc<std::sync::Mutex<Option<Got>>>;
+
+struct Got {
+    asked: Instant,
+    answered: Instant,
+    shown: HashMap<i64, Shown>,
+}
+
+/// After an answer, an input often asks again within this time. Another question in
+/// between would make it wait for both.
+const NEXT_QUESTION: Duration = Duration::from_secs(2);
 
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
+        let asked = Instant::now();
         let service = RemoteServerClient::<Socket>::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
@@ -557,13 +607,74 @@ impl Questions {
             return Ok(front_without_list(locked));
         };
         let has_emoji = processes_in_front(&list)
-            .is_some_and(|shown| shown.iter().any(InFront::is_emoji_keyboard));
+            .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
         self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
+        if let Some(shown) = shown_in(&list) {
+            *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(Got {
+                asked,
+                answered: Instant::now(),
+                shown,
+            });
+        }
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
     async fn process_list(&mut self) -> Result<Vec<Dictionary>, Fault> {
         retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes)
+    }
+}
+
+/// What the listener has to ask for. The lock has a connection of its own here, so
+/// that it never waits for the list.
+struct Sidelines {
+    questions: Arc<Mutex<Questions>>,
+    adapter: AdapterHandle,
+    rsd: RsdHandshake,
+    system_screens: Vec<String>,
+    settings: Mutex<Option<LockdownClient>>,
+    has_emoji_keyboard: Arc<AtomicBool>,
+    last_list: LastList,
+}
+
+/// The processes in front, by their number.
+fn shown_in(list: &[Dictionary]) -> Option<HashMap<i64, Shown>> {
+    let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
+    shown
+        .map(|p| {
+            let number = p.get("pid").and_then(Value::as_signed_integer)?;
+            Some((number, shown_from(p)))
+        })
+        .collect()
+}
+
+impl listen::Ask for Sidelines {
+    async fn list(&self) -> Option<HashMap<i64, Shown>> {
+        let list = self.questions.lock().await.process_list().await.ok()?;
+        shown_in(&list)
+    }
+
+    fn is_busy(&self) -> bool {
+        let last = self.last_list.lock().unwrap_or_else(|e| e.into_inner());
+        let is_next_near = last
+            .as_ref()
+            .is_some_and(|got| got.answered.elapsed() < NEXT_QUESTION);
+        is_next_near || self.questions.try_lock().is_err()
+    }
+
+    fn last_list(&self) -> Option<(Instant, HashMap<i64, Shown>)> {
+        let last = self.last_list.lock().unwrap_or_else(|e| e.into_inner());
+        last.as_ref().map(|got| (got.asked, got.shown.clone()))
+    }
+
+    async fn is_locked(&self) -> Option<bool> {
+        let mut settings = self.settings.lock().await;
+        retried!(try_locked, &self.adapter, &self.rsd, &mut settings).ok()?
+    }
+
+    fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
+        let has_emoji = shown.values().any(Shown::is_emoji_keyboard);
+        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
+        front_among(shown.values(), &self.system_screens)
     }
 }
 
@@ -792,6 +903,7 @@ impl Device for IPhone {
         if !self.stream.as_ref().is_some_and(LiveStream::is_live) {
             // Input services have to be opened after the stream they rely on.
             self.release().await;
+            self.listen();
             match media::start(&mut self.adapter, &self.rsd).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
@@ -803,6 +915,7 @@ impl Device for IPhone {
                 }
             }
         }
+        self.listen();
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
@@ -813,13 +926,33 @@ impl Device for IPhone {
         self.touches = None;
         self.buttons = None;
         self.unplug().await;
-        if let Some(stream) = self.stream.take() {
-            stream.stop().await;
-        }
+        let (stream, listener) = (self.stream.take(), self.listener.take());
+        tokio::join!(
+            async {
+                if let Some(stream) = stream {
+                    stream.stop().await;
+                }
+            },
+            async {
+                if let Some(listener) = listener {
+                    listener.stop().await;
+                }
+            },
+        );
+    }
+
+    fn fronts(&mut self) -> Option<Fronts> {
+        self.listener.as_ref()?.heard()
     }
 
     fn changes(&mut self) -> Option<Changes> {
         self.stream.as_ref().map(|s| s.changes.subscribe())
+    }
+
+    fn is_flickering(&mut self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|s| s.is_flickering.load(Ordering::Acquire))
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
@@ -870,6 +1003,7 @@ impl Device for IPhone {
 struct LiveStream {
     stop: oneshot::Sender<()>,
     last_packet: Arc<watch::Sender<Instant>>,
+    is_flickering: Arc<AtomicBool>,
     changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -881,6 +1015,8 @@ impl LiveStream {
         let seen = last_packet.clone();
         let changes = Arc::new(watch::Sender::new(Scene::default()));
         let changed = changes.clone();
+        let is_flickering = Arc::new(AtomicBool::new(false));
+        let flickers = is_flickering.clone();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
             loop {
@@ -891,10 +1027,13 @@ impl LiveStream {
                         let Some(packet) = packet else { return };
                         let now = Instant::now();
                         seen.send_replace(now);
-                        if let media::Packet::Video(data) = packet
-                            && let Some(scene) = motion.take(&data, now)
-                        {
-                            changed.send_replace(scene);
+                        if let media::Packet::Video(data) = packet {
+                            let scene = motion.take(&data, now);
+                            // Before the scene, which counts for less then.
+                            flickers.store(motion.is_flickering(), Ordering::Release);
+                            if let Some(scene) = scene {
+                                changed.send_replace(scene);
+                            }
                         }
                     }
                 }
@@ -905,6 +1044,7 @@ impl LiveStream {
             stop,
             last_packet,
             changes,
+            is_flickering,
             task,
         }
     }
@@ -953,24 +1093,28 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
         Some(true) => return Front::Locked,
         None => return Front::Unclear("the iPhone did not say if it is locked".into()),
     }
-    let Some(mut in_front) = processes_in_front(list) else {
+    let Some(in_front) = processes_in_front(list) else {
         return Front::Unclear("the iPhone did not say".into());
     };
-    let all = in_front.len();
-    in_front.retain(|p| p.name != HOME_SCREEN);
-    if in_front.len() == all {
+    front_among(&in_front, system_screens)
+}
+
+fn front_among<'a>(
+    in_front: impl IntoIterator<Item = &'a Shown>,
+    system_screens: &[String],
+) -> Front {
+    let (home, others): (Vec<_>, Vec<_>) =
+        in_front.into_iter().partition(|p| p.name == HOME_SCREEN);
+    if home.is_empty() {
         return Front::Unclear("the Home Screen is not running".into());
     }
-    in_front.retain(|p| {
-        let draws_widgets = |id: &String| id.starts_with(WIDGETS);
-        !system_screens.contains(&p.name)
-            && !p.is_emoji_keyboard()
-            && !p.bundle_id.as_ref().is_some_and(draws_widgets)
+    let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
+    apps.retain(|p| {
+        !system_screens.contains(&p.name) && !p.is_emoji_keyboard() && !draws_widgets(p)
     });
-    let is_page = |p: &Dictionary| is_in_front(p) == Some(true) && shows_web_pages(p);
-    match in_front.as_slice() {
+    match apps.as_slice() {
         // Some app shows that page, and the iPhone did not say which.
-        [] if list.iter().any(is_page) => Front::Unclear("a web page without its app".into()),
+        [] if !pages.is_empty() => Front::Unclear("a web page without its app".into()),
         [] => Front::Home,
         [one] => match &one.bundle_id {
             Some(id) => Front::App(id.clone()),
@@ -980,10 +1124,10 @@ fn front_of(list: &[Dictionary], locked: Option<bool>, system_screens: &[String]
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct InFront {
-    name: String,
-    bundle_id: Option<String>,
+/// Seen as in front on a Home Screen with a widget, along with what is really there.
+fn draws_widgets(p: &Shown) -> bool {
+    let id = p.bundle_id.as_deref();
+    id.is_some_and(|id| id.starts_with(WIDGETS))
 }
 
 /// iOS draws web pages in processes of its own, which it marks along with the app
@@ -996,7 +1140,7 @@ fn shows_web_pages(p: &Dictionary) -> bool {
         && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
 }
 
-impl InFront {
+impl Shown {
     /// An app could have the same name, but it has a bundle ID too.
     fn is_emoji_keyboard(&self) -> bool {
         self.name == EMOJI_KEYBOARD && self.bundle_id.is_none()
@@ -1004,20 +1148,22 @@ impl InFront {
 }
 
 /// Processes marked as in front, or `None` when no process carries the mark.
-fn processes_in_front(list: &[Dictionary]) -> Option<Vec<InFront>> {
-    let text = |p: &Dictionary, key| {
-        let text = p.get(key).and_then(Value::as_string)?;
+fn processes_in_front(list: &[Dictionary]) -> Option<Vec<Shown>> {
+    let shown = list.iter().filter(|p| is_in_front(p) == Some(true));
+    let is_marked = list.iter().any(|p| is_in_front(p).is_some());
+    is_marked.then(|| shown.map(shown_from).collect())
+}
+
+fn shown_from(process: &Dictionary) -> Shown {
+    let text = |key| {
+        let text = process.get(key).and_then(Value::as_string)?;
         (!text.is_empty()).then(|| text.to_owned())
     };
-    list.iter().any(|p| is_in_front(p).is_some()).then(|| {
-        list.iter()
-            .filter(|p| is_in_front(p) == Some(true) && !shows_web_pages(p))
-            .map(|p| InFront {
-                name: text(p, "name").unwrap_or_default(),
-                bundle_id: text(p, "bundleIdentifier"),
-            })
-            .collect()
-    })
+    Shown {
+        name: text("name").unwrap_or_default(),
+        bundle_id: text("bundleIdentifier"),
+        is_page: shows_web_pages(process),
+    }
 }
 
 fn is_in_front(process: &Dictionary) -> Option<bool> {
@@ -1062,9 +1208,10 @@ mod tests {
             process("Clock", "com.apple.mobiletimer", Some(false)),
             process("launchd", "", None),
         ];
-        let found = |name: &str, id: Option<&str>| InFront {
+        let found = |name: &str, id: Option<&str>| Shown {
             name: name.into(),
             bundle_id: id.map(Into::into),
+            is_page: false,
         };
         assert_eq!(
             processes_in_front(&list).unwrap(),
