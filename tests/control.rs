@@ -150,6 +150,8 @@ struct Phone {
     apps: Vec<App>,
     launched: Vec<String>,
     launch_works: bool,
+    /// An app comes to the front this long after it was opened.
+    launch_delay: Duration,
     /// The app switcher is open. The app from before still counts as in front.
     switcher: bool,
     under_switcher: Front,
@@ -606,9 +608,16 @@ impl Device for Line {
         self.may_die();
         let mut p = self.0.lock().unwrap();
         p.launched.push(app.app.clone());
-        if p.launch_works {
+        if p.launch_works && p.launch_delay.is_zero() {
             p.front = Front::App(app.app.clone());
             p.switcher = false;
+        } else if p.launch_works {
+            let (phone, front, delay) =
+                (self.0.clone(), Front::App(app.app.clone()), p.launch_delay);
+            tokio::spawn(async move {
+                sleep(delay).await;
+                phone.lock().unwrap().front = front;
+            });
         }
         Ok(())
     }
@@ -793,6 +802,7 @@ fn phone() -> Shared {
         apps: Vec::new(),
         launched: Vec::new(),
         launch_works: true,
+        launch_delay: Duration::ZERO,
         switcher: false,
         under_switcher: Front::Home,
     }))
@@ -2396,6 +2406,32 @@ fn launch(app: &str) -> Launch {
     Launch {
         app: app.into(),
         ..Launch::default()
+    }
+}
+
+/// The time that an app has to come to the front does not end with getting ready.
+#[tokio::test(start_paused = true)]
+async fn an_app_that_came_while_it_got_ready_is_in_front() {
+    for seconds in [0, 1, 4, 6, 12] {
+        let phone = phone();
+        at(&phone).launch_delay = Duration::from_millis(500);
+        at(&phone).arm_delay = Duration::from_secs(seconds);
+        let control = start(&phone);
+        let open = |app| Launch {
+            ready: true,
+            ..launch(app)
+        };
+        let report = control.open(open("com.example.maps")).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{seconds}: {report:?}");
+        assert_eq!(report.reason, None);
+        assert_eq!(at(&phone).times_armed, 1);
+
+        // One that does not come is still not called open.
+        let phone = self::phone();
+        at(&phone).launch_works = false;
+        at(&phone).arm_delay = Duration::from_secs(seconds);
+        let report = start(&phone).open(open("com.example.maps")).await;
+        assert_eq!(report.outcome, Outcome::Unknown, "{seconds}: {report:?}");
     }
 }
 

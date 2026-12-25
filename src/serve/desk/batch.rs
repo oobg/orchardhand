@@ -298,8 +298,12 @@ impl Hands<'_> {
             _ => Expect::Home,
         };
         let mut plan = Vec::with_capacity(steps.len());
-        for step in steps {
-            plan.push(self.plan(run, step).await?);
+        for (i, step) in steps.iter().enumerate() {
+            let mut step = self.plan(run, step).await?;
+            if let Step::Open(app) = &mut step {
+                app.ready = show || i + 1 < steps.len();
+            }
+            plan.push(step);
         }
         let seen = match capture {
             Some(number) => Some(self.seen(run, number, &front).await?),
