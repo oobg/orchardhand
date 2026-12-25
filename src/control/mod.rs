@@ -1472,12 +1472,9 @@ pub struct BatchReport {
 
 impl BatchReport {
     /// The first step whose text went behind something that the field already held.
-    /// Several texts one after the other belong together.
     pub fn added_to(&self) -> Option<usize> {
-        let is_text = |i: usize| self.done.get(i).is_some_and(|step| step.typed.is_some());
-        (0..self.done.len()).find(|&i| {
-            self.done[i].reason == Some(Reason::TextAdded) && !i.checked_sub(1).is_some_and(is_text)
-        })
+        let is_added = |step: &Report| step.reason == Some(Reason::TextAdded);
+        self.done.iter().position(is_added)
     }
 }
 

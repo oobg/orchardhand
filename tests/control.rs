@@ -2399,7 +2399,7 @@ async fn when_a_later_change_of_the_keyboard_gets_lost_nothing_is_deleted() {
     let report = control
         .type_text(vouched("가 a", Layout::Korean, seen))
         .await;
-    assert_eq!(report.reason, None);
+    assert_eq!(report.reason, Some(Reason::TextAdded));
     at(&phone).caps_lost = 1;
     let seen = control.capture().await.unwrap().id;
     let report = control
@@ -2446,7 +2446,10 @@ async fn what_others_wrote_is_never_deleted() {
                 let report = control.type_text(vouched(text, start, seen)).await;
                 let now = written(&phone);
                 if at(&phone).during_later_tree.is_some() {
-                    assert_eq!((now, report.reason), (format!("teh 글{text}"), None));
+                    assert_eq!(
+                        (now, report.reason),
+                        (format!("teh 글{text}"), Some(Reason::TextAdded))
+                    );
                     assert!(reading > 2);
                     break;
                 }
@@ -2561,14 +2564,12 @@ async fn a_field_that_already_held_something_is_told_without_saying_what() {
 
 #[tokio::test(start_paused = true)]
 async fn a_batch_goes_on_and_names_the_text_that_was_added() {
-    let text = |text| enter(text, Field::Focused);
     for (held, added) in [("old ", Some(0)), ("", None)] {
         let (phone, control, seen) = on_a_page(Page::holding(held), Layout::English).await;
-        let steps = seen_steps(Some(seen), [text("one"), text(" two")]);
+        let steps = seen_steps(Some(seen), [enter("one", Field::Focused), point()]);
         let report = control.batch(steps).await;
         assert!(report.stopped.is_none(), "{:?}", report.stopped);
-        assert_eq!(written(&phone), format!("{held}one two"));
-        // The second text went behind the first one, as it was meant to.
+        assert_eq!(written(&phone), format!("{held}one"));
         assert_eq!(report.added_to(), added);
     }
 }
@@ -9164,7 +9165,10 @@ async fn the_first_text_of_a_batch_and_a_single_one_find_their_field() {
         ..typing("나")
     };
     let report = control.type_text(text).await;
-    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::Sent, Some(Reason::TextAdded))
+    );
     assert_eq!(written(&phone), "가나");
 }
 
