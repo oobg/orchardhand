@@ -15,12 +15,12 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Front, Fronts, Gate, Go, Halt, HandOver,
         Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look, Method, Next, Outcome,
-        Picker, Press, Reading, Reason, Report, Say, Scene, Scroll, ShotId, Step, Swipe, Tap,
-        TapRead, Target, Touch, TreeReading, Type, Unpicked, Wait,
+        Picker, Press, Reading, Reason, Report, Say, Scene, Scroll, ShotId, SlideRead, Step, Swipe,
+        Tap, TapRead, Target, Touch, TreeReading, Type, Unpicked, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
-        tree::{Orientation, RawElement, RawTree, Read, Tree, Unread},
+        tree::{self, Orientation, Overlap, RawElement, RawTree, Read, Tree, Unread},
     },
     phone::Point,
 };
@@ -107,6 +107,9 @@ struct Phone {
     form: Vec<(&'static str, String)>,
     /// The keyboard on the screen moves them up by this much.
     form_rises: f64,
+    /// Like the address bar of Safari: the keyboard also moves and narrows the field that
+    /// gets it, and hiding it for ours does so once more.
+    form_narrows: bool,
     /// The one of them that is in `page`.
     in_form: Option<usize>,
     /// Where the finger went down.
@@ -368,7 +371,11 @@ impl Phone {
             true => self.form_rises,
             false => 0.0,
         };
-        [20.0, 300.0 + 80.0 * i as f64 - up, 350.0, 40.0]
+        match self.form_narrows && self.in_form == Some(i) {
+            true if self.has_keys => [60.0, 700.0, 280.0, 40.0],
+            true => [36.0, 540.0, 268.0, 40.0],
+            false => [20.0, 300.0 + 80.0 * i as f64 - up, 350.0, 40.0],
+        }
     }
 
     fn tap_form(&mut self) {
@@ -838,6 +845,7 @@ fn phone() -> Shared {
         next_page: None,
         form: Vec::new(),
         form_rises: 80.0,
+        form_narrows: false,
         in_form: None,
         finger: Point::new(0.0, 0.0).unwrap(),
         at_arm: VecDeque::new(),
@@ -7061,6 +7069,69 @@ async fn another_app_is_neither_picked_from_nor_tapped() {
     assert_eq!(report.reason, Some(Reason::NotInFront(Front::Locked)));
 }
 
+/// A phone with one slider in the middle of its way.
+fn with_slider() -> Shared {
+    let phone = phone();
+    tree_of(&mut at(&phone)).elements[0] = RawElement {
+        value: Some("50%".into()),
+        frame: Some([50.0, 380.0, 300.0, 40.0]),
+        traits: Some(1 << 12),
+        ..RawElement::default()
+    };
+    phone
+}
+
+fn sliding(keep_out: Vec<String>) -> SlideRead {
+    SlideRead {
+        how: Read {
+            keep_out,
+            ..Read::default()
+        },
+        expect: here(),
+        to: 90.0,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slider_is_not_touched_when_another_app_came_during_the_reading() {
+    for (tells, kept_out) in [(false, false), (false, true), (true, false), (true, true)] {
+        let phone = with_slider();
+        if tells {
+            telling(&phone);
+        }
+        at(&phone).during_tree = Some(|p| {
+            let web = Front::App(WEB.into());
+            p.front = web.clone();
+            if let Some(heard) = &p.heard {
+                tell(heard, web);
+            }
+        });
+        let keep_out = if kept_out { vec![WEB.into()] } else { vec![] };
+        let control = start(&phone);
+        let report = control.slide_read(sliding(keep_out), |_| panic!()).await;
+        assert_not_sent(&report, &phone);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slider_is_let_go_at_once_when_another_app_comes() {
+    let phone = with_slider();
+    telling(&phone);
+    let control = start(&phone);
+    let slide = tokio::spawn(async move { control.slide_read(sliding(vec![]), first).await });
+    while at(&phone).events.len() < 10 {
+        sleep(Duration::from_millis(1)).await;
+    }
+    let gone = switch_to(&phone, Front::Home);
+    let report = slide.await.unwrap();
+    // Nothing but the lifting came after it.
+    assert_eq!(at(&phone).events.len(), 11);
+    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+    assert_eq!(at(&phone).times.last(), Some(&gone));
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+}
+
 #[tokio::test(start_paused = true)]
 async fn after_an_unknown_input_somebody_has_to_read_the_screen_first() {
     let phone = phone();
@@ -7288,7 +7359,11 @@ async fn nothing_else_may_be_where_the_tap_goes() {
                 Ok(wanted.unwrap().id.clone())
             };
             let report = start(&phone).tap_read(reading(), pick).await;
-            assert_eq!(report.reason, is_there.then_some(Reason::Covered));
+            let what = Overlap {
+                kind: tree::Kind::Text,
+                frame: [0, 0, 400, 800],
+            };
+            assert_eq!(report.reason, is_there.then_some(Reason::Overlapped(what)));
             assert_eq!(at(&phone).events.is_empty(), is_there);
         }
     }
@@ -8220,6 +8295,43 @@ async fn a_text_only_goes_into_the_field_that_was_tapped() {
     }
 }
 
+/// The address bar of a browser moves when it gets the keyboard, and selects the address.
+#[tokio::test(start_paused = true)]
+async fn a_text_goes_into_an_address_bar_that_moves_and_replaces_the_address() {
+    let taps = [on_field(0, Press::Once), called("주소")];
+    for (tap, text) in taps.into_iter().zip(["서울 날씨", "서울 a"]) {
+        let (phone, control, seen) = form().await;
+        {
+            let mut p = at(&phone);
+            p.form = vec![("주소", "example.com".into())];
+            p.form_narrows = true;
+            p.after_touches = Some((1, |p| {
+                p.page.as_mut().unwrap().selected =
+                    std::mem::take(&mut p.page.as_mut().unwrap().done);
+            }));
+        }
+        let batch = seen_steps(seen, [tap, enter(text, Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(held(&phone), [text]);
+    }
+}
+
+/// Another field may have the same name, so a place has to tell them apart.
+#[tokio::test(start_paused = true)]
+async fn a_field_that_moves_and_has_a_twin_gets_no_text() {
+    let (phone, control, seen) = form().await;
+    at(&phone).form = vec![("주소", String::new())];
+    at(&phone).form_narrows = true;
+    at(&phone).after_touches = Some((1, |p| p.form.push(("주소", String::new()))));
+    let batch = seen_steps(
+        seen,
+        [on_field(0, Press::Once), enter("가", Field::Focused)],
+    );
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+}
+
 fn close_keyboard(p: &mut Phone) {
     p.leave_form();
     p.keyboard = None;
@@ -8500,8 +8612,10 @@ async fn the_hint_of_a_search_field_without_a_name_goes_with_the_first_letter() 
         (true, "가 a", true),
         // It held that already, so nobody can tell.
         (true, "검색", false),
-        // Only a search field does this.
-        (false, "가", false),
+        // Any field may replace what it had selected.
+        (false, "가", true),
+        // Another name, so some letters may have got lost.
+        (false, "검색어", false),
     ] {
         let page = Page {
             name: Some(if is_search { "" } else { "메시지" }.into()),
@@ -8769,5 +8883,9 @@ async fn a_tap_by_name_keeps_out_of_other_apps_and_of_what_is_covered() {
     let report = control
         .batch(steps([called("받는 사람"), called("제목")]))
         .await;
-    assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Covered));
+    let what = Reason::Overlapped(Overlap {
+        kind: tree::Kind::Key,
+        frame: [0, 200, 400, 400],
+    });
+    assert_eq!(stop(&report), (1, Outcome::NotSent, what));
 }
