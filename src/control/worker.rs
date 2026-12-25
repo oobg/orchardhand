@@ -166,6 +166,7 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 mod batch;
 mod checking;
 mod quick;
+mod slide;
 mod told;
 mod typing;
 
@@ -912,7 +913,11 @@ impl<C: Connect> Worker<C> {
             }
             Ask::TapRead(tap, pick, track, tx) => {
                 self.track = Some(track);
-                let result = self.tap_read(tap, pick).await;
+                let result = self.tap_read(tap, pick, None).await;
+                self.finish(result, tx).await;
+            }
+            Ask::SlideRead(slide, pick, tx) => {
+                let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
@@ -2281,8 +2286,13 @@ impl<C: Connect> Worker<C> {
             .await
     }
 
-    /// Tap what `pick` chooses on a screen read just now.
-    async fn tap_read(&mut self, tap: TapRead, mut pick: Pick) -> Result<Report, Reason> {
+    /// Tap what `pick` chooses on a screen read just now, or move it as a slider.
+    async fn tap_read(
+        &mut self,
+        tap: TapRead,
+        mut pick: Pick,
+        slide: Option<f64>,
+    ) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
         self.settle_screens();
@@ -2318,7 +2328,7 @@ impl<C: Connect> Worker<C> {
             }
         }
         let says = shown.tree.says();
-        let picked = match choose(&mut pick, &shown.tree) {
+        let mut picked = match choose(&mut pick, &shown.tree) {
             Ok(picked) => picked,
             Err(reason) if self.keep_out.is_empty() => return Err(reason),
             // What it says about the choice comes from the reading.
@@ -2332,6 +2342,8 @@ impl<C: Connect> Worker<C> {
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
+            let path = slide.map(|to| slide::path(&shown.tree, &picked, to));
+            let path = path.transpose()?;
             self.get_ready(&expect, tap.press).await?;
             let is_last = readings == TAP_READINGS;
             let may_tap = match self.since(&shown) {
@@ -2344,6 +2356,10 @@ impl<C: Connect> Worker<C> {
             if may_tap {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
+                if let Some(path) = path {
+                    self.gesture(&path).await?;
+                    return self.aftermath(&expect, None, after).await;
+                }
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
             if is_last {
@@ -2351,11 +2367,13 @@ impl<C: Connect> Worker<C> {
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // The same name in the same place may be a button of another dialog.
-            let is_same = shown.tree.says() == says
-                && choose(&mut pick, &shown.tree).is_ok_and(|now| now.is_still(&picked));
-            if !is_same {
+            let now = choose(&mut pick, &shown.tree).ok();
+            let now = now.filter(|now| shown.tree.says() == says && now.is_still(&picked));
+            let Some(now) = now else {
                 return self.moved(&how, shown).await;
-            }
+            };
+            // A slider may have moved.
+            picked = now;
             readings += 1;
         }
     }

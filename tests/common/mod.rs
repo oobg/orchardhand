@@ -79,6 +79,8 @@ pub struct Phone {
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
+    /// What the app does whenever a finger was lifted.
+    pub on_lift: Option<OnLift>,
     pub keys: usize,
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
@@ -106,6 +108,8 @@ pub struct Phone {
     pub flickers: bool,
     changes: watch::Sender<Scene>,
 }
+
+pub type OnLift = Box<dyn FnMut(&mut Phone) + Send>;
 
 impl Phone {
     /// From now on something on the screen always moves.
@@ -165,6 +169,7 @@ impl Fake {
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
+            on_lift: None,
             keys: 0,
             buttons: Vec::new(),
             launched: Vec::new(),
@@ -436,6 +441,12 @@ impl Device for Fake {
                 return Err(Fault::Failed("no answer".into()));
             }
             phone.touches.push(touch);
+            if matches!(touch, Touch::Up(_))
+                && let Some(mut on_lift) = phone.on_lift.take()
+            {
+                on_lift(&mut phone);
+                phone.on_lift = Some(on_lift);
+            }
             if phone.reacts && matches!(touch, Touch::Up(_)) {
                 let changes = phone.changes.clone();
                 // As fast as a real one.
