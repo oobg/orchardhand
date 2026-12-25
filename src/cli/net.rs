@@ -23,11 +23,15 @@ use super::{
     reason::{self, Code},
     rules::Rules,
     saved,
+    steps::Steps,
 };
 use crate::{
     check::visible_json,
-    control::{Control, Link, Services},
-    network::{self, Asked, Inspector, Report, Tab},
+    control::{
+        Control, Link, Services,
+        event::{Event, Events, Kind, State},
+    },
+    network::{self, Asked, Input, Inspector, Report, Tab},
     phone::{Error, Result},
 };
 
@@ -65,10 +69,13 @@ pub enum NetAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show what was heard last, or everything about one request
+    /// Show what was heard last, everything about one request, or what came after a tap
     Show {
         /// The number of a request
         request: Option<usize>,
+        /// What was called after this tap: its number, or its name such as Pay
+        #[arg(long, value_name = "TAP", conflicts_with = "request")]
+        tap: Option<String>,
         /// Print JSON
         #[arg(long)]
         json: bool,
@@ -84,6 +91,98 @@ pub enum Ask {
 }
 
 // --- The process in the background ---
+
+/// What `ohand` sends to the iPhone while it listens.
+struct Inputs {
+    events: Events,
+    sent: Vec<(Instant, What)>,
+    /// A command that began and has not tapped anything yet.
+    open: Option<Instant>,
+    last: Option<u64>,
+    has_gap: bool,
+}
+
+enum What {
+    /// In Safari, with the number of the input.
+    Tap(Option<u64>),
+    Other,
+}
+
+impl Inputs {
+    fn of(control: &Control) -> Self {
+        Self {
+            events: control.events(),
+            sent: Vec::new(),
+            open: None,
+            last: None,
+            has_gap: false,
+        }
+    }
+
+    async fn listen(&mut self) {
+        while let Some(event) = self.events.next().await {
+            self.take(&event);
+        }
+        std::future::pending().await
+    }
+
+    fn take(&mut self, event: &Event) {
+        self.has_gap |= self.last.is_some_and(|last| event.seq > last + 1);
+        self.last = Some(event.seq);
+        let now = Instant::now();
+        match (event.kind, event.state) {
+            (Kind::Tap, Some(State::Sent)) => {
+                self.open = None;
+                let since = Duration::from_millis(event.since_ms.unwrap_or(0));
+                let app = event.app.as_deref().unwrap_or_default();
+                let what = match app.eq_ignore_ascii_case(network::SAFARI) {
+                    true => What::Tap(event.input),
+                    false => What::Other,
+                };
+                self.sent
+                    .push((now.checked_sub(since).unwrap_or(now), what));
+            }
+            (Kind::CommandStarted, _) => self.open = Some(now),
+            // Nothing arrived.
+            (Kind::CommandFailed | Kind::CommandRefused, _) => self.open = None,
+            (Kind::CommandDone | Kind::CommandPartial | Kind::CommandUnclear, _) => {
+                self.ends();
+            }
+            _ => {}
+        }
+    }
+
+    /// A command without a tap can cause requests from its beginning on.
+    fn ends(&mut self) {
+        if let Some(began) = self.open.take() {
+            self.sent.push((began, What::Other));
+        }
+    }
+
+    /// Ties the requests to the taps. Listening began at `began`.
+    fn tie(mut self, report: &mut Report, began: Instant, steps: &Steps) {
+        self.ends();
+        let until = Duration::from_secs_f64(report.seconds);
+        let mut inputs = Vec::new();
+        for (at, what) in self.sent {
+            // What came before belongs to no tap that is listed.
+            let since = at.saturating_duration_since(began);
+            let at_ms = since.as_millis() as u64;
+            inputs.push(match what {
+                What::Tap(_) if at < began || since > until => continue,
+                What::Tap(input) => Input::Tap {
+                    at_ms,
+                    name: input.and_then(|input| steps.name_of(input)),
+                },
+                What::Other => Input::Other { at_ms },
+            });
+        }
+        report.tie(inputs);
+        if self.has_gap {
+            report.notes.push("some taps may be missing.".into());
+        }
+    }
+}
 
 /// The owner's rules, unless they forbid this now.
 fn allowed(rules: &Rules) -> std::result::Result<Vec<String>, Why> {
@@ -109,6 +208,7 @@ pub(super) async fn answer(
     rules: &Rules,
     control: &Control,
     services: Option<&Services>,
+    steps: &Steps,
     say: impl Fn(&str),
     left: impl Future<Output = ()>,
 ) -> std::result::Result<Vec<u8>, Why> {
@@ -138,7 +238,10 @@ pub(super) async fn answer(
         },
         Ask::Listen { tab, asked } => {
             let seconds = asked.time.as_secs();
+            let mut inputs = Inputs::of(control);
+            let mut began_at = Instant::now();
             let began = || {
+                began_at = Instant::now();
                 say(&format!(
                     "Listening for up to {seconds} seconds. Load the page on the iPhone now."
                 ));
@@ -146,8 +249,15 @@ pub(super) async fn answer(
             let refused = async {
                 refused(&rules).await;
             };
-            let report = inspector.watch(*tab, asked, began, &mut left, refused);
-            report.await.map(|report| report.json())
+            let report = tokio::select! {
+                biased;
+                report = inspector.watch(*tab, asked, began, &mut left, refused) => report,
+                () = inputs.listen() => unreachable!("it never ends"),
+            };
+            report.map(|mut report| {
+                inputs.tie(&mut report, began_at, steps);
+                report.json()
+            })
         }
     };
     allowed(&rules)?;
@@ -226,8 +336,11 @@ pub(super) async fn run(
                 answer.and_then(|answer| heard(dir, &answer, keep, json)),
             )
         }
-        NetAction::Show { request, json } => {
-            let done = allowed(&rules).and_then(|_| show(dir, request, json));
+        NetAction::Show { request, tap, json } => {
+            let done = allowed(&rules).and_then(|_| match tap {
+                Some(tap) => show_tap(dir, &tap, json),
+                None => show(dir, request, json),
+            });
             (json, done)
         }
     };
@@ -288,6 +401,9 @@ fn heard(dir: &Path, answer: &[u8], keep: u64, as_json: bool) -> std::result::Re
         match write(dir, answer, Duration::from_secs(keep * 60)) {
             Ok(()) if !report.requests.is_empty() && !as_json => {
                 eprintln!("For all about one request: ohand net show NUMBER");
+                if !report.taps.is_empty() {
+                    eprintln!("For what was called after a tap: ohand net show --tap NUMBER");
+                }
             }
             Ok(()) => {}
             Err(e) => eprintln!("It could not be kept for `ohand net show`: {e}"),
@@ -300,14 +416,44 @@ fn heard(dir: &Path, answer: &[u8], keep: u64, as_json: bool) -> std::result::Re
     })
 }
 
-fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result<String, Why> {
+fn kept(dir: &Path) -> std::result::Result<Report, Why> {
     let nothing = || {
         Why::new(
             Code::NothingKept,
             "nothing is kept. Listen first: ohand net listen TAB",
         )
     };
-    let report = read(dir).ok_or_else(nothing)?;
+    read(dir).ok_or_else(nothing)
+}
+
+/// What was called after a tap.
+fn show_tap(dir: &Path, wanted: &str, as_json: bool) -> std::result::Result<String, Why> {
+    let report = kept(dir)?;
+    let taps = report.taps_called(wanted);
+    if taps.is_empty() {
+        let why = match report.taps.len() {
+            0 => "ohand made no tap in Safari while it listened. Taps by hand are not known".into(),
+            count => format!(
+                "no tap has this number or name. The last one has the number {count}, and not \
+                 every name is kept"
+            ),
+        };
+        return Err(Why::new(Code::NoSuchTap, why));
+    }
+    if as_json {
+        let after =
+            |tap: &&network::Tap| json!({"tap": tap, "requests": report.requests_after(tap)});
+        let taps: Vec<_> = taps.iter().map(after).collect();
+        let taps = json!({"format": network::FORMAT, "version": network::VERSION, "taps": taps});
+        return Ok(visible_json(&taps) + "\n");
+    }
+    let mut out: String = taps.iter().map(|tap| report.after_tap(tap)).collect();
+    out += "Requests are tied to a tap by their time only. The page may have sent them anyway.\n";
+    Ok(out)
+}
+
+fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result<String, Why> {
+    let report = kept(dir)?;
     let Some(number) = number else {
         return Ok(if as_json {
             report.json() + "\n"
@@ -390,12 +536,16 @@ mod tests {
     use super::*;
     use crate::{
         cli::{
-            answer::{Ending, Request},
+            answer::{Ending, Press, Request, Wait},
             saved::Address,
         },
-        control::{Connect, Fault, Say},
+        control::{
+            Connect, Fault, Front, Limits, Say, event,
+            tree::{RawElement, RawTree},
+        },
+        elements::Named,
         fake::Fake,
-        network::tests::{Heard, services},
+        network::tests::{Heard, services, services_with_more},
         serve::state::State,
     };
 
@@ -429,6 +579,11 @@ mod tests {
 
     impl Setup {
         async fn new() -> Self {
+            let (services, heard) = services();
+            Self::with(Fake::default(), services, heard).await
+        }
+
+        async fn with(phone: Fake, services: Services, heard: Heard) -> Self {
             let name = uuid::Uuid::new_v4().simple().to_string();
             // The path of a socket has to be short.
             let dir = std::env::temp_dir().join(format!("ohn-{}", &name[..8]));
@@ -436,8 +591,7 @@ mod tests {
             let pairing = dir.join("pairing.plist");
             saved::write_new(&pairing, b"").unwrap();
             let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
-            let (services, heard) = services();
-            let phone = WithSafari(Fake::default(), services);
+            let phone = WithSafari(phone, services);
             let (folder, saved) = (dir.clone(), address.clone());
             let keeping = tokio::spawn(async move {
                 keeper::keep(&folder, saved, phone, Duration::from_secs(60)).await
@@ -533,6 +687,101 @@ mod tests {
         // Nothing is kept, also not what was there before.
         heard(&setup.dir, &answer, 0, false).unwrap();
         assert!(!setup.dir.join(FILE).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tells_what_was_called_after_a_tap() {
+        let button = |name: &str, y| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, y, 350.0, 40.0]),
+            traits: Some(1),
+            ..RawElement::default()
+        };
+        let phone = Fake::default();
+        phone.show(Front::App(network::SAFARI.into()));
+        phone.shows(RawTree {
+            size: Some((390.0, 844.0)),
+            elements: vec![button("Mina Park", 100.0), button("Pay", 200.0)],
+            has_ended: true,
+            ..RawTree::default()
+        });
+        let (services, heard_there, go_on) = services_with_more();
+        let setup = Setup::with(phone, services, heard_there).await;
+        let listening = setup.listening(60);
+        setup.until("page-7 Network.enable").await;
+        // The first requests come at once, and a finger is never down for so long.
+        sleep(Duration::from_secs(1)).await;
+        for name in ["Mina Park", "Pay"] {
+            let tap = Request::TapNamed {
+                named: Named {
+                    name: name.into(),
+                    kind: None,
+                    number: None,
+                    screen: None,
+                },
+                press: Press::Once,
+                wait: Wait::Sent,
+                show: false,
+            };
+            let done = keeper::ask(&setup.dir, &setup.address, &tap, &|_| {}, &|| {}).await;
+            assert_eq!(done.unwrap().outcome, Ending::Sent);
+        }
+        go_on.notify_one();
+        let answer = listening.await.unwrap().unwrap();
+        assert!(!String::from_utf8_lossy(&answer).contains("Mina"));
+        let plain = heard(&setup.dir, &answer, 1, false).unwrap();
+        assert!(plain.contains("\nTaps by ohand: 2.\nTap 1, name not kept, "));
+
+        let after = show_tap(&setup.dir, "pay", false).unwrap();
+        let lines: Vec<_> = after.lines().collect();
+        assert!(lines[0].starts_with("Tap 2, \"Pay\", "), "{after}");
+        assert!(lines[0].ends_with(": 2 requests, 1 failed."), "{after}");
+        assert_eq!(lines[1], "Failed:");
+        assert!(lines[2].starts_with("6. GET shop.example/paid: 500 "));
+        assert!(lines[4].starts_with("5. POST shop.example/pay: 302 "));
+        assert_eq!(show_tap(&setup.dir, "2", false).unwrap(), after);
+        let json = show_tap(&setup.dir, "1", true).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["taps"][0]["requests"], json!([]));
+        let why = show_tap(&setup.dir, "Mina Park", false).unwrap_err();
+        assert_eq!(why.code, "no_such_tap");
+    }
+
+    #[tokio::test]
+    async fn only_a_tap_in_safari_counts_as_one() {
+        let control = Control::start(Fake::default(), Limits::default());
+        let sent = |kinds: &[(Kind, &str)]| {
+            let mut inputs = Inputs::of(&control);
+            for ((kind, app), seq) in kinds.iter().zip(1..) {
+                inputs.take(&Event {
+                    v: 1,
+                    seq,
+                    at: UNIX_EPOCH,
+                    kind: *kind,
+                    input: None,
+                    state: (*kind == Kind::Tap).then_some(event::State::Sent),
+                    app: Some((*app).into()),
+                    point: None,
+                    since_ms: None,
+                    evidence: None,
+                    reason: None,
+                });
+            }
+            inputs.ends();
+            assert!(!inputs.has_gap);
+            let is_tap = |(_, what): &(Instant, What)| matches!(what, What::Tap(_));
+            inputs.sent.iter().map(is_tap).collect::<Vec<_>>()
+        };
+        let (start, done) = ((Kind::CommandStarted, ""), (Kind::CommandDone, ""));
+        let tap = (Kind::Tap, network::SAFARI);
+        assert_eq!(sent(&[start, tap, done]), [true]);
+        assert_eq!(sent(&[start, (Kind::Tap, "com.example.a"), done]), [false]);
+        // Such as a swipe or a text.
+        assert_eq!(sent(&[start, tap, done, start, done]), [true, false]);
+        // Still going on.
+        assert_eq!(sent(&[start, tap, done, start]), [true, false]);
+        let failed = (Kind::CommandFailed, "");
+        assert_eq!(sent(&[start, tap, done, start, failed]), [true]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

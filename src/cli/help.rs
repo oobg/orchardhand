@@ -309,6 +309,7 @@ pub const MORE: &[More] = &[
             "ended",
             "heard",
             "requests",
+            "taps",
             "cookies",
             "counts",
             "notes",
@@ -332,8 +333,13 @@ pub const MORE: &[More] = &[
         command: "net show",
         notes: &[
             "Shows the last recording again, without the iPhone. With a number, all about that request.",
+            "With --tap, what was called after a tap that `ohand` made in Safari while it listened. Only their order in time ties them together.",
         ],
-        examples: &["ohand net show", "ohand net show 2"],
+        examples: &[
+            "ohand net show",
+            "ohand net show 2",
+            "ohand net show --tap Pay",
+        ],
         ..NONE
     },
     More {
