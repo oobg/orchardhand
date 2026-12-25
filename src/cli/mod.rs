@@ -450,7 +450,7 @@ pub enum Command {
         #[arg(long = "type", value_name = "TYPE")]
         kind: Option<ElementKind>,
         /// Which one, if several have that name: 1 is the first
-        #[arg(long, value_name = "N", requires = "name", value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, value_name = "N", requires = "name", conflicts_with = "event", value_parser = clap::value_parser!(u16).range(1..))]
         number: Option<u16>,
         /// Wait until it says exactly this. For a switch: on or off
         #[arg(long, value_name = "VALUE", conflicts_with = "event")]
