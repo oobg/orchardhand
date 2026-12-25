@@ -736,6 +736,48 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "skill",
+        group: "Your own names",
+        examples: &["ohand skill list"],
+        ..NONE
+    },
+    More {
+        command: "skill draft",
+        notes: &[
+            "Run it right after the task worked. It takes the steps since the last `ohand open`, which are only kept in memory. A step at a place, a scroll or a batch cannot be kept, and then it says why.",
+            "The text that was typed becomes a blank like {text1}. A name that may be of a person or a message becomes one like {name1}, which only the owner fills in.",
+        ],
+        examples: &["ohand skill draft note"],
+        ..NONE
+    },
+    More {
+        command: "skill list",
+        examples: &["ohand skill list"],
+        ..NONE
+    },
+    More {
+        command: "skill show",
+        examples: &["ohand skill show note"],
+        ..NONE
+    },
+    More {
+        command: "skill accept",
+        notes: &[
+            "Only the owner runs this. It asks one question at a time, so it needs a person at a terminal.",
+            "Then it is a preset like any other: `ohand do` uses it, and the same names still ask a person each time.",
+        ],
+        examples: &["ohand skill accept note"],
+        ..NONE
+    },
+    More {
+        command: "skill remove",
+        notes: &[
+            "A draft goes at once. A preset asks a question, so it needs a person at a terminal.",
+        ],
+        examples: &["ohand skill remove note"],
+        ..NONE
+    },
+    More {
         command: "labs",
         group: "Your own names",
         examples: &["ohand labs"],
@@ -1124,6 +1166,9 @@ Save it, which asks a question and needs a person at a terminal. Then anybody ca
      ohand preset save note steps.txt --app com.apple.mobilenotes
      ohand preset show note
      ohand do note \"Buy milk\" --image now.png
+Or do the task once and keep its steps, which the owner accepts at a terminal:
+     ohand skill draft note
+     ohand skill accept note
 
 - `tap` needs the type and the name exactly as in `ohand screen`. Exactly one thing on the screen may have both.
 - `see` says what else has to be there before the next tap or text, or at the end. Use it to tell two pages apart.

@@ -550,6 +550,11 @@ pub enum Reason {
         "the screen moved and nobody could rule out that the picture shows an app to leave alone"
     )]
     ScreenMoved,
+    /// The same for a reading of the screen.
+    #[error(
+        "the screen kept changing while it was read, so it is not clear which app the text is from. Try again"
+    )]
+    KeptChanging,
     /// The app from before still counts as in front then.
     #[error("the app switcher may be open; open an app or go home first")]
     AppSwitcher,
