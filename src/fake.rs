@@ -148,6 +148,7 @@ impl State {
             self.screen.send_replace(Scene {
                 is_still: self.trouble != Trouble::Playing,
                 changed: Some(tokio::time::Instant::now()),
+                ..Scene::default()
             });
         }
     }
@@ -182,6 +183,7 @@ impl Default for Fake {
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
             heard: None,
             before_input: None,
@@ -253,6 +255,7 @@ impl Fake {
             screen.send_replace(Scene {
                 is_still: false,
                 changed: Some(at),
+                ..Scene::default()
             });
             tokio::time::sleep(pace.settle).await;
             screen.send_if_modified(|scene| {
