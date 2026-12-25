@@ -17,9 +17,13 @@ use super::{
 /// The iPhone gets slow when its screen is read often, so the pauses grow.
 const FIRST: Duration = Duration::from_secs(2);
 const LONGEST: Duration = Duration::from_secs(120);
+/// Somebody who was asked to change something does it soon and then waits for the answer.
+/// So at first the pauses stay short.
+const SOON: Duration = Duration::from_secs(5 * 60);
+const LONGEST_SOON: Duration = Duration::from_secs(10);
 /// News from the iPhone ends a pause early, but not before this part of it. A screen can
 /// move all the time.
-const PART: u32 = 4;
+const PART: u32 = 2;
 const SHORTEST: Duration = Duration::from_secs(1);
 /// A last look may take this much longer than the wait.
 const LAST_LOOK: Duration = Duration::from_secs(10);
@@ -109,7 +113,8 @@ pub async fn until_changed<F>(
 where
     F: Future<Output = Result<Glance, Why>>,
 {
-    let until = Instant::now() + at_most;
+    let began = Instant::now();
+    let until = began + at_most;
     let mut first: Option<Glance> = None;
     let (mut is_gone, mut unsure) = (false, 0);
     let mut pause = FIRST;
@@ -169,7 +174,11 @@ where
             () = sleep_until((now + at_most).min(until)) => {}
             () = moved => {}
         }
-        pause = (pause * 3 / 2).min(LONGEST);
+        let longest = match began.elapsed() < SOON {
+            true => LONGEST_SOON,
+            false => LONGEST,
+        };
+        pause = (pause * 3 / 2).min(longest);
     }
 }
 
@@ -304,14 +313,25 @@ mod tests {
     async fn it_looks_seldom_even_when_the_screen_always_moves() {
         let minute = Duration::from_secs(60);
         let quiet = looks(minute, false).await;
-        assert!(quiet.len() <= 9, "{quiet:?}");
+        assert!(quiet.len() <= 10, "{quiet:?}");
         // The last look is at the end, so nothing before it is missed.
         assert_eq!(quiet.last(), Some(&minute));
         let moving = looks(minute, true).await;
         assert!(moving.len() <= 18, "{moving:?}");
         assert!(moving.windows(2).all(|w| w[1] - w[0] >= SHORTEST));
-        assert!(looks(LONG, false).await.len() <= 45);
-        assert!(looks(LONG, true).await.len() <= 145);
+        assert!(looks(LONG, true).await.len() <= 120);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn for_five_minutes_no_pause_is_longer_than_ten_seconds() {
+        let all = looks(LONG, false).await;
+        assert!(all.len() <= 65, "{}", all.len());
+        let gaps = |soon: bool| {
+            let pairs = all.windows(2).filter(move |w| (w[0] < SOON) == soon);
+            pairs.map(|w| w[1] - w[0]).max().unwrap()
+        };
+        assert_eq!(gaps(true), LONGEST_SOON);
+        assert_eq!(gaps(false), LONGEST);
     }
 
     #[tokio::test(start_paused = true)]
@@ -324,13 +344,13 @@ mod tests {
             async { Ok(now) }
         });
         let turning = async {
-            tokio::time::sleep(Duration::from_secs(300)).await;
+            tokio::time::sleep(Duration::from_secs(1800)).await;
             is_on.set(true);
             tell.send_replace(());
         };
         let (waited, ()) = tokio::join!(waiting, turning);
         assert_eq!(waited.outcome, End::Changed);
-        assert!(began.elapsed() <= Duration::from_secs(330));
+        assert!(began.elapsed() <= Duration::from_secs(1860));
     }
 
     #[tokio::test(start_paused = true)]

@@ -283,7 +283,7 @@ pub const MORE: &[More] = &[
         fields: &["outcome", "event", "reason"],
         notes: &[
             "With --name or --type it waits for one element: `changed` or `already` (exit code 0), `timed_out` (6), `left` when it or its app is not on the screen any more (4), or `stopped` with the reason (1), for example when the owner takes control. There is no `event` then.",
-            "It never sends an input and never says what the element shows. It looks seldom, so it can notice a change up to 2 minutes late.",
+            "It never sends an input and never says what the element shows. It looks seldom, so it can notice a change up to 10 seconds late, and after 5 minutes of waiting up to 2 minutes.",
             "For an event, the outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",

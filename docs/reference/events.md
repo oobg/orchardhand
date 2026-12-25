@@ -93,10 +93,15 @@ meanwhile. For example, the owner turns on a switch by hand, and your script goe
 - **A withheld value stays withheld.** For a password, or anything else that shows `value=withheld`, the outcome is `stopped` with
   `withheld`. Nobody is told whether it changes. Sliders are among these.
 - The answer never has the name or the value.
-- **It can notice a change late.** An iPhone gets slow when its screen is read often. So the pauses grow from 2 seconds to 2
-  minutes, with a last look at the end. When the iPhone tells that its screen moved, the next look can come sooner, but
-  never less than a second and a quarter of the pause after the last one. It only tells this for a while after an input or a
-  picture.
+- **In Settings, only the known switches can be waited for**, by the names that `ohand` has for them, once you
+  [opened it for agents](../access.md#protected-apps). For everything else there the outcome is `stopped` with `not_found`,
+  whether it is on the screen or not.
+- **It can notice a change late.** An iPhone gets slow when its screen is read often. So it looks again
+  after 2 seconds, then after longer pauses. In the first 5 minutes no pause is longer than 10 seconds, so your script
+  goes on at most about 10 seconds after you turn on a switch. After that the pauses grow to 2 minutes. There is a last
+  look at the end.
+- When the iPhone tells that its screen moved, the next look can come sooner, but not before half of the pause is over. It
+  only tells this for a while after an input or a picture.
 - While `ohand serve` runs, `ohand activity` lists every look as `wait`.
 - What changes and changes back between two looks is missed.
 - Agents of `ohand serve` have no tool for this yet.

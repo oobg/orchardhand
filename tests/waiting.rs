@@ -16,6 +16,7 @@ use orchardhand::{
         Front,
         tree::{RawElement, RawTree},
     },
+    serve::state::SETTINGS,
 };
 use serde_json::Value;
 use tokio::{
@@ -25,6 +26,8 @@ use tokio::{
 
 const LONG: Duration = Duration::from_secs(600);
 const FIELD: u64 = 1 << 18;
+/// Protected from the start.
+const PASSWORDS: &str = "com.apple.Passwords";
 
 fn screen(name: &str, value: &str, traits: u64) -> RawTree {
     RawTree {
@@ -191,6 +194,105 @@ async fn nobody_hears_whether_a_withheld_value_changes() {
     });
     assert_eq!(end(&out.await), withheld);
     assert!(phone.at().trees > looks);
+}
+
+/// The first screen of Settings: a known switch, a known row that opens a screen, and a
+/// switch and a row that nobody is told of.
+fn settings(airplane: bool, hidden: &str) -> RawTree {
+    let row = |name: &str, id: &str, line: u8, value: &str, traits| RawElement {
+        name: Some(name.into()),
+        value: Some(value.into()),
+        identifier: Some(format!("com.apple.settings.{id}")),
+        frame: Some([20.0, 100.0 * f64::from(line), 350.0, 50.0]),
+        traits: Some(traits),
+        ..RawElement::default()
+    };
+    let airplane = if airplane { "1" } else { "0" };
+    RawTree {
+        size: Some((390.0, 844.0)),
+        app_name: Some("Settings".into()),
+        has_ids: true,
+        elements: vec![
+            row("Flugmodus", "airplaneMode", 1, airplane, 1 | 1 << 53),
+            row("Allgemein", "general", 2, "", 1),
+            row("Hidden switch", "somethingNew", 3, hidden, 1 | 1 << 53),
+            row("Somebody", "primaryAppleAccount", 4, hidden, 1),
+        ],
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_settings_only_a_known_switch_can_be_waited_for() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    folder.guide(SETTINGS);
+    phone.at().front = Front::App(SETTINGS.into());
+    phone.at().tree = Some(settings(false, "0"));
+
+    // What is there and not told gets the same answer as what is not there.
+    let wait = async |name: &str, more: &[&str]| {
+        let args = [&["wait", "--name", name, "--timeout", "5", "--json"], more].concat();
+        let out = run(&folder, &args).await;
+        assert!(out.stderr.is_empty());
+        (out.stdout, out.status.code())
+    };
+    let more: [&[&str]; 6] = [
+        &[],
+        &["--value", "0"],
+        &["--value", "off"],
+        &["--type", "switch"],
+        &["--type", "button"],
+        &["--number", "2"],
+    ];
+    for more in more {
+        let nothing = wait("Not there", more).await;
+        assert_eq!(nothing.1, Some(1));
+        assert!(String::from_utf8_lossy(&nothing.0).contains("not_found"));
+        // Also the name on the screen of a known row, and a known row without a switch.
+        for name in ["Hidden switch", "Somebody", "Flugmodus", "General"] {
+            assert_eq!(wait(name, more).await, nothing, "{name} {more:?}");
+        }
+    }
+
+    let args = ["--name", "Airplane Mode", "--value", "on"];
+    let looks = phone.at().trees;
+    let out = wait_and(&folder, &phone, &args, async || {
+        // A change that nobody is told of does not end it.
+        phone.at().tree = Some(settings(false, "1"));
+        wait_while!(phone.at().trees < looks + 2);
+        sleep(Duration::from_millis(300)).await;
+        phone.at().tree = Some(settings(true, "1"));
+    });
+    assert_eq!(end(&out.await), ended("changed", "", 0));
+    let out = wait_and(&folder, &phone, &["--name", "Airplane Mode"], async || {
+        phone.at().tree = Some(settings(true, "0"));
+        wait_while!(phone.at().trees < looks + 5);
+        phone.at().tree = Some(settings(false, "0"));
+    });
+    assert_eq!(end(&out.await), ended("changed", "", 0));
+
+    // A protected app comes to the front, even one with the same rows.
+    let out = wait_and(&folder, &phone, &args, async || {
+        let mut phone = phone.at();
+        phone.front = Front::App(PASSWORDS.into());
+        phone.tree = Some(settings(true, "0"));
+    });
+    assert_eq!(end(&out.await), ended("stopped", "protected", 1));
+    let there = wait("Airplane Mode", &[]).await;
+    assert_eq!(there, wait("Not there", &[]).await);
+    assert!(String::from_utf8_lossy(&there.0).contains("protected"));
+
+    // Once the owner closes Settings again, nothing is told of it.
+    phone.at().front = Front::App(SETTINGS.into());
+    phone.at().tree = Some(settings(false, "0"));
+    let out = wait_and(&folder, &phone, &args, async || {
+        folder.protect(false, &[SETTINGS]);
+        phone.at().tree = Some(settings(true, "0"));
+    });
+    assert_eq!(end(&out.await), ended("stopped", "protected", 1));
+    assert!(sent_nothing(&phone) && phone.at().captures == 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
