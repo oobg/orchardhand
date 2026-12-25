@@ -224,8 +224,8 @@ lines! {
         "The iPhone that you paired last is not in Tailscale. I go on with the one from before."
         "마지막에 페어링한 아이폰이 Tailscale에 없습니다. 전에 쓰던 아이폰으로 이어 가겠습니다.";
     ZonesLeftBehind
-        "Some parts were off limits at the address from before, and are not at this one. If it is the same iPhone, run `{ohand} zone set` with --off-limits again for these:"
-        "전 주소에서 손대지 못하게 한 구역이 이 주소에는 없습니다. 같은 아이폰이면 다음 구역마다 `{ohand} zone set` 명령을 --off-limits와 함께 다시 실행하세요:";
+        "Some parts were off limits at the address from before, and are not at this one. If it is the same iPhone, run `{ohand} zone set` with --off-limits again for these. {detail}"
+        "전 주소에서 손대지 못하게 한 구역이 이 주소에는 없습니다. 같은 아이폰이면 다음 구역마다 `{ohand} zone set` 명령을 --off-limits와 함께 다시 실행하세요. {detail}";
     OtherDevice
         "Something else answered in place of your iPhone, so I stopped. Only if you erased the iPhone, run `{ohand} setup --pair-again`."
         "아이폰이 아닌 다른 기기가 대신 답해서 멈췄습니다. 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
