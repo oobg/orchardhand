@@ -120,6 +120,11 @@ impl Door {
             }
             ToKeeper::Watch { .. } => return self.watch(client).await,
             ToKeeper::Net { .. } => refused(NO_NET),
+            ToKeeper::Draft { name, .. } => match self.desk.steps().draft(&name) {
+                Ok(draft) => FromKeeper::Drafted(draft),
+                Err(why) => FromKeeper::Refused(why),
+            },
+            ToKeeper::LeftOut { name, .. } => FromKeeper::LeftOut(self.desk.steps().kept(&name)),
             // Only means something after another message.
             ToKeeper::Enough => return,
         };
