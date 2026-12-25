@@ -87,7 +87,7 @@ The first failed step ends the batch, and so does another app, the lock screen o
 - `done` lists the finished steps. `stopped` says which step ended it and why.
 - Quick taps go out before the check of the app in front comes back. **Up to three can reach another app** that has just
   come to the front. `more_sent` counts those after the step that stopped.
-- `change` tells whether the screen changed. Set `show` to also get the screen at the end.
+- `change` tells whether the screen changed. Set `show` to also get the screen at the end. When there is none, `not_shown` says why.
 - `Halt::stop` ends the batch between steps. `Control::stop` also cuts a press short.
 
 ## Keep it safe
