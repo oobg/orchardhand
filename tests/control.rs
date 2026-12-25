@@ -5010,9 +5010,9 @@ async fn a_batch_with_an_impossible_gesture_sends_nothing() {
     }
 }
 
-/// iOS takes a finger from the top edge, and nobody can tell what it shows then.
+/// iOS takes a finger from the edge, and nobody can tell what it shows then.
 #[tokio::test(start_paused = true)]
-async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
+async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_or_bottom_edge() {
     let at_height = |y| {
         let place = |x| Point::new(x, y).unwrap();
         let low = |x| Point::new(x, 0.6).unwrap();
@@ -5021,7 +5021,7 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
             *around = place(0.5);
         }
         let mut paths = two(0.2, 0.6, 0.0);
-        paths.fingers = Moves::Paths(vec![(low(0.3), low(0.4)), (place(0.7), low(0.7))]);
+        paths.fingers = Moves::Paths(vec![(low(0.3), low(0.4)), (place(0.7), low(0.8))]);
         [
             Step::Swipe(swipe((0.9, y), (0.9, 0.5), 300)),
             Step::Gesture(around),
@@ -5029,12 +5029,16 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
         ]
     };
     let bank = || vec!["com.example.Bank".to_owned()];
-    // Where it begins, whether an app is kept out of, and whether it goes out.
-    for (y, keep_out, goes) in [
-        (0.0, bank(), false),
-        (0.079, bank(), false),
-        (0.08, bank(), true),
-        (0.0, Vec::new(), true),
+    // Where it begins, whether an app is kept out of, and why it is refused.
+    for (y, keep_out, expected) in [
+        (0.0, bank(), Some(Reason::TopEdge)),
+        (0.079, bank(), Some(Reason::TopEdge)),
+        (0.08, bank(), None),
+        (0.0, Vec::new(), None),
+        (0.95, bank(), None),
+        (0.951, bank(), Some(Reason::BottomEdge)),
+        (1.0, bank(), Some(Reason::BottomEdge)),
+        (1.0, Vec::new(), None),
     ] {
         for step in at_height(y) {
             let phone = phone();
@@ -5044,7 +5048,7 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
                 Step::Gesture(gesture) => control.gesture(gesture).await,
                 _ => unreachable!(),
             };
-            let expected = (!goes).then_some(Reason::TopEdge);
+            let goes = expected.is_none();
             assert_eq!(alone.reason, expected, "{y} {step:?}");
             assert_eq!(at(&phone).events.is_empty(), !goes);
             // In a batch, nothing before it goes out either.
@@ -5062,8 +5066,13 @@ async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
     // To end there is fine, and so is a scroll.
     let phone = phone();
     let control = start(&phone).keeping_out(bank());
-    let up = control.swipe(swipe((0.5, 0.6), (0.5, 0.0), 300)).await;
-    assert_eq!((up.outcome, up.reason), (Outcome::Sent, None));
+    for end in [0.0, 1.0] {
+        let to_edge = control.swipe(swipe((0.5, 0.6), (0.5, end), 300)).await;
+        assert_eq!((to_edge.outcome, to_edge.reason), (Outcome::Sent, None));
+    }
+    // A tap there is for the app.
+    let low = Target::Point(Point::new(0.5, 0.98).unwrap());
+    assert_eq!(control.tap(tap_on(low)).await.outcome, Outcome::Sent);
     let scrolled = control.scroll(scroll_to(None)).await;
     assert_eq!(scrolled.outcome, Outcome::Sent);
 }
