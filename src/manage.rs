@@ -571,7 +571,13 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
 }
 
 fn links(store: &Store, command: Links) -> Result<()> {
-    let wrong = |why: app_link::Refused| Error::Invalid(why.to_string());
+    let named = |app: &str, scheme: &str| {
+        Allowed::new(app, scheme).map_err(|refused| match refused {
+            app_link::Refused::App => why::NEEDS_BUNDLE_ID.error(&[]),
+            app_link::Refused::Never(scheme) => why::LINK_NEVER.error(&[&scheme]),
+            _ => why::LINK_SCHEME.error(&[]),
+        })
+    };
     match command {
         Links::List => {
             for one in &store.read()?.links {
@@ -579,17 +585,14 @@ fn links(store: &Store, command: Links) -> Result<()> {
             }
         }
         Links::Allow { bundle_id, scheme } => {
-            let one = Allowed::new(&bundle_id, &scheme).map_err(wrong)?;
+            let one = named(&bundle_id, &scheme)?;
             store.update(|s| s.links.insert(one))?;
-            println!(
-                "Agents can open every link of this kind in this app now. Some links do something \
-                 at once, and the iPhone does not ask."
-            );
+            println!("{}", heard::link_allowed(language()));
         }
         Links::Remove { bundle_id, scheme } => {
-            let one = Allowed::new(&bundle_id, &scheme).map_err(wrong)?;
+            let one = named(&bundle_id, &scheme)?;
             if !store.update(|s| s.links.remove(&one))? {
-                return Err(Error::Invalid("this is not on the list".into()));
+                return Err(why::LINK_NOT_ALLOWED.error(&[]));
             }
         }
     }

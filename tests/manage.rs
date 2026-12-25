@@ -193,6 +193,30 @@ fn changes_the_protected_apps() {
 }
 
 #[test]
+fn allows_links_of_one_kind_in_one_app() {
+    let owner = Owner::new();
+    assert_eq!(owner.ok("links list"), "");
+    owner.ok("links allow com.example.notes notes-example://");
+    let list = owner.ok("links list");
+    assert!(list.contains("com.example.notes  notes-example"), "{list}");
+    for (line, why) in [
+        ("links allow notes notes-example", "bundle ID"),
+        ("links allow com.example.notes no/scheme", "colon"),
+        ("links allow com.example.notes tel", "tel cannot be allowed"),
+        (
+            "links allow com.example.notes https",
+            "https cannot be allowed",
+        ),
+        ("links remove com.example.other notes-example", "links list"),
+    ] {
+        let (ok, text) = owner.run(line);
+        assert!(!ok && text.contains(why), "{text}");
+    }
+    owner.ok("links remove com.example.notes notes-example");
+    assert_eq!(owner.ok("links list"), "");
+}
+
+#[test]
 fn only_settings_can_be_protected_and_still_be_opened() {
     let owner = Owner::new();
     let line = |list: &str| {

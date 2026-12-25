@@ -168,6 +168,19 @@ pub fn hook_unknown(event: &str, language: Language) -> String {
     }
 }
 
+pub fn link_allowed(language: Language) -> &'static str {
+    match language {
+        English => {
+            "Agents can open every link of this kind in this app now. Some links do something at \
+             once, and the iPhone does not ask."
+        }
+        Korean => {
+            "이제 에이전트가 이 앱에서 이런 링크를 모두 열 수 있습니다. 어떤 링크는 바로 무언가를 하고, \
+             아이폰이 먼저 묻지 않습니다."
+        }
+    }
+}
+
 pub fn no_hook(language: Language) -> &'static str {
     match language {
         English => "There is no hook.",
