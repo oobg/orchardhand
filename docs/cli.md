@@ -575,6 +575,12 @@ ohand do family "I am on my way"
   that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
   says what to do. Nothing is changed or removed by itself, and a mark or a count does not change what a preset may do or when
   it asks. A step only counts as not fitting while the right app is in front and the whole screen was read. `--walk` counts too.
+- **When the app calls a thing by a similar name now, `ohand do` proposes to change the preset.** It shows the saved step and the
+  new one, and changes only the name in that step, only after you agree in the terminal. It does so when the right app is
+  in front, the whole screen was read, and exactly one thing of the same type has the same words, or all of them and some more.
+  Nothing is tapped for it, and the run stays stopped. There is no proposal for a `see` step, for one with `--ask`, for names
+  that may ask you, such as Send, Pay or Delete, or for a new name with another number or with a word that you typed. If you say
+  no, nothing of the new name is kept.
 - The steps are in the folder `presets` in the folder of `ohand`. They work on every iPhone that shows the same names, so
   not in another language. They do not run in `ohand shell`.
 
@@ -629,7 +635,8 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
   when you take control.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
-  When another draft or a preset that it can see has the name, it hears that the name is taken.
+  When a preset that it can see or any waiting draft has the name, it hears that the name is taken. So it can find out that
+  a waiting draft has that name, also when the draft is not its own.
 - `ohand skill list` and `show` say which drafts an agent made. **What the agent calls itself and the draft is its own text**,
   so do not take it for a fact.
 - At most 8 drafts of an agent wait for you, counted for each connection. Then it has to ask you to accept or remove some.
