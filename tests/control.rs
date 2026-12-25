@@ -5090,6 +5090,64 @@ async fn a_batch_with_an_impossible_gesture_sends_nothing() {
     }
 }
 
+/// iOS takes a finger from the top edge, and nobody can tell what it shows then.
+#[tokio::test(start_paused = true)]
+async fn with_apps_to_keep_out_of_no_finger_starts_at_the_top_edge() {
+    let at_height = |y| {
+        let place = |x| Point::new(x, y).unwrap();
+        let low = |x| Point::new(x, 0.6).unwrap();
+        let mut around = two(0.2, 0.6, 0.0);
+        if let Moves::Two { around, .. } = &mut around.fingers {
+            *around = place(0.5);
+        }
+        let mut paths = two(0.2, 0.6, 0.0);
+        paths.fingers = Moves::Paths(vec![(low(0.3), low(0.4)), (place(0.7), low(0.7))]);
+        [
+            Step::Swipe(swipe((0.9, y), (0.9, 0.5), 300)),
+            Step::Gesture(around),
+            Step::Gesture(paths),
+        ]
+    };
+    let bank = || vec!["com.example.Bank".to_owned()];
+    // Where it begins, whether an app is kept out of, and whether it goes out.
+    for (y, keep_out, goes) in [
+        (0.0, bank(), false),
+        (0.079, bank(), false),
+        (0.08, bank(), true),
+        (0.0, Vec::new(), true),
+    ] {
+        for step in at_height(y) {
+            let phone = phone();
+            let control = start(&phone).keeping_out(keep_out.clone());
+            let alone = match step.clone() {
+                Step::Swipe(swipe) => control.swipe(swipe).await,
+                Step::Gesture(gesture) => control.gesture(gesture).await,
+                _ => unreachable!(),
+            };
+            let expected = (!goes).then_some(Reason::TopEdge);
+            assert_eq!(alone.reason, expected, "{y} {step:?}");
+            assert_eq!(at(&phone).events.is_empty(), !goes);
+            // In a batch, nothing before it goes out either.
+            let phone = self::phone();
+            let batch = Batch {
+                keep_out: keep_out.clone(),
+                ..steps([point(), step.clone()])
+            };
+            let stopped = start(&phone).batch(batch).await.stopped;
+            let reason = stopped.and_then(|stopped| stopped.report.reason);
+            assert_eq!(reason, expected, "{y} {step:?}");
+            assert_eq!(at(&phone).events.is_empty(), !goes);
+        }
+    }
+    // To end there is fine, and so is a scroll.
+    let phone = phone();
+    let control = start(&phone).keeping_out(bank());
+    let up = control.swipe(swipe((0.5, 0.6), (0.5, 0.0), 300)).await;
+    assert_eq!((up.outcome, up.reason), (Outcome::Sent, None));
+    let scrolled = control.scroll(scroll_to(None)).await;
+    assert_eq!(scrolled.outcome, Outcome::Sent);
+}
+
 /// Everything that moves a finger at a place that nobody looked at in a batch.
 fn blind() -> [Step; 3] {
     [

@@ -13,6 +13,7 @@ use orchardhand::{
     cli::{
         answer::{Answer, Ending},
         own::{self, Own, Person},
+        revealed,
         saved::Address,
     },
     control::{
@@ -208,6 +209,80 @@ async fn the_owner_sees_which_preset_stopped_fitting() {
     let yes = on.person(true);
     assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
     assert!(!dir.join("preset-uses/note.json").exists());
+}
+
+/// What is there now, what the owner says, and what the preset holds after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_similar_name_is_only_saved_after_the_owner_agrees() {
+    let does = async |old: &str, there: &[(&str, u64)], says: Option<&[&str]>| {
+        let on = Setup::new(&[page(there)]).await;
+        let dir = &on.folder.0;
+        let steps = format!("tap --type button --name '{old}'\nsee --type text --name Done");
+        Own::read(APP, &steps).unwrap().save(dir, "note").unwrap();
+        let yes = on.person(true);
+        assert!(revealed::reveal(dir, "note", Some(&*yes)).await.unwrap());
+        let before = std::fs::read(dir.join("presets/note.json")).unwrap();
+        let own = Own::load(dir, "note").unwrap();
+        let person = says.map(|says| on.says(says));
+        let answer = own::run(dir, &on.address, &own, &[], false, person.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(code(&answer), "screen_differs");
+        assert_eq!((answer.done, on.phone.taps()), (Some(0), 0));
+        let after = std::fs::read(dir.join("presets/note.json")).unwrap();
+        (on, before == after)
+    };
+    let new = [("New note", BUTTON), ("Mina Park", TEXT)];
+    let (agreed, refused, left, nobody, two) = tokio::join!(
+        does("New", &new, Some(&["y"])),
+        does("New", &new, Some(&[""])),
+        does("New", &new, Some(&[])),
+        does("New", &new, None),
+        does(
+            "New",
+            &[("New note", BUTTON), ("New chat", BUTTON)],
+            Some(&["y"])
+        ),
+    );
+    let (on, is_same) = agreed;
+    assert!(!is_same);
+    let question = on.last_question();
+    assert!(
+        question.contains("saved: tap --type button --name 'New'\n"),
+        "{question}"
+    );
+    assert!(
+        question.contains("now:   tap --type button --name=\"New note\"\n"),
+        "{question}"
+    );
+    let dir = &on.folder.0;
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("1. tap button \"New note\""), "{shown}");
+    assert!(shown.contains("2. see text \"Done\""), "{shown}");
+    assert!(shown.contains("Agents see its name"), "{shown}");
+    assert!(!shown.contains("did not fit"), "{shown}");
+
+    for (on, is_same) in [refused, left, nobody, two] {
+        assert!(is_same);
+        let kept = std::fs::read_to_string(on.folder.0.join("preset-uses/note.json")).unwrap();
+        assert!(!kept.contains("New") && !kept.contains("Mina"), "{kept}");
+    }
+
+    let pairs = [
+        ("Save", "Delete"),
+        ("Send", "Send money"),
+        ("Turn On", "Turn Off"),
+    ];
+    let does = &does;
+    let each =
+        pairs.map(|(old, there)| async move { does(old, &[(there, BUTTON)], Some(&["y"])).await });
+    let [a, b, c] = each;
+    let (a, b, c) = tokio::join!(a, b, c);
+    for (on, is_same) in [a, b, c] {
+        assert!(is_same);
+        // Only the one before the run.
+        assert_eq!(on.asked(), 1);
+    }
 }
 
 /// Pairs that a picture could not tell apart.
