@@ -2057,7 +2057,7 @@ async fn an_agent_does_not_leave_settings_after_a_sign_that_the_owner_uses_the_p
                 assert_eq!(refused["isError"], true, "{refused}");
             }
             "tapping" => {
-                server.phone.before_input(away(&server));
+                server.phone.after_reading(away(&server));
                 assert_eq!(server.outcome("iphone_tap", general).await.0, "not_sent");
             }
             _ => {}
