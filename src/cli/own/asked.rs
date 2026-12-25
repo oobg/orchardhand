@@ -158,6 +158,42 @@ pub(in crate::cli) fn touch_again(name: &str, language: Language) -> String {
     }
 }
 
+/// Whether agents may know that this preset is there.
+pub(in crate::cli) fn show_to_agents(
+    name: &str,
+    app: &str,
+    values: usize,
+    language: Language,
+) -> String {
+    match language {
+        Language::English => {
+            let values = match values {
+                0 => "no values".to_owned(),
+                1 => "one value".to_owned(),
+                count => format!("{count} values"),
+            };
+            format!(
+                "Agents that use `ohand serve` will see the name {name}, the app {app}, and that \
+                 it takes {values}.\nEvery agent that you let in sees this, and so does the \
+                 service behind it.\nThey do not see the steps, and they cannot run it.\nShow it \
+                 to them? [y/N] "
+            )
+        }
+        Language::Korean => {
+            let values = match values {
+                0 => "받는 값이 없다는 것".to_owned(),
+                count => format!("받는 값이 {count}개라는 것"),
+            };
+            format!(
+                "`ohand serve`를 쓰는 에이전트가 {name} 이름, {app} 앱, {values}을 보게 됩니다.\n\
+                 들어오게 한 모든 에이전트와 그 뒤의 서비스가 이것을 봅니다.\n단계는 보이지 않고, \
+                 에이전트가 실행할 수도 없습니다.\n에이전트에게 보여 줄까요? {}",
+                yes("보여 주려면")
+            )
+        }
+    }
+}
+
 fn yes(to: &str) -> String {
     format!("{to} y를 넣고 Return을 누르세요. 아니면 Return만 누르세요. ")
 }

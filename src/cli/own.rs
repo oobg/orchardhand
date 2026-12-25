@@ -24,6 +24,7 @@ use super::{
     answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
     ask, preset,
     reason::Code,
+    revealed,
     saved::{self, Address},
     script,
     session::shown,
@@ -44,7 +45,7 @@ mod asked;
 mod look;
 pub mod walk;
 
-pub(super) use asked::{NotAsked, touch_again};
+pub(super) use asked::{NotAsked, show_to_agents, touch_again};
 pub use look::look;
 
 const VERSION: u32 = 1;
@@ -356,7 +357,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    fn blanks(&self) -> Vec<&str> {
+    pub(super) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step
@@ -499,6 +500,9 @@ pub fn list_with_uses(dir: &Path) -> Vec<(String, String)> {
             if !seen.counts.is_empty() {
                 about += &format!(", {}", seen.counts);
             }
+            if revealed::is_revealed(dir, &name, &own) {
+                about += ", agents see its name";
+            }
             for mark in seen.marks {
                 about += &format!("  ! {mark}");
             }
@@ -515,6 +519,11 @@ pub fn show(dir: &Path, name: &str) -> Result<String> {
     let mut text = own.describe();
     if !seen.counts.is_empty() {
         text += &format!("\n{}", seen.counts);
+    }
+    if revealed::is_revealed(dir, name, &own) {
+        text += &format!(
+            "\nAgents see its name and its app. `ohand preset hide {name}` takes that back."
+        );
     }
     for mark in &seen.marks {
         text += &format!("\n! {mark}");
@@ -588,7 +597,8 @@ pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
     fs::remove_file(file(dir, name))
         .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
     uses::forget(dir, name);
-    Ok(())
+    // A new one with this name starts hidden.
+    revealed::hide(dir, name)
 }
 
 pub(super) fn by_owner(person: Option<&Person>) -> Result<&Person> {

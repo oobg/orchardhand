@@ -13,6 +13,7 @@ use orchardhand::{
     cli::{
         answer::{Answer, Ending},
         own::{self, Own, Person},
+        revealed,
         saved::Address,
         setup::words::Language,
     },
@@ -578,6 +579,8 @@ async fn an_owner_who_speaks_korean_is_asked_in_korean() {
             .unwrap()
     );
     let (own, says_no) = (own(), person(&["n"]));
+    let no = person(&["n"]);
+    assert!(!revealed::reveal(dir, "new", Some(&no)).await.unwrap());
     let answer = own::run(dir, &on.address, &own, &[], false, Some(&says_no));
     assert_eq!(answer.await.unwrap().outcome, Ending::NotSent);
     assert_eq!(on.phone.taps(), 0);
@@ -588,7 +591,7 @@ async fn an_owner_who_speaks_korean_is_asked_in_korean() {
     );
 
     let heard = heard.lock().unwrap().clone();
-    let expected: [&[&str]; 5] = [
+    let expected: [&[&str]; 6] = [
         &[
             "1단계에서는 \"New\" 항목을 누릅니다.",
             "묻지 않고 누릅니다",
@@ -600,6 +603,7 @@ async fn an_owner_who_speaks_korean_is_asked_in_korean() {
             "new 이름으로 저장할까요?",
             "y를 넣고 Return",
         ],
+        &["받는 값이 없다는 것을", "에이전트에게 보여 줄까요?"],
         &[
             "화면에 \"Delete this chat?\"라고",
             "되돌리지 못할 수 있습니다",
