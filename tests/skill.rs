@@ -1,0 +1,272 @@
+//! `ohand skill`: a task becomes a draft, and the owner makes it a preset.
+
+mod common;
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use common::{APP, Fake, Folder, keep, run, text};
+use orchardhand::{
+    cli::{keeper, own::Person, setup::words::Language, skill},
+    control::{
+        Touch,
+        tree::{Orientation, RawElement, RawTree},
+    },
+};
+
+const LONG: Duration = Duration::from_secs(600);
+const BUTTON: u64 = 1;
+const FIELD: u64 = 1 << 18;
+const FOCUSED: u64 = 1 << 21;
+/// What must never be in a file or in an answer.
+const PERSON: &str = "Mina Park";
+const TYPED: &str = "hunter2";
+
+fn page(things: &[(&str, u64)]) -> RawTree {
+    let thing = |(i, (name, traits)): (usize, &(&str, u64))| RawElement {
+        name: Some((*name).into()),
+        frame: Some([20.0, 50.0 * i as f64, 300.0, 40.0]),
+        traits: Some(*traits),
+        ..RawElement::default()
+    };
+    RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Notes".into()),
+        elements: things.iter().enumerate().map(thing).collect(),
+        has_ended: true,
+        ..RawTree::default()
+    }
+}
+
+/// An app where every tap leads to the next page.
+async fn chat() -> (Folder, Fake) {
+    let pages = [
+        page(&[(PERSON, BUTTON), ("Search", BUTTON)]),
+        page(&[("Message", FIELD), ("Send", BUTTON)]),
+        page(&[("Message", FIELD | FOCUSED), ("Send", BUTTON)]),
+    ];
+    let (folder, phone) = (Folder::new(), Fake::new());
+    phone.at().tree = Some(pages[0].clone());
+    keep(&folder, &phone, LONG).await;
+    let turning = phone.clone();
+    tokio::spawn(async move {
+        let mut shown = 0;
+        loop {
+            {
+                let mut phone = turning.at();
+                let ups = phone.touches.iter();
+                let ups = ups.filter(|t| matches!(t, Touch::Up(_))).count();
+                let next = ups.min(pages.len() - 1);
+                // The page keeps the text that was typed.
+                if next != shown {
+                    phone.tree = Some(pages[next].clone());
+                    shown = next;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    (folder, phone)
+}
+
+async fn done(folder: &Folder, args: &[&str]) -> String {
+    let out = run(folder, args).await;
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {said}");
+    said
+}
+
+/// Writes to somebody and keeps it as a draft. Gives back what `ohand skill draft` said.
+async fn drafted(folder: &Folder) -> String {
+    for args in [
+        &["open", APP][..],
+        &["tap", "--name", PERSON],
+        // A place with a name of the owner counts like the name on the screen.
+        &["point", "set", "chat.text", "--name", "Message"],
+        &["tap", "@chat.text"],
+        &["screen", "--image", "-"],
+        &["type", TYPED, "--keyboard", "english"],
+        &["tap", "--name", "Send"],
+    ] {
+        done(folder, args).await;
+    }
+    done(folder, &["skill", "draft", "write"]).await
+}
+
+/// The files in which one of these texts is.
+fn files_with(dir: &Path, wanted: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = file.path();
+        if path.is_dir() {
+            found.extend(files_with(&path, wanted));
+        } else if let Ok(data) = std::fs::read(&path) {
+            let data = text(&data);
+            if wanted.iter().any(|wanted| data.contains(wanted)) {
+                found.push(path.file_name().unwrap().to_str().unwrap().into());
+            }
+        }
+    }
+    found
+}
+
+type Heard = Arc<Mutex<Vec<String>>>;
+
+/// Somebody at the terminal who gives one answer after the other and then leaves.
+fn says(answers: &[&str]) -> (Heard, Box<Person>) {
+    let heard = Heard::default();
+    let asked = heard.clone();
+    let answers: Vec<String> = answers.iter().rev().map(|line| (*line).into()).collect();
+    let answers = Mutex::new(answers);
+    let person: Box<Person> = Box::new(move |question| {
+        asked.lock().unwrap().push(question);
+        let line = answers.lock().unwrap().pop();
+        Box::pin(async move { line })
+    });
+    (heard, person)
+}
+
+/// Accepts it with these answers. Gives back every question.
+async fn accept(folder: &Folder, is_known: bool, answers: &[&str]) -> (bool, Vec<String>) {
+    let (heard, person) = says(answers);
+    let kept = match is_known {
+        true => keeper::left_out(&folder.0, "write").await,
+        false => None,
+    };
+    assert_eq!(kept.is_some(), is_known);
+    let language = Language::English;
+    let accepted = skill::accept(&folder.0, "write", kept, Some(&*person), language).await;
+    let heard = heard.lock().unwrap().clone();
+    (accepted.unwrap(), heard)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_becomes_a_preset_only_when_the_owner_accepts_it() {
+    let (folder, phone) = chat().await;
+    let said = drafted(&folder).await;
+    assert!(said.contains("tap button \"{name1}\""), "{said}");
+    assert!(said.contains("type {text1} into \"Message\""), "{said}");
+    let shown = done(&folder, &["skill", "show", "write"]).await;
+    let listed = done(&folder, &["skill", "list"]).await;
+    assert!(listed.contains("write  draft, not accepted"), "{listed}");
+    for said in [&said, &shown, &listed] {
+        assert!(!said.contains(PERSON) && !said.contains(TYPED), "{said}");
+    }
+    assert_eq!(files_with(&folder.0, &[PERSON, TYPED]), [""; 0]);
+
+    // Nobody uses a draft, and an agent without a terminal accepts none.
+    let before = phone.taps();
+    for args in [&["do", "write", "hi"][..], &["skill", "accept", "write"]] {
+        let out = run(&folder, args).await;
+        assert!(!out.status.success(), "{args:?}");
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(!said.contains(PERSON), "{said}");
+    }
+    assert!(!done(&folder, &["preset", "list"]).await.contains("write"));
+
+    // Other tasks come in between.
+    done(&folder, &["open", APP]).await;
+    let (accepted, heard) = accept(&folder, true, &["", "", "y"]).await;
+    assert!(accepted, "{heard:#?}");
+    assert_eq!(heard.len(), 3, "{heard:#?}");
+    assert!(heard[0].contains(PERSON), "{heard:#?}");
+    assert!(heard[1].contains("Does that send"), "{heard:#?}");
+    assert!(heard[2].contains("\"Send\", and asks you each time"));
+    assert_eq!(files_with(&folder.0, &[PERSON]), ["write.json"]);
+    assert_eq!(files_with(&folder.0, &[TYPED]), [""; 0]);
+    let listed = done(&folder, &["skill", "list"]).await;
+    assert!(listed.contains("write  yours") && !listed.contains("draft"));
+
+    // It may do no more than any other preset.
+    let out = run(&folder, &["do", "write", "hi"]).await;
+    assert!(text(&out.stdout).contains("needs_person"), "{out:?}");
+    assert_eq!(phone.taps(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_can_write_the_name_or_leave() {
+    let (folder, _phone) = chat().await;
+    drafted(&folder).await;
+    let draft = folder.0.join("drafts/presets/write.json");
+    // Known or not, whoever leaves or says no saves nothing.
+    for (is_known, answers) in [
+        (true, &[][..]),
+        (true, &["", ""]),
+        (true, &["", "", ""]),
+        (false, &[""]),
+        (false, &["Mum", "", "n"]),
+    ] {
+        let (accepted, heard) = accept(&folder, is_known, answers).await;
+        assert!(!accepted && draft.exists(), "{answers:?}: {heard:#?}");
+    }
+    assert!(!folder.0.join("presets/write.json").exists());
+    let (accepted, heard) = accept(&folder, false, &["Mum \"M\"", "y", "y"]).await;
+    assert!(accepted && !heard.concat().contains(PERSON), "{heard:#?}");
+    assert!(!draft.exists());
+    let shown = done(&folder, &["skill", "show", "write"]).await;
+    assert!(
+        shown.contains(r#"1. tap button "Mum \"M\""   ! asks a person each time"#),
+        "{shown}"
+    );
+}
+
+/// The names belong to one draft only, also when another one has its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_of_another_draft_are_not_offered() {
+    let (folder, _phone) = chat().await;
+    drafted(&folder).await;
+    let file = folder.0.join("drafts/presets/write.json");
+    let changed = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, changed.replace("Send", "Post")).unwrap();
+    let (accepted, heard) = accept(&folder, true, &[""]).await;
+    assert!(!accepted && !heard.concat().contains(PERSON), "{heard:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_without_a_name_makes_no_draft() {
+    let (folder, _phone) = chat().await;
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "tap 0.5 0.5\n").unwrap();
+    let look = &["screen", "--image", "-"][..];
+    for (more, why) in [
+        (&["tap", "0.4321", "0.5"][..], "step 2 after `open` cannot"),
+        (&["swipe", "up"], "swipe"),
+        (&["run", steps.to_str().unwrap()], "batch"),
+        (&["type", TYPED, "--keyboard", "english"], "field"),
+    ] {
+        for args in [&["open", APP][..], &["tap", "--name", "Send"], look, more] {
+            if args[0] != "tap" || args[1] != "--name" {
+                done(&folder, args).await;
+                continue;
+            }
+            // The first page has another button.
+            let name = match run(&folder, args).await.status.success() {
+                true => continue,
+                false => "Search",
+            };
+            done(&folder, &["tap", "--name", name]).await;
+        }
+        let out = run(&folder, &["skill", "draft", "write"]).await;
+        let said = text(&out.stderr);
+        assert!(!out.status.success() && said.contains(why), "{said}");
+        assert!(!said.contains(TYPED) && !said.contains("4321"), "{said}");
+    }
+    assert!(!folder.0.join("drafts").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_the_iphone_forgets_the_steps() {
+    let (folder, _phone) = chat().await;
+    done(&folder, &["open", APP]).await;
+    done(&folder, &["tap", "--name", PERSON]).await;
+    done(&folder, &["take"]).await;
+    done(&folder, &["give"]).await;
+    done(&folder, &["tap", "--name", "Send"]).await;
+    let out = run(&folder, &["skill", "draft", "write"]).await;
+    let said = text(&out.stderr);
+    assert!(said.contains("no steps"), "{said}");
+}

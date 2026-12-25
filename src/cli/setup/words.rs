@@ -313,12 +313,15 @@ lines! {
     OthersWait
         "Until it is connected, your other agents cannot use the iPhone."
         "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
+    WillTry
+        "When you paste the invitation, your agent opens the Calculator and presses 7. Keep the iPhone unlocked for that."
+        "초대를 붙여 넣으면 에이전트가 계산기를 열고 7을 누릅니다. 그때까지 아이폰이 잠기지 않게 두세요.";
     PressReturn
         "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
         "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
     OtherWays
-        "If your agent is on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
-        "에이전트가 이 컴퓨터에 있으면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
+        "If you talk to your agent on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
+        "이 컴퓨터에서 에이전트와 대화한다면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
     NoPage
         "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
         "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
@@ -364,6 +367,9 @@ lines! {
     AgentConnectedFrom
         "Your agent is connected. It runs on {detail}."
         "에이전트가 연결됐습니다. 에이전트가 있는 곳은 {detail}.";
+    TriesIt
+        "Now it opens the Calculator and presses 7. If nothing happens, ask it to do that."
+        "이제 에이전트가 계산기를 열고 7을 누릅니다. 아무 일도 없으면 그렇게 해 달라고 하세요.";
     AskIt
         "Ask it to open the Calculator and press 7."
         "계산기를 열고 7을 눌러 달라고 해 보세요.";
@@ -515,6 +521,40 @@ lines! {
     StartIt
         "To let an agent use it, run `{ohand} serve`. Then run `{ohand} invite` in another window."
         "에이전트가 쓰게 하려면 `{ohand} serve` 명령을 실행하세요. 그다음 다른 창에서 `{ohand} invite` 명령을 실행하세요.";
+    // Accepting a draft with `ohand skill accept`.
+    DraftOpens
+        "This opens the app {detail}, and then does these steps."
+        "{detail} 앱을 열고, 이어서 다음 단계를 합니다.";
+    DraftNameKnown
+        "The next step uses the name {detail}. The draft left it out, because it may be private. To save it, press Return. To save another name instead, type it and press Return."
+        "다음 단계에 {detail} 이름이 있습니다. 개인적인 내용일 수 있어 초안에는 적지 않았습니다. 저장하려면 Return을 누르세요. 다른 이름을 저장하려면 그 이름을 넣고 Return을 누르세요.";
+    DraftNameMissing
+        "The draft left out the name in step {detail}, because it may be private. To save it, type it exactly as on the iPhone and press Return. To stop, only press Return."
+        "{detail}단계의 이름은 개인적인 내용일 수 있어 초안에 적지 않았습니다. 저장하려면 아이폰에 나온 그대로 넣고 Return을 누르세요. 그만두려면 Return만 누르세요.";
+    DraftSees
+        "It checks that {detail} is on the screen."
+        "화면에 {detail} 항목이 있는지 확인합니다.";
+    DraftTypes
+        "It types a text into {detail}. You or your agent give the text each time."
+        "{detail} 칸에 글을 넣습니다. 글은 쓸 때마다 새로 받습니다.";
+    DraftPicksField
+        "It taps the field {detail}."
+        "{detail} 칸을 누릅니다.";
+    DraftAsks
+        "It taps {detail}, and asks you each time before that."
+        "{detail} 항목을 누릅니다. 누르기 전에 매번 묻습니다.";
+    DraftTaps
+        "It taps {detail}. Does that send, pay, delete or agree to something? To be asked each time, type y and press Return. If not, only press Return."
+        "{detail} 항목을 누릅니다. 무엇을 보내거나, 돈을 내거나, 지우거나, 동의하는 단추인가요? 그렇다면 y를 넣고 Return을 누르세요. 그러면 매번 묻습니다. 아니면 Return만 누르세요.";
+    DraftSave
+        "That was the last step. Save this as {detail}? For yes, type y and press Return. For no, only press Return."
+        "마지막 단계까지 들었습니다. {detail} 이름으로 저장할까요? 저장하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+    DraftSaved
+        "Saved. To use it, run `{ohand} do {detail}`."
+        "저장했습니다. 쓰려면 `{ohand} do {detail}` 명령을 실행하세요.";
+    DraftNotSaved
+        "Nothing was saved. The draft is still there."
+        "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";
     InviteLater
         "To let an agent use it, run `{ohand} invite` in a terminal."
         "에이전트가 쓰게 하려면 터미널에서 `{ohand} invite` 명령을 실행하세요.";

@@ -93,7 +93,10 @@ When a tap or text brought another app to the front, the answer has no text and 
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
 
 With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
-none of a screen that keeps moving, such as a film. The answer then says why.
+none of a screen that keeps moving, such as a film. The answer then says why. Text from the screen follows the same rule.
+Of a screen that keeps moving it has what two readings in a row had in common, and says `changing_parts_left_out` when
+something is missing. While nothing watches the screen, text is read twice and only what is the same is given, which is no
+sure proof that nothing else was there.
 
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
@@ -256,8 +259,8 @@ scripts\install.ps1 -Uninstall
   `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
   the same name that they did not install, or that was changed since.
 - `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
-- The scripts download nothing. `--from` only checks that the file runs, so use a file you built or got from this
-  repository's CI. The first release needs checksums or signatures.
+- `--from` only checks that the file runs, so use a file you built or got from this repository's CI.
+  [Installing a release](start/install.md#install-without-building) compares its checksum.
 - `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
 - Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
   `OHAND_HOST`, so give every value as an argument.
