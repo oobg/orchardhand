@@ -395,6 +395,7 @@ struct Page {
     /// Comes only in a reading that waits for it.
     identifier: Option<String>,
     is_password: bool,
+    is_search: bool,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -473,7 +474,11 @@ impl Page {
             name: self.name.clone(),
             value: Some(self.text(keyboard)),
             frame: Some([20.0, 100.0, 300.0, 40.0]),
-            traits: Some(1 << 18 | 1 << 21 | u64::from(self.is_password) << 24),
+            traits: Some(
+                1 << if self.is_search { 10 } else { 18 }
+                    | 1 << 21
+                    | u64::from(self.is_password) << 24,
+            ),
             identifier: self.identifier.clone(),
             ..RawElement::default()
         }
@@ -6811,5 +6816,33 @@ async fn a_field_whose_name_does_not_say_what_it_is_for_gets_no_key() {
         let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
         let report = control.batch(batch).await;
         assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_field_needs_no_name_but_may_not_speak_of_a_password() {
+    let cases = [
+        ("", "", None),
+        ("", "검색", None),
+        ("입력", "", None),
+        ("", "비밀번호", Some(Reason::SecureField)),
+        ("Password", "", Some(Reason::SecureField)),
+    ];
+    let cases = cases.map(|(name, value, reason)| (name, value, None, reason));
+    let by_identifier = ("", "검색", Some("pin_code"), Some(Reason::SecureField));
+    for (name, value, identifier, reason) in cases.into_iter().chain([by_identifier]) {
+        let page = Page {
+            name: Some(name.into()),
+            identifier: identifier.map(Into::into),
+            is_search: true,
+            ..Page::holding(value)
+        };
+        let (phone, control, seen) = before_a_text(page, 0).await;
+        let batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        match reason {
+            None => assert_eq!((report.stopped, key_downs(&phone).len()), (None, 2)),
+            Some(reason) => assert_no_key(&phone, &report, 1, &reason),
+        }
     }
 }

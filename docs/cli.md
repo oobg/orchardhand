@@ -81,7 +81,7 @@ used.
 
 `type` presses keys and never uses the clipboard. It looks for the field that has the cursor and for the keyboard on the
 screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
-one whose name does not say what it is for, such as "Text field" (`field_unclear`). It also waits for the identifier that
+one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds. **An app can have a password field that does not say so, and an empty one
 then looks like any other.** Never type passwords. If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field

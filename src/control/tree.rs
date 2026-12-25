@@ -177,7 +177,8 @@ impl FocusedField {
     }
 
     /// Whether it may be for a password, going by its name, its identifier and what it
-    /// shows. `None` when its name does not say what it is for.
+    /// shows. `None` when its name does not say what it is for. A search field says that
+    /// by its type.
     pub(super) fn is_for_a_secret(&self) -> Option<bool> {
         let name = self.name.as_deref();
         let mut says = [name, self.identifier.as_deref(), Some(&*self.value)]
@@ -186,8 +187,15 @@ impl FocusedField {
         if has_dots(self.kind, &self.value) || says.any(|text| names_a_secret(text) == Some(true)) {
             return Some(true);
         }
-        name.filter(|name| !self.is_odd && says_a_purpose(name))
-            .and_then(names_a_secret)
+        if self.is_odd {
+            return None;
+        }
+        match self.kind {
+            Kind::SearchField => name.map_or(Some(false), names_a_secret),
+            _ => name
+                .filter(|name| says_a_purpose(name))
+                .and_then(names_a_secret),
+        }
     }
 }
 

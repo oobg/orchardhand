@@ -207,7 +207,7 @@ The answer has a picture of the end, unless `show` is false. Only that one count
   `stopped` reached the iPhone.
 - `type` waits until the field that was tapped has the cursor and the keyboard is on the screen, and stops when they do not
   come. When no field is at the point of the tap before it, nothing is tapped. It also stops at a field for a password or
-  one whose name does not say what it is for, and when the field ends up with another text. Another field of the same type
+  one whose name does not say what it is for, unless it is a search field, and when the field ends up with another text. Another field of the same type
   with the same name and left edge cannot be told from the one that was tapped.
   Nothing is typed again. After it, a tap or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
