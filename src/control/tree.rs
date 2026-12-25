@@ -152,6 +152,8 @@ pub(super) struct FocusedField {
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
     is_odd: bool,
+    /// It has a name, and no other field on its screen has the same.
+    is_only_one: bool,
 }
 
 /// The field that the tap before a text was on.
@@ -179,6 +181,7 @@ impl Tapped {
             value: String::new(),
             is_hint: false,
             is_odd: false,
+            is_only_one: false,
         };
         match field.is_for_a_secret() {
             Some(true) => return Err(Reason::SecureField),
@@ -195,7 +198,7 @@ impl Tapped {
     pub(super) fn is(&self, now: &FocusedField) -> bool {
         match self.by_name {
             true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
-            false => now.is_tapped(&self.field),
+            false => now.is_tapped(&self.field) || now.is_only_one_like(&self.field),
         }
     }
 
@@ -243,6 +246,23 @@ impl FocusedField {
         (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
     }
 
+    /// Whether this is the only field with this name, as the other one was on its screen.
+    /// Then it may be anywhere: the keyboard moves the address bar of Safari and makes it
+    /// narrower.
+    pub(super) fn is_only_one_like(&self, other: &Self) -> bool {
+        let is_like = (self.kind, &self.name) == (other.kind, &other.name);
+        is_like && self.is_only_one && other.is_only_one
+    }
+
+    /// The same before anything was typed, so it has to hold the same too.
+    pub(super) fn is_still(&self, other: &Self) -> bool {
+        let value = |field: &Self| match field.is_hint {
+            true => String::new(),
+            false => field.value.clone(),
+        };
+        self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
+    }
+
     /// Whether this one, which has the keyboard now, is the one that was tapped. A field
     /// for a search gets narrower when "Cancel" appears beside it.
     pub(super) fn is_tapped(&self, tapped: &Self) -> bool {
@@ -283,6 +303,7 @@ impl From<RawElement> for FocusedField {
             identifier: field.identifier,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
             is_odd: field.is_odd,
+            is_only_one: false,
             value,
         }
     }
@@ -336,7 +357,8 @@ impl RawTree {
         let (Some(field), None) = (hit.next(), hit.next()) else {
             return Err(Reason::FieldUnclear);
         };
-        let field = FocusedField::from(field.clone());
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
         let fields = self
             .elements
             .iter()
@@ -348,20 +370,31 @@ impl RawTree {
         }
     }
 
+    /// Whether a name belongs to one field only. What did not arrive may have another.
+    fn has_one_like(&self, field: &FocusedField) -> bool {
+        let is_like = |e: &&RawElement| {
+            Kind::of(e.traits.unwrap_or_default()) == field.kind && e.name == field.name
+        };
+        let has_name = field.name.as_deref().is_some_and(|name| !name.is_empty());
+        has_name && !self.has_gaps && self.elements.iter().filter(is_like).count() == 1
+    }
+
     pub(super) fn focus(self) -> Focus {
-        let is_focused = |e: &RawElement| {
+        let is_focused = |e: &&RawElement| {
             let traits = e.traits.unwrap_or_default();
             traits & FOCUSED != 0 && Kind::of(traits).is_field()
         };
-        let mut focused: Vec<_> = self.elements.into_iter().filter(is_focused).collect();
-        let (Some(field), true) = (focused.pop(), focused.is_empty()) else {
+        let mut focused = self.elements.iter().filter(is_focused);
+        let (Some(field), None) = (focused.next(), focused.next()) else {
             return Focus::Unclear;
         };
         let kind = Kind::of(field.traits.unwrap_or_default());
         if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
             return Focus::Password;
         }
-        Focus::Field(field.into())
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
+        Focus::Field(field)
     }
 
     /// Whether a keyboard is on the screen.
