@@ -60,6 +60,7 @@ fn limits(open: &[NotJudged], not_checked: &[Unchecked], screen: Option<Size>) -
             Unchecked::Contrast => "contrast",
             Unchecked::CutOffText => "cut-off text",
             Unchecked::PicturesWithoutDescription => "pictures without a description",
+            Unchecked::UnmarkedPictures => "pictures that the iPhone does not mark as pictures",
             Unchecked::MeaningOfNames => "whether names that look fine make sense",
             Unchecked::ElementsMissingFromTree => "elements that a screen reader does not get",
         })

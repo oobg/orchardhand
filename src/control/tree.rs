@@ -771,7 +771,7 @@ fn next_screen() -> String {
 
 impl Tree {
     /// `front` is what was in front both before and after the reading.
-    pub(super) fn new(raw: RawTree, quick: bool, front: Option<&Front>) -> Self {
+    pub(crate) fn new(raw: RawTree, quick: bool, front: Option<&Front>) -> Self {
         let mut missing = Vec::new();
         let mut not_requested = Vec::new();
         if quick {

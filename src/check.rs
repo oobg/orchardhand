@@ -29,6 +29,9 @@ pub const RECOMMENDED: f64 = 44.0;
 /// An element has to be this much higher than the one before it, in points, to
 /// count as a jump back up. Less is common within a row.
 const JUMP: f64 = 44.0;
+/// The trait of a picture. The tree gives it the type `unknown`, because this was only
+/// reported and not yet seen on a real iPhone.
+const PICTURE: u32 = 2;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
@@ -73,7 +76,12 @@ where
     if !usable {
         return Err(Refusal::BadProtectedList);
     }
-    let tree: Tree = serde_json::from_str(tree).map_err(|_| Refusal::BadTree)?;
+    let mut tree: Tree = serde_json::from_str(tree).map_err(|_| Refusal::BadTree)?;
+    for element in &mut tree.elements {
+        if element.kind == Kind::Unknown && element.raw.bits.contains(&PICTURE) {
+            element.kind = Kind::Image;
+        }
+    }
     if !tree.elements.iter().all(|e| is_ref(&e.id)) {
         return Err(Refusal::BadTree);
     }
@@ -267,6 +275,7 @@ pub enum Unchecked {
     CutOffText,
     /// Only in reports from before [`Rule::PictureWithoutName`].
     PicturesWithoutDescription,
+    UnmarkedPictures,
     /// Only names that say nothing are found, such as "button" or "ic_close". A wrong
     /// one that looks fine is not.
     MeaningOfNames,
@@ -353,6 +362,7 @@ impl Report {
             not_checked: vec![
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
+                Unchecked::UnmarkedPictures,
                 Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
             ],
@@ -736,6 +746,15 @@ struct Element {
     withheld: Vec<String>,
     frame: Option<Frame>,
     tap: Option<Tap>,
+    #[serde(default)]
+    raw: Raw,
+}
+
+#[derive(Default, Deserialize)]
+struct Raw {
+    /// Which traits are set.
+    #[serde(default)]
+    bits: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -883,4 +902,46 @@ fn quoted(name: &str) -> String {
         let _ = write!(out, "…(+{more})");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{
+        Front,
+        tree::{RawElement, RawTree, Tree},
+    };
+
+    /// Made-up trees can have types that no reading gives, so this one is read.
+    #[test]
+    fn asks_about_a_picture_in_a_real_reading() {
+        let element = |name: &str, y, traits| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, y, 60.0, 60.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        let raw = RawTree {
+            size: Some((390.0, 844.0)),
+            app_name: Some("Shop".into()),
+            elements: vec![
+                element("", 100.0, 1 << 2),
+                element("A red shoe", 200.0, 1 << 2),
+                // A button with a picture as its face is a button.
+                element("", 300.0, 1 << 2 | 1),
+                element("", 400.0, 0),
+            ],
+            has_ended: true,
+            ..RawTree::default()
+        };
+        let front = Front::App("com.example.shop".into());
+        // Quick, like for the command.
+        let tree = Tree::new(raw, true, Some(&front));
+        let none: [&str; 0] = [];
+        let report = check(&serde_json::to_string(&tree).unwrap(), none).unwrap();
+        let found: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
+        assert_eq!(found, [Rule::NoName, Rule::PictureWithoutName]);
+        assert_eq!(report.pictures, 2);
+        assert_eq!(report.not_fully_judged(), 1);
+    }
 }

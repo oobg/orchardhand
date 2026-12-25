@@ -72,7 +72,7 @@ fn says_the_result_first_and_the_most_serious_first() {
          2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6, without a place.\n\
          3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
          4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
-         Not checked: contrast, cut-off text, \
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
          whether names that look fine make sense, elements that a screen reader does not get.\n"
     );
 }
@@ -96,7 +96,7 @@ fn json_has_the_same_findings_without_sentences() {
             ],
             "not_judged": [],
             "not_checked": [
-                "contrast", "cut_off_text",
+                "contrast", "cut_off_text", "unmarked_pictures",
                 "meaning_of_names", "elements_missing_from_tree",
             ],
             "names_left_out": false, "warnings": []
@@ -303,7 +303,7 @@ fn without_names_it_says_where_things_are() {
          Where: e2 at the top, 195 across and 100 down; e3 at the top, 195 across and 200 down.\n\
          4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
          Where: e1 at the top, 195 across and 0 down.\n\
-         Not checked: contrast, cut-off text, \
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
          whether names that look fine make sense, elements that a screen reader does not get.\n\
          Names are left out, because they can be private.\n"
     );
@@ -1145,7 +1145,7 @@ fn says_what_is_new_still_there_and_not_found() {
          New can also mean that it was outside the screen or not judged before.\n\
          Not found any more can mean fixed, outside the screen, or not judged this time.\n\
          Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
-         Not checked: contrast, cut-off text, \
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
          whether names that look fine make sense, elements that a screen reader does not get.\n"
     );
     let json: Value = serde_json::from_str(&it.json()).unwrap();
