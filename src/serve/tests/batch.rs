@@ -1254,6 +1254,49 @@ async fn an_agent_chooses_a_field_without_a_name_by_its_type() {
     assert_eq!(server.phone.actions().len(), before);
 }
 
+/// The schema leaves out that these can be null, to be shorter. Some agents send that for
+/// everything they do not use.
+#[tokio::test]
+async fn null_is_the_same_as_leaving_something_out() {
+    let server = start(keypad()).await;
+    let tap = json!({
+        "x": null, "y": null, "capture": null, "name": "Secret plan", "type": null,
+        "number": null, "pick": null, "screen": read_now(&server).await, "answer": null, "goal": null
+    });
+    let tapped = result(server.call("iphone_tap", tap)).await;
+    assert_eq!(tapped["structuredContent"]["outcome"], "sent", "{tapped}");
+    let tap = json!({ "action": "tap", "name": "Secret plan", "type": null, "x": null, "y": null });
+    let steps = json!([
+        tap,
+        { "action": "wait_for_name", "name": "Secret plan", "type": null, "seconds": 0 },
+        { "action": "if_name", "name": "Secret plan", "type": null, "then": [tap] },
+        { "action": "repeat_until_name", "name": "Secret plan", "type": null, "steps": [tap] },
+    ]);
+    let batch = json!({
+        "steps": steps, "capture": null, "name": null, "once_per": null, "answer": null,
+        "goal": null
+    });
+    let before = server.phone.actions().len();
+    let answer = result(server.call("iphone_batch", batch)).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    // Two taps. The name is there already, so nothing is repeated.
+    assert_eq!(server.phone.actions().len(), before + 4);
+
+    let text = json!({ "action": "type", "text": "a", "name": null, "type": null });
+    let field = json!({ "action": "tap", "name": "Secret plan" });
+    let check = json!({ "steps": [field, text], "check": true });
+    let answer = result(server.call("iphone_batch", check)).await;
+    assert_ne!(answer["isError"], true, "{answer}");
+    let text = json!({
+        "text": "", "screen": null, "capture": null, "keyboard": null, "answer": null, "goal": null
+    });
+    let refused = result(server.call("iphone_enter_text", text)).await;
+    assert!(
+        detail(&refused).contains("this needs `screen`"),
+        "{refused}"
+    );
+}
+
 #[tokio::test]
 async fn a_batch_taps_by_name_and_says_only_what_fits() {
     let rows = || {
