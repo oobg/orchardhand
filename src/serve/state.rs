@@ -467,6 +467,9 @@ pub struct State {
     /// [`crate::guide`] tells. Older versions do not know it, so it is only there when needed.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     guided: BTreeSet<String>,
+    /// Identifies one Settings guide grant. Legacy grants have no identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guide_epoch: Option<[u8; 16]>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
     generation: u64,
@@ -498,6 +501,7 @@ impl Default for State {
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
             guided: BTreeSet::new(),
+            guide_epoch: None,
             generation: 0,
             asking: BTreeMap::new(),
             invitations: BTreeMap::new(),
@@ -1582,6 +1586,14 @@ impl Store {
             state.counted.retain(|name| marks.0.contains(name));
         }
         let result = change(&mut state);
+        // Older readers reject unknown fields. Disabling the guide must remove
+        // both fields. Never copy a previous grant back when enabling it again.
+        let guides = |s: &State| s.is_protected(SETTINGS) && s.may_open(SETTINGS);
+        state.guide_epoch = match (guides(&before), guides(&state)) {
+            (_, false) => None,
+            (true, true) => before.guide_epoch,
+            (false, true) => Some(*uuid::Uuid::new_v4().as_bytes()),
+        };
         if state != before {
             self.write(&state)?;
         }

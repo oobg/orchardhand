@@ -358,6 +358,15 @@ pub struct Program {
 
 impl Program {
     pub fn find() -> Result<Self> {
+        Self::find_program(false)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn for_cue() -> Result<Self> {
+        Self::find_program(true)
+    }
+
+    fn find_program(stdin_only: bool) -> Result<Self> {
         let programs: &[(&str, Kind)] = if cfg!(target_os = "macos") {
             &[("say", Kind::Say)]
         } else if cfg!(windows) {
@@ -370,6 +379,9 @@ impl Program {
             ]
         };
         let found = programs.iter().find_map(|(name, kind)| {
+            if stdin_only && !matches!(kind, Kind::Say | Kind::Espeak) {
+                return None;
+            }
             Some(Self {
                 file: hooks::find(name)?,
                 kind: *kind,

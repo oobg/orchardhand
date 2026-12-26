@@ -198,6 +198,30 @@ This sends no input and does not renew permission to tap. It checks the known ro
 at each reading. It cannot tell who made a change or what happened between readings.
 Tested only with a pretend iPhone.
 
+### Optional focus and speech
+
+With the focus lab and [Settings access](../access.md#protected-apps) already enabled, try
+`ohand wait --guide --focus --speak=en --name Wi-Fi --value on`. Use `--speak=ko` for Korean.
+Bare `--speak` follows the terminal language and uses English when stdout is redirected.
+Listening preferences do not enable speech for this command.
+
+- In a terminal, use `--speak` with an installed voice for the requested language. This needs
+  `say` on macOS or eSpeak NG or eSpeak with stdin support on Linux.
+- Without speech, supply a dedicated writable nonblocking pipe or socket for stderr on Unix.
+  It receives one `ready` line. Read the final result from stdout. Files and terminals cannot
+  receive this line. Windows does not support the ready signal. Plain `--guide` needs no cue.
+
+The command asks for focus at most once and never presses the switch. It cannot confirm a visible
+border. It signals readiness only after finding the same switch at its starting value again.
+A change before the first check after the cue can give `already` (5). Leave the setting as it is.
+Revoking Settings access ends the wait even if access returns. Turning off focus ends a focused wait.
+
+With speech, JSON adds `observation` (the outcome before the final announcement) and `announcement`
+(`completed`, `failed`, `interrupted` or `not_attempted`). The final status can take up to four
+seconds after observation stops. A voice can receive words before a failure or interruption.
+Completion cannot prove anyone heard them. Check the final outcome and exit code before continuing.
+Never repeat a press because speech failed. Tested with a pretend iPhone and voice on macOS.
+
 ## Taps and batches
 
 `Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they

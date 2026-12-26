@@ -10,6 +10,7 @@ mod attested;
 pub mod calls;
 pub mod cause;
 pub mod checks;
+mod cue;
 pub mod devices;
 pub mod for_agent;
 mod grid;
@@ -544,6 +545,12 @@ pub enum Command {
         /// Only succeed on a new change to on or off in the same guided Settings switch
         #[arg(long, requires_all = ["name", "value"], conflicts_with_all = ["event", "number"])]
         guide: bool,
+        /// Request focus once, then signal ready only after checking the same switch again
+        #[arg(long, requires = "guide")]
+        focus: bool,
+        /// Speak readiness and the final result on this computer. Use --speak=ko or --speak=en
+        #[arg(long, requires = "focus",value_name="LANGUAGE",num_args=0..=1,require_equals=true)]
+        speak: Option<Option<elements::Language>>,
         /// Give up after this long
         #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
         timeout: u32,
@@ -1271,6 +1278,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             number,
             value,
             guide,
+            focus,
+            speak,
             timeout,
             json,
         } => {
@@ -1286,12 +1295,28 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             named.number = number.map(usize::from);
             let address = saved_or(find(given)?)?;
             let at_most = Duration::from_secs(timeout.into());
-            let request = if guide {
+            let request = if focus {
+                Request::TrackedSwitch { name: named.name }
+            } else if guide {
                 Request::GuideSwitch { name: named.name }
             } else {
                 Request::Glance { named }
             };
-            return wait_for_element(&dir, &address, request, value, at_most, json).await;
+            return wait_for_element(
+                &dir,
+                &address,
+                request,
+                value,
+                at_most,
+                json,
+                focus.then(|| match speak {
+                    Some(language) => {
+                        ReadySignal::Speech(language.unwrap_or_else(language_of_the_reader))
+                    }
+                    None => ReadySignal::Line,
+                }),
+            )
+            .await;
         }
         Command::Wait {
             event: Some(event),
@@ -2575,7 +2600,13 @@ async fn wait(
     Ok(ExitCode::from(code))
 }
 
-/// Only looks. What it says never has the value or another text from the screen.
+#[derive(Clone, Copy)]
+enum ReadySignal {
+    Line,
+    Speech(elements::Language),
+}
+
+/// Never returns a value or other text from the screen. Only --focus sends a request for focus.
 async fn wait_for_element(
     dir: &Path,
     address: &Address,
@@ -2583,52 +2614,124 @@ async fn wait_for_element(
     value: Option<String>,
     at_most: Duration,
     as_json: bool,
+    prompt: Option<ReadySignal>,
 ) -> Result<ExitCode> {
     let mut rules = Rules::in_folder(dir.to_owned());
     let (tell, news) = tokio::sync::watch::channel(());
-    let guide = matches!(request, Request::GuideSwitch { .. });
-    let say = |message: &str| eprintln!("{message}");
-    let permit = |rules: &Rules| {
-        let policy = rules.permit()?;
-        let settings = crate::serve::state::SETTINGS;
-        if guide && !(policy.protects(settings) && policy.may_open(settings)) {
-            return Err(Why::new(
-                Code::Protected,
-                "Settings guide access is required",
-            ));
+    let guide = matches!(
+        request,
+        Request::GuideSwitch { .. } | Request::TrackedSwitch { .. }
+    );
+    let say = |message: &str| {
+        if prompt.is_none() {
+            eprintln!("{message}");
         }
-        Ok(())
+    };
+    let until = tokio::time::Instant::now() + at_most;
+    let start = rules
+        .permit()
+        .and_then(|policy| policy.wait_start(dir, guide, prompt.is_some()));
+    let permit = |rules: &Rules| {
+        if guide {
+            start.as_ref().map_err(Clone::clone)?.1.check(rules)
+        } else {
+            rules.permit().map(|_| ())
+        }
     };
     let ask = async || {
         let answer = keeper::ask(dir, address, &request, &say, &|| {}).await;
         answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))
     };
     let empty = || Why::new(Code::BadData, "the answer says nothing");
-    let observe = async {
-        if guide {
-            let look = async || {
-                let answer = ask().await?;
-                if let Some(why) = answer.reason {
-                    return Err(why);
-                }
-                answer.guide_switch.ok_or_else(empty)
-            };
-            waiting::until_switched(value.as_deref() == Some("on"), at_most, look).await
-        } else {
-            let look = async || {
-                let answer = ask().await?;
-                answer
-                    .glance
-                    .ok_or_else(|| answer.reason.unwrap_or_else(empty))
-            };
-            waiting::until_changed(value.as_deref(), at_most, news, look).await
-        }
-    };
-    let waited = match rules.arrive() {
+    let speaking = std::sync::atomic::AtomicBool::new(false);
+    let mut waited = match start.clone() {
         Err(why) => Waited::stopped(why),
-        Ok(asked) => {
+        Ok((asked, lease)) => {
             // From now on, taking control ends it, even if the owner returned it by then.
             rules.asked_at(asked);
+            let observe = async {
+                let rules = &rules;
+                if let Request::GuideSwitch { name } | Request::TrackedSwitch { name } = &request {
+                    let until = if prompt.is_some() {
+                        until
+                    } else {
+                        tokio::time::Instant::now() + at_most
+                    };
+                    let prepared = Mutex::new(None);
+                    let look = async |before: Option<Box<answer::GuideSwitch>>| {
+                        if let Some(before) = before {
+                            permit(rules)?;
+                            let cue = cue::Cue::prepare(prompt.ok_or_else(cue::failed)?).await?;
+                            *prepared.lock().map_err(|_| cue::failed())? = Some(cue);
+                            permit(rules)?;
+                            if tokio::time::Instant::now() >= until {
+                                return Err(Why::new(Code::Timeout, "the ready signal expired"));
+                            }
+                            let focus = Request::GuideFocus {
+                                lease,
+                                name: name.clone(),
+                                before,
+                            };
+                            let sent = keeper::ask_until(
+                                &CancellationToken::new(),
+                                dir,
+                                address,
+                                &focus,
+                                Some(asked),
+                                &say,
+                                &|| {},
+                            )
+                            .await
+                            .map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
+                            if let Some(why) = sent.reason {
+                                return Err(why);
+                            }
+                            if sent.outcome != Ending::Sent {
+                                return Err(empty());
+                            }
+                            permit(rules)?;
+                        }
+                        permit(rules)?;
+                        let answer = ask().await?;
+                        permit(rules)?;
+                        if let Some(why) = answer.reason {
+                            return Err(why);
+                        }
+                        answer.guide_switch.ok_or_else(empty)
+                    };
+                    let ready = prompt.map(|_| async {
+                        let cue = prepared
+                            .lock()
+                            .map_err(|_| cue::failed())?
+                            .take()
+                            .ok_or_else(cue::failed)?;
+                        let words = if matches!(
+                            prompt,
+                            Some(ReadySignal::Speech(elements::Language::Korean))
+                        ) {
+                            "준비됐습니다."
+                        } else {
+                            "Ready."
+                        };
+                        speaking.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let sent = cue.deliver(words, until, || permit(rules)).await;
+                        if sent.is_ok() {
+                            speaking.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        sent
+                    });
+                    waiting::until_switched(value.as_deref() == Some("on"), until, look, ready)
+                        .await
+                } else {
+                    let look = async || {
+                        let answer = ask().await?;
+                        answer
+                            .glance
+                            .ok_or_else(|| answer.reason.unwrap_or_else(empty))
+                    };
+                    waiting::until_changed(value.as_deref(), at_most, news, look).await
+                }
+            };
             let ended = async {
                 loop {
                     if let Err(why) = permit(&rules) {
@@ -2649,13 +2752,118 @@ async fn wait_for_element(
             permit(&rules).map_or_else(Waited::stopped, |_| waited)
         }
     };
+    // A status announcement cannot restart observation or submit another cue.
+    let observation = waited.outcome;
+    let mut announcement = "not_attempted";
+    let lab_off = start
+        .as_ref()
+        .is_err_and(|why| why.code == Code::Invalid.as_str());
+    let unavailable = waited
+        .reason
+        .as_ref()
+        .is_some_and(|why| why.code == Code::Invalid.as_str());
+    if let Some(signal @ ReadySignal::Speech(language)) = prompt
+        && !unavailable
+        && (!speaking.load(std::sync::atomic::Ordering::Relaxed)
+            || waited
+                .reason
+                .as_ref()
+                .is_some_and(|why| matches!(why.code.as_str(), "protected" | "taken_over")))
+    {
+        let changed = waited.outcome == End::Changed;
+        let words = cue::result(&waited, language);
+        let stop = tokio::time::Instant::now() + Duration::from_secs(4);
+        let limit = if changed { until.min(stop) } else { stop };
+        let check = || if changed { permit(&rules) } else { Ok(()) };
+        let announce = async {
+            let voice = cue::Cue::prepare(signal).await?;
+            voice.deliver(words, limit, check).await
+        };
+        let cancelled = async {
+            loop {
+                if let Err(why) = check() {
+                    return why;
+                }
+                tokio::time::sleep(RULES).await;
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            why=cancelled=>Err(why),
+            _=tokio::signal::ctrl_c()=>Err(Why::new(Code::Stopped,"you stopped it")),
+            result=tokio::time::timeout_at(limit,announce)=>result.unwrap_or_else(|_|Err(cue::failed())),
+        };
+        if let Err(why) = result.and_then(|_| check()) {
+            let failed = matches!(why.code.as_str(), "invalid" | "timeout");
+            announcement = if failed { "failed" } else { "interrupted" };
+            if changed {
+                waited = Waited::stopped(if failed {
+                    Why::new(
+                        Code::Invalid,
+                        "result announcement failed. Leave the setting as it is",
+                    )
+                } else {
+                    why
+                });
+            }
+        } else {
+            announcement = "completed";
+        }
+    }
+    if guide && waited.outcome == End::Changed {
+        if let Err(why) = permit(&rules) {
+            waited = Waited::stopped(why);
+        } else if tokio::time::Instant::now() >= until && prompt.is_some() {
+            waited = Waited::stopped(Why::new(Code::Timeout, "the guide expired"));
+        }
+    }
     let code = if guide && waited.outcome == End::Already {
         ExitCode::from(5)
     } else {
         ExitCode::from(waited.exit_code())
     };
     if as_json {
-        println!("{}", json(&waited)?);
+        if matches!(prompt, Some(ReadySignal::Speech(_))) {
+            #[derive(serde::Serialize)]
+            struct Spoken<'a> {
+                #[serde(flatten)]
+                waited: &'a Waited,
+                observation: End,
+                announcement: &'static str,
+            }
+            println!(
+                "{}",
+                json(&Spoken {
+                    waited: &waited,
+                    observation,
+                    announcement
+                })?
+            );
+        } else {
+            println!("{}", json(&waited)?);
+        }
+        return Ok(code);
+    }
+    if prompt.is_some() {
+        let language = language_of_the_reader();
+        let line = if lab_off {
+            if language == elements::Language::Korean {
+                "초점 실험이 꺼져 있거나 상태를 확인할 수 없습니다. 설정은 그대로 두세요."
+            } else {
+                "The focus lab is off or unavailable. Leave the setting as it is."
+            }
+        } else if announcement == "failed" {
+            if language == elements::Language::Korean {
+                "결과 낭독을 마치지 못했습니다. 다시 누르지 마세요."
+            } else {
+                "Result announcement failed. Do not press again."
+            }
+        } else if unavailable {
+            cue::unavailable(language)
+        } else {
+            cue::result(&waited, language)
+        };
+        println!("{line}");
         return Ok(code);
     }
     let why = waited

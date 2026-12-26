@@ -119,7 +119,10 @@ fn name(request: &Request) -> String {
         // Not the steps only to learn what it is.
         Request::CheckRun { .. } => return "check_run".into(),
         Request::Keys { .. } => return "keys".into(),
-        Request::Glance { .. } | Request::GuideSwitch { .. } => return "wait".into(),
+        Request::GuideFocus { .. } => return "focus".into(),
+        Request::Glance { .. } | Request::GuideSwitch { .. } | Request::TrackedSwitch { .. } => {
+            return "wait".into();
+        }
         request => serde_json::to_value(request),
     };
     let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));

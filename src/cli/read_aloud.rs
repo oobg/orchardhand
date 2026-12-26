@@ -278,7 +278,7 @@ pub(super) async fn korean_voice(voice: &Program) -> Option<String> {
 
 /// From lines like `Yuna  ko_KR  # 안녕하세요.` Yuna is the usual voice of a Mac in
 /// Korean, and "Yuna (Premium)" is a better one that the owner added.
-fn chosen(list: &str) -> Option<String> {
+pub(super) fn chosen(list: &str) -> Option<String> {
     let names = list.lines().filter_map(|line| {
         let (name, language) = line.split('#').next()?.trim_end().rsplit_once(' ')?;
         language.starts_with("ko").then_some(name.trim())

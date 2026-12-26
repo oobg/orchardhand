@@ -84,17 +84,21 @@ impl Waited {
 /// look after it, and never carry a missing or uncertain observation forward.
 pub async fn until_switched<F>(
     target: bool,
-    at_most: Duration,
-    mut look: impl FnMut() -> F,
+    until: Instant,
+    mut look: impl FnMut(Option<Box<GuideSwitch>>) -> F,
+    mut ready: Option<impl Future<Output = Result<(), Why>>>,
 ) -> Waited
 where
     F: Future<Output = Result<Box<GuideSwitch>, Why>>,
 {
-    let until = Instant::now() + at_most;
     let mut first: Option<Box<GuideSwitch>> = None;
+    let needs_focus = ready.is_some();
+    let mut confirming = false;
     let mut pause = FIRST;
     while Instant::now() < until {
-        let seen = timeout_at(until, look()).await;
+        // Only the second look includes a focus request, bound to the first.
+        let focus = first.as_ref().filter(|_| ready.is_some()).cloned();
+        let seen = timeout_at(until, look(focus)).await;
         // A ready future can win even when the timeout has elapsed.
         let Some(seen) = seen.ok().filter(|_| Instant::now() < until) else {
             return Waited {
@@ -119,19 +123,49 @@ where
             if before.grant != now.grant {
                 return Waited::stopped(Why::new(Code::Protected, "Settings guide access changed"));
             }
-            if before.row != now.row || before.frame != now.frame {
+            if before.row != now.row
+                || before.frame != now.frame
+                || (needs_focus && before.focus_mark != now.focus_mark)
+            {
                 return Waited::left(Why::new(
                     Code::NotFound,
                     "the same switch is no longer in place",
                 ));
             }
+            // A change during delivery may predate the cue. Do not count it.
+            if (ready.is_some() || confirming) && now.on == target {
+                return Waited {
+                    outcome: End::Already,
+                    reason: Some(Why::new(
+                        Code::ScreenChanged,
+                        "the goal was observed during confirmation. Leave it as it is.",
+                    )),
+                };
+            }
+            if let Some(signal) = ready.take() {
+                match timeout_at(until, signal).await {
+                    Ok(Ok(())) => {
+                        confirming = true;
+                        continue;
+                    }
+                    Ok(Err(why)) => return Waited::stopped(why),
+                    Err(_) => return Waited::new(End::TimedOut),
+                }
+            }
+            confirming = false;
             if now.on == target {
                 return Waited::new(End::Changed);
             }
         } else if now.on == target {
             return Waited::new(End::Already);
         } else {
+            if needs_focus && now.focus_mark.is_none() {
+                return Waited::stopped(Why::new(Code::NotFound, "cannot track this switch"));
+            }
             first = Some(now);
+            if ready.is_some() {
+                continue;
+            }
         }
         sleep_until((Instant::now() + pause).min(until)).await;
         pause = (pause * 3 / 2).min(LONGEST_SOON);
@@ -350,6 +384,7 @@ mod tests {
             grant: [1; 16],
             row: "first".into(),
             frame: [1, 2, 3, 4],
+            focus_mark: None,
             on: true,
         };
         let off = GuideSwitch {
@@ -358,15 +393,20 @@ mod tests {
         };
         let check = async |second: GuideSwitch, delay| {
             let mut looks = [first.clone(), second].into_iter();
-            let waited = until_switched(false, Duration::from_secs(3), || {
-                let now = looks.next().unwrap();
-                async move {
-                    if !now.on {
-                        tokio::time::sleep(Duration::from_millis(delay)).await;
+            let waited = until_switched(
+                false,
+                Instant::now() + Duration::from_secs(3),
+                |_| {
+                    let now = looks.next().unwrap();
+                    async move {
+                        if !now.on {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                        }
+                        Ok(Box::new(now))
                     }
-                    Ok(Box::new(now))
-                }
-            })
+                },
+                None::<std::future::Ready<Result<(), Why>>>,
+            )
             .await;
             waited.outcome
         };
@@ -383,6 +423,43 @@ mod tests {
         let mut reopened = off;
         reopened.grant = [2; 16];
         assert_eq!(check(reopened, 0).await, End::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_grant_never_continues_a_focused_wait() {
+        for replaced_at in 1..=3 {
+            let mut reads = 0;
+            let mut signals = 0;
+            let waited = until_switched(
+                true,
+                Instant::now() + Duration::from_secs(5),
+                |before| {
+                    assert_eq!(before.is_some(), reads == 1);
+                    let row = GuideSwitch {
+                        grant: if reads < replaced_at {
+                            [1; 16]
+                        } else {
+                            [2; 16]
+                        },
+                        row: "switch".into(),
+                        frame: [1, 2, 3, 4],
+                        focus_mark: Some(1),
+                        on: reads == replaced_at,
+                    };
+                    reads += 1;
+                    std::future::ready(Ok(Box::new(row)))
+                },
+                Some(async {
+                    signals += 1;
+                    Ok(())
+                }),
+            )
+            .await;
+            assert_eq!(waited.outcome, End::Stopped);
+            assert_eq!(waited.reason.unwrap().code, "protected");
+            assert_eq!(signals, usize::from(replaced_at > 1));
+            assert_eq!(reads, replaced_at + 1);
+        }
     }
 
     /// How often it looks in this time at something that stays the same.
