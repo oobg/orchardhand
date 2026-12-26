@@ -566,14 +566,14 @@ mod tests {
     fn without_a_history_nothing_is_kept() {
         let store = temporary();
         let dir = store.dir();
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         assert!(file(dir, "x").exists());
         history::switch(dir, false).unwrap();
         assert!(!dir.join(FOLDER).exists());
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         assert!(!file(dir, "x").exists());
         history::switch(dir, true).unwrap();
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         history::clear(dir).unwrap();
         assert!(!dir.join(FOLDER).exists());
     }
