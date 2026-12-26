@@ -34,8 +34,11 @@ requests a stop. Neither guarantees a deadline for system callbacks. Discard
 late results. If closure fails, report `stopFailed` and have the owner check
 system sharing controls. Start a new probe for each new approval.
 
-A match means only that one high-confidence line in the rectangle read
-`7`. A keypad label can look the same. The probe cannot identify the app,
+Use a tight rectangle around a single digit. Vision missed a lone 7, so the
+probe lays three copies of that crop side by side in memory. A match means
+Vision read one line as `777` with at least 0.9 confidence. All three copies
+come from one observation. A cropped number or keypad label can also match.
+The probe cannot identify the app,
 verify orientation or occlusion, wait for a manual press or prove a change
 from the previous value. Even a correct reading cannot confirm an input.
 For a manual check, the owner can press 7 and inspect the display.
@@ -66,9 +69,10 @@ so the picker and stream adapter compiled only against macOS. No picker
 was presented. An Xcode 27 build and real iOS 27 permissions, frames,
 background operation and stopping remain unverified.
 
-On synthetic images, Vision revision 2 found a different value on a
-two-digit fixture and missed an isolated 7. The test prints that trial
-separately. Blank and nonmatching fixtures must never report a seven.
+On a synthetic single-digit fixture, Vision revision 2 with repeated crops
+matched 7 at six crop widths and rejected the other nine digits at each
+width. It also rejected a blank area, a 7 outside the region and three
+multi-digit examples. The fixtures use one font at a known position.
 The positive stream test injects a match to check reporting and cancellation.
 It provides no evidence that Calculator can be read.
 

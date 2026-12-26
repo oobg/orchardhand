@@ -24,15 +24,25 @@ enum ProbeTests {
     @MainActor
     static func main() async throws {
         compareFrames()
+        // The test knows the bounds of a single glyph. A real caller
+        // would need its own evidence of what the rectangle contains.
+        for width: CGFloat in [76, 84, 90, 96, 100, 110] {
+            let region = CGRect(x: (273 - width / 2) / 600, y: 0.25,
+                                width: width / 600, height: 0.45)
+            for digit in 0...9 {
+                let result = try await Digit.read(fixture(String(digit)), region: region)
+                precondition((result == .seven) == (digit == 7))
+            }
+        }
         let area = CGRect(x: 0, y: 0, width: 1, height: 1)
-        let positive = try await Digit.read(fixture("7"), region: area)
-        print("Isolated digit matched in synthetic trial:", positive == .seven)
-        let other = try await Digit.read(fixture("17"), region: area)
-        precondition(other == .other)
-        for digits in ["8", ""] {
+        for digits in ["17", "77", "777", ""] {
             let result = try await Digit.read(fixture(digits), region: area)
             precondition(result != .seven)
         }
+        let outside = CGRect(x: 0, y: 0, width: 0.2, height: 1)
+        let absent = try await Digit.read(fixture("7"), region: outside)
+        precondition(absent != .seven)
+        print("Synthetic digit checks passed.")
 
         var stops = 0
         var reports: [FrameCheck.Result] = []
@@ -85,7 +95,7 @@ enum ProbeTests {
 
         let timeout = makeCheck()
         await timeout.selected {}
-        await timeout.stop(.unavailable)
+        await timeout.fail()
         await timeout.frame { fatalError("Read after timeout") }
         precondition(stops == 5 && reports.last == .unavailable)
 

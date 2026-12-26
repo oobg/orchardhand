@@ -26,7 +26,7 @@ final class FrameCheck {
         phase = .starting
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            await self?.stop(.unavailable)
+            await self?.fail()
         }
         do {
             try await start()
@@ -35,7 +35,7 @@ final class FrameCheck {
             return
         }
         phase = .streaming
-        if let finish { await stop(finish) }
+        if finish != nil { _ = await close() }
     }
 
     func frame(_ read: @MainActor () async throws -> Digit.Reading) async {
@@ -52,10 +52,13 @@ final class FrameCheck {
 
     // A final stopped frame can be part of our own close.
     func interrupted() async {
-        if phase == .streaming || phase == .starting { await stop(.unavailable) }
+        if phase == .streaming || phase == .starting { await fail() }
     }
 
-    func stop(_ result: Result = .cancelled) async {
+    func stop() async { await end(.cancelled) }
+    func fail() async { await end(.unavailable) }
+
+    private func end(_ result: Result) async {
         switch phase {
         case .waiting, .recognizing: complete(result)
         case .starting, .stopping: finish = finish ?? result
@@ -95,16 +98,28 @@ enum Digit {
         guard !region.isEmpty, CGRect(x: 0, y: 0, width: 1, height: 1).contains(region)
         else { throw CocoaError(.coderInvalidValue) }
 
+        // Vision can skip isolated glyphs. Repeat the same crop in memory
+        // to make a line. These are not independent observations.
+        let extent = image.extent
+        let x = ceil(extent.minX + region.minX * extent.width)
+        let y = ceil(extent.minY + region.minY * extent.height)
+        let width = floor(extent.minX + region.maxX * extent.width) - x
+        let height = floor(extent.minY + region.maxY * extent.height) - y
+        guard width > 0, height > 0 else { return .inconclusive }
+        let first = image.cropped(to: CGRect(x: x, y: y, width: width, height: height))
+        let second = first.transformed(by: .init(translationX: width, y: 0))
+        let third = second.transformed(by: .init(translationX: width, y: 0))
+        let row = third.composited(over: second.composited(over: first))
+
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.revision = VNRecognizeTextRequestRevision2
         request.recognitionLanguages = ["en-US"]
-        request.regionOfInterest = region
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(ciImage: image).perform([request])
+        try VNImageRequestHandler(ciImage: row).perform([request])
         guard let lines = request.results, lines.count == 1,
               let best = lines[0].topCandidates(1).first,
               best.confidence >= 0.9 else { return .inconclusive }
-        return best.string == "7" ? .seven : .other
+        return best.string == "777" ? .seven : .other
     }
 }

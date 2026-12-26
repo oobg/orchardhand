@@ -35,7 +35,7 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
         presented = true
         let picker = SCContentSharingPicker.shared
         guard !picker.isActive else {
-            Task { await check.stop(.unavailable) }
+            Task { await check.fail() }
             return
         }
         ownsPicker = true
@@ -52,7 +52,7 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker,
                                           didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         guard stream == nil else {
-            Task { await check.stop(.unavailable) }
+            Task { await check.fail() }
             return
         }
         // Hand a new stream to the main actor. No other code uses it here.
@@ -71,11 +71,11 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
     }
 
     nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
-        Task { await check.stop(.unavailable) }
+        Task { await check.fail() }
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { await check.stop(.unavailable) }
+        Task { await check.fail() }
     }
 
     nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
@@ -85,7 +85,7 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
                 as? [[SCStreamFrameInfo: Any]],
               let status = info.first?[.status] as? Int,
               let state = SCFrameStatus(rawValue: status) else {
-            Task { await check.stop(.unavailable) }
+            Task { await check.fail() }
             return
         }
         if state == .started || state == .idle { return }
