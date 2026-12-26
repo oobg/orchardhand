@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::{Fake, Folder, keep, ohand, run, text};
 use orchardhand::cli::runs::{self, State};
+use tokio::sync::oneshot;
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -18,9 +19,12 @@ fn code(output: &std::process::Output) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_with_a_name_runs_once() {
     let (phone, folder) = (Fake::new(), Folder::new());
+    // The first run goes on until the others were tried.
+    let (tried, all_tried) = oneshot::channel();
+    phone.at().waits = Some(("It is held.", all_tried));
     let _keeping = keep(&folder, &phone, LONG).await;
     let steps = folder.0.join("steps.txt");
-    std::fs::write(&steps, "home\nwait 2\n").unwrap();
+    std::fs::write(&steps, "home\n").unwrap();
     let steps = steps.to_str().unwrap();
     let morning = ["run", steps, "--name", "morning", "--json"];
     let daily = [&morning[..], &["--once-per", "12h"]].concat();
@@ -42,6 +46,8 @@ async fn a_routine_with_a_name_runs_once() {
         assert_eq!(code(&refused), "already_running");
         let list = text(&run(&folder, &["runs"]).await.stdout);
         assert!(list.starts_with("morning  running  began"), "{list}");
+        assert_eq!(presses(), 0);
+        tried.send(()).unwrap();
     };
     tokio::join!(first, second);
     assert_eq!(presses(), 1);

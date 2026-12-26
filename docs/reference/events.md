@@ -52,11 +52,13 @@ A hook gets the event as one line of JSON on its standard input:
 {"v":1,"seq":1,"at":"2026-01-02T03:04:05.678Z","type":"control.taken"}
 ```
 
+- `seq` grows by one with every event, also with those of other kinds. The `event` of `ohand wait` and `iphone_wait_event`
+  has no `seq`.
 - It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and never one
   that you protect.
 - Only the owner adds hooks, on this computer. MCP has no tool for it. A program that runs as your user can add one too.
 - **A hook can run late**, for example 20 seconds after the event when others are slow. Look at `at`, or check how things
-  are now.
+  are now. Whether it gets the name of an app goes by your rules at the moment it starts.
 - A return that lasts less than 0.2 seconds can run no hook.
 - No shell reads the command. The program starts in your home folder, and what it prints is thrown away.
 - It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
