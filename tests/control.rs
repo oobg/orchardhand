@@ -10472,6 +10472,121 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
     }
 }
 
+/// Reads the screen as `how` says, changes it before the next reading, and types.
+async fn type_after(
+    prepare: Then,
+    change: Then,
+    (quick, keep_words, text): (bool, bool, &str),
+) -> (Shared, Report) {
+    let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+    prepare(&mut at(&phone));
+    typed.how.quick = quick;
+    typed.seen = control
+        .read_tree(typed.how.clone())
+        .await
+        .unwrap()
+        .screen_id;
+    typed.keep_words = keep_words;
+    typed.text = text.into();
+    change(&mut at(&phone));
+    at(&phone).trees_read = 0;
+    let report = control.type_read(typed).await;
+    (phone, report)
+}
+
+const TEXTS: [(bool, bool, &str); 4] = [
+    (true, false, "가"),
+    (false, false, "가"),
+    (true, false, "가 a"),
+    (true, true, "가"),
+];
+
+#[tokio::test(start_paused = true)]
+async fn no_letter_goes_out_when_a_field_held_another_text_for_the_caller() {
+    let nothing: Then = |_| {};
+    let somebody_else: Then = |p| tree_of(p).elements[1].value = Some("하나".into());
+    let emptied: Then = |p| tree_of(p).elements[1].value = None;
+    // Callers see that a field is empty now, so they get the new screen.
+    for (change, reason) in [
+        (somebody_else, Reason::OtherFieldText),
+        (emptied, Reason::Moved),
+    ] {
+        for how in TEXTS {
+            let (phone, report) = type_after(nothing, change, how).await;
+            assert_eq!(report.outcome, Outcome::NotSent, "{how:?}");
+            assert_eq!(report.reason.as_ref(), Some(&reason), "{how:?}");
+            assert_eq!(key_presses(&phone), 0, "{how:?}");
+            assert!(!at(&phone).has_keys, "{how:?}");
+            assert_eq!(at(&phone).trees_read, 1, "{how:?}");
+            if reason == Reason::Moved {
+                continue;
+            }
+            let said = format!("{report:?} {}", report.reason.as_ref().unwrap());
+            for secret in ["지우", "하나", "받는 사람"] {
+                assert!(!said.contains(secret), "{how:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_changes_by_itself_or_may_be_a_password_does_not_stop_a_text() {
+    fn other(p: &mut Phone, traits: u64, name: &str, identifier: Option<&str>, value: &str) {
+        let element = &mut tree_of(p).elements[1];
+        element.traits = Some(traits);
+        element.name = Some(name.into());
+        element.identifier = identifier.map(Into::into);
+        element.value = Some(value.into());
+    }
+    let now: Then = |p| tree_of(p).elements[1].value = Some("other".into());
+    let dots: Then = |p| tree_of(p).elements[1].value = Some("••••••".into());
+    let cases: [(&str, Then, Then); 6] = [
+        ("progress", |p| other(p, 0, "Progress", None, "step 1"), now),
+        ("password", |p| other(p, 1 << 24, "Code", None, "one"), now),
+        (
+            "its name",
+            |p| other(p, 1 << 18, "비밀번호", None, "one"),
+            now,
+        ),
+        (
+            "its identifier",
+            |p| other(p, 1 << 18, "Entry", Some("login_pin"), "one"),
+            now,
+        ),
+        ("dots", |p| other(p, 1 << 18, "Entry", None, "•••"), dots),
+        (
+            "dots now",
+            |p| other(p, 1 << 18, "Entry", None, "one"),
+            dots,
+        ),
+    ];
+    for (name, prepare, change) in cases {
+        for how in TEXTS {
+            let (phone, report) = type_after(prepare, change, how).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{name} {how:?}");
+            assert_eq!(written(&phone), how.2, "{name} {how:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_of_ohand_does_not_stop_the_next_one() {
+    for keep_words in [false, true] {
+        let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+        typed.keep_words = keep_words;
+        for all in ["가", "가가", "가가가"] {
+            typed.seen = control
+                .read_tree(typed.how.clone())
+                .await
+                .unwrap()
+                .screen_id;
+            let report = control.type_read(typed.clone()).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            assert_eq!(written(&phone), all);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_first_change_of_the_keyboard_needs_no_other_look_at_the_keyboard_before() {
     let somebody_else: Then = |p| tree_of(p).elements[1].value = Some("하나".into());

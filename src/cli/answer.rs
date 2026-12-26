@@ -623,6 +623,7 @@ impl From<&Reason> for Why {
             Reason::Restyled => Code::Restyled,
             Reason::TextAdded => Code::TextAdded,
             Reason::ChangedSince => Code::ChangedSince,
+            Reason::OtherFieldText => Code::FieldTextChanged,
             Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,

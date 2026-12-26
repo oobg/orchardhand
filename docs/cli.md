@@ -79,6 +79,9 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - `ohand` finds out itself which keyboard is there.
 - It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
   read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
+- When the text in any field changed since you read the screen, nothing is typed and it ends with `field_text_changed`. So
+  you learn that a hidden text changed, but not which one or what it says. Fields that may be for a password are not
+  compared.
 
 On a real iPhone, a short text into a note took about 8 seconds, and 14 when `type` had to find out how the keyboard changes.
 Other apps were not tried. The swipe was only tried with a pretend iPhone.

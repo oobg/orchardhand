@@ -27,7 +27,7 @@ use super::{
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, RawTree, Read, Says, Told, Tree, Unread},
+    tree::{self, Holds, RawTree, Read, Says, Told, Tree, Unread},
 };
 use crate::phone::Point;
 
@@ -302,6 +302,8 @@ struct Known {
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
+    /// Also what the caller did not get. Only a text is refused for it.
+    holds: Holds,
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
     is_used: bool,
@@ -2632,6 +2634,7 @@ impl<C: Connect> Worker<C> {
             told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
+            holds: tree.holds(),
             is_quick: tree.is_quick(),
             is_used: false,
             cursor: tree.cursor(),

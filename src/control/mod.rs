@@ -616,6 +616,9 @@ pub enum Reason {
     OldMark,
     #[error("something was sent since that screen was read")]
     UsedScreen,
+    /// Neither which field nor what it holds, because callers do not get that.
+    #[error("the text in a field changed since that screen was read, so read the screen again")]
+    OtherFieldText,
     #[error("the element is no longer where it was")]
     Moved,
     /// For [`Control::tap_row`].
