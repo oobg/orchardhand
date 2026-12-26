@@ -383,7 +383,8 @@ impl<C: Connect> Worker<C> {
 
     /// Type and see that the field shows it. Gives how the field compares and the
     /// keyboard that is up at the end. A field that holds something else stays as it is.
-    /// Leaves in `written` what it holds then.
+    /// Leaves in `written` what it holds then. No verdict means the keys
+    /// went out but the last reading did not stop cleanly.
     pub(super) async fn type_checked(
         &mut self,
         expect: &Expect,
@@ -391,7 +392,7 @@ impl<C: Connect> Worker<C> {
         planned: Planned,
         field: &FocusedField,
         known: Instant,
-    ) -> Result<(Verdict, Option<Layout>), Reason> {
+    ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
         let mut end = planned.end;
@@ -415,7 +416,7 @@ impl<C: Connect> Worker<C> {
                     let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
                     let sent = begun[first + 1..].iter().filter(is_letter).count();
                     if !self.take_back(expect, field, &steps, sent).await? {
-                        return Ok((Verdict::Different, None));
+                        return Ok((Some(Verdict::Different), None));
                     }
                     // If that press locked the capitals, this one unlocks them. If it
                     // got lost, this one changes the keyboard.
@@ -427,16 +428,19 @@ impl<C: Connect> Worker<C> {
                     let again = Planned::new(missing, Some(up), planned.method)?;
                     (rest, end) = (again.strokes, again.end);
                 }
-                None => return Ok((Verdict::Different, None)),
+                None => return Ok((Some(Verdict::Different), None)),
             }
         }
         if !rest.is_empty() {
             self.press_text(expect, &rest, known.take()).await?;
         }
-        let seen = self.wait_for_text(field, &text, true).await?;
+        let seen = match self.wait_for_text(field, &text, true).await {
+            Err(Reason::NoScreen(_)) => return Ok((None, end)),
+            result => result?,
+        };
         let seen = seen.as_deref();
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
-            return Ok((Verdict::NotCompared, end));
+            return Ok((Some(Verdict::NotCompared), end));
         };
         let mut verdict = keys::judge(Some(&field.value), Some(value), &text);
         let is_new = value != field.value;
@@ -450,7 +454,7 @@ impl<C: Connect> Worker<C> {
             field: field.clone(),
             value: value.to_owned(),
         });
-        Ok((verdict, end))
+        Ok((Some(verdict), end))
     }
 
     /// Changes the keyboard in the way that works on this iPhone.
@@ -651,6 +655,22 @@ impl<C: Connect> Worker<C> {
             result = timeout(self.limits.call, reading) => result,
         };
         self.last_call = Instant::now();
-        Ok(result.ok().and_then(Result::ok))
+        self.input_tree(result.ok())
+    }
+
+    /// A missing field can sometimes be tolerated. A reading whose stop
+    /// was not confirmed must never give permission for another input.
+    pub(super) fn input_tree(
+        &self,
+        result: Option<Result<RawTree, Unread>>,
+    ) -> Result<Option<RawTree>, Reason> {
+        match result {
+            Some(Ok(tree)) if tree.has_ended => return Ok(Some(tree)),
+            Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}
+            // The original read error may have hidden a failed stop.
+            _ if self.device.as_ref().is_some_and(Device::is_reading_stuck) => {}
+            _ => return Ok(None),
+        }
+        Err(unread_to_tap(Unread::CleanupUnconfirmed))
     }
 }

@@ -103,6 +103,7 @@ struct Phone {
     /// What reading the screen as text gives, and what happens meanwhile.
     tree: Result<RawTree, Unread>,
     trees_read: usize,
+    tree_requests: usize,
     slow_read: Option<SlowRead>,
     /// On so many connections from now on, the first reading never ends.
     endless: usize,
@@ -696,6 +697,7 @@ impl Device for Line {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
+        at(&self.0).tree_requests += 1;
         let phone = self.0.clone();
         Box::pin(async move {
             let (delay, no_data) = {
@@ -730,16 +732,20 @@ impl Device for Line {
             if let Some((_, change)) = p.during_later_tree.take_if(|(at, _)| *at == read) {
                 change(&mut p);
             }
-            if let Some(page) = p.page.as_mut().filter(|page| page.unread > 0) {
-                page.unread -= 1;
-                return Ok(RawTree::default());
-            }
             let mut tree = p.tree.clone();
             if p.endless > 0 {
                 (p.endless, p.is_stuck) = (p.endless - 1, true);
             }
             if let Ok(tree) = &mut tree {
                 tree.has_ended &= !p.is_stuck;
+                if let Some(page) = p.page.as_mut().filter(|page| page.unread > 0) {
+                    page.unread -= 1;
+                    // A temporarily empty screen still has its own stop result.
+                    return Ok(RawTree {
+                        has_ended: tree.has_ended,
+                        ..RawTree::default()
+                    });
+                }
                 tree.has_ids &= !quick;
                 match p.form.is_empty() {
                     true => {
@@ -1029,6 +1035,7 @@ fn phone() -> Shared {
             ..RawTree::default()
         }),
         trees_read: 0,
+        tree_requests: 0,
         slow_read: None,
         endless: 0,
         is_stuck: false,
@@ -12363,4 +12370,249 @@ async fn a_tap_that_returns_before_the_answer_does_not_guess_the_new_app() {
     assert_eq!((report.front, report.front_changed), (None, None));
     assert_eq!(taps(&phone), 1);
     assert!(began.elapsed() < Duration::from_secs(3));
+}
+
+mod unconfirmed_stop {
+    use super::*;
+
+    fn failures() -> [Then; 4] {
+        [
+            |p| p.tree.as_mut().unwrap().has_ended = false,
+            |p| p.endless = 1,
+            |p| p.tree = Err(Unread::CleanupUnconfirmed),
+            // No screen was returned, but its stop failed too.
+            |p| {
+                p.tree = Err(Unread::ServiceMissing);
+                p.endless = 1;
+            },
+        ]
+    }
+
+    fn reason() -> Reason {
+        Reason::NoScreen(Fault::Failed(Unread::CleanupUnconfirmed.to_string()))
+    }
+
+    #[track_caller]
+    fn stopped(phone: &Shared, reads: usize) {
+        assert!(held_keys(phone).is_empty());
+        let p = at(phone);
+        assert_eq!(
+            (p.tree_requests, p.trees_read, p.connected_at.len()),
+            (reads, reads, 1)
+        );
+        assert!(!p.has_keys);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn neither_field_selection_nor_arming_can_allow_a_key() {
+        for fail in failures() {
+            for n in [2, 1] {
+                let (phone, control, _) = on_a_page(message(""), Layout::Korean).await;
+                at(&phone).during_later_tree = Some((n, fail));
+                let report = control
+                    .type_text(Type {
+                        field: Field::Focused,
+                        ..typing("가")
+                    })
+                    .await;
+                assert_not_sent(&report, &phone);
+                assert_eq!(report.reason, Some(reason()));
+                stopped(&phone, n);
+                assert!(!at(&phone).armed);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_tap_and_its_text_each_need_a_finished_reading() {
+        for fail in failures() {
+            for n in 1..=3 {
+                let (phone, control, seen) = before_a_text(message(""), 0).await;
+                at(&phone).during_later_tree = Some((n, fail));
+                let mut batch = seen_steps(seen, [point(), enter("가", Field::Focused)]);
+                batch.show = false;
+                let report = control.batch(batch).await;
+                let sent = usize::from(n > 1);
+                assert_no_key(&phone, &report, sent, &reason());
+                assert_eq!(taps(&phone), sent);
+                if sent > 0 {
+                    assert_eq!(report.done[0].outcome, Outcome::Sent);
+                    assert_eq!(at(&phone).events.last(), Some(&Event::Up));
+                }
+                stopped(&phone, n);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sent_letters_stay_sent_but_cannot_authorize_another_step() {
+        for fail in failures() {
+            let (phone, control, seen) = before_a_text(message(""), 0).await;
+            at(&phone).during_later_tree = Some((4, fail));
+            let mut batch = seen_steps(
+                seen,
+                [point(), enter("가", Field::Focused), Step::Key(Key::Left)],
+            );
+            batch.show = false;
+            let result = control.batch(batch).await;
+            assert_eq!(result.done.len(), 1);
+            let step = result.stopped.unwrap();
+            assert_eq!((step.step, step.more_sent), (1, 0));
+            assert_eq!(step.report.outcome, Outcome::Sent);
+            assert_eq!(step.report.typed.unwrap().verdict, Verdict::NotCompared);
+            assert_eq!((taps(&phone), key_downs(&phone).len()), (1, 2));
+            stopped(&phone, 4);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_keyboard_check_cannot_allow_a_second_switch() {
+        for fail in failures() {
+            let (phone, control, seen) = before_a_text(message(""), 0).await;
+            at(&phone).caps_switches = false;
+            at(&phone).during_later_tree = Some((4, fail));
+            let mut batch = seen_steps(seen, [point(), enter("가 a 나", Field::Focused)]);
+            batch.show = false;
+            let step = control.batch(batch).await.stopped.unwrap();
+            assert_eq!(step.report.outcome, Outcome::Unknown);
+            assert_eq!(step.report.reason, Some(reason()));
+            assert_eq!((caps_presses(&phone), key_downs(&phone).len()), (1, 1));
+            stopped(&phone, 4);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn return_needs_a_finished_field_check() {
+        for fail in failures() {
+            let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+            let report = control.type_text(vouched("가", Layout::Korean, seen)).await;
+            assert_eq!(report.outcome, Outcome::Sent);
+            let seen = Some(control.capture().await.unwrap().id);
+            at(&phone).during_tree = Some(fail);
+            let report = control
+                .press_key(KeyPress {
+                    seen,
+                    ..key(Key::Return)
+                })
+                .await;
+            assert_eq!(
+                (report.outcome, report.reason),
+                (Outcome::NotSent, Some(reason()))
+            );
+            assert!(!at(&phone).events.contains(&RETURN));
+            stopped(&phone, 3);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visible_result_cannot_authorize_submit_after_a_failed_stop() {
+        for fail in failures() {
+            let phone = phone();
+            at(&phone).elements = field();
+            at(&phone).page = Some(message(""));
+            at(&phone).keyboard = Some(Layout::Korean);
+            at(&phone).field_after_keys = Some("가".into());
+            at(&phone).during_second_tree = Some(fail);
+            let report = start(&phone)
+                .type_text(Type {
+                    submit: true,
+                    ..typing("가")
+                })
+                .await;
+            assert_eq!(
+                (report.outcome, report.reason),
+                (Outcome::Unknown, Some(Reason::ReturnHeldBack))
+            );
+            assert!(!report.typed.unwrap().returned);
+            assert!(!at(&phone).events.contains(&RETURN));
+            stopped(&phone, 2);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_password_field_search_does_not_repeat_the_reading() {
+        for fail in failures() {
+            let phone = phone();
+            at(&phone).during_tree = Some(fail);
+            assert_eq!(
+                start(&phone).password_field(here().unwrap()).await,
+                Err(reason())
+            );
+            assert!(at(&phone).events.is_empty());
+            stopped(&phone, 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_text_gets_no_more_keys_and_no_undo() {
+        for fail in failures() {
+            let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+            at(&phone).during_second_tree = Some(fail);
+            let report = control
+                .type_text(vouched("가 a 나", Layout::Korean, seen))
+                .await;
+            assert_eq!(report.outcome, Outcome::Unknown);
+            assert_eq!(report.reason, Some(reason()));
+            assert_eq!(written(&phone), "가 a");
+            assert_eq!((caps_presses(&phone), backspaces(&phone)), (1, 0));
+            stopped(&phone, 2);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_text_keeps_its_outcome_and_releases_the_keyboard() {
+        for fail in failures() {
+            let (phone, control, _) = on_a_page(message(""), Layout::Korean).await;
+            at(&phone).during_later_tree = Some((3, fail));
+            let text = Type {
+                field: Field::Focused,
+                ..typing("가")
+            };
+            let report = control.type_text_and(text, Wait::Checked).await;
+            assert_eq!(
+                (report.outcome, report.reason),
+                (Outcome::Sent, Some(reason()))
+            );
+            assert_eq!(report.typed.unwrap().verdict, Verdict::NotCompared);
+            assert_eq!(key_downs(&phone).len(), 2);
+            assert!(!at(&phone).armed);
+            stopped(&phone, 3);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_key_needs_its_own_completed_reading() {
+        for fail in failures() {
+            let (phone, control, seen) = before_a_text(message(""), 0).await;
+            at(&phone).during_later_tree = Some((5, fail));
+            let mut batch = seen_steps(
+                seen,
+                [point(), enter("가", Field::Focused), Step::Key(Key::Left)],
+            );
+            batch.show = false;
+            let result = control.batch(batch).await;
+            assert_eq!(result.done.len(), 2);
+            assert_eq!(result.done[1].outcome, Outcome::Sent);
+            let step = result.stopped.unwrap();
+            assert_eq!((step.step, step.more_sent), (2, 0));
+            assert_eq!(step.report.outcome, Outcome::NotSent);
+            assert_eq!(step.report.reason, Some(reason()));
+            assert!(!at(&phone).events.contains(&RETURN));
+            assert_eq!((taps(&phone), key_downs(&phone).len()), (1, 2));
+            stopped(&phone, 5);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn even_an_empty_reading_needs_to_stop_before_another_one() {
+        let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+        at(&phone).during_tree = Some(|p| {
+            p.page.as_mut().unwrap().unread = 1;
+            p.tree.as_mut().unwrap().has_ended = false;
+        });
+        let report = control.type_text(vouched("가", Layout::Korean, seen)).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(reason()));
+        stopped(&phone, 1);
+    }
 }
