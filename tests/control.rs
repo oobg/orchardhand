@@ -180,6 +180,9 @@ struct Phone {
     front_lost: bool,
     image: Vec<u8>,
     captures: usize,
+    /// Control said that it works, and an input came while it had not.
+    works: bool,
+    unannounced: usize,
     /// What happens right before the next picture is taken.
     before_picture: Option<Then>,
     apps: Vec<App>,
@@ -246,6 +249,7 @@ impl Line {
     async fn take(&self, event: Event) -> Result<(), Fault> {
         let action = {
             let mut p = self.0.lock().unwrap();
+            p.unannounced += usize::from(!p.works);
             let n = p.events.len();
             let action = p.broken.filter(|(at, _)| *at == n).map(|(_, b)| b);
             let action = action.or(p.deaf.then_some(Break::Hang));
@@ -844,6 +848,10 @@ impl Device for Line {
         p.stream.as_ref().map(|s| s.subscribe())
     }
 
+    fn works(&mut self, is_busy: bool) {
+        self.0.lock().unwrap().works = is_busy;
+    }
+
     fn is_flickering(&mut self) -> bool {
         self.0.lock().unwrap().flickers
     }
@@ -1016,6 +1024,8 @@ fn phone() -> Shared {
         front_lost: false,
         image: PNG.to_vec(),
         captures: 0,
+        works: false,
+        unannounced: 0,
         before_picture: None,
         apps: Vec::new(),
         list_delay: Duration::ZERO,
@@ -3488,6 +3498,29 @@ async fn a_batch_sends_every_tap_once_and_looks_only_at_the_end() {
         })
         .await;
     assert_eq!(report.stopped, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_device_knows_when_there_is_work() {
+    let phone = phone();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    assert!(!at(&phone).works);
+    let tapping = tokio::spawn({
+        let control = control.clone();
+        async move { control.tap(Tap { seen, ..middle() }).await }
+    });
+    // Before the tap goes out, and until its result is known.
+    while !at(&phone).works {
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(taps(&phone), 0);
+    assert_eq!(tapping.await.unwrap().outcome, Outcome::Sent);
+    control.batch(steps([point(), point()])).await;
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(taps(&phone), 3);
+    assert!(!at(&phone).works);
+    assert_eq!(at(&phone).unannounced, 0);
 }
 
 #[tokio::test(start_paused = true)]

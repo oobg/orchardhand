@@ -281,6 +281,82 @@ async fn the_page_shows_nothing_from_while_a_password_is_typed() {
     assert_eq!(window.get("/still").send().await.unwrap().status(), 200);
 }
 
+/// The same with what a real iPhone sends, which says itself when it was made.
+#[tokio::test]
+async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
+    let vault = Pretend::asking();
+    let both = ready(vault.clone()).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    store.update(|s| s.protected.clear()).unwrap();
+    slow_keys(&phone, Duration::from_millis(100));
+    let film = Film::default();
+    let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    both.ask(Request::Screen).await;
+
+    // What a frame shows: before the login, during it with the moment after it, or later.
+    let logins = both.desk.logins().clone();
+    let films = async {
+        loop {
+            let is_soon_after =
+                |ended: std::time::Instant| ended.elapsed() < Duration::from_secs(2);
+            let shows = match logins.ended() {
+                _ if logins.is_running() => 2,
+                None => 1,
+                Some(ended) if is_soon_after(ended) => 2,
+                Some(_) => 3,
+            };
+            let now = tokio::time::Instant::now();
+            film.show(VideoFrame {
+                is_key: true,
+                data: [shows].into(),
+                came: now,
+                made: Some(now),
+            });
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let mut video = window.get("/video").send().await.unwrap();
+    let watches = async {
+        // Each has a head of five bytes.
+        let (mut data, mut before) = (Vec::new(), false);
+        loop {
+            data.extend(video.chunk().await.unwrap().unwrap());
+            while data.len() >= 5 {
+                let length = data[4] as usize;
+                if data.len() < 5 + length {
+                    break;
+                }
+                match data[5..5 + length] {
+                    [] => {}
+                    [1] => before = true,
+                    [3] => {
+                        assert!(before, "it showed nothing before the login");
+                        return;
+                    }
+                    ref other => panic!("{other:?} is from the login"),
+                }
+                data.drain(..5 + length);
+            }
+        }
+    };
+    let logs_in = async {
+        window.until(|now| now["hidden"].is_null()).await;
+        sleep(Duration::from_millis(500)).await;
+        let agrees = async {
+            window.until(|now| now["hidden"] == "password").await;
+            vault.agree();
+        };
+        let (answer, ()) = tokio::join!(both.ask(login()), agrees);
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    };
+    let done = async { tokio::join!(watches, logs_in) };
+    tokio::select! {
+        () = films => unreachable!(),
+        done = timeout(EVER, done) => assert!(done.is_ok(), "it never goes on"),
+    }
+}
+
 #[tokio::test]
 async fn no_still_picture_comes_out_while_a_password_is_typed() {
     let vault = Pretend::asking();
