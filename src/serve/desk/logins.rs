@@ -25,6 +25,17 @@ struct Now {
     next: u64,
     is_running: bool,
     ended: Option<Instant>,
+    #[cfg(test)]
+    for_tests: ForTests,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ForTests {
+    /// Runs once, while the next login still counts as running and nobody else has a turn.
+    at_end: Option<Box<dyn FnOnce() + Send>>,
+    /// Instead of [`LATE`].
+    late: Option<Duration>,
 }
 
 /// A login that waits or runs, until this is dropped.
@@ -52,9 +63,41 @@ pub(crate) struct Running(Logins);
 
 impl Drop for Running {
     fn drop(&mut self) {
+        #[cfg(test)]
+        {
+            let at_end = self.0.now().for_tests.at_end.take();
+            at_end.into_iter().for_each(|at_end| at_end());
+        }
         let mut now = self.0.now();
         now.is_running = false;
         now.ended = Some(Instant::now());
+    }
+}
+
+impl Now {
+    #[cfg(not(test))]
+    fn late(&self) -> Duration {
+        LATE
+    }
+
+    #[cfg(test)]
+    fn late(&self) -> Duration {
+        self.for_tests.late.unwrap_or(LATE)
+    }
+}
+
+#[cfg(test)]
+impl Logins {
+    pub(crate) fn at_end(&self, then: impl FnOnce() + Send + 'static) {
+        self.now().for_tests.at_end = Some(Box::new(then));
+    }
+
+    pub(crate) fn hides_for(&self, late: Duration) {
+        self.now().for_tests.late = Some(late);
+    }
+
+    pub(crate) fn ended(&self) -> Option<Instant> {
+        self.now().ended
     }
 }
 
@@ -108,7 +151,8 @@ impl Logins {
     /// its timestamp tells. After a login, one that has none may always be from before.
     pub fn may_show(&self, made: Option<Instant>, came: Instant) -> bool {
         let now = self.now();
-        let is_later = |ended| made.is_some_and(|made| made.min(came) >= ended + LATE);
+        let late = now.late();
+        let is_later = |ended| made.is_some_and(|made| made.min(came) >= ended + late);
         !now.is_running && now.ended.is_none_or(is_later)
     }
 }

@@ -54,8 +54,6 @@ use crate::{
 const WATCH: Duration = Duration::from_millis(100);
 const OTHER_APP: &str = "the app in front is not the one that this place was saved for";
 const POLL: Duration = Duration::from_millis(20);
-/// How long an iPhone may show the last letter of a password before it is a dot too.
-const LAST_LETTER: Duration = Duration::from_secs(2);
 const ENDED: &str = "this login was ended";
 /// How long `ohand status` waits for its turn, for example until a request that was
 /// given up has ended. After that the iPhone is in use, and not silent.
@@ -120,6 +118,7 @@ pub struct Session {
     vault: Arc<dyn Vault>,
     /// How long the owner may take to agree there.
     agreeing: Duration,
+    last_letter: Duration,
     /// Cancelled for good when the current request is to end, before [`Control::stop`],
     /// which only ends what the iPhone does at that moment. From then on, a login asks the
     /// vault nothing and types nothing.
@@ -201,17 +200,26 @@ impl Session {
     /// Starts connecting at once.
     pub fn start(connect: impl Connect, limits: Limits, rules: Rules) -> Self {
         let calls = Calls::default();
-        let fresh = limits.seen;
+        let (fresh, last_letter) = (limits.seen, limits.last_letter);
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
         Self::over(control, calls, rules, switcher, fresh, Steps::default())
+            .ending_after(last_letter)
     }
 
     /// Takes passwords from there instead.
     #[must_use]
     pub fn with_vault(self, vault: Arc<dyn Vault>) -> Self {
         Self { vault, ..self }
+    }
+
+    /// See [`Limits::last_letter`].
+    pub(crate) fn ending_after(self, last_letter: Duration) -> Self {
+        Self {
+            last_letter,
+            ..self
+        }
     }
 
     /// Gives the owner only this long to agree, because others wait meanwhile.
@@ -246,6 +254,7 @@ impl Session {
             steps,
             vault: Arc::new(OnePassword),
             agreeing: vault::PATIENCE,
+            last_letter: Limits::default().last_letter,
             ending: CancellationToken::new(),
         }
     }
@@ -2069,7 +2078,7 @@ impl Session {
             // The login is not over yet. How it went is known, whatever ends this.
             tokio::select! {
                 () = self.ending.cancelled() => {}
-                _ = self.while_permitted(sleep(LAST_LETTER)) => {}
+                _ = self.while_permitted(sleep(self.last_letter)) => {}
             }
         }
         let mut answer = self.conclude((report, stopped), false, timer).await;

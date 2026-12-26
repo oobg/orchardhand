@@ -107,6 +107,8 @@ struct State {
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
+    /// When the last key or touch went down.
+    acted: Option<std::time::Instant>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
     /// See [`Fake::has_an_app_with_a_dot`].
@@ -180,6 +182,7 @@ impl Default for Fake {
             tree: None,
             flashes: false,
             actions: Vec::new(),
+            acted: None,
             homes: Vec::new(),
             dotted: false,
             listings: 0,
@@ -299,6 +302,11 @@ impl Fake {
     /// How often it was asked for its apps.
     pub fn listings(&self) -> usize {
         self.state().listings
+    }
+
+    /// When the last of [`Self::actions`] began.
+    pub fn acted(&self) -> Option<std::time::Instant> {
+        self.state().acted
     }
 
     /// When each press of the Home button arrived.
@@ -422,6 +430,7 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
+            state.acted = Some(std::time::Instant::now());
             match state.trouble {
                 Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
                 trouble => trouble,
