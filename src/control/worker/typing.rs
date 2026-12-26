@@ -187,6 +187,10 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn plug_in(&mut self) -> Result<(), Reason> {
+        if self.reached.is_some() {
+            // The keyboard on the screen would go.
+            return self.permitted();
+        }
         self.armed_at = Some(Instant::now());
         self.has_keyboard = true;
         ask!(self, self.limits.open, arm(Input::Keys)).map_err(Reason::Phone)

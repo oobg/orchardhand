@@ -292,6 +292,18 @@ Then the agent opens the app, taps the password field and calls `iphone_login` w
 one empty password field, and never for Apple, money, browsers and password apps. It was only tried with a stand-in for
 `op` and a pretend iPhone.
 
+With `"check": true` nothing is typed, and 1Password is not asked. The agent hears what would stop the login now, in the
+words of a real one, or what only a real one can tell:
+
+- It is no promise and no permission. The login checks everything again. A check does not use up the one try, and no app
+  is closed to other agents after it.
+- One agent has 5 of these checks in 10 minutes, and all that have an entry together 15. Those of the
+  commands are counted apart.
+- When you take control meanwhile, the answer only says that, whatever the check found.
+- The activity log has it as `iphone_login` with `checked` or `failed`, without the entry.
+
+About the login itself:
+
 - **After the login, only the agent that asked for it can use that app.** It can see how long the password is, or the
   password itself when the app shows it. For every other agent the app is like a [protected](access.md#protected-apps) one: no
   picture, no text, no input, and no way to open or leave it. They hear why, and that they can ask you.
@@ -384,6 +396,27 @@ A `type` needs its tap in the same row of steps.
 `repeat_until_name` looks before each round, by the same rules. It does at most `times` rounds (5 unless given, up to 10), and none
 begins after `seconds` (20 unless given, up to 40). The batch stops there when the name has not come up. `repeated` in the answer says how many whole rounds
 there were. Its steps only tap by name and take no picture. `done` counts each of them once.
+
+With `"check": true` nothing is sent. The answer says what is wrong with the steps, as far as that is known now:
+
+```json
+{
+  "outcome": "not_sent",
+  "problems": [{ "step": 2, "reason": "no app with this name is installed" }],
+  "not_checked": [{ "steps": [1, 3], "reason": "the screen was not looked at, because the steps would end before this one" }]
+}
+```
+
+- It does the checks of a real batch up to where the first step would send something, with the same permissions and the
+  same words. It taps nothing, types nothing, opens no app and takes no picture, and it does not count as a look.
+- It waits as long as a real batch for a name that is not there, up to 5 seconds. Other agents wait meanwhile.
+- A link that you did not allow is a problem that says so. The check does not ask you to allow it.
+- `problems` has every step with a problem. `not_checked` has what only a real batch can tell, such as a name on a screen
+  that an earlier step opens.
+- No problem is no promise and no permission. The real batch checks everything again.
+- When you take control meanwhile, the answer only says that, whatever the check found.
+- One agent has 20 checks in 10 minutes, and all agents together 60. It does not go with `name` or `once_per`.
+- The activity log has it as `iphone_batch` with `checked`, without the steps.
 
 A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another run with the same name waits or
 runs. With `once_per`, such as `"12h"`, nothing is sent either when a run with this name may have done something in that

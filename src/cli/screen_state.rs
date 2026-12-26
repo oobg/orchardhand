@@ -327,6 +327,11 @@ impl Shown {
         inner
     }
 
+    /// Whoever waits for news looks again.
+    pub(crate) fn has_news(&self) {
+        self.news.send_replace(());
+    }
+
     /// Tells when something was noted, which may say the same as before.
     pub(crate) fn news(&self) -> watch::Receiver<()> {
         self.news.subscribe()

@@ -194,7 +194,7 @@ pub(super) fn batch_ended(trail: &mut Trail, steps: &[Move], report: &BatchRepor
                 trail.other(IN_BATCH);
             }
             Move::Until { body, .. } if (i + 1..=i + body).any(is_done) => trail.other(IN_BATCH),
-            Move::If { .. } | Move::Until { .. } => {}
+            Move::If { .. } | Move::Until { .. } | Move::Wrong => {}
             Move::Tap { .. } | Move::TapNamed { .. } | Move::Type { .. } => trail.other(IN_BATCH),
         }
     }
