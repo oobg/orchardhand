@@ -145,7 +145,7 @@ mod tests {
         saved(dir, "old", APP, 90);
         saved(dir, "used", APP, 300);
         saved(dir, "newer", APP, 89);
-        uses::note(dir, "used", &made(APP).lines, uses::Went::Tried).unwrap();
+        uses::note(dir, "used", &made(APP).lines, uses::Went::Tried, None).unwrap();
         let before = fs::read(file(dir, "old")).unwrap();
         assert_eq!(names(in_use(dir)), ["newer", "used"]);
         assert_eq!(names(list_away(dir)), ["old"]);
@@ -171,7 +171,7 @@ mod tests {
         let dir = store.dir();
         saved(dir, "daily", APP, 300);
         assert_eq!(names(list_away(dir)), ["daily"]);
-        uses::note(dir, "daily", &made(APP).lines, uses::Went::Worked).unwrap();
+        uses::note(dir, "daily", &made(APP).lines, uses::Went::Worked, None).unwrap();
         assert!(list_away(dir).is_empty());
         history::clear(dir).unwrap();
         assert!(list_away(dir).is_empty());

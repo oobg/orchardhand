@@ -1868,6 +1868,7 @@ async fn a_name_from_an_earlier_list_opens_without_another() {
     let app = |name: &str, id: &str| App {
         name: name.into(),
         bundle_id: id.into(),
+        ..App::default()
     };
     at(&phone).apps = vec![
         app("Maps", "com.example.maps"),
@@ -3233,6 +3234,7 @@ async fn a_name_opens_an_app_only_when_it_is_the_only_one() {
     let app = |name: &str, id: &str| App {
         name: name.into(),
         bundle_id: id.into(),
+        ..App::default()
     };
     at(&phone).apps = vec![
         app("지도", "com.example.maps"),
@@ -3706,6 +3708,7 @@ async fn an_app_to_leave_alone_ends_the_batch_without_a_picture() {
     at(&phone).apps = vec![App {
         name: "은행".into(),
         bundle_id: "com.example.bank".into(),
+        ..App::default()
     }];
     let batch = Batch {
         expect: None,
@@ -4192,6 +4195,7 @@ async fn an_app_is_not_opened_on_a_locked_phone_and_is_known_by_its_id() {
     at(&phone).apps = vec![App {
         name: "지도".into(),
         bundle_id: "com.example.maps".into(),
+        ..App::default()
     }];
     let control = start(&phone);
     for name in ["지도", "com.example.maps"] {
@@ -4294,6 +4298,7 @@ async fn a_gate_is_asked_before_every_step_and_told_how_it_ended() {
     at(&phone).apps = vec![App {
         name: "지도".into(),
         bundle_id: "com.example.maps".into(),
+        ..App::default()
     }];
     let clerk = Arc::new(Clerk {
         refuses: Some(2),

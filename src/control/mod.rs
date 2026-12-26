@@ -229,10 +229,12 @@ pub enum Button {
     VolumeDown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct App {
     pub name: String,
     pub bundle_id: String,
+    /// Only to tell whether it is another one than before. `None` when the phone names none.
+    pub version: Option<String>,
 }
 
 /// What a phone must be able to do. Every call may be dropped halfway when it
@@ -2047,6 +2049,11 @@ impl Control {
     /// For whoever knows more about a command than its inputs.
     pub(crate) fn tell(&self, kind: EventKind, reason: Option<String>) {
         self.hub.tell(kind, reason);
+    }
+
+    /// The same for its end, with the labs that it used.
+    pub(crate) fn tell_end(&self, kind: EventKind, reason: Option<String>, labs: Vec<String>) {
+        self.hub.tell_end(kind, reason, labs);
     }
 
     /// Like [`Control::stop`], and then close the screen stream and the
