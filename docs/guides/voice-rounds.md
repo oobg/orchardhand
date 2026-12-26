@@ -5,7 +5,8 @@ Say **Stop** to take control of the iPhone. Choose **End** to close just this vo
 
 **Only tested with a pretend iPhone.** The shortcut steps, action names, dictation and playback
 have not been checked on an iPhone. Keep your [shortcut for taking control](../access.md#from-the-iphone)
-available separately.
+available separately. While the shortcut waits for an answer or reads one aloud, it cannot hear
+**Stop**. Use the separate shortcut to take control immediately.
 
 ## Build the shortcut
 
@@ -46,6 +47,8 @@ before returning control. If the reply is incomplete or control is uncertain, us
 - **Still waiting** means the last request has no answer yet. Say **Status** on the next turn.
   While it waits, another request is not queued. If the answer arrived in the meantime, you hear
   that answer first. Say the new request again after you hear the answer.
+- If you already asked in the other shortcut and have not heard the result, use **Status** there.
+  Asking here will neither repeat that work nor read its answer.
 - Only send the final **Dictated Text**. A close preset name prompts you to say the full name.
   Neither the preset nor an agent runs for a near match.
 - Say **Correction** to withdraw a request and close the session. This word, or the Korean words
@@ -55,8 +58,9 @@ before returning control. If the reply is incomplete or control is uncertain, us
   [spoken introduction and ending](ask-by-voice.md#each-time). Dictation never approves an action.
   The same preset checks, permissions and protected apps apply.
 - **Voice session ended** means its waiting request and answers are gone. A step already sent may have
-  arrived. An agent that already heard you still has its own permissions. To stop agents too, say
-  **Stop** while the session is open or use the separate shortcut for taking control.
+  arrived. Ending a session cannot recall a request an agent has already received or guarantee
+  that the agent stops. To stop agents too, say **Stop** when the shortcut is listening or use the
+  separate shortcut for taking control.
 
 After **120 seconds** without a new turn the server closes the session, even with a request pending.
 It also closes it when you take control, the voice key changes, the server notices a lost iPhone connection,

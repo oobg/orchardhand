@@ -44,6 +44,7 @@ pub enum Said {
     YouHaveControl,
     Several,
     Similar(String),
+    Elsewhere,
     Unknown {
         near: Option<String>,
     },
@@ -111,6 +112,7 @@ impl Said {
             | Self::YouHaveControl
             | Self::Several
             | Self::Similar(_)
+            | Self::Elsewhere
             | Self::Unknown { .. }
             | Self::Full
             | Self::NobodyCame
@@ -147,6 +149,7 @@ impl Said {
             Self::YouHaveControl => "You have control, so ohand does nothing. Run ohand give at \
                                      the computer to go on."
                 .into(),
+            Self::Elsewhere => "You already asked. Say status in the other shortcut.".into(),
             Self::Similar(name) => format!("Did you mean {name}? Say the full name. Nothing ran."),
             Self::Several => "Nothing was done. Several presets have this name.".into(),
             Self::Unknown { near: name } => format!(
@@ -251,6 +254,7 @@ impl Said {
             Self::YouHaveControl => "지금은 직접 쓰는 중이라 ohand가 아무것도 하지 않아요. 다시 \
                                      맡기려면 컴퓨터에서 ohand give를 실행해 주세요."
                 .into(),
+            Self::Elsewhere => "이미 부탁한 일이에요. 다른 단축어에서 상태를 물어보세요.".into(),
             Self::Similar(name) => {
                 format!("{name}을 뜻하셨나요? 이름을 다시 말해 주세요. 실행하지 않았어요.")
             }

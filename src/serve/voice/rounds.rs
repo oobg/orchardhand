@@ -17,8 +17,8 @@ pub(super) struct Session {
     /// At most one job or preset, even if the shortcut has already heard "started".
     pending: Option<u64>,
     last: Option<Reply>,
-    /// A result arrived after the shortcut heard "still waiting".
-    unheard: bool,
+    /// The normalized request, until the owner hears its result here.
+    awaiting: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +69,10 @@ impl Board {
         self.session.as_mut().filter(|s| state::same(&s.id, id))
     }
 
+    pub(super) fn awaits_in_session(&self, name: &str) -> bool {
+        self.session.as_ref().and_then(|s| s.awaiting.as_deref()) == Some(name)
+    }
+
     pub(super) fn deadline(&self, job: &Job) -> Instant {
         self.session
             .as_ref()
@@ -82,7 +86,6 @@ impl Board {
         };
         session.pending = None;
         session.last = Some(reply.clone());
-        session.unheard = !session.hearing;
         true
     }
 }
@@ -166,7 +169,7 @@ impl Voice {
             hearing: false,
             pending: None,
             last: None,
-            unheard: false,
+            awaiting: None,
         });
         ResponseBody {
             reply: Reply {
@@ -236,7 +239,13 @@ impl Voice {
             return ResponseBody::closed();
         };
         session.hearing = false;
-        let reply = session.last.clone().unwrap_or_else(|| pending(language));
+        let reply = match &session.last {
+            Some(reply) => {
+                session.awaiting = None;
+                reply.clone()
+            }
+            None => pending(language),
+        };
         ResponseBody::new(reply, true)
     }
 
@@ -297,7 +306,7 @@ impl Voice {
             self.note_waiting(&board);
             return tell(pending(language));
         }
-        if std::mem::take(&mut session.unheard)
+        if session.awaiting.take().is_some()
             && command.is_none()
             && let Some(last) = &session.last
         {
@@ -325,6 +334,7 @@ impl Voice {
             Err(refusal) => {
                 let reply = match refusal {
                     Refused::Said(said) => said.reply(language),
+                    Refused::Elsewhere => return tell(Said::Elsewhere.reply(language)),
                     Refused::Before(reply) => reply,
                 };
                 session.last = Some(reply.clone());
@@ -332,6 +342,7 @@ impl Voice {
             }
         };
         session.pending = Some(begun.id);
+        session.awaiting = Some(heard.name.to_owned());
         session.hearing = true;
         session.last = None;
         self.note_waiting(&board);

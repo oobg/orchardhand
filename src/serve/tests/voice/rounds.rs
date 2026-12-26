@@ -292,3 +292,75 @@ async fn a_similar_name_asks_for_clarification_and_a_correction_withdraws_work()
     assert_eq!(next(server).await["request"], Value::Null);
     assert!(server.phone.actions().is_empty());
 }
+
+#[tokio::test]
+async fn a_late_single_answer_stays_with_the_single_shortcut() {
+    let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+    let server = &both.server;
+    assert_eq!(phone.say("water").await.0, "kept");
+    let job = next(server).await;
+    answer(server, &job["request"], "Single result").await;
+    let id = phone.start().await;
+    let other = phone.ask(&id, 1, "Water!").await;
+    assert!(!other.to_string().contains("Single result"));
+    assert_eq!(
+        phone.ask(&id, 2, "repeat").await["say"],
+        "There is nothing to repeat."
+    );
+    assert_eq!(next(server).await["request"], Value::Null);
+    let (state, say) = phone.say("water").await;
+    assert_eq!(state, "answered");
+    assert!(say.contains("Single result"));
+    assert_eq!(next(server).await["request"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_late_round_answer_stays_with_its_session() {
+    let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+    let server = &both.server;
+    let id = phone.start().await;
+    phone.ask(&id, 1, "water").await;
+    let job = next(server).await;
+    answer(server, &job["request"], "Session result").await;
+    let (_, say) = phone.say("Water!").await;
+    assert!(!say.contains("Session result"));
+    assert_eq!(next(server).await["request"], Value::Null);
+    assert!(phone.say("repeat").await.1.contains("nothing to repeat"));
+    let reply = phone.ask(&id, 2, "water").await;
+    assert!(reply["say"].as_str().unwrap().contains("Session result"));
+    assert_eq!(next(server).await["request"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_other_shortcut_cannot_duplicate_pending_work() {
+    for single_first in [true, false] {
+        let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+        let server = &both.server;
+        let id = phone.start().await;
+        let ask = async |single, turn| {
+            if single {
+                phone.say("water").await;
+            } else {
+                phone.ask(&id, turn, "water").await;
+            }
+        };
+        ask(single_first, 1).await;
+        ask(!single_first, 1).await;
+        let job = next(server).await;
+        assert_eq!(job["text"], "water");
+        ask(!single_first, 2).await;
+        answer(server, &job["request"], "Watered").await;
+        assert_eq!(next(server).await["request"], Value::Null);
+        if single_first {
+            assert_eq!(
+                phone.ask(&id, 3, "repeat").await["say"],
+                "There is nothing to repeat."
+            );
+            assert!(phone.say("water").await.1.contains("Watered"));
+        } else {
+            assert!(phone.say("repeat").await.1.contains("nothing to repeat"));
+            let reply = phone.ask(&id, 2, "water").await;
+            assert!(reply["say"].as_str().unwrap().contains("Watered"));
+        }
+    }
+}

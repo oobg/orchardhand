@@ -759,6 +759,7 @@ impl Voice {
                 Ok(begun) => Ok(begun),
                 Err(Refused::Said(said)) => Err(said.reply(heard.language)),
                 Err(Refused::Before(reply)) => Err(reply),
+                Err(Refused::Elsewhere) => return Err(Said::Elsewhere.reply(heard.language)),
             };
             let reply = match &begun {
                 Ok(begun) => begun.now.reply(heard.language),
@@ -785,7 +786,22 @@ impl Voice {
             return Err(Said::YouHaveControl.into());
         }
         let name = heard.name;
-        if let Some(at) = board.unheard.iter().position(|one| one.name == name)
+        // Each shortcut can hear only its own result. Leave both histories alone
+        // if the same request is still owed to the other shortcut.
+        if session_takes.is_some() {
+            // A round reaches this decision only after its previous work ended.
+            if board.unheard.iter().any(|one| one.name == name)
+                || board.jobs.iter().any(|job| plain(&job.text) == name)
+                || board
+                    .running
+                    .as_ref()
+                    .is_some_and(|run| plain(&run.preset) == name)
+            {
+                return Err(Refused::Elsewhere);
+            }
+        } else if board.awaits_in_session(name) {
+            return Err(Refused::Elsewhere);
+        } else if let Some(at) = board.unheard.iter().position(|one| one.name == name)
             && let Some(before) = board.unheard.remove(at)
         {
             return Err(Refused::Before(words::before(
@@ -1019,6 +1035,8 @@ impl Voice {
 /// Why nothing new begins.
 enum Refused {
     Said(Said),
+    /// Neither shortcut should replace its last answer with this message.
+    Elsewhere,
     /// The answer to the same words, which nobody heard.
     Before(Reply),
 }
