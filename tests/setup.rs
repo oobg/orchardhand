@@ -356,6 +356,13 @@ fn files(folder: &Folder) -> Vec<(String, Vec<u8>)> {
     all
 }
 
+/// Without any rules of an owner yet.
+fn untouched() -> Folder {
+    let folder = Folder::new();
+    fs::remove_file(folder.0.join("state.json")).unwrap();
+    folder
+}
+
 fn save(folder: &Folder, host: IpAddr) {
     let file = folder.0.join("mine.plist");
     if !file.exists() {
@@ -438,7 +445,7 @@ async fn says_one_thing_to_do_when_tailscale_is_not_ready() {
 /// The way of a new owner. Nobody presses anything on the computer.
 #[tokio::test(start_paused = true)]
 async fn goes_on_by_itself_from_nothing_to_the_end() {
-    let folder = Folder::new();
+    let folder = untouched();
     let code = Event::Code("012345".into());
     let world = Pretend::ready()
         .there()
@@ -493,7 +500,7 @@ async fn only_someone_new_starts_with_settings_that_agents_may_open() {
     let said = Line::SettingsFromTheStart;
 
     // Also when a first try ended before the pairing.
-    let folder = Folder::new();
+    let folder = untouched();
     let world = Pretend::ready().there();
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
@@ -509,7 +516,7 @@ async fn only_someone_new_starts_with_settings_that_agents_may_open() {
     assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
 
     // An iPhone was there before, without any rules of the owner.
-    let folder = Folder::new();
+    let folder = untouched();
     save(&folder, FIRST);
     let world = Pretend::ready();
     assert!(world.run_with(&folder, true).await);
@@ -521,7 +528,7 @@ async fn only_someone_new_starts_with_settings_that_agents_may_open() {
         (State::protect as fn(&mut State, String), (true, false)),
         (|s, _| assert!(s.unprotect(SETTINGS)), (false, true)),
     ] {
-        let folder = Folder::new();
+        let folder = untouched();
         let store = Store::open(&folder.0).unwrap();
         store
             .update(|s| change(s, "com.example.bank".into()))
