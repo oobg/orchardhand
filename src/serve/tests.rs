@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Hidden, Move, Order, Then},
+    desk::{Answer, Hidden, Move, Order, Then, about_the_one_in_use},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -3931,6 +3931,29 @@ async fn protecting_an_app_stops_what_runs_in_it() {
         let detail = result["structuredContent"]["detail"].as_str().unwrap();
         assert!(detail.contains("protects"), "{detail}");
     }
+}
+
+#[test]
+fn a_refused_input_says_whether_the_app_in_use_was_protected() {
+    let store = temporary();
+    let (connection, _) = connect(&store, Rights::ALL, "test");
+    let caller = Caller {
+        connection,
+        app: "Test".into(),
+    };
+    let why = |in_use: &str| {
+        let refused = store.may_begin(&caller, &[Need::Act], 0, Some(&[]));
+        about_the_one_in_use(&store, &[in_use.into()], refused.unwrap_err())
+    };
+    store.update(|s| s.protected.insert(APP.into())).unwrap();
+    let said = why(APP);
+    assert!(said.contains("protects the app that is in front"), "{said}");
+    let said = why("com.example.other");
+    assert!(said.contains("protected another app"), "{said}");
+    // Whoever has control matters more.
+    let taken = access::TAKEN.to_owned();
+    let said = about_the_one_in_use(&store, &[APP.into()], taken.clone());
+    assert_eq!(said, taken);
 }
 
 #[tokio::test]
