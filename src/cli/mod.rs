@@ -541,6 +541,9 @@ pub enum Command {
         /// Wait until it says exactly this. For a switch: on or off
         #[arg(long, value_name = "VALUE", conflicts_with = "event")]
         value: Option<String>,
+        /// Only succeed on a new change to on or off in the same guided Settings switch
+        #[arg(long, requires_all = ["name", "value"], conflicts_with_all = ["event", "number"])]
+        guide: bool,
         /// Give up after this long
         #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=86400))]
         timeout: u32,
@@ -1267,14 +1270,28 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             kind,
             number,
             value,
+            guide,
             timeout,
             json,
         } => {
+            if guide
+                && (!matches!(value.as_deref(), Some("on" | "off"))
+                    || kind.is_some_and(|k| k != ElementKind::Switch))
+            {
+                return Err(Error::Invalid(
+                    "--guide needs a switch and --value on or off".into(),
+                ));
+            }
             let mut named = Named::chosen(name, kind).map_err(|e| Error::Invalid(e.into()))?;
             named.number = number.map(usize::from);
             let address = saved_or(find(given)?)?;
             let at_most = Duration::from_secs(timeout.into());
-            return wait_for_element(&dir, &address, named, value, at_most, json).await;
+            let request = if guide {
+                Request::GuideSwitch { name: named.name }
+            } else {
+                Request::Glance { named }
+            };
+            return wait_for_element(&dir, &address, request, value, at_most, json).await;
         }
         Command::Wait {
             event: Some(event),
@@ -2562,22 +2579,49 @@ async fn wait(
 async fn wait_for_element(
     dir: &Path,
     address: &Address,
-    named: Named,
+    request: Request,
     value: Option<String>,
     at_most: Duration,
     as_json: bool,
 ) -> Result<ExitCode> {
     let mut rules = Rules::in_folder(dir.to_owned());
     let (tell, news) = tokio::sync::watch::channel(());
-    let request = Request::Glance { named };
+    let guide = matches!(request, Request::GuideSwitch { .. });
     let say = |message: &str| eprintln!("{message}");
-    let look = async || {
+    let permit = |rules: &Rules| {
+        let policy = rules.permit()?;
+        let settings = crate::serve::state::SETTINGS;
+        if guide && !(policy.protects(settings) && policy.may_open(settings)) {
+            return Err(Why::new(
+                Code::Protected,
+                "Settings guide access is required",
+            ));
+        }
+        Ok(())
+    };
+    let ask = async || {
         let answer = keeper::ask(dir, address, &request, &say, &|| {}).await;
-        let answer = answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))?;
-        match (answer.glance, answer.reason) {
-            (Some(glance), _) => Ok(glance),
-            (None, Some(why)) => Err(why),
-            (None, None) => Err(Why::new(Code::BadData, "the answer says nothing")),
+        answer.map_err(|e| Why::new(Code::Iphone, e.to_string()))
+    };
+    let empty = || Why::new(Code::BadData, "the answer says nothing");
+    let observe = async {
+        if guide {
+            let look = async || {
+                let answer = ask().await?;
+                if let Some(why) = answer.reason {
+                    return Err(why);
+                }
+                answer.guide_switch.ok_or_else(empty)
+            };
+            waiting::until_switched(value.as_deref() == Some("on"), at_most, look).await
+        } else {
+            let look = async || {
+                let answer = ask().await?;
+                answer
+                    .glance
+                    .ok_or_else(|| answer.reason.unwrap_or_else(empty))
+            };
+            waiting::until_changed(value.as_deref(), at_most, news, look).await
         }
     };
     let waited = match rules.arrive() {
@@ -2587,7 +2631,7 @@ async fn wait_for_element(
             rules.asked_at(asked);
             let ended = async {
                 loop {
-                    if let Err(why) = rules.permit() {
+                    if let Err(why) = permit(&rules) {
                         return why;
                     }
                     tokio::time::sleep(RULES).await;
@@ -2599,13 +2643,17 @@ async fn wait_for_element(
                 _ = tokio::signal::ctrl_c() => {
                     Waited::stopped(Why::new(Code::Stopped, "you stopped it"))
                 }
-                waited = waiting::until_changed(value.as_deref(), at_most, news, look) => waited,
-                () = keeper::follow_moves(dir, address, tell) => unreachable!("never ends"),
+                waited = observe => waited,
+                () = keeper::follow_moves(dir, address, tell), if !guide => unreachable!("never ends"),
             };
-            rules.permit().map_or_else(Waited::stopped, |_| waited)
+            permit(&rules).map_or_else(Waited::stopped, |_| waited)
         }
     };
-    let code = ExitCode::from(waited.exit_code());
+    let code = if guide && waited.outcome == End::Already {
+        ExitCode::from(5)
+    } else {
+        ExitCode::from(waited.exit_code())
+    };
     if as_json {
         println!("{}", json(&waited)?);
         return Ok(code);
@@ -2617,6 +2665,7 @@ async fn wait_for_element(
     match waited.outcome {
         End::Changed => println!("changed"),
         End::Already => println!("already"),
+        End::TimedOut if guide && !why.is_empty() => println!("timed_out: {why}"),
         End::TimedOut => println!(
             "timed_out: no change was noticed in {} s",
             at_most.as_secs()

@@ -36,6 +36,8 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// Nothing else has been seen in front since any of these.
 #[derive(Default)]
 pub(crate) struct Grants {
+    /// A wait must not span a departure and a fresh grant, even for the same reader.
+    id: [u8; 16],
     opened: Option<Opened>,
     /// The owner gave control back, and whether that was in Settings.
     given: Option<Given>,
@@ -224,10 +226,16 @@ impl Guiding {
         Leaving(Some(self.clone()))
     }
 
+    /// Only for comparing two permitted observations. This does not grant access.
+    pub fn grant_id(&self) -> [u8; 16] {
+        self.grants().id
+    }
+
     /// Settings was not in front before.
     pub fn opened(&self, connection: &str, takes: u64) {
         let now = Instant::now();
         let mut grants = self.grants();
+        grants.id = *uuid::Uuid::new_v4().as_bytes();
         grants.given = None;
         grants.opened = Some(Opened {
             by: connection.to_owned(),
@@ -274,6 +282,7 @@ impl Guiding {
             tx.send_replace(Some(matches!(front, Ok(Ok(front)) if is_settings(&front))));
         });
         let mut grants = self.grants();
+        grants.id = *uuid::Uuid::new_v4().as_bytes();
         grants.opened = None;
         grants.given = Some(Given {
             at: Instant::now(),

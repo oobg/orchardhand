@@ -10,7 +10,7 @@ use tokio::{
 };
 
 use super::{
-    answer::{Glance, Why},
+    answer::{Glance, GuideSwitch, Why},
     reason::Code,
 };
 
@@ -78,6 +78,65 @@ impl Waited {
             End::TimedOut => 6,
         }
     }
+}
+
+/// A guided step needs two observations within its deadline. Never take a last
+/// look after it, and never carry a missing or uncertain observation forward.
+pub async fn until_switched<F>(
+    target: bool,
+    at_most: Duration,
+    mut look: impl FnMut() -> F,
+) -> Waited
+where
+    F: Future<Output = Result<Box<GuideSwitch>, Why>>,
+{
+    let until = Instant::now() + at_most;
+    let mut first: Option<Box<GuideSwitch>> = None;
+    let mut pause = FIRST;
+    while Instant::now() < until {
+        let seen = timeout_at(until, look()).await;
+        // A ready future can win even when the timeout has elapsed.
+        let Some(seen) = seen.ok().filter(|_| Instant::now() < until) else {
+            return Waited {
+                outcome: End::TimedOut,
+                reason: Some(Why::new(
+                    Code::Timeout,
+                    "the reading did not arrive in time",
+                )),
+            };
+        };
+        let now = match seen {
+            Ok(now) => now,
+            Err(why)
+                if why.code == Code::AppChanged.as_str()
+                    || (first.is_some() && why.code == Code::NotFound.as_str()) =>
+            {
+                return Waited::left(why);
+            }
+            Err(why) => return Waited::stopped(why),
+        };
+        if let Some(before) = &first {
+            if before.grant != now.grant {
+                return Waited::stopped(Why::new(Code::Protected, "Settings guide access changed"));
+            }
+            if before.row != now.row || before.frame != now.frame {
+                return Waited::left(Why::new(
+                    Code::NotFound,
+                    "the same switch is no longer in place",
+                ));
+            }
+            if now.on == target {
+                return Waited::new(End::Changed);
+            }
+        } else if now.on == target {
+            return Waited::new(End::Already);
+        } else {
+            first = Some(now);
+        }
+        sleep_until((Instant::now() + pause).min(until)).await;
+        pause = (pause * 3 / 2).min(LONGEST_SOON);
+    }
+    Waited::new(End::TimedOut)
 }
 
 /// What a look without an answer means.
@@ -283,6 +342,47 @@ mod tests {
         assert_eq!((waited.outcome, looks), (End::Stopped, 4));
         let (waited, _) = wait(None, vec![bad(), seen(), bad(), bad(), Ok(glance(true))]).await;
         assert_eq!(waited.outcome, End::Changed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_guided_change_needs_the_same_row_and_grant_before_the_deadline() {
+        let first = GuideSwitch {
+            grant: [1; 16],
+            row: "first".into(),
+            frame: [1, 2, 3, 4],
+            on: true,
+        };
+        let off = GuideSwitch {
+            on: false,
+            ..first.clone()
+        };
+        let check = async |second: GuideSwitch, delay| {
+            let mut looks = [first.clone(), second].into_iter();
+            let waited = until_switched(false, Duration::from_secs(3), || {
+                let now = looks.next().unwrap();
+                async move {
+                    if !now.on {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    Ok(Box::new(now))
+                }
+            })
+            .await;
+            waited.outcome
+        };
+        assert_eq!(check(off.clone(), 999).await, End::Changed);
+        for delay in [1000, 1001] {
+            assert_eq!(check(off.clone(), delay).await, End::TimedOut);
+        }
+        let mut other = off.clone();
+        other.row = "another".into();
+        assert_eq!(check(other, 0).await, End::Left);
+        let mut moved = off.clone();
+        moved.frame[1] += 1;
+        assert_eq!(check(moved, 0).await, End::Left);
+        let mut reopened = off;
+        reopened.grant = [2; 16];
+        assert_eq!(check(reopened, 0).await, End::Stopped);
     }
 
     /// How often it looks in this time at something that stays the same.

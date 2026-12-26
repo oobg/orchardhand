@@ -364,7 +364,8 @@ While it is on:
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
-  [wait until you turn on](reference/events.md#one-element) one of these switches.
+  [wait for a switch](reference/events.md#one-element). Use [`wait --guide`](reference/events.md#a-new-change-in-settings)
+  to continue only after a new change. It cannot tell who changed the switch.
 - Agents can scroll with `ohand swipe up --screen` or `iphone_scroll` with `screen`. A swipe can only start on a
   known, fully visible row without a switch. Only text may overlap the starting point. If there is no such row
   or the screen has a slider, nothing is sent. So the screens of Wi-Fi and Display & Brightness do not scroll.
