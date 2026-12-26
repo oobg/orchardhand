@@ -214,11 +214,23 @@ const ENGLISH: Words = Words {
         ("code", "Six digits from the computer"),
         (
             "wrong",
-            "Those digits are not right, or their time is over.",
+            "Those digits are incorrect or expired. Check the six digits on your computer.",
         ),
         (
             "to_copy",
             "Copy only if you have not shared this invitation",
+        ),
+        (
+            "incomplete",
+            "Enter all six digits from your computer, then choose Invite an agent.",
+        ),
+        (
+            "retry",
+            "I could not confirm this request. Check the six digits and your connection, then choose Invite an agent again.",
+        ),
+        (
+            "busy",
+            "A request is still in progress. Wait for the result. If the form stays open, check the digits and choose Invite an agent again.",
         ),
         ("copy", "Copy"),
         ("copy_again", "Copy again"),
@@ -286,8 +298,23 @@ const KOREAN: Words = Words {
         ("title", "이 아이폰을 쓸 에이전트"),
         ("invite", "에이전트 초대하기"),
         ("code", "컴퓨터에 나온 숫자 여섯 개"),
-        ("wrong", "숫자가 맞지 않거나 시간이 지났습니다."),
+        (
+            "wrong",
+            "숫자가 맞지 않거나 시간이 지났습니다. 컴퓨터에서 숫자 여섯 개를 확인하세요.",
+        ),
         ("to_copy", "아직 초대를 주지 않았다면 복사하세요"),
+        (
+            "incomplete",
+            "컴퓨터에 나온 숫자 여섯 개를 모두 입력한 다음 에이전트 초대하기를 누르세요.",
+        ),
+        (
+            "retry",
+            "요청을 확인하지 못했습니다. 숫자 여섯 개와 연결을 확인한 다음 에이전트 초대하기를 다시 누르세요.",
+        ),
+        (
+            "busy",
+            "이전 요청의 결과를 기다리세요. 입력란이 계속 보이면 숫자를 확인한 다음 에이전트 초대하기를 다시 누르세요.",
+        ),
         ("copy", "복사하기"),
         ("copy_again", "다시 복사하기"),
         (

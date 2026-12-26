@@ -10,6 +10,8 @@ let text = "", step = "waiting", asking = false, pressed = false, copied = false
 // What was typed and asked about, and the question that is on its way.
 let tried = "", looking = Promise.resolve();
 let round, expires = 0, expiry, revision = 0;
+// A hidden page can return to the same entry. Editing or leaving ends it.
+let entry = 0;
 // The request on the page, and whether its buttons work yet.
 let plea = null, ready = false, done, soon;
 
@@ -37,6 +39,7 @@ function heading() {
 // `quietly`: nobody pressed anything, so the news is also said.
 function show(next, quietly) {
   if (next === step) return;
+  if (step === "waiting") clearDigitError();
   step = next;
   for (const id of ["waiting", "invited", "elsewhere", "used", "connected", "unknown", "over"]) $(id).hidden = id !== step;
   $("more").hidden = step !== "waiting" && step !== "invited";
@@ -46,7 +49,17 @@ function show(next, quietly) {
   heading().focus();
 }
 
+// Remember only focus lost when hiding this invitation. Never return to the raw text.
+let returnFocus = false;
+document.addEventListener("focusin", () => { returnFocus = false; });
+
+function resumeAt(target) {
+  if (returnFocus) target.focus();
+  returnFocus = false;
+}
+
 function hideInvitation() {
+  if (!$("invited").hidden) returnFocus = $("invited").contains(document.activeElement);
   $("invited").hidden = true;
   $("text").value = "";
   $("by-hand").textContent = "";
@@ -55,7 +68,7 @@ function hideInvitation() {
 
 function lost() {
   if (step === "invited") hideInvitation();
-  $("lost").textContent = words().lost;
+  if (!$("lost").textContent) $("lost").textContent = words().lost;
 }
 
 function forget() {
@@ -70,7 +83,8 @@ function asked(next) {
   // Old news about one that has its answer.
   if (next && next.id === done) return;
   if ((next && next.id) === (plea && plea.id)) return;
-  const left = plea && !next;
+  // Editing the digits also hides a request. Only a checked reply tells us it ended.
+  const left = code && plea && !next;
   const had = $("asks").contains(document.activeElement);
   plea = next;
   $("number").textContent = plea ? plea.number : "";
@@ -95,19 +109,19 @@ function works(now) {
 }
 
 async function answer(allows) {
-  if (!plea || !ready || pressed) return;
+  if (!code || !plea || !ready || pressed) return;
   const { id } = plea;
   pressed = true;
   try {
-    const { ok, said } = await send("/answer", JSON.stringify({ code: code || digits(), id, allows }), "application/json");
+    const { ok, said } = await send("/answer", JSON.stringify({ code, id, allows }), "application/json");
     if (!ok) throw new Error("refused");
     done = id;
     asked(null);
     $("answered").textContent = said.done ? (allows ? words().allowed : words().refused) : words().gone;
   } catch {
-    $("lost").textContent = words().lost;
+    lost();
   }
-  pressed = false;
+  finishRequest();
   later();
 }
 
@@ -115,6 +129,7 @@ $("allow").addEventListener("click", () => answer(true));
 $("refuse").addEventListener("click", () => answer(false));
 
 function news(said) {
+  $("lost").textContent = "";
   if ((round && round !== said.round) || (text && said.step === "waiting")) return show("unknown", true);
   round = said.round;
   if (said.answered) $("not-connected").hidden = false;
@@ -129,6 +144,7 @@ function news(said) {
       $("invited").hidden = false;
       $("text").value = text;
       show("invited");
+      if (!pressed) resumeAt(heading());
     }
   } else if (said.step !== "waiting") {
     show(said.step, true);
@@ -155,70 +171,130 @@ async function learn() {
   asking = true;
   try {
     const { ok, status, said } = await send("/step", code || typed);
-    if (!pressed && turn === revision && step !== "unknown") {
-      $("lost").textContent = "";
+    if (!pressed && turn === revision && step !== "unknown" && (code || typed === digits())) {
       if (ok) {
         code ||= typed;
         news(said);
       } else if (status === 403) refused();
-      else lost();
+      else throw new Error(status);
     }
   } catch {
-    if (turn === revision) lost();
+    if (turn === revision) {
+      if (code) lost();
+      else hint(words().retry);
+    }
   }
   asking = false;
-  later();
+  // A correction may have arrived while the previous digits were being checked.
+  if (!code && turn !== revision) look();
+  else later();
+}
+
+function hint(message) {
+  if ($("wrong").textContent !== message) $("wrong").textContent = message;
+}
+
+function finishRequest() {
+  pressed = false;
+  if (step === "waiting" && $("wrong").textContent === words().busy) hint(words().retry);
+}
+
+function clearDigitError() {
+  $("wrong").textContent = "";
+  $("code").removeAttribute("aria-invalid");
+  $("code").removeAttribute("aria-describedby");
 }
 
 // The page counts as open from the last digit on, so that a computer can ask.
 $("code").addEventListener("input", () => {
-  if (digits().length < 6) tried = "";
+  if (step !== "waiting") return;
+  // Even retyping the same digits cancels the previous press, never the round.
+  revision++;
+  entry++;
+  // A first check can also be waiting for a connection to come back.
+  if (text) {
+    forget();
+    if (!pressed) return show("unknown", true);
+  }
+  code = tried = "";
+  asked(null);
+  clearDigitError();
   look();
 });
 
 // After a wrong key in the address, the digits are asked for.
 function refused() {
+  $("lost").textContent = "";
   if (round || step !== "waiting") return show("unknown", true);
   code = "";
   $("code").value = "";
   $("digits").className = "";
   $("code").required = true;
-  $("wrong").textContent = words().wrong;
+  invalidDigits(words().wrong);
   $("code").focus();
+}
+
+function invalidDigits(message) {
+  $("code").setAttribute("aria-invalid", "true");
+  $("code").setAttribute("aria-describedby", "wrong");
+  $("wrong").textContent = message;
 }
 
 $("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!code) {
-    // The same digits would count twice.
-    await looking;
-    if (!digits()) return;
+  if (document.hidden || step !== "waiting") return;
+  if (pressed || text) {
+    if (!code) hint(words().busy);
+    return;
   }
-  if (pressed || text || step !== "waiting") return;
+  const turn = revision;
+  const key = code || digits();
+  if (!code && key.length !== 6) {
+    invalidDigits(words().incomplete);
+    return;
+  }
+  // A correction can start a second check before the first promise settles.
+  if (!code && !asking) {
+    clearDigitError();
+    tried = "";
+    look();
+  }
+  while (asking && turn === revision) await looking;
+  if (turn !== revision || pressed || document.hidden || step !== "waiting") return;
+  if (!round || code !== key || $("lost").textContent) {
+    if (!$("wrong").textContent) $("wrong").textContent = words().retry;
+    return;
+  }
   pressed = true;
   revision++;
-  $("wrong").textContent = "";
+  const sent = entry;
+  clearDigitError();
   const button = event.target.querySelector("button");
   button.setAttribute("aria-disabled", "true");
   try {
-    const { ok, status, said } = await send("/invite");
+    const { ok, status, said } = await send("/invite", key);
     if (ok) {
-      code ||= digits();
-      if (said.text) {
-        if (!round || round === said.round) {
-          round = said.round;
-          text = said.text;
+      if (sent !== entry || round !== said.round) show("unknown", true);
+      else if (said.text) {
+        text = said.text;
+        try {
           await checkInvitation();
-        } else show("unknown", true);
+        } finally {
+          // A dropped check must discard the same invitation as a late reply.
+          if (sent !== entry) show("unknown", true);
+        }
       } else news(said);
-    } else if (status === 403) refused();
-    else throw new Error(status);
+    } else if (status === 403) {
+      if (sent === entry) refused();
+    } else throw new Error(status);
   } catch {
-    $("lost").textContent = words().lost;
+    if (sent === entry) lost();
+    else if (step === "waiting") hint(words().retry);
   }
   button.removeAttribute("aria-disabled");
-  pressed = false;
-  later();
+  finishRequest();
+  if (!code && step === "waiting") look();
+  else later();
 });
 
 // A reply or a clipboard operation can outlive the invitation.
@@ -271,12 +347,9 @@ $("copy").addEventListener("click", async () => {
     if (!text) return;
     hideInvitation();
     if (document.hidden || !await checkInvitation()) return;
-    if (!ok) {
-      $("by-hand").textContent = words().byHand;
-      return;
-    }
-    setCopied(true);
-    heading().focus();
+    if (ok) setCopied(true);
+    else $("by-hand").textContent = words().byHand;
+    resumeAt(ok ? heading() : $("copy"));
   } catch {
     lost();
   } finally {
@@ -292,5 +365,9 @@ document.addEventListener("visibilitychange", () => {
     if (step === "invited") hideInvitation();
   } else look();
 });
-addEventListener("pagehide", forget);
+addEventListener("pagehide", () => {
+  revision++;
+  entry++;
+  forget();
+});
 look();
