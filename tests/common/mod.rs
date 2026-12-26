@@ -21,7 +21,7 @@ use orchardhand::{
     },
     control::{
         App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
-        Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading, Turning,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
@@ -362,6 +362,14 @@ impl Device for Fake {
 
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
+    }
+
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let phone = self.clone();
+        Box::pin(async move {
+            ready.await.ok()?;
+            phone.at().tree.as_ref().and_then(|tree| tree.orientation)
+        })
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

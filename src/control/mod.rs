@@ -260,6 +260,12 @@ pub trait Device: Send + 'static {
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
+    /// Open the service now, but send the question only once `ready` succeeds.
+    /// An earlier reply could be waiting when the phone finishes getting ready.
+    /// Wrappers must pass this on. Without a fresh answer the touch is refused.
+    fn ask_orientation(&mut self, _ready: oneshot::Receiver<()>) -> Turning {
+        Box::pin(async { None })
+    }
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
@@ -394,6 +400,7 @@ pub struct Heard {
 pub type Fronts = watch::Receiver<Option<Heard>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
+pub type Turning = Pin<Box<dyn Future<Output = Option<tree::Orientation>> + Send>>;
 pub type TreeReading = Pin<Box<dyn Future<Output = Result<RawTree, Unread>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.
@@ -2242,8 +2249,12 @@ impl Control {
 
     /// Requests through this handle leave these bundle IDs alone, like those of
     /// [`Batch::keep_out`]. No input goes to one, and their pictures, except those
-    /// of [`Control::capture`], certainly show none of them. A batch and
-    /// [`Control::go`] have their own list.
+    /// of [`Control::capture`], certainly show none of them.
+    ///
+    /// Some requests have their own list, which replaces this one, even when it is empty:
+    /// batches ([`Batch::keep_out`]), [`Control::go`], and all that take a [`Read`]
+    /// ([`Read::keep_out`]), such as [`Control::read_tree`], [`Control::tap_read`] and
+    /// [`Control::type_read`].
     #[must_use]
     pub fn keeping_out(&self, apps: Vec<String>) -> Self {
         Self {

@@ -265,6 +265,8 @@ question, the name of an app or typed text.
 - In a terminal it speaks Korean when the computer is set to Korean, and else English. `--speak=ko` and `--speak=en`
   choose. What it prints stays English, and so does `--json`.
 - Without a Korean voice it says so once in the terminal and speaks English. On Linux it cannot know that.
+- If a command is refused because the iPhone is locked, it asks you to unlock it. When the connection breaks or the
+  iPhone stops answering, it asks you to run `ohand status`. Silence alone does not tell you why.
 - Commands never wait for the voice.
 - What ends within a second, or while the voice still speaks, is told together, like "3 done."
 - A refusal, a change of control and a question cut in at once. The same refusal is not repeated within 5 seconds, and
