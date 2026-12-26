@@ -804,7 +804,7 @@ ohand do family "I am on my way"
 - **A preset that goes on not fitting is not trusted any more.** This happens when it did not fit 3 times in a row, or once
   after the app was updated. Then it only runs while a person is at the terminal, and says why. Without one it does nothing and
   says `needs_person`. Agents do not see its name. When it works once, it is trusted again, and agents see it if you let
-  them before. A preset that often worked asks as much as any other.
+  them before. From then on it has to fail 3 times again, until the next update. A preset that often worked asks as much as any other.
 - For this, `ohand` asks the iPhone for its list of apps after some runs: once a day when a preset worked, and when it stops
   fitting. It keeps only whether the version is the same as before. When the iPhone names no version, only the
   3 times count. An update alone changes nothing, because each step is compared with the screen anyway. While the history is

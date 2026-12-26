@@ -365,6 +365,11 @@ impl Own {
         Self { patience, ..self }
     }
 
+    /// Whether the preset with this name still is this one.
+    pub(super) fn is_saved(&self, dir: &Path, name: &str) -> bool {
+        Self::load(dir, name).is_ok_and(|now| now.app == self.app && now.lines == self.lines)
+    }
+
     pub(super) fn made_by(self, by: Option<By>) -> Self {
         Self { by, ..self }
     }
@@ -1116,7 +1121,8 @@ async fn go_through(
             if let Some(name) = &own.name {
                 let took = since.elapsed().saturating_sub(running.asked);
                 // A walk reads more, so its time says nothing about the others.
-                if answer.outcome == Ending::Sent && running.seen.is_none() {
+                let is_task = answer.outcome == Ending::Sent && running.seen.is_none();
+                if is_task && own.is_saved(dir, name) {
                     let steps = uses::hash(&own.lines);
                     let task = (Task::Preset, name.as_str());
                     if let Err(why) = tasks::note(dir, task, Some(&steps), &began, took) {
@@ -1146,11 +1152,13 @@ impl Running<'_> {
             None => Went::Tried,
         };
         let (dir, lines) = (self.asker.dir, &self.own.lines);
-        let version = match uses::needs_version(dir, name, lines, went) {
+        // Somebody may have changed or removed it while it ran.
+        let is_saved = || self.own.is_saved(dir, name);
+        let version = match is_saved() && uses::needs_version(dir, name, lines, went) {
             true => self.version().await,
             false => None,
         };
-        if let Err(why) = uses::note(dir, name, lines, went, version.as_ref()) {
+        if let Err(why) = uses::note(dir, name, lines, went, version.as_ref(), is_saved) {
             complain!("warning: cannot remember how {name} went: {why}");
         }
     }

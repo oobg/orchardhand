@@ -265,6 +265,13 @@ async fn a_preset_that_stopped_fitting_needs_a_person_until_it_works_again() {
     assert!(shown.contains("the app was updated"), "{shown}");
     assert_eq!(does(&fits, Some(&*yes)).await.outcome, Ending::Sent);
     assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    // It worked with this version, so once is not enough any more. Nobody asked for that.
+    let lists = on.phone.at().lists;
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    assert_eq!(on.phone.at().lists, lists);
+    assert_eq!(code(&does(&differs, None).await), "screen_differs");
+    assert_eq!(revealed::list(dir).len(), 1);
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
 
     // Only the times of what worked are kept, and they go with the preset.
     let stats = async || text(&run(&on.folder, &["stats"]).await.stdout);
@@ -273,11 +280,51 @@ async fn a_preset_that_stopped_fitting_needs_a_person_until_it_works_again() {
         .lines()
         .find(|line| line.starts_with("note  preset: "));
     assert!(
-        line.is_some_and(|line| line.ends_with(" at first, worked 7 times")),
+        line.is_some_and(|line| line.ends_with(" at first, worked 9 times")),
         "{shown}"
     );
     assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
     assert!(!stats().await.contains("note  preset"));
+}
+
+/// A question can be there for long, and meanwhile the owner can save other steps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_old_steps_writes_nothing_about_the_new_ones() {
+    let on = Setup::new(&[page(&[("New", BUTTON)])]).await;
+    let dir = &on.folder.0;
+    let save = |step: &str| Own::read(APP, step).unwrap().save(dir, "note").unwrap();
+    let record = || std::fs::read_to_string(dir.join("preset-uses/note.json")).ok();
+    for is_removed in [false, true] {
+        save("tap --ask --type button --name New");
+        let old = Own::load(dir, "note").unwrap();
+        let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+        let person = Person::new(Language::English, move |_| {
+            let (answers, answer) = tokio::sync::oneshot::channel();
+            asked.send(answers).unwrap();
+            Box::pin(async move { answer.await.ok() })
+        });
+        let running = own::run(dir, &on.address, &old, &[], false, Some(&person));
+        let (answer, before) = tokio::join!(running, async {
+            let answers: tokio::sync::oneshot::Sender<String> = asks.recv().await.unwrap();
+            save("tap --type button --name Gone");
+            if is_removed {
+                let yes = on.person(true);
+                assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
+            } else {
+                let new = Own::load(dir, "note").unwrap();
+                let answer = own::run(dir, &on.address, &new, &[], false, None).await;
+                assert_eq!(code(&answer.unwrap()), "screen_differs");
+            }
+            let before = record();
+            answers.send("y".into()).unwrap();
+            before
+        });
+        assert_eq!(answer.unwrap().outcome, Ending::Sent);
+        assert_eq!(before.is_none(), is_removed);
+        assert_eq!(record(), before);
+        let stats = text(&run(&on.folder, &["stats"]).await.stdout);
+        assert!(!stats.contains("note  preset"), "{stats}");
+    }
 }
 
 /// What is there now, what the owner says, and what the preset holds after it.
