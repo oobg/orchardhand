@@ -381,8 +381,6 @@ async fn taking_the_iphone_forgets_the_steps() {
 #[cfg(unix)]
 #[tokio::test]
 async fn only_the_owner_changes_the_steps_in_an_editor() {
-    use std::os::unix::fs::PermissionsExt;
-
     use orchardhand::cli::own::Own;
 
     let folder = Folder::new();
@@ -393,8 +391,7 @@ async fn only_the_owner_changes_the_steps_in_an_editor() {
     let before = steps();
     let editor = dir.join("my editor");
     let writes = |script: &str| {
-        std::fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        common::program::write_program(&editor, format!("#!/bin/sh\n{script}\n"));
     };
     let edits = async |person: Option<&str>| {
         let asked = Arc::new(Mutex::new(String::new()));

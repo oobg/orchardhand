@@ -108,7 +108,7 @@ fn now() -> u64 {
     now.try_into().unwrap_or_default()
 }
 
-fn hash(steps: &[String]) -> String {
+pub(super) fn hash(steps: &[String]) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(steps.join("\n")))
 }
 

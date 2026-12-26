@@ -173,3 +173,49 @@ async fn it_can_be_deleted_and_turned_off() {
     assert!(run(&folder, &other).await.status.success());
     assert!(!file.exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_a_name_is_compared_with_its_first_times() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let steps = folder.0.join("steps.txt");
+    std::fs::write(&steps, "home\nwait 0.3\n").unwrap();
+    let steps = steps.to_str().unwrap();
+    let named = ["run", steps, "--name", "Morning"];
+    for count in 1..=6 {
+        assert!(run(&folder, &named).await.status.success());
+        let all = stats(&folder).await;
+        let task = all.as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (&task["task"], &task["kind"]),
+            (&"morning".into(), &"run".into())
+        );
+        assert_eq!(task["count"], count);
+        assert_eq!(task["first_ms"].is_null(), count < 6, "{task}");
+        assert!(
+            (300..5000).contains(&task["now_ms"].as_u64().unwrap()),
+            "{task}"
+        );
+    }
+    // Without a name, and when it did not work, nothing is added.
+    assert!(run(&folder, &["run", steps]).await.status.success());
+    phone.at().front = Front::Locked;
+    assert!(!run(&folder, &named).await.status.success());
+    let file = folder.0.join("task-times.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(stats(&folder).await[0]["count"], 6, "{kept}");
+    let saved: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    let task = saved["tasks"][0].as_object().unwrap();
+    let keys: Vec<_> = task.keys().map(String::as_str).collect();
+    let known = ["count", "first_ms", "kind", "last_ms", "name", "steps"];
+    assert!(
+        keys.len() == 6 && known.iter().all(|key| keys.contains(key)),
+        "{kept}"
+    );
+    assert!(task["steps"].is_null(), "{kept}");
+    for secret in ["home", "steps.txt", "100.64"] {
+        assert!(!kept.contains(secret), "{kept}");
+    }
+    assert!(run(&folder, &["history", "off"]).await.status.success());
+    assert!(!file.exists());
+}

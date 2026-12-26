@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Agent;
 use crate::{
-    cli::saved,
+    cli::{rules::Rules, saved},
     phone::{Error, Result},
 };
 
@@ -135,6 +135,18 @@ pub fn closed_to(dir: &Path, agent: Option<&Agent>) -> Result<Vec<String>> {
         .filter(|(_, login)| !is_theirs(login))
         .map(|(app, _)| app)
         .collect())
+}
+
+/// Whether notices for the programs of this computer may not name it now: the owner protects
+/// it, or somebody logged in to it. Also when nobody can read that.
+pub(crate) fn is_unnamed(rules: &Rules, app: &str) -> bool {
+    if rules.read().map_or(true, |policy| policy.protects(app)) {
+        return true;
+    }
+    let closed = closed_to(rules.folder(), None);
+    closed.map_or(true, |apps| {
+        apps.iter().any(|a| a.eq_ignore_ascii_case(app))
+    })
 }
 
 #[cfg(test)]

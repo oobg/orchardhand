@@ -732,13 +732,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn never_stops_what_others_say() {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
         let dir = std::env::temp_dir().join(format!("ohand-voice-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let (file, given) = (dir.join("spd-say"), dir.join("given"));
         let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", given.display());
-        fs::write(&file, script).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::program::write_program(&file, script);
         let mut voice = Program {
             file,
             kind: Kind::Dispatcher,

@@ -18,7 +18,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::{
     answer::{Answer, Ending, Go, Request},
     reason::Code,
-    saved, uses,
+    saved, times, uses,
 };
 use crate::{
     phone::{Error, Result},
@@ -287,6 +287,7 @@ fn list_at(dir: &Path, limit: usize, now: OffsetDateTime) -> Result<Vec<Entry>> 
 pub fn clear(dir: &Path) -> Result<()> {
     let _lock = saved::lock(dir, FILE)?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
+    times::tasks::clear(dir)?;
     uses::clear(dir)
 }
 
@@ -302,6 +303,7 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
     saved::write_private(&dir.join(OFF), b"")
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
+    times::tasks::clear(dir)?;
     uses::clear(dir)
 }
 

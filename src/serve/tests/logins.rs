@@ -428,7 +428,8 @@ async fn others_do_not_wait_long_for_an_owner_who_does_not_agree() {
 async fn nobody_hears_of_the_readings_in_between() {
     let both = ready(Pretend::new(Duration::ZERO)).await;
     let (memory, stop) = (both.desk.screen_memory(), CancellationToken::new());
-    let (feed, _telling) = crate::hooks::open_feed(&both.dir, memory, stop.clone());
+    let logins = both.desk.logins().clone();
+    let (feed, _telling) = crate::hooks::open_feed(&both.dir, memory, logins, stop.clone());
     let _stop = stop.drop_guard();
     both.ask(Request::Screen).await;
     sleep(Duration::from_millis(300)).await;
@@ -1504,7 +1505,7 @@ async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
             }
             both.server.feed.tell(crate::notices::Kind::ScreenState);
         });
-        heard["structuredContent"].to_string().contains("\"seq\"")
+        heard["structuredContent"].to_string().contains("\"came\"")
     };
     let mine = &both.server.tokens;
     assert!(tell(mine, None, 30).await);

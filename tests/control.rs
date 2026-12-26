@@ -112,6 +112,8 @@ struct Phone {
     caps_locked: bool,
     /// Letting go of Caps Lock takes this long.
     caps_late: Duration,
+    /// When it was pressed last. A Shift too soon after it locks the capitals.
+    caps_at: Option<Instant>,
     /// So many presses of Caps Lock do nothing.
     caps_lost: usize,
     /// A field that the text of the screen shows, with what the keys wrote into it.
@@ -340,11 +342,16 @@ impl Phone {
                     self.caps_lost -= 1;
                 } else if self.caps_switches {
                     self.keyboard = self.keyboard.map(other);
+                    self.caps_at = Some(Instant::now());
                 } else {
                     self.caps_locked = !self.caps_locked;
                 }
             }
             Event::Key(usage, true) => {
+                let is_soon = |at: Instant| at.elapsed() < Duration::from_millis(150);
+                if usage == keys::LEFT_SHIFT && self.caps_at.is_some_and(is_soon) {
+                    self.caps_locked = true;
+                }
                 let locked = self.caps_locked;
                 if let Some(page) = &mut self.page {
                     page.press(usage, self.keyboard, locked);
@@ -959,6 +966,7 @@ fn phone() -> Shared {
         has_board: false,
         caps_locked: false,
         caps_late: Duration::ZERO,
+        caps_at: None,
         caps_lost: 0,
         page: None,
         next_page: None,
@@ -2338,6 +2346,22 @@ async fn what_was_typed_is_compared_with_the_field_and_not_passed_on() {
     assert_eq!(typed.verdict, Verdict::Exact);
     assert_eq!((typed.before, typed.after), (None, None));
     assert_eq!(typed.layout, Some(Layout::Korean));
+}
+
+/// As measured on an iPhone, where `HELLO` came out.
+#[tokio::test(start_paused = true)]
+async fn a_capital_after_a_change_of_keyboard_locks_no_capitals() {
+    for (text, before) in [
+        ("Hello 안녕 ok", Layout::Korean),
+        ("Hello 안녕 Ok", Layout::English),
+        ("안녕 iPhone 있다", Layout::Korean),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), before).await;
+        let report = control.type_text(vouched(text, before, seen)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(written(&phone), text);
+        assert!(!at(&phone).caps_locked);
+    }
 }
 
 fn backspaces(phone: &Shared) -> usize {
@@ -7719,6 +7743,46 @@ async fn the_batch_says_why_nothing_is_shown() {
         assert!(report.capture.is_none() && report.screen.is_none());
         assert_eq!(report.not_shown, Some(reason));
     }
+}
+
+/// Small parts of the Home Screen can go on moving, so only news can tell that no other app
+/// came. Right after connecting there is none yet.
+#[tokio::test(start_paused = true)]
+async fn the_first_picture_waits_for_the_first_news() {
+    let moving = Scene {
+        is_still: false,
+        ..STILL
+    };
+    let picture = async |after: Option<u64>, then: Option<Then>| {
+        let phone = phone();
+        at(&phone).front = Front::Home;
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+        at(&phone).before_picture = then;
+        match after {
+            Some(after) => telling_after(&phone, Duration::from_millis(after)),
+            None => at(&phone).heard = Some(watch::Sender::new(None)),
+        }
+        let control = start(&phone).keeping_out(vec!["com.example.bank".into()]);
+        let front = control.front().await.unwrap();
+        let started = Instant::now();
+        let shot = control.capture_of(front).await;
+        (shot.map(|_| ()), started.elapsed())
+    };
+    for after in [0, 500, 1500, 3000, 5000] {
+        let (shot, took) = picture(Some(after), None).await;
+        assert_eq!(shot, Ok(()), "{after}");
+        assert!(
+            took < Duration::from_millis(after + 5000),
+            "{after} {took:?}"
+        );
+    }
+    // An app that comes meanwhile is still noticed.
+    let to_bank: Then = |p| p.front = Front::App("com.example.bank".into());
+    assert!(picture(Some(3000), Some(to_bank)).await.0.is_err());
+    // And without any news, it still ends.
+    let (shot, took) = picture(None, None).await;
+    assert_eq!(shot, Err(Reason::ScreenMoved));
+    assert!(took < Duration::from_secs(12), "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
