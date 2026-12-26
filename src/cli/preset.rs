@@ -19,7 +19,7 @@ use super::{
     saved::Address,
 };
 use crate::{
-    control::Limits,
+    control::{Limits, When, tree::Tree},
     elements::{KEYS, Kind, Named, Row, written},
     phone::{Error, Result},
 };
@@ -227,6 +227,62 @@ impl Preset {
         }
         answer
     }
+}
+
+/// Reuse the built-in keypad, never the steps that open the app or clear it.
+/// Require All Clear before pressing 7, but never press All Clear.
+pub(super) fn seven() -> std::result::Result<Row, Why> {
+    let build = || -> Result<Row> {
+        let preset = load("calc")?;
+        let mut row = preset.row(&["7".into()])?;
+        row.first = vec!["7".into()];
+        Ok(row)
+    };
+    build().map_err(|e| Why::new(Code::Invalid, e.to_string()))
+}
+
+/// The abbreviated reading omits the display. Refuse other views, extra text
+/// (including a calculation in progress), and a second display.
+pub(super) fn check_display(tree: &Tree, when: When) -> std::result::Result<(), String> {
+    let expected = match when {
+        When::Before => "StandardInputView;value:0",
+        When::After => "StandardInputView;value:7",
+    };
+    let preset = load("calc").map_err(|e| e.to_string())?;
+    let mut displays = 0;
+    let mut cleared = false;
+    for item in &tree.elements {
+        let name = item.name.as_deref().unwrap_or_default();
+        if item.identifier.as_deref() == Some(expected)
+            && name.is_empty()
+            && item.value.as_deref().unwrap_or_default().is_empty()
+            && item.withheld.is_empty()
+        {
+            displays += 1;
+            continue;
+        }
+        if name == "7" && !tree.point_of(item).is_ok_and(|point| point.y() > 0.15) {
+            return Err("cannot confirm the seven key".into());
+        }
+        let fits = |names: &Vec<String>| names.iter().any(|known| known == name);
+        cleared |= fits(&preset.cleared);
+        // Only plain keys and buttons. Extra traits may mean a selected operator.
+        if !matches!(item.raw.bits.as_slice(), [0] | [5] | [0, 5])
+            || !(preset.keys.values().any(fits)
+                || matches!(name, "Delete" | "삭제" | "Calculator" | "계산기"))
+            || item.value.as_deref().is_some_and(|s| !s.is_empty())
+            || item
+                .identifier
+                .as_deref()
+                .is_some_and(|id| id.contains(";value:"))
+        {
+            return Err("unrecognized Calculator screen".into());
+        }
+    }
+    if displays != 1 || !tree.warnings.is_empty() || (when == When::Before && !cleared) {
+        return Err("cannot confirm the Calculator display".into());
+    }
+    Ok(())
 }
 
 // --- The list ---

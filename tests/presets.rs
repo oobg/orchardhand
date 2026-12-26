@@ -635,3 +635,105 @@ async fn it_says_that_an_app_was_protected_while_a_key_is_pressed_and_after_the_
         assert!(!phone.is_held());
     }
 }
+
+fn display(number: &str) -> RawTree {
+    let mut page = keypad(ENGLISH);
+    page.has_ids = true;
+    page.elements.push(RawElement {
+        name: Some(String::new()),
+        identifier: Some(format!("StandardInputView;value:{number}")),
+        frame: Some([10.0, 135.0, 380.0, 90.0]),
+        traits: Some(1 << 33),
+        ..RawElement::default()
+    });
+    page
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_checks_the_display_after_one_seven_and_never_clears() {
+    use orchardhand::cli::{
+        answer::{Ending, Request},
+        rules::Rules,
+        session::Session,
+    };
+    use orchardhand::control::{Limits, tree::Unread};
+
+    for (case, expected, taps) in [
+        ("empty", Ending::Sent, 1),
+        ("already seven", Ending::NotSent, 0),
+        ("in progress", Ending::NotSent, 0),
+        ("expression", Ending::NotSent, 0),
+        ("marked operator", Ending::NotSent, 0),
+        ("two displays", Ending::NotSent, 0),
+        ("over the key", Ending::NotSent, 0),
+        ("no display", Ending::NotSent, 0),
+        ("covered", Ending::NotSent, 0),
+        ("protected", Ending::NotSent, 0),
+        ("another app", Ending::NotSent, 0),
+        ("unchanged", Ending::Unknown, 1),
+        ("wrong result", Ending::Unknown, 1),
+        ("incomplete", Ending::Unknown, 1),
+        ("lost", Ending::Unknown, 1),
+        ("left", Ending::Unknown, 1),
+        ("covered after tap", Ending::Unknown, 1),
+        ("second display after tap", Ending::Unknown, 1),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut page = display("0");
+        phone.at().front = Front::App(CALC.into());
+        match case {
+            "already seven" => page = display("7"),
+            "in progress" => page.elements[1].name = Some("Clear".into()),
+            "expression" => page.elements.push(RawElement {
+                name: Some("1 +".into()),
+                traits: Some(TEXT),
+                ..RawElement::default()
+            }),
+            "marked operator" => page.elements[7].traits = Some(KEY | 1 << 2),
+            "two displays" => page.elements.push(page.elements.last().unwrap().clone()),
+            "over the key" => page.elements[0].frame = page.elements[4].frame,
+            "no display" => page.has_ids = false,
+            "covered" => page.app_name = Some(" ".into()),
+            "protected" => folder.protect(false, &[CALC]),
+            "another app" => phone.at().front = Front::App(common::APP.into()),
+            _ => {}
+        }
+        phone.at().tree = Some(page);
+        phone.at().on_lift = Some(Box::new(move |p| {
+            let mut next = display("7");
+            next.elements[1].name = Some("Clear".into());
+            match case {
+                "unchanged" => return,
+                "wrong result" => next = display("8"),
+                "incomplete" => next.has_ids = false,
+                "lost" => p.no_tree = Some(Unread::Disconnected("lost".into())),
+                "left" => p.front = Front::App(common::APP.into()),
+                "covered after tap" => next.app_name = Some(" ".into()),
+                "second display after tap" => {
+                    next.elements.push(next.elements.last().unwrap().clone())
+                }
+                _ => {}
+            }
+            p.tree = Some(next);
+        }));
+        let rules = Rules::in_folder(folder.0.clone());
+        let mut session = Session::start(phone.clone(), Limits::default(), rules);
+        let answer = session.handle(&Request::TrySeven, &|_| {}).await;
+        assert_eq!(answer.outcome, expected, "{case} {:?}", answer.reason);
+        assert_eq!(
+            answer.calculator_changed == Some(true),
+            case == "empty",
+            "{case}"
+        );
+        assert_eq!(tapped(&phone), vec![(1, 0); taps], "{case}");
+        if taps == 1 {
+            assert!(phone.at().trees <= 2, "{case}");
+        }
+        assert!(answer.text.is_none() && answer.png.is_none());
+        assert_eq!(phone.at().captures, 0, "{case}");
+        assert_eq!(phone.at().keys, 0, "{case}");
+        assert!(phone.at().buttons.is_empty());
+        assert!(phone.at().launched.is_empty());
+        session.close().await;
+    }
+}

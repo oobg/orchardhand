@@ -161,7 +161,7 @@ impl<C: Connect> Worker<C> {
         let mut expect = Some(ready.expect.clone());
         let shown = match self.read_to_tap(&row.how, &mut expect).await {
             // The last tap may still have changed the screen meanwhile.
-            Err(Reason::KeptChanging | Reason::Moved | Reason::Incomplete) => {
+            Err(Reason::KeptChanging | Reason::Moved | Reason::Incomplete) if row.retry_after => {
                 self.go_on()?;
                 self.read_to_tap(&row.how, &mut expect).await?
             }
