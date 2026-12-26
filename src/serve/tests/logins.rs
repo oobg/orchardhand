@@ -1335,6 +1335,55 @@ async fn after_the_login_of_a_command_no_agent_sees_the_app() {
 }
 
 #[tokio::test]
+async fn the_owner_shares_only_the_login_in_the_question() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    let agent = logins::screens::all(&both.dir).unwrap()[0].1.by.clone();
+    // Also when the same one logged in again.
+    for by in [None, agent] {
+        let dir = both.dir.clone();
+        let person = logins::Person::new(Language::English, move |_| {
+            logins::screens::close(&dir, APP, by.as_ref()).unwrap();
+            Box::pin(async { Some("yes".into()) })
+        });
+        let done = logins::share(&both.dir, Some(&person), APP, Language::English).await;
+        let why = done.unwrap_err().to_string();
+        assert!(why.contains("another one now"), "{why}");
+        assert_closed(&both, &other).await;
+    }
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &other, "Password").await;
+}
+
+#[tokio::test]
+async fn without_its_list_an_app_that_had_a_login_is_closed_to_every_agent() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let list = both.dir.join("logged_in.json");
+    let entries = both.dir.join("vault.json");
+    agent_logs_in(&both).await;
+    std::fs::remove_file(&list).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+
+    // A list of entries from before has only the time.
+    let before = std::fs::read(&entries).unwrap();
+    let mut old: Value = serde_json::from_slice(&before).unwrap();
+    let apps = old.as_object_mut().unwrap().remove("typed_into");
+    assert_eq!(apps, Some(json!([APP.to_ascii_lowercase()])));
+    std::fs::write(&entries, old.to_string()).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+    std::fs::write(&entries, before).unwrap();
+
+    // Also after the entry is gone.
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &both.server.tokens, "Password").await;
+}
+
+#[tokio::test]
 async fn it_is_written_down_before_the_first_key_and_undone_without_one() {
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
     protect_nothing(&both);

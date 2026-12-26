@@ -234,6 +234,20 @@ pub(super) fn changed(language: Language) -> &'static str {
     }
 }
 
+/// While the question of [`share`] was open.
+pub(super) fn share_changed(language: Language) -> &'static str {
+    match language {
+        English => {
+            "the last login to this app is another one now, so nothing changed. Run `ohand vault \
+             share` again"
+        }
+        Korean => {
+            "그사이 이 앱의 마지막 로그인이 바뀌어 그대로 두었습니다. `ohand vault share`를 다시 \
+             실행하세요."
+        }
+    }
+}
+
 pub(super) fn declined(language: Language) -> &'static str {
     match language {
         English => "nothing was allowed",

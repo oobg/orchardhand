@@ -26,25 +26,40 @@ use it now. Ask the user to go to another app, or to let every agent see this on
 #[serde(deny_unknown_fields)]
 struct Saved {
     version: u32,
-    /// By bundle ID in small letters, the agent that logged in last. `None` was a command.
-    apps: BTreeMap<String, Option<Agent>>,
+    /// By bundle ID in small letters, the last login.
+    apps: BTreeMap<String, Login>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    /// The agent that logged in. `None` was a command.
+    pub by: Option<Agent>,
+    /// No other login has the same. Empty when this file is gone and only the list of the
+    /// allowed entries still knows of it.
+    id: String,
 }
 
 /// What was so before a login.
 pub struct Before {
     app: String,
-    by: Option<Agent>,
+    login: Login,
     /// `None` when nobody had logged in.
-    last: Option<Option<Agent>>,
+    last: Option<Login>,
 }
 
 fn load(dir: &Path) -> Result<Saved> {
     let data = match fs::read(dir.join(FILE)) {
         Ok(data) => data,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Nobody knows who it was, or whether the owner shared the app since.
+            let closed = |app| {
+                let (by, id) = (None, String::new());
+                (app, Login { by, id })
+            };
             return Ok(Saved {
                 version: VERSION,
-                apps: BTreeMap::new(),
+                apps: super::typed_into(dir)?.into_iter().map(closed).collect(),
             });
         }
         Err(e) => return Err(Error::Invalid(format!("cannot read {FILE}: {e}"))),
@@ -55,7 +70,7 @@ fn load(dir: &Path) -> Result<Saved> {
         .ok_or_else(|| {
             Error::Invalid(format!(
                 "{FILE} is damaged or from another version, so agents see nothing; if the owner \
-                 deletes it, every agent sees every app again"
+                 deletes it, no agent sees the apps that had a login until `ohand vault share`"
             ))
         })
 }
@@ -75,16 +90,20 @@ fn change<T>(dir: &Path, change: impl FnOnce(&mut Saved) -> T) -> Result<T> {
 
 /// Right before the first key.
 pub fn close(dir: &Path, app: &str, by: Option<&Agent>) -> Result<Before> {
-    let (app, by) = (app.to_ascii_lowercase(), by.cloned());
-    let last = change(dir, |saved| saved.apps.insert(app.clone(), by.clone()))?;
-    Ok(Before { app, by, last })
+    let app = app.to_ascii_lowercase();
+    let login = Login {
+        by: by.cloned(),
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let last = change(dir, |saved| saved.apps.insert(app.clone(), login.clone()))?;
+    Ok(Before { app, login, last })
 }
 
 /// Not even the first key went out. What the owner did meanwhile stays.
 pub fn undo(dir: &Path, before: Before) -> Result<()> {
-    let Before { app, by, last } = before;
+    let Before { app, login, last } = before;
     change(dir, |saved| {
-        if saved.apps.get(&app) == Some(&by) {
+        if saved.apps.get(&app) == Some(&login) {
             match last {
                 Some(last) => saved.apps.insert(app, last),
                 None => saved.apps.remove(&app),
@@ -93,23 +112,27 @@ pub fn undo(dir: &Path, before: Before) -> Result<()> {
     })
 }
 
-/// Every agent may see it again. `false` when that was so already.
-pub fn share(dir: &Path, app: &str) -> Result<bool> {
+/// Every agent may see it again. `false` when this is not its last login any more, and then
+/// nothing changes.
+pub fn share(dir: &Path, app: &str, login: &Login) -> Result<bool> {
     let app = app.to_ascii_lowercase();
-    change(dir, |saved| saved.apps.remove(&app).is_some())
+    change(dir, |saved| {
+        let is_same = saved.apps.get(&app) == Some(login);
+        is_same && saved.apps.remove(&app).is_some()
+    })
 }
 
-/// Every app that not all agents may see, with the one that may.
-pub fn all(dir: &Path) -> Result<Vec<(String, Option<Agent>)>> {
+/// Every app that not all agents may see, with its last login.
+pub fn all(dir: &Path) -> Result<Vec<(String, Login)>> {
     Ok(load(dir)?.apps.into_iter().collect())
 }
 
 /// The apps that this agent may not see. `None` is one that nobody knows.
 pub fn closed_to(dir: &Path, agent: Option<&Agent>) -> Result<Vec<String>> {
-    let is_theirs = |by: &Option<Agent>| by.is_some() && by.as_ref() == agent;
+    let is_theirs = |login: &Login| login.by.is_some() && login.by.as_ref() == agent;
     let all = load(dir)?.apps.into_iter();
     Ok(all
-        .filter(|(_, by)| !is_theirs(by))
+        .filter(|(_, login)| !is_theirs(login))
         .map(|(app, _)| app)
         .collect())
 }
@@ -131,6 +154,11 @@ mod tests {
     fn only_who_logged_in_last_sees_the_app_until_it_is_shared() {
         let dir = std::env::temp_dir().join(format!("ohand-screens-{}", uuid::Uuid::new_v4()));
         let (one, two) = (agent("one", 1), agent("two", 1));
+        let share = || {
+            let all = all(&dir).unwrap();
+            let one = all.iter().find(|(app, _)| app == "com.example.shop");
+            one.is_some_and(|(app, login)| share(&dir, app, login).unwrap())
+        };
         let sees = |who: Option<&Agent>| closed_to(&dir, who).unwrap().is_empty();
         assert!(sees(Some(&one)) && sees(None));
 
@@ -144,10 +172,10 @@ mod tests {
         assert!(sees(Some(&one)) && !sees(Some(&two)));
         // The owner shared it meanwhile, which stays too.
         let before = close(&dir, SHOP, Some(&two)).unwrap();
-        assert!(share(&dir, "com.example.shop").unwrap());
+        assert!(share());
         undo(&dir, before).unwrap();
         assert!(sees(Some(&one)) && sees(Some(&two)));
-        assert!(!share(&dir, SHOP).unwrap());
+        assert!(!share());
 
         // By a command.
         close(&dir, SHOP, None).unwrap();

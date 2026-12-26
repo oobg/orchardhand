@@ -297,6 +297,10 @@ one empty password field, and never for Apple, money, browsers and password apps
   - With another app in front, all agents see that one. When the first app is in front again, it is closed again.
   - **It ends only when you run `ohand vault share com.example.shop`** in a terminal. Logging out, `ohand give`, `ohand vault
     remove`, a new start of the server and disconnecting the agent do not end it. `ohand vault list` shows these apps.
+  - If somebody logs in again while `ohand vault share` asks, nothing changes, and you run it again.
+  - The rule is in `logged_in.json`, in the folder of `ohand`. Without that file, every app that a password went into is
+    closed to all agents until you share it. Whoever can change the files in that folder can also undo the rule.
+  - The numbers of events (`seq`) go on for every agent. So one that hears nothing of an app can still count its events.
   - **After a login by a command, no agent can use the app**, because none of them asked for it.
   - An agent that may not use the app cannot log in to it either, also with an entry of its own.
   - `ohand view` and the commands on this computer show the app as before. An agent that can run `ohand` here sees it too.

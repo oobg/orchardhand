@@ -3,6 +3,7 @@
 //! There is never a password in here, only where the vault keeps it.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -129,6 +130,10 @@ impl Allowed {
 struct Saved {
     version: u32,
     allowed: Vec<Allowed>,
+    /// Every app that a password went into, in small letters, also after its entry is gone.
+    /// Only for when the list in [`screens`] is missing.
+    #[serde(default)]
+    typed_into: BTreeSet<String>,
 }
 
 fn load(dir: &Path) -> Result<Saved> {
@@ -138,6 +143,7 @@ fn load(dir: &Path) -> Result<Saved> {
             return Ok(Saved {
                 version: VERSION,
                 allowed: Vec::new(),
+                typed_into: BTreeSet::new(),
             });
         }
         Err(e) => return Err(Error::Invalid(format!("cannot read {FILE}: {e}"))),
@@ -163,6 +169,16 @@ impl Saved {
         let same = self.allowed.iter().find(|a| a.is(asked));
         same.ok_or_else(not_allowed)?.ready(now())
     }
+}
+
+/// The apps that a password went into, as far as this list knows.
+fn typed_into(dir: &Path) -> Result<BTreeSet<String>> {
+    let saved = load(dir)?;
+    // Lists from before have only this.
+    let tried = saved.allowed.iter().filter(|a| a.tried.is_some());
+    let mut apps: BTreeSet<_> = tried.map(|a| a.app.to_ascii_lowercase()).collect();
+    apps.extend(saved.typed_into);
+    Ok(apps)
 }
 
 fn change<T>(dir: &Path, change: impl FnOnce(&mut Saved) -> T) -> Result<T> {
@@ -269,6 +285,7 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
             a.tried = Some(now());
             a.is_cut = true;
         }
+        saved.typed_into.insert(asked.app.to_ascii_lowercase());
         Ok(())
     });
     begun.map_err(|e| unreadable(&e))?
@@ -473,8 +490,8 @@ pub fn describe(dir: &Path, language: Language) -> Result<String> {
     if lines.is_empty() {
         lines.push(heard::none_listed(language).into());
     }
-    lines.extend(screens::all(dir)?.iter().map(|(app, by)| {
-        let whose = by.as_ref().map(|agent| whose(state.as_ref(), agent));
+    lines.extend(screens::all(dir)?.iter().map(|(app, login)| {
+        let whose = login.by.as_ref().map(|agent| whose(state.as_ref(), agent));
         heard::closed(&plain(app), whose.as_ref(), language)
     }));
     Ok(lines.join("\n"))
@@ -499,7 +516,7 @@ pub fn after(
     let is_closed = screens::all(dir)
         .ok()?
         .iter()
-        .any(|(closed, by)| by.is_none() && closed.eq_ignore_ascii_case(&app));
+        .any(|(closed, login)| login.by.is_none() && closed.eq_ignore_ascii_case(&app));
     is_closed.then(|| heard::after(&plain(&app), language))
 }
 
@@ -518,19 +535,22 @@ pub async fn share(
         )
     })?;
     let all = screens::all(dir)?;
-    let Some((app, by)) = all.iter().find(|(id, _)| id.eq_ignore_ascii_case(app)) else {
+    let Some((app, login)) = all.iter().find(|(id, _)| id.eq_ignore_ascii_case(app)) else {
         return Err(Error::Invalid(heard::not_closed(language).into()));
     };
     let state = Store::open(dir).ok().and_then(|store| store.read().ok());
-    let by = by.as_ref().map(|agent| whose(state.as_ref(), agent));
+    let by = login.by.as_ref().map(|agent| whose(state.as_ref(), agent));
     let answer = person
         .ask(heard::share(&plain(app), by.as_ref(), language))
         .await;
     if answer.as_deref().map(letter).as_deref() != Some("yes") {
         return Err(Error::Invalid(heard::not_shared(language).into()));
     }
-    screens::share(dir, app)?;
-    Ok(heard::shared(language))
+    // Only the login in the question.
+    match screens::share(dir, app, login)? {
+        true => Ok(heard::shared(language)),
+        false => Err(Error::Invalid(heard::share_changed(language).into())),
+    }
 }
 
 /// Taking one back needs no question.
