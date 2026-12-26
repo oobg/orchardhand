@@ -81,8 +81,8 @@ impl Known {
         };
         let after_input = match (word.since, sent) {
             (Some(since), sent) => AfterInput::Known(sent.is_some_and(|at| at + SOON >= since)),
-            // Before or after the change, nobody can tell.
-            (None, Some(sent)) if sent > self.at => AfterInput::Unknown(Unknown::Unknown),
+            // Before or after the change, or how long before it, nobody can tell.
+            (None, Some(sent)) if sent + SOON >= self.at => AfterInput::Unknown(Unknown::Unknown),
             (None, _) => AfterInput::Known(false),
         };
         self.at = word.at;
@@ -441,6 +441,14 @@ mod tests {
             desk.asks().await,
             ["app.changed com.example.notes \"unknown\""]
         );
+        // It was still the same right after the tap. That is no proof either.
+        desk.phone.show(app(SHOP));
+        assert_eq!(
+            desk.asks().await,
+            ["app.changed com.example.shop \"unknown\""]
+        );
+        sleep(SOON).await;
+        desk.asks().await;
         desk.phone.show(Front::Locked);
         assert_eq!(desk.asks().await, ["phone.locked - false"]);
         assert_eq!(desk.waits(Kind::Locked).await, "unknown");

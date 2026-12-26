@@ -44,6 +44,8 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    /// Why not.
+    pub unreachable: &'static str,
     /// What the question about the app in front gets instead of an answer.
     pub no_front: Option<Fault>,
     pub power: Power,
@@ -168,6 +170,7 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            unreachable: "there is no iPhone",
             no_front: None,
             power: Power::default(),
             power_time: Duration::ZERO,
@@ -318,7 +321,7 @@ impl Connect for Fake {
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {
-            return Err(Fault::Failed("there is no iPhone".into()));
+            return Err(Fault::Failed(phone.unreachable.into()));
         }
         drop(phone);
         Ok(self.clone())

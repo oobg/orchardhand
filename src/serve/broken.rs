@@ -41,6 +41,10 @@ struct Breaks {
     /// Since when there is no connection.
     down: Option<Instant>,
     is_told: bool,
+    /// Since when there is no connection, also while the iPhone answers.
+    gone: Option<Instant>,
+    /// It answers, but there is no connection for longer than a short break.
+    is_held_up: bool,
     /// What the owner was asked to do.
     asked: Option<Cause>,
 }
@@ -60,6 +64,12 @@ impl Breaks {
             Link::Down { error, .. } => Cause::of(error),
             Link::Connecting | Link::Quiet => Cause::NoAnswer,
         };
+        self.gone = match link {
+            Link::Quiet => None,
+            _ => self.gone.or(Some(now)),
+        };
+        let is_gone = self.gone.is_some_and(|at| now.duration_since(at) >= SHORT);
+        self.is_held_up = self.was_up && !self.is_told && is_gone;
         if matches!(link, Link::Preparing(_)) || is_for_the_owner(cause) {
             // It answers, so it is not lost.
             (self.silent, self.down) = (None, None);
@@ -80,6 +90,7 @@ impl Breaks {
         self.down = down;
         self.is_told = now.duration_since(silent) >= ASLEEP
             || down.is_some_and(|down| now.duration_since(down) >= SHORT);
+        self.is_held_up &= !self.is_told;
         self.is_told.then_some(News::Lost(match cause {
             // That it broke is told already, and nothing answered since.
             Cause::Lost | Cause::Connecting => Cause::NoAnswer,
@@ -91,11 +102,14 @@ impl Breaks {
 /// Tells the feed what became of the connection, and whether it could tell at all.
 fn note(breaks: &Breaks, news: Option<News>, feed: &Feed) {
     feed.is_lost(breaks.is_told);
+    feed.is_held_up(breaks.is_held_up);
     if let Some(News::Lost(_)) = news {
         feed.tell(Kind::Lost);
     }
-    // Before the first connection, or after a loss, there is none that could be lost.
-    feed.hears(Source::Link, breaks.was_up && !breaks.is_told);
+    // Before the first connection, after a loss, or while the iPhone lets nobody in, there is
+    // none that could be lost.
+    let is_there = breaks.was_up && !breaks.is_told && !breaks.is_held_up;
+    feed.hears(Source::Link, is_there);
 }
 
 /// The same as [`follow`] without a word, for a process that nobody listens to.
@@ -176,7 +190,10 @@ mod tests {
     use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
     use super::*;
-    use crate::cli::way::Peer;
+    use crate::{
+        cli::way::Peer,
+        notices::{HELD_UP, Waited},
+    };
 
     struct Server {
         link: Arc<Mutex<Option<Link>>>,
@@ -297,6 +314,37 @@ mod tests {
         assert_eq!(server.becomes(preparing, 300).await, []);
         assert_eq!(server.becomes(Link::Up, 60).await, []);
         assert_eq!(server.told(), 0);
+    }
+
+    /// It is not lost, but whoever waits hears at once that nobody can tell.
+    #[tokio::test(start_paused = true)]
+    async fn a_locked_iphone_that_lets_nobody_in_ends_the_wait() {
+        let store = crate::serve::state::temporary();
+        let link = Arc::new(Mutex::new(Link::Up));
+        let feed = Feed::new(store.dir(), CancellationToken::new()).with_the_connection();
+        let now = link.clone();
+        let link_now = move || now.lock().unwrap().clone();
+        let following = follow_quietly(link_now, feed.clone());
+        let _following = AbortOnDropHandle::new(tokio::spawn(following));
+        sleep(Duration::from_secs(1)).await;
+        for broken in [down("it stayed locked"), Link::Preparing(LOCKED.into())] {
+            let began = Instant::now();
+            let (told, ()) = tokio::join!(
+                feed.wait(Kind::Lost, Duration::from_secs(300)),
+                async { *link.lock().unwrap() = broken }
+            );
+            assert_eq!(told, Waited::Unknown(HELD_UP));
+            let after = began.elapsed();
+            assert!(after >= SHORT && after < 2 * SHORT, "{after:?}");
+            assert!(!feed.may_be_lost());
+            let told = feed.wait(Kind::Lost, Duration::from_secs(300)).await;
+            assert_eq!(told, Waited::Unknown(HELD_UP));
+            *link.lock().unwrap() = Link::Up;
+            sleep(Duration::from_secs(1)).await;
+            assert!(feed.may_be_lost());
+            let told = feed.wait(Kind::Lost, Duration::from_secs(2)).await;
+            assert_eq!(told, Waited::TimedOut);
+        }
     }
 
     #[tokio::test(start_paused = true)]

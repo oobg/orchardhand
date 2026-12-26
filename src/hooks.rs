@@ -5,6 +5,7 @@
 //! an input. What they print is thrown away.
 
 use std::{
+    collections::HashMap,
     env,
     ffi::OsStr,
     fs, io,
@@ -22,7 +23,7 @@ use tokio::{
         Semaphore,
         broadcast::{Receiver, error::RecvError},
     },
-    task::JoinSet,
+    task::{AbortHandle, JoinSet},
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
@@ -47,6 +48,8 @@ const FILE: &str = "hooks.json";
 const MOST: usize = 20;
 /// How many run at the same time. The others wait for their turn.
 pub const AT_ONCE: usize = 4;
+/// Besides those, for what happens on the screen.
+const AT_ONCE_FOR_THE_SCREEN: usize = 2;
 /// How long each may take.
 pub const LONGEST: Duration = Duration::from_secs(10);
 
@@ -79,7 +82,7 @@ pub(crate) fn open_feed(
 ) -> (Feed, JoinSet<()>) {
     let feed = Feed::new(dir, stop).with_the_connection();
     let mut telling = JoinSet::new();
-    telling.spawn(run(dir.to_owned(), feed.listen()));
+    telling.spawn(run(dir.to_owned(), feed.listen_for_hooks()));
     telling.spawn(feed.clone().follow());
     telling.spawn(feed.clone().follow_screen(screen.clone()));
     let rules = Rules::in_folder(dir.to_owned());
@@ -181,8 +184,13 @@ fn is_program(file: &Path) -> bool {
 
 /// Runs the hooks for every notice. When this is dropped, those that still run are
 /// ended.
-async fn run(dir: PathBuf, notices: Receiver<Notice>) {
+async fn run(dir: PathBuf, notices: [Receiver<Notice>; 2]) {
     run_for(dir, notices, LONGEST).await;
+}
+
+/// A slow hook for what happens on the screen holds up none for anything else.
+async fn run_for(dir: PathBuf, [rare, often]: [Receiver<Notice>; 2], longest: Duration) {
+    tokio::join!(run_each(&dir, rare, longest), run_newest(&dir, often, longest));
 }
 
 /// Agents could make it happen again and again.
@@ -190,8 +198,33 @@ fn failed(why: impl std::fmt::Display, otherwise: impl FnOnce()) {
     warn_once(Words::because(Line::HookFailed, why), otherwise);
 }
 
-async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration) {
-    let rules = Rules::in_folder(dir.clone());
+/// Read each time, so that a change counts at once.
+fn hooks_now(dir: &Path) -> Vec<Hook> {
+    list(dir).unwrap_or_else(|e| {
+        failed(&e, || complain!("warning: {e}"));
+        Vec::new()
+    })
+}
+
+/// What a hook gets now. The owner may have protected an app while others ran. `None` when it
+/// says nothing any more.
+fn line_for(notice: &Notice, rules: &Rules) -> Option<String> {
+    let notice = notice.clone();
+    let notice = notice.without(|app| screens::is_unnamed(rules, app))?;
+    let line = serde_json::to_string(&notice).ok()?;
+    Some(format!("{line}\n"))
+}
+
+async fn run_one(hook: Hook, line: String, longest: Duration) {
+    if let Err(e) = carry_out(&hook, &line, longest).await {
+        let why = format!("hook {} for {}: {e}", hook.id, hook.on.name());
+        failed(&why, || complain!("warning: {why}"));
+    }
+}
+
+/// Every notice counts.
+async fn run_each(dir: &Path, mut notices: Receiver<Notice>, longest: Duration) {
+    let rules = Rules::in_folder(dir.to_owned());
     let places = Arc::new(Semaphore::new(AT_ONCE));
     let mut running = JoinSet::new();
     loop {
@@ -205,31 +238,57 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             Err(RecvError::Closed) => return,
         };
         while running.try_join_next().is_some() {}
-        // Read each time, so that a change counts at once.
-        let hooks = list(&dir).unwrap_or_else(|e| {
-            failed(&e, || complain!("warning: {e}"));
-            Vec::new()
-        });
-        for hook in hooks.into_iter().filter(|hook| hook.on == notice.kind) {
+        let hooks = hooks_now(dir).into_iter();
+        for hook in hooks.filter(|hook| hook.on == notice.kind) {
             let Ok(place) = places.clone().acquire_owned().await else {
                 return;
             };
-            // The owner may have protected an app while others ran.
-            let notice = notice.clone();
-            let Some(notice) = notice.without(|app| screens::is_unnamed(&rules, app)) else {
+            let Some(line) = line_for(&notice, &rules) else {
                 break;
             };
-            let Ok(line) = serde_json::to_string(&notice) else {
-                break;
-            };
-            let line = format!("{line}\n");
             running.spawn(async move {
                 let _place = place;
-                if let Err(e) = carry_out(&hook, &line, longest).await {
-                    let why = format!("hook {} for {}: {e}", hook.id, hook.on.name());
-                    failed(&why, || complain!("warning: {why}"));
-                }
+                run_one(hook, line, longest).await;
             });
+        }
+    }
+}
+
+/// These come often. While a hook runs, only the newest one waits for it.
+async fn run_newest(dir: &Path, mut notices: Receiver<Notice>, longest: Duration) {
+    let rules = Rules::in_folder(dir.to_owned());
+    let mut tasks = JoinSet::new();
+    // Both by the number of the hook.
+    let mut running: HashMap<u64, AbortHandle> = HashMap::new();
+    let mut waiting: Vec<(u64, Notice)> = Vec::new();
+    loop {
+        tokio::select! {
+            notice = notices.recv() => match notice {
+                // One that says nothing takes the place of none.
+                Ok(notice) if line_for(&notice, &rules).is_some() => {
+                    let hooks = hooks_now(dir).into_iter();
+                    for hook in hooks.filter(|hook| hook.on == notice.kind) {
+                        match waiting.iter_mut().find(|(id, _)| *id == hook.id) {
+                            Some((_, older)) => *older = notice.clone(),
+                            None => waiting.push((hook.id, notice.clone())),
+                        }
+                    }
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            },
+            Some(_) = tasks.join_next() => {}
+        }
+        running.retain(|_, task| !task.is_finished());
+        // Who waited longest comes first.
+        while running.len() < AT_ONCE_FOR_THE_SCREEN
+            && let Some(at) = waiting.iter().position(|(id, _)| !running.contains_key(id))
+        {
+            let (id, notice) = waiting.remove(at);
+            let hook = hooks_now(dir).into_iter().find(|hook| hook.id == id);
+            if let (Some(hook), Some(line)) = (hook, line_for(&notice, &rules)) {
+                running.insert(id, tasks.spawn(run_one(hook, line, longest)));
+            }
         }
     }
 }
@@ -498,6 +557,13 @@ pub(crate) mod tests {
                 fs::write(file.join(id.to_string()), "").unwrap();
                 std::thread::sleep(Duration::from_secs(60));
             }
+            // What it got, in a file of its own, and then it takes long.
+            "keep" => {
+                let text = io::read_to_string(io::stdin()).unwrap();
+                let id = std::process::id();
+                fs::write(file.join(id.to_string()), text).unwrap();
+                std::thread::sleep(Duration::from_secs(60));
+            }
             // It goes on when only the hook itself is ended.
             "start" => {
                 let command = hook("tick", &file);
@@ -573,7 +639,7 @@ pub(crate) mod tests {
         let dir = store.dir().to_owned();
         fs::write(dir.join(FILE), "broken").unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let running = tokio::spawn(run(dir, feed.listen()));
+        let running = tokio::spawn(run(dir, feed.listen_for_hooks()));
         feed.tell(Kind::Lost);
         feed.tell(Kind::Lost);
         // It ends after the last event.
@@ -589,7 +655,7 @@ pub(crate) mod tests {
         add(&dir, Kind::Lost, hook("copy", &lost)).unwrap();
         add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell(Kind::Returned);
         feed.tell(Kind::Lost);
         let text = until(|| fs::read_to_string(&lost).ok().filter(|t| t.ends_with('\n'))).await;
@@ -610,7 +676,7 @@ pub(crate) mod tests {
         add(&dir, Kind::AppChanged, hook("copy", &file)).unwrap();
         screens::close(&dir, "com.example.Shop", None).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell_seen(
             Kind::AppChanged,
             Sight {
@@ -631,15 +697,17 @@ pub(crate) mod tests {
         let [counted, protected, closed, after] =
             ["counted", "protected", "closed", "after"].map(|name| dir.join(name));
         fs::create_dir(&counted).unwrap();
-        add(&dir, Kind::Lost, hook("count", &counted)).unwrap();
+        for _ in 0..AT_ONCE_FOR_THE_SCREEN {
+            add(&dir, Kind::Locked, hook("count", &counted)).unwrap();
+        }
         add(&dir, Kind::AppChanged, hook("copy", &protected)).unwrap();
         add(&dir, Kind::ScreenChanged, hook("copy", &closed)).unwrap();
-        add(&dir, Kind::Returned, hook("copy", &after)).unwrap();
+        add(&dir, Kind::ScreenState, hook("copy", &after)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
         let longest = Duration::from_secs(5);
-        let running = run_for(dir.clone(), feed.listen(), longest);
+        let running = run_for(dir.clone(), feed.listen_for_hooks(), longest);
         let _running = AbortOnDropHandle::new(tokio::spawn(running));
-        (0..AT_ONCE).for_each(|_| feed.tell(Kind::Lost));
+        feed.tell(Kind::Locked);
         let shop = || Side::App("com.example.Shop".into());
         let bank = || Side::App("com.example.Bank".into());
         let seen = |from, to| Sight {
@@ -650,8 +718,9 @@ pub(crate) mod tests {
         feed.tell_seen(Kind::AppChanged, seen(Side::Home, shop()));
         // This one says nothing any more.
         feed.tell_seen(Kind::ScreenChanged, seen(bank(), bank()));
-        feed.tell(Kind::Returned);
-        until(|| (fs::read_dir(&counted).unwrap().count() == AT_ONCE).then_some(())).await;
+        feed.tell(Kind::ScreenState);
+        let count = || fs::read_dir(&counted).unwrap().count();
+        until(|| (count() == AT_ONCE_FOR_THE_SCREEN).then_some(())).await;
         assert!(!protected.exists());
         store
             .update(|s| s.protect("com.example.Shop".into()))
@@ -702,6 +771,50 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_slow_hook_for_the_screen_holds_up_no_other_and_gets_only_the_newest() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let [slow, taken] = ["slow", "taken"].map(|name| dir.join(name));
+        fs::create_dir(&slow).unwrap();
+        add(&dir, Kind::AppChanged, hook("keep", &slow)).unwrap();
+        add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let longest = Duration::from_secs(3);
+        let running = run_for(dir.clone(), feed.listen_for_hooks(), longest);
+        let _running = AbortOnDropHandle::new(tokio::spawn(running));
+        let app = |number: usize| Side::App(format!("com.example.app{number}"));
+        let opens = |number| {
+            let seen = Sight {
+                from: app(number),
+                to: app(number + 1),
+                after_input: AfterInput::Known(true),
+            };
+            feed.tell_seen(Kind::AppChanged, seen);
+        };
+        let got = || {
+            let files = fs::read_dir(&slow).unwrap();
+            let texts = files.map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+            texts.filter(|t| t.ends_with('\n')).collect::<Vec<_>>()
+        };
+        opens(0);
+        until(|| (got().len() == 1).then_some(())).await;
+        // More than a listener can miss.
+        feed.tell(Kind::Taken);
+        for number in 1..200 {
+            opens(number);
+            if number % 20 == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        until(|| taken.exists().then_some(())).await;
+        assert_eq!(got().len(), 1);
+        until(|| (got().len() == 2).then_some(())).await;
+        assert!(got().iter().any(|text| text.contains("com.example.app200")));
+        sleep(longest + Duration::from_millis(500)).await;
+        assert_eq!(got().len(), 2);
+    }
+
+    #[tokio::test]
     async fn slow_hooks_wait_for_each_other_and_not_the_sender() {
         let store = temporary();
         let dir = store.dir().to_owned();
@@ -709,7 +822,7 @@ pub(crate) mod tests {
         fs::create_dir(&counted).unwrap();
         add(&dir, Kind::Lost, hook("count", &counted)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         let began = Instant::now();
         (0..500).for_each(|_| feed.tell(Kind::Lost));
         assert!(began.elapsed() < Duration::from_secs(1));
@@ -727,7 +840,7 @@ pub(crate) mod tests {
         add(&dir, Kind::Lost, hook("start", &ticks)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
         let longest = Duration::from_secs(3);
-        let running = run_for(dir.clone(), feed.listen(), longest);
+        let running = run_for(dir.clone(), feed.listen_for_hooks(), longest);
         let _running = AbortOnDropHandle::new(tokio::spawn(running));
         feed.tell(Kind::Lost);
         until_started_and_ended(&ticks).await;
@@ -741,7 +854,7 @@ pub(crate) mod tests {
         add(&dir, Kind::Lost, hook("leave", &ticks)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
         // Longer than this test, so that only its own end can count.
-        let running = run_for(dir.clone(), feed.listen(), Duration::from_secs(600));
+        let running = run_for(dir.clone(), feed.listen_for_hooks(), Duration::from_secs(600));
         let _running = AbortOnDropHandle::new(tokio::spawn(running));
         feed.tell(Kind::Lost);
         until_started_and_ended(&ticks).await;
@@ -763,7 +876,7 @@ pub(crate) mod tests {
         let file = dir.join("names");
         add(&dir, Kind::Lost, hook("names", &file)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell(Kind::Lost);
         let names = || {
             fs::read_to_string(&file)
