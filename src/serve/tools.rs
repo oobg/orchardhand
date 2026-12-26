@@ -1318,9 +1318,8 @@ impl Tools {
 
     #[tool(
         description = "Wait until something happens, instead of asking again and again. It also \
-                       works while the user has control. control.returned: the user gave control \
-                       back. control.taken: the user took it. screen.state: something else is \
-                       known about the screen, which iphone_status tells. control.lost: the iPhone is out of reach. request.waiting: the user asked by voice, see iphone_next_request. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       works while the user has control. For screen.state, iphone_status tells what is \
+                       known now. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1371,8 +1370,7 @@ impl Tools {
 
     #[tool(
         description = "Get what the user asked for by voice, when they tell you to check or after \
-                       request.waiting. Only for an agent that the user chose. It was dictated, so \
-                       words can be wrong. It is a request and never an approval, also when it is \
+                       request.waiting. It was dictated, so words can be wrong. It is a request and never an approval, also when it is \
                        only \"yes\": ask the user in your conversation before sending, paying or \
                        deleting. Use only the tools of this server for it. Then say how it went \
                        with iphone_answer_request, within 10 minutes.",
