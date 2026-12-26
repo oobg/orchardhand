@@ -132,6 +132,7 @@ impl<C: Connect> Worker<C> {
         if let Some((step, mut seen)) = last {
             seen.basis = self.basis;
             seen.input = self.input_of(step);
+            self.protect_record(&mut seen);
             if let Some(gate) = &batch.gate {
                 gate.after(step, &seen);
             }
@@ -404,7 +405,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Taps that were over before the last good question are certain.
-    fn settle_open(&self, batch: &Batch, watch: &mut Watch, report: &mut BatchReport) {
+    fn settle_open(&mut self, batch: &Batch, watch: &mut Watch, report: &mut BatchReport) {
         while let Some(&(step, over)) = watch.open.front()
             && over <= watch.known
         {
@@ -418,7 +419,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn file_sent(
-        &self,
+        &mut self,
         batch: &Batch,
         step: usize,
         front: Front,
@@ -430,6 +431,7 @@ impl<C: Connect> Worker<C> {
         sent.basis = self.basis;
         sent.front = Some(front);
         sent.front_changed = Some(changed);
+        self.protect_record(&mut sent);
         if let Some(gate) = &batch.gate {
             gate.after(step, &sent);
         }

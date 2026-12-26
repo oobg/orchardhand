@@ -357,6 +357,10 @@ impl<C: Connect> Worker<C> {
             let _ = tx.send(report);
             return;
         }
+        self.submission_batch = batch
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::Type { submit: true, .. }));
         let count = batch.steps.len();
         let mut i = 0;
         let mut left_out: Range<usize> = 0..0;
@@ -416,6 +420,12 @@ impl<C: Connect> Worker<C> {
             {
                 sent.reason = None;
             }
+            // A refusal at the gate never enters the typing code.
+            if matches!(batch.steps[i], Step::Type { submit: true, .. })
+                && matches!(result, Err(Reason::Refused(_)))
+            {
+                result = Err(Reason::Refused("permission ended".into()));
+            }
             let step = self.conclude(result);
             if let Some(gate) = &batch.gate {
                 gate.after(i, &step);
@@ -452,7 +462,8 @@ impl<C: Connect> Worker<C> {
                 });
             }
             i += 1;
-            for step in again {
+            for mut step in again {
+                self.protect_record(&mut step);
                 if let Some(gate) = &batch.gate {
                     gate.after(i, &step);
                 }
@@ -464,7 +475,20 @@ impl<C: Connect> Worker<C> {
             report.rounds.push((turns.at, turns.rounds));
         }
         self.end_tracks(&mut report, began, run.sent).await;
-        if batch.show {
+        let submission_stopped = report.stopped.as_ref().is_some_and(|stop| {
+            matches!(
+                batch.steps.get(stop.step),
+                Some(Step::Type { submit: true, .. })
+            )
+        });
+        if submission_stopped {
+            // A new read could restore fields withheld by submission_result.
+            report.front = report
+                .stopped
+                .as_ref()
+                .and_then(|stop| stop.report.front.clone());
+            report.not_shown = batch.show.then_some(Reason::Interrupted);
+        } else if batch.show {
             if let Err(reason) = self.show_now(&mut report, run.sent).await {
                 report.screen = None;
                 report.capture = None;
@@ -478,8 +502,82 @@ impl<C: Connect> Worker<C> {
             let reason = |last: &Report| last.reason.as_ref().and_then(Reason::front).cloned();
             report.front = last.and_then(|last| last.front.clone().or_else(|| reason(last)));
         }
+        if self.submission_batch
+            && (self.protected_seen
+                || self.unwanted().is_some()
+                || (submission_stopped
+                    && (!self.keep_out.is_empty()
+                        || report.stopped.as_ref().is_some_and(|stop| {
+                            matches!(stop.report.reason, Some(Reason::Refused(_)))
+                        })))
+                || report
+                    .front
+                    .as_ref()
+                    .is_some_and(|f| self.allowed(f).is_err())
+                || report
+                    .not_shown
+                    .as_ref()
+                    .is_some_and(|why| why.front().is_some_and(|f| self.allowed(f).is_err())))
+        {
+            report.front = None;
+            report.screen = None;
+            report.capture = None;
+            report.not_shown = batch.show.then_some(Reason::Interrupted);
+            for step in report
+                .done
+                .iter_mut()
+                .chain(report.stopped.iter_mut().map(|stop| &mut stop.report))
+            {
+                Self::hide_step(step);
+            }
+        }
         self.touched = run.sent;
         let _ = tx.send(report);
+    }
+
+    // Redact before the first observer. Keep the outcome, sent keys and cleanup flags.
+    pub(super) fn protect_record(&mut self, step: &mut Report) {
+        if !self.submission_batch {
+            return;
+        }
+        self.protected_seen |= step
+            .front
+            .iter()
+            .chain(step.reason.as_ref().and_then(Reason::front))
+            .chain(step.screen.as_ref().map(|s| &s.front))
+            .any(|front| self.allowed(front).is_err());
+        if self.protected_seen || self.unwanted().is_some() {
+            Self::hide_step(step);
+        }
+    }
+
+    fn hide_step(step: &mut Report) {
+        let continuing = goes_on(step);
+        let mut safe = Report::new(
+            step.outcome,
+            step.reason.as_ref().map(|why| match why {
+                Reason::Restyled | Reason::TextAdded | Reason::AppNotChecked if continuing => {
+                    why.clone()
+                }
+                Reason::TooSlow => Reason::TooSlow,
+                Reason::OutOfTime => Reason::OutOfTime,
+                Reason::Refused(_) => Reason::Refused("permission ended".into()),
+                _ if step.typed.as_ref().is_some_and(|t| t.returned) => Reason::AppNotChecked,
+                _ => Reason::Interrupted,
+            }),
+        );
+        safe.input = step.input;
+        safe.letters_follow = step.letters_follow;
+        safe.keyboard_left = step.keyboard_left;
+        safe.cursor_left = step.cursor_left;
+        safe.text_deleted = step.text_deleted;
+        safe.typed = step.typed.take().map(|mut t| {
+            t.before = None;
+            t.after = None;
+            t.layout = None;
+            t
+        });
+        *step = safe;
     }
 
     /// The next step still goes through its own checks and the gate.
@@ -870,6 +968,7 @@ impl<C: Connect> Worker<C> {
                 let tapped = run.tapped.take();
                 (run.typed, self.written) = (None, None);
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
+                let submit = request.submit;
                 let initial = self.text_start();
                 let result = async {
                     if run.sent && field == Field::Read {
@@ -890,7 +989,7 @@ impl<C: Connect> Worker<C> {
                 .await;
                 let result = self.explain(result).await;
                 self.after_text(&result, true).await;
-                result
+                self.submission_result(submit, result)
             }
             Step::Key(key) => {
                 let expect = run.expect()?;

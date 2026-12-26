@@ -249,6 +249,8 @@ So it decides like this:
 
 Even short text entry can stop if the app changes or its history is lost. Before the first app list arrives, an unrelated process leaving the foreground or a system window appearing can stop typing even if the intended app stays open. Check the app and read the field again. Enter only what is missing. Notifications may arrive late or never arrive. A separate Return has its own checks.
 
+With Rust `Type::submit` or `Step::Type` and `Field::Read`, the field can match even when Return is held back. A slow app check or a gap in app history can stop submission even if the same app is visible. Check `Typed::returned` and read the app and field again before retrying. If the result is missing, Return may already have gone through. Enter only missing text and check whether the app accepted it before submitting again.
+
 While typing, at most 30 keys are sent after the last moment at which the right app was proven to be in front. After that it waits with no key pressed. While news can be expected within 1 second, it asks only once every 3 seconds. Otherwise the app in front is asked for every 0.1 seconds too. An answer that took more than 3 seconds does not count, and after two of them in a row the input stops.
 
 These are medians of times measured on the same iPhone, taking turns between the two ways, in Calculator and Notes. Each text went in over a new connection, and the load of the Mac was 13 to 24. Only in two of the three runs with mixed text and without the news was it 27 and 31. The mixed text has 221 characters in Korean, English and signs, and changes the keyboard 8 times.

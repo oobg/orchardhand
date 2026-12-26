@@ -12786,3 +12786,79 @@ async fn a_short_entry_needs_the_same_listener_even_if_the_app_name_matches() {
         assert!(held_keys(&phone).is_empty());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_return_keeps_the_verdict_without_the_field() {
+    let phone = phone();
+    at(&phone).elements = field();
+    at(&phone).field_after_keys = Some("가나".into());
+    let seen = phone.clone();
+    let control = start(&phone).asking_first(move || {
+        if key_downs(&seen).len() < 4 {
+            Ok(())
+        } else {
+            Err("permission ended".into())
+        }
+    });
+    let mut text = typing("가나");
+    text.submit = true;
+    let report = control.type_text(text).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert!(matches!(report.reason, Some(Reason::Refused(_))));
+    assert!(report.front.is_none() && report.front_changed.is_none());
+    assert!(report.screen.is_none() && report.capture.is_none() && report.checked.is_none());
+    let typed = report.typed.unwrap();
+    assert_eq!((typed.verdict, typed.returned), (Verdict::Exact, false));
+    assert!(typed.before.is_none() && typed.after.is_none());
+    assert_eq!(key_downs(&phone).len(), 4);
+    assert!(!at(&phone).events.contains(&RETURN));
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_publication_and_a_new_channel_are_different_at_return() {
+    for case in ["same", "empty", "gone", "replacement", "late", "back"] {
+        let phone = phone();
+        at(&phone).elements = field();
+        at(&phone).field_after_keys = Some("가나".into());
+        if case != "late" {
+            at(&phone).heard = Some(Publisher::default());
+        }
+        let control = start(&phone);
+        let mut request = typing("가나");
+        request.submit = true;
+        let job = tokio::spawn(async move { control.type_text(request).await });
+        while key_downs(&phone).len() < 4 && !job.is_finished() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        {
+            let mut p = at(&phone);
+            if matches!(case, "replacement" | "late") {
+                p.heard = Some(Publisher::default());
+            }
+            if case == "gone" {
+                p.heard = None;
+            } else if case != "empty" {
+                let tx = p.heard.as_ref().unwrap();
+                if case == "back" {
+                    tell(tx, Front::Home);
+                }
+                tell(tx, here_front());
+            }
+        }
+        let report = job.await.unwrap();
+        let typed = report.typed.unwrap();
+        assert_eq!(
+            (typed.verdict, typed.returned),
+            (Verdict::Exact, case == "same"),
+            "{case}"
+        );
+        if !typed.returned {
+            assert!(report.front.is_none() && report.front_changed.is_none());
+            assert!(report.screen.is_none() && report.checked.is_none());
+        }
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(key_downs(&phone).len(), 4 + usize::from(typed.returned));
+        assert!(held_keys(&phone).is_empty());
+    }
+}

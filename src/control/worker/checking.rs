@@ -392,7 +392,7 @@ impl<C: Connect> Worker<C> {
         planned: Planned,
         field: &FocusedField,
         known: Instant,
-        mut continuity: Option<typing::Continuity>,
+        continuity: &mut Option<typing::Continuity>,
     ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
@@ -403,7 +403,7 @@ impl<C: Connect> Worker<C> {
         {
             let start = planned.starts_on();
             let begun = &planned.strokes[..until];
-            self.press_sequence(expect, begun, known.take(), &mut continuity)
+            self.press_sequence(expect, begun, known.take(), continuity)
                 .await?;
             let so_far = keys::play(begun, start);
             let Some(value) = self.wait_for_text(field, &so_far, false).await? else {
@@ -418,14 +418,14 @@ impl<C: Connect> Worker<C> {
                     let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
                     let sent = begun[first + 1..].iter().filter(is_letter).count();
                     if !self
-                        .take_back(expect, field, &steps, sent, &mut continuity)
+                        .take_back(expect, field, &steps, sent, continuity)
                         .await?
                     {
                         return Ok((Some(Verdict::Different), None));
                     }
                     // If that press locked the capitals, this one unlocks them. If it
                     // got lost, this one changes the keyboard.
-                    self.press_sequence(expect, &[Stroke::SWITCH], None, &mut continuity)
+                    self.press_sequence(expect, &[Stroke::SWITCH], None, continuity)
                         .await?;
                     let up = self.see_keyboard(expect, field).await?;
                     self.caps_switches = Some(up != start);
@@ -438,7 +438,7 @@ impl<C: Connect> Worker<C> {
             }
         }
         if !rest.is_empty() {
-            self.press_text(expect, &rest, known.take(), &mut continuity)
+            self.press_text(expect, &rest, known.take(), continuity)
                 .await?;
         }
         let seen = match self.wait_for_text(field, &text, true).await {

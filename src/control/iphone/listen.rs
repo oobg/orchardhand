@@ -366,7 +366,7 @@ impl<A: Ask> Session<'_, A> {
                     // An arrival can contradict the target. It cannot prove the
                     // full foreground, so leave Heard empty until the list.
                     match change.shown.and_then(|app| app.bundle_id) {
-                        Some(id) => self.log.record(&Front::App(id)),
+                        Some(id) => self.log.observe(&Front::App(id), true),
                         None => self.log.gap(),
                     }
                     return;
