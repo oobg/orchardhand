@@ -7,7 +7,7 @@ ohand open com.example.shop
 ohand check          # or ohand check --json
 ```
 
-> **Tried with a pretend iPhone only.** It needs Developer Mode, and does not work with a runner or on the Home Screen.
+> **The [picture check](observations.md#pictures-in-safari) was tried on one Safari page on an iPhone.** It needs Developer Mode, and does not work with a runner or on the Home Screen.
 
 ## What it finds
 
@@ -24,7 +24,7 @@ ohand check          # or ohand check --json
 | `state_not_told` | To confirm | The iPhone sent no value for a switch, or for something that can be turned up and down. So a screen reader may not say how it is set. [WCAG 4.1.2](https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html) |
 | `small_target` | Recommendation | The shorter side is under 44 points, Apple's default size |
 
-Controls are buttons, switches, links, keys, fields, sliders and tabs. A picture that lies within one of them, other than a key, is left out, because it is read together with it. The iPhone does not say what belongs together, so this goes by the place. A picture is known only when the app marks it as one. That mark was reported, but not yet seen on a real iPhone. The size is the one the iPhone reports, and the real touch area can differ.
+Controls are buttons, switches, links, keys, fields, sliders and tabs. A picture that lies within one of them, other than a key, is left out, because it is read together with it. The iPhone does not say what belongs together, so this goes by the place. A picture is known only when the app marks it as one. On the Safari test page, omitting `alt` gave a picture with an empty name. With `alt=""`, we could not match a separate picture to check. The size is the one the iPhone reports, and the real touch area can differ.
 
 Many apps do not send the text on a button as an element of its own. Then `text_not_in_name` finds nothing, and that does
 not mean that the name fits. Numbers alone, controls with more than three texts and rows with another control in them are

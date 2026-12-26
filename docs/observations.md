@@ -129,6 +129,16 @@ The same day, the same iPhone was restarted without a cable and with Developer M
 
 - On 2026-12-24, with iOS 27.2.1, the check-in to `com.apple.webinspector.shim.remote` succeeded over Tailscale in about 0.4 seconds. Nothing was sent after it, and no page was read.
 
+## Pictures in Safari
+
+On 2026-12-26 we checked one static page with six images in Safari on an iPhone 13 Pro Max. Four images had their own element with type `unknown` and bit 2 in `raw.bits`.
+
+- With no `alt` attribute, the name was an empty string. The checker asked a person to confirm `picture_without_name`.
+- With descriptive `alt`, a file name as `alt`, or an `aria-label`, the element had a name. The checker raised no finding for these three.
+- With `alt=""`, both with and without `role="img"`, we found the row label but could not match a separate image element. There was no picture name to judge in either row.
+
+Other apps were not tested.
+
 ## Opening a web page
 
 On a real iPhone, `com.apple.coredevice.feature.launchapplication` opened a page in Safari when `options` had a
