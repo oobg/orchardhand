@@ -74,8 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 That leaves taps on points, `TapRead`, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
 screen. The tap before it has to be on a field, and only that field gets the text. When another one of the same type has
 the same name and left edge, nothing is tapped. A field with a unique name can move and change width as the keyboard
-appears. Before the first key, the batch checks that the same field still has the cursor and holds the same text.
-It cannot tell two fields apart if one replaces the other and both look identical in every reading.
+appears. The batch waits for the cursor but stops as soon as two fields match the tap. Before the first key, it checks
+the field and its text again. It cannot tell when one field replaces another and they look identical in every reading.
 
 With `into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
 batch goes on only when the field shows the text. It was only tried with a pretend iPhone.

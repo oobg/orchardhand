@@ -10634,49 +10634,86 @@ async fn a_text_goes_into_an_address_bar_that_moves_and_replaces_the_address() {
 
 #[tokio::test(start_paused = true)]
 async fn a_single_field_can_move_and_change_width_without_an_extra_reading() {
-    for tap in [on_field(0, Press::Once), called("Subject")] {
-        let (phone, control, seen) = form().await;
-        at(&phone).form = vec![("Subject", String::new())];
-        at(&phone).form_narrows = true;
-        let batch = seen_steps(seen, [tap, enter("가", Field::Focused)]);
-        let report = control.batch(batch).await;
-        assert_eq!(report.stopped, None);
-        assert_eq!(at(&phone).trees_read, 4);
-        assert_eq!(taps(&phone), 1);
-        assert_eq!(key_downs(&phone).len(), 2);
-        assert_eq!(held(&phone), ["가"]);
+    for delayed in [false, true] {
+        for tap in [on_field(0, Press::Once), called("Subject")] {
+            let (phone, control, seen) = form().await;
+            at(&phone).form = vec![("Subject", String::new())];
+            at(&phone).form_narrows = true;
+            if delayed {
+                at(&phone).after_touches = Some((1, |p| p.leave_form()));
+                at(&phone).during_later_tree = Some((3, |p| p.focus(0)));
+            }
+            let batch = seen_steps(seen, [tap, enter("가", Field::Focused)]);
+            let report = control.batch(batch).await;
+            assert_eq!(report.stopped, None);
+            assert_eq!(at(&phone).trees_read, if delayed { 5 } else { 4 });
+            assert_eq!(taps(&phone), 1);
+            assert_eq!(key_downs(&phone).len(), 2);
+            assert_eq!(held(&phone), ["가"]);
+        }
+    }
+}
+
+fn twin(p: &mut Phone) {
+    tree_of(p).has_ids = true;
+    p.form.push(("Subject", String::new()));
+    p.focus(1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_stops_at_the_first_reading_with_two_matches() {
+    fn twins_then(p: &mut Phone, remove: usize) {
+        twin(p);
+        let first: Then = |p| {
+            p.leave_form();
+            p.form.remove(0);
+            p.focus(0);
+        };
+        let last: Then = |p| {
+            p.focus(0);
+            p.form.pop();
+        };
+        p.during_later_tree = Some((p.trees_read + 1, if remove == 0 { first } else { last }));
+    }
+    let changes: [Then; 3] = [twin, |p| twins_then(p, 0), |p| twins_then(p, 1)];
+    for change in changes {
+        // On the first reading after the tap, or when asking again for identifiers.
+        for reading in [2, 3] {
+            for tap in [on_field(0, Press::Once), called("Subject")] {
+                let (phone, control, seen) = form().await;
+                at(&phone).form = vec![("Subject", String::new())];
+                if reading == 3 {
+                    at(&phone).after_touches = Some((1, |p| tree_of(p).has_ids = false));
+                }
+                at(&phone).during_later_tree = Some((reading, change));
+                let batch = seen_steps(seen, [tap, enter("가", Field::Focused), called("Subject")]);
+                let report = control.batch(batch).await;
+                assert_no_key(&phone, &report, 1, &Reason::FieldUnclear);
+                assert_eq!(taps(&phone), 1);
+                assert_eq!(at(&phone).trees_read, reading);
+            }
+        }
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_batch_checks_the_field_when_the_keyboard_appears_and_before_the_first_key() {
-    let twin: Then = |p| {
-        p.form.push(("Subject", String::new()));
-        p.focus(1);
-    };
+async fn a_batch_checks_the_field_before_the_first_key() {
     let changed: Then = |p| p.page.as_mut().unwrap().done = "other".into();
     let masked: Then = |p| p.page.as_mut().unwrap().done = "••••".into();
-    for (after_tap, change, reason) in [
-        (true, twin, Reason::FieldUnclear),
-        (false, twin, Reason::FieldChanged),
-        (false, changed, Reason::FieldChanged),
-        (false, masked, Reason::SecureField),
+    for (change, reason) in [
+        (twin as Then, Reason::FieldChanged),
+        (changed, Reason::FieldChanged),
+        (masked, Reason::SecureField),
     ] {
         for tap in [on_field(0, Press::Once), called("Subject")] {
             let (phone, control, seen) = form().await;
             at(&phone).form = vec![("Subject", String::new())];
-            if after_tap {
-                at(&phone).after_touches = Some((1, change));
-            } else {
-                at(&phone).during_later_tree = Some((3, change));
-            }
+            at(&phone).during_later_tree = Some((3, change));
             let batch = seen_steps(seen, [tap, enter("가", Field::Focused), called("Subject")]);
             let report = control.batch(batch).await;
             assert_no_key(&phone, &report, 1, &reason);
             assert_eq!(taps(&phone), 1);
-            if !after_tap {
-                assert_eq!(at(&phone).trees_read, 3);
-            }
+            assert_eq!(at(&phone).trees_read, 3);
         }
     }
 }
