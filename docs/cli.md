@@ -304,6 +304,14 @@ for people who cannot.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
+- **A notification can cover what is tapped**, and it is not in the text of the screen. So before a tap on the top 15% of
+  the screen, `ohand` looks whether the screen changed in the last 8 seconds, although its text says the same and no input
+  explains it. Then it waits until that has gone, up to 8 seconds, and reads again. If it stays, nothing is tapped
+  (`notification`). A tap on a point waits too, when the change came after your picture. Tried with a pretend iPhone only.
+- **When a tap leads to another app**, the outcome is still `sent`, the reason is `other_app`, and `app` names it, unless the
+  owner protects that app. A run stops there. At the top 15% `ohand` waits for that answer, which adds about a second.
+  Elsewhere it only says so when the answer is there already. A tap on the Home Screen opens an app anyway, so it gets no
+  reason.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known, or fewer when many use the iPhone

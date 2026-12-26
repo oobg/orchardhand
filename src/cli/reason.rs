@@ -257,6 +257,12 @@ codes! {
     AppNotChecked "app_not_checked"
         "The input went out, but nobody could check which app was in front."
         "Look with `ohand screen --image now.png` before you go on.";
+    OtherApp "other_app"
+        "The tap went out, and another app is in front now. The place may have been a link, or a notification may have covered it."
+        "Look with `ohand screen --image now.png` before you go on. Without `app` in the answer, the owner protects that app: leave it with `ohand home`.";
+    Notification "notification"
+        "Something came down over the top of the screen that its text does not show, such as a notification, so nothing was tapped there."
+        "Look at a picture: `ohand screen --image now.png`. When nothing covers the place, repeat the command.";
     NoPicture "no_picture"
         "The input is done, but there is no picture of the result."
         "Run `ohand screen --image now.png`.";

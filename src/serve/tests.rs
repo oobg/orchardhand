@@ -3475,6 +3475,41 @@ async fn a_tap_that_leads_to_a_protected_app_shows_no_picture() {
 }
 
 #[tokio::test]
+async fn an_agent_hears_that_a_tap_led_to_another_app() {
+    for app in [VAULT, "com.example.other"] {
+        for is_batch in [true, false] {
+            let phone = Fake::default();
+            let mut tree = keypad_tree();
+            tree.elements[2].frame = Some([20.0, 50.0, 40.0, 40.0]);
+            let name = tree.elements[2].name.clone().unwrap();
+            phone.shows(tree);
+            let server = start(phone).await;
+            let screen = read_now(&server).await;
+            let phone = server.phone.clone();
+            server
+                .phone
+                .during_input(move || phone.show(app_in_front(app)));
+            let answer = match is_batch {
+                true => {
+                    let step = json!({ "action": "tap", "name": name });
+                    server.batch(json!([step, step])).await
+                }
+                false => {
+                    let tap = json!({ "name": name, "screen": screen });
+                    result(server.call("iphone_tap", tap)).await
+                }
+            };
+            let said = answer.to_string();
+            assert!(said.contains("another app is in front now"), "{said}");
+            assert!(!said.contains(VAULT), "{said}");
+            let downs = server.phone.actions();
+            let downs = downs.iter().filter(|a| a.starts_with("down")).count();
+            assert_eq!(downs, 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_protected_app_that_appears_after_opening_another_shows_no_picture() {
     let server = start(Fake::default()).await;
     server.phone.show_during_look(app_in_front(VAULT));

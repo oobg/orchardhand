@@ -59,6 +59,7 @@ reopening an app has to wait.
 | `NoExpectedApp` | Name the app the input is for |
 | `WrongApp` | Another app is in front, or the iPhone is locked |
 | `NotInFront` | The app was opened but is not in front |
+| `OtherApp` | The tap went out, and another app is in front now. `Report::front` says which |
 | `NotMoved` | The button went out, but the iPhone is still somewhere else |
 | `NoEarlierApp` | No earlier app was seen, so there is none to go back to. Open one by name |
 | `AppNotChecked` | Sent, but nobody could check the app in front |
@@ -77,6 +78,7 @@ reopening an app has to wait.
 | `BottomEdge` | The same at the bottom edge, where iOS leaves the app or opens something over it. Begin at 0.95 of the height or higher up |
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
+| `Notification` | The screen changed before a tap at its top, but its text did not, so something such as a notification may cover the place |
 | `Landscape` | Landscape screens are not supported |
 | `OrientationUnknown` | The iPhone did not say which way its screen is turned, so a place that was read is not tapped |
 | `Incomplete` | The iPhone did not send everything that is on its screen, so nothing of it is tapped |

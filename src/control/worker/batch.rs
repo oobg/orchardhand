@@ -238,7 +238,11 @@ impl<C: Connect> Worker<C> {
             })
             .await;
             let result = self.explain(result).await;
-            let step = self.conclude(result);
+            let mut step = self.conclude(result);
+            let next = batch.steps.get(i + 1);
+            if step.reason == Some(Reason::OtherApp) && next.is_some_and(means_another_app) {
+                step.reason = None;
+            }
             if let Some(gate) = &batch.gate {
                 gate.after(i, &step);
             }
@@ -1264,6 +1268,14 @@ impl<C: Connect> Worker<C> {
         }
         Ok(())
     }
+}
+
+/// Whether this step is right after a tap that leads to another app.
+fn means_another_app(next: &Step) -> bool {
+    matches!(
+        next,
+        Step::Wait(Condition::Front(_), _) | Step::Open(_) | Step::Go(_)
+    )
 }
 
 /// Only what nobody can check on this phone at all may stay open.
