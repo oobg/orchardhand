@@ -198,6 +198,9 @@ struct Senses {
     screen: Hearing,
     readings: Hearing,
     link: Hearing,
+    /// Short breaks matter to an ongoing voice session even before a public notice.
+    down: bool,
+    breaks: u64,
     /// Whether these are so now, as far as a live source told.
     is_locked: bool,
     is_lost: bool,
@@ -500,6 +503,20 @@ impl Feed {
 
     pub(crate) fn shows(&self, side: Option<Side>) {
         self.senses().side = side;
+    }
+
+    pub(crate) fn link_down(&self, down: bool) {
+        let mut senses = self.senses();
+        if down && !senses.down {
+            senses.breaks += 1;
+        }
+        senses.down = down;
+    }
+
+    /// A break still counts when the phone has already reconnected.
+    pub(crate) fn link_generation(&self) -> Option<u64> {
+        let senses = self.senses();
+        (!senses.down && !senses.is_lost && !senses.is_held_up).then_some(senses.breaks)
     }
 
     pub(crate) fn is_lost(&self, is_lost: bool) {
