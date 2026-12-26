@@ -11018,10 +11018,12 @@ async fn before_a_text_by_reading(has_board: bool) -> (Shared, Control, TypeRead
             traits: Some(1 << 18),
             ..RawElement::default()
         };
+        let mut title = says(&["지우와의 대화"]);
+        title[0].frame = Some([20.0, 0.0, 300.0, 30.0]);
         p.tree = Ok(RawTree {
             size: Some((400.0, 800.0)),
             app_name: Some("Chat".into()),
-            elements: [says(&["지우와의 대화"]), vec![to]].concat(),
+            elements: [title, vec![to]].concat(),
             has_ids: true,
             has_ended: true,
             ..RawTree::default()
@@ -11060,6 +11062,7 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
             frame[1] += 50.0;
         }
     };
+    let uncovers: Then = |p| add(p, "아래", [20.0, 700.0, 300.0, 40.0]);
     let is_cut: Then = |p| {
         tree_of(p).has_gaps = true;
         p.during_later_tree = Some((4, |p| tree_of(p).has_gaps = false));
@@ -11071,6 +11074,7 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
     for (has_board, change, before_the_keys, why) in [
         (true, None, 2, None),
         (true, Some(moves), 2, None),
+        (true, Some(uncovers), 2, None),
         // Nothing tells that these keys are the keyboard, or the second one is not enough.
         (false, None, 4, Some("key +0 -")),
         (true, Some(is_cut), 4, Some("a part could not be read")),
@@ -11106,6 +11110,12 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
     };
     let title: Then = |p| tree_of(p).elements[0].name = Some("하나와의 대화".into());
     let more: Then = |p| tree_of(p).elements.extend(says(&["확인"]));
+    // The keyboard did not cover this, or it may be a window.
+    let above: Then = |p| add(p, "하나", [20.0, 300.0, 300.0, 40.0]);
+    let window: Then = |p| {
+        add(p, "하나", [20.0, 700.0, 300.0, 40.0]);
+        add(p, "취소", [20.0, 750.0, 300.0, 40.0]);
+    };
     let other_app: Then = |p| {
         p.front = Front::App(WEB.into());
         tree_of(p).app_name = Some("Web".into());
@@ -11120,6 +11130,8 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
         (3, "a value that nobody gets", withheld),
         (3, "the title", title),
         (3, "something more", more),
+        (3, "something above the keyboard", above),
+        (3, "a window where the keyboard was", window),
         (3, "another app", other_app),
         (3, "another field", other_field),
         (3, "a password", password),
