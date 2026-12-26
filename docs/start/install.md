@@ -44,6 +44,9 @@ your `PATH` already. Then you can call it as `ohand`, as the other pages do. If 
 `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
 end it shows one line to copy that adds the folder.
 
+In a terminal on a Korean computer, the script says the beginning, the end and the usual errors in Korean. While it
+builds, it says every 30 seconds that it still works.
+
 After the first installation in a terminal, [`ohand setup`](first-start.md#2-do-what-the-setup-says) begins by itself and
 connects your iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
 

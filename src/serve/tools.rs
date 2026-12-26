@@ -319,6 +319,14 @@ struct Scroll {
     /// The number of your newest screenshot.
     #[schemars(required)]
     capture: Option<u64>,
+    /// What to show afterwards. The default is "picture".
+    #[serde(default)]
+    #[schemars(with = "Shows")]
+    answer: Option<Shows>,
+    /// For "choices": what you want to do next.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    goal: Option<String>,
     /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
@@ -437,22 +445,18 @@ struct Type {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Step {
-    /// Tap one point, or one thing by its name, in the app that is expected in front.
+    /// Tap one point, or one thing by its name, in the app that is expected in front. For a
+    /// name the screen is read right before, so this also works after a text. The batch stops
+    /// when not exactly one thing fits, or when the name says that it may not be undone.
     Tap {
-        /// 0 is the left edge of the screen, 1 the right edge. Needs `y`.
+        /// As in iphone_tap. Needs `y`.
         #[serde(default)]
         x: Option<f64>,
-        /// 0 is the top edge of the screen, 1 the bottom edge.
         #[serde(default)]
         y: Option<f64>,
-        /// Instead of a point: exactly the name of one thing, like in
-        /// iphone_read_screen. The screen is read right before, so this also works after
-        /// a text. The batch stops when not exactly one thing fits, or when the name says
-        /// that it may not be undone.
+        /// Instead of a point.
         #[serde(default)]
         name: Option<String>,
-        /// Only something of this type, like in iphone_read_screen. Without `name`, the only
-        /// search_field or text_field on the screen.
         #[serde(default, rename = "type")]
         kind: Option<ElementKind>,
         #[serde(default)]
@@ -466,18 +470,16 @@ enum Step {
     /// tap by name, or look again before you tap a point or scroll.
     Type {
         text: String,
-        /// Type only if the field with exactly this name has the cursor. Needed when the
+        /// Type only if the field with this name has the cursor. Needed when the
         /// step before tapped a button that opens the field.
         #[serde(default)]
         name: Option<String>,
-        /// Only a field of this type, like in iphone_read_screen. Without `name`, the only one
-        /// on the screen.
         #[serde(default, rename = "type")]
         kind: Option<ElementKind>,
     },
     /// Bring an app to the front. The next steps are for this app.
     OpenApp {
-        /// Its bundle ID, its exact name or a name from iphone_names.
+        /// As in iphone_open_app.
         app: String,
         /// A link for this app to open, as in iphone_open_app.
         #[serde(default)]
@@ -490,22 +492,20 @@ enum Step {
     /// Go on as soon as this app is in front, for a tap that leads to another
     /// app. The next steps are for this app.
     WaitForApp {
-        /// Its bundle ID, its exact name or a name from iphone_names.
+        /// As in iphone_open_app.
         app: String,
-        /// Stop the batch after this long, at most 10. 0 only checks.
+        /// Stop after this long, at most 10. 0 only checks.
         #[serde(default = "a_moment")]
         seconds: f64,
     },
     /// Go on as soon as something with this name is on the screen. The next step can tap
     /// it, or something else that comes with it.
     WaitForName {
-        /// Exactly its name, like in iphone_read_screen.
         #[serde(default)]
         name: Option<String>,
-        /// Only something of this type. Without `name`, any search_field or text_field.
         #[serde(default, rename = "type")]
         kind: Option<ElementKind>,
-        /// Stop the batch after this long, at most 10. 0 only checks.
+        /// Stop after this long, at most 10. 0 only checks.
         #[serde(default = "a_moment")]
         seconds: f64,
     },
@@ -548,10 +548,8 @@ struct If {
     #[serde(rename = "action")]
     #[allow(dead_code, reason = "only for the schema")]
     action: IfName,
-    /// Exactly its name, like in iphone_read_screen.
     #[serde(default)]
     name: Option<String>,
-    /// Only something of this type. Without `name`, any search_field or text_field.
     #[serde(default, rename = "type")]
     kind: Option<ElementKind>,
     /// How long it may take to come up, at most 10. Without it, only what is there now
@@ -580,10 +578,8 @@ struct Repeat {
     #[serde(rename = "action")]
     #[allow(dead_code, reason = "only for the schema")]
     action: RepeatUntilName,
-    /// Exactly its name, like in iphone_read_screen.
     #[serde(default)]
     name: Option<String>,
-    /// Only something of this type. Without `name`, any search_field or text_field.
     #[serde(default, rename = "type")]
     kind: Option<ElementKind>,
     /// No tap at a point and no picture here.
@@ -739,7 +735,10 @@ impl Step {
 
 #[derive(Deserialize, JsonSchema)]
 struct Batch {
-    /// Between 1 and 20, done in this order. Those inside another one count too.
+    /// Between 1 and 20, done in this order. Those inside another one count too. `name` is
+    /// always exactly the name of something in iphone_read_screen, and `type` only counts what
+    /// is of this type. With `type` alone it is a search_field or text_field: the only one on
+    /// the screen for a tap and a text, and any for the others.
     steps: Vec<Entry>,
     /// The number of your newest screenshot. Needed when a step taps, types or
     /// scrolls.
@@ -1076,14 +1075,19 @@ impl Tools {
         Parameters(Scroll {
             direction,
             capture,
+            answer,
+            goal,
             small,
         }): Parameters<Scroll>,
     ) -> CallToolResult {
         let Some(capture) = capture else {
             return refused(NO_CAPTURE.into());
         };
-        let direction = direction.into();
-        let order = Order::Scroll { direction, capture };
+        let order = Order::Scroll {
+            direction: direction.into(),
+            capture,
+            then: then(answer, goal, true),
+        };
         self.submit(&parts, left, order, small).await
     }
 

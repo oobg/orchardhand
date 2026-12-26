@@ -76,7 +76,7 @@ not supported.
 | `iphone_status` | says whether the iPhone can be controlled, [what would stop a task](#before-a-task-that-nobody-watches), and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. The lines have no numbers like `[e5]`, because no tool takes one. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
@@ -92,10 +92,10 @@ and the same app must still be in front. Each capture is good for one input. Any
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `"answer": "nothing"` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app`, `iphone_tap`, `iphone_enter_text` and `iphone_batch` answer with what `answer` says: `"picture"` (the default), `"text"`,
+`iphone_open_app`, `iphone_tap`, `iphone_scroll`, `iphone_enter_text` and `iphone_batch` answer with what `answer` says: `"picture"` (the default), `"text"`,
 `"choices"` (a [short list](#short-lists)) or `"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
 [tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
-When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
+When a tap, scroll or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
@@ -136,7 +136,7 @@ For agents that should read little:
    next list instead of a picture. `goal` says what that one is for. Without it, the goal stays the same.
    A goal has at most 200 characters.
 
-`"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app` and `iphone_enter_text`.
+`"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app`, `iphone_scroll` and `iphone_enter_text`.
 
 The [rules of `ohand choices` and `ohand pick`](cli.md#short-choices) apply. A number marked with `!` is refused. If the
 screen says something else by then, nothing is tapped, and the answer has a new list. Each agent can only use the numbers
@@ -164,7 +164,7 @@ An action reports its `outcome`.
 | `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
 
 When a tap, scroll or text was `sent` and the screen looks the same as when the agent last looked, `detail` says so.
-Then the action may have done nothing. This compares a picture with the picture before, and after a tap also a text with
+Then the action may have done nothing. This compares a picture with the picture before, and after a tap or scroll also a text with
 the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
 on Calculator's display. A clock that went on makes two pictures different, so an answer
 without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen

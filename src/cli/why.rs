@@ -5,10 +5,12 @@
 
 use std::io::IsTerminal;
 
-use super::{setup::words::Language, terminal::Terminal};
+use super::{cause::Cause, setup::words::Language, terminal::Terminal};
 use crate::phone::Error;
 
-/// `{0}` and `{1}` are filled in, and stand in this order in the English text.
+/// `{0}` and `{1}` are filled in, and stand in this order in the English text. In the Korean
+/// one, `{0!}` is a reason of its own, and is told in Korean too when it is known. `{0?}` is
+/// one that `ohand status` gave.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Why {
     english: &'static str,
@@ -131,6 +133,18 @@ whys! { ALL:
     TAKEN_AGAIN
         "you took control again meanwhile, so you still have it. Run `ohand give` once more to return it"
         "그사이 아이폰을 다시 되찾아서, 아직 에이전트는 쓸 수 없습니다. 다시 쓰게 하려면 `ohand give` 명령을 한 번 더 실행하세요.";
+    NEAR_COMMAND
+        "there is no command or alias {0}. Did you mean `ohand {1}`?"
+        "`{0}` 명령은 없습니다. 비슷한 명령은 `ohand {1}`입니다.";
+    NO_COMMAND
+        "there is no command or alias {0}. `ohand help` lists the commands, `ohand alias list` your own names"
+        "`{0}` 명령은 없습니다. 모든 명령은 `ohand help` 명령으로 볼 수 있습니다.";
+    POINT_HAS_TWO
+        "a point has two numbers, such as 0.5 0.25"
+        "점은 숫자 두 개로 씁니다. 예를 들어 `ohand tap 0.5 0.25`처럼 쓰세요.";
+    SWIPE_WHERE
+        "swipe up, down, or from X1 Y1 to X2 Y2"
+        "어디로 쓸어 넘길지 `ohand swipe up`이나 `ohand swipe down`처럼 쓰세요. 두 점 사이라면 숫자 네 개를 쓰세요.";
 }
 
 // What a command says about the iPhone. These are made in other files, and a test looks for
@@ -243,6 +257,101 @@ whys! { ANSWERS:
         "그 사진을 찍을 때 아이폰이 잠겨 있었습니다.";
 }
 
+// What `ohand update` says. The first two hold another reason, so they come before it.
+whys! { UPDATES:
+    OLD_IS_KEPT
+        "{0}. An earlier update was cut off. The version before it is in {1}"
+        "업데이트하지 못했습니다. 전에 하던 업데이트도 중간에 끊겼고, 그 전 버전이 {1} 파일에 있습니다. {0!}";
+    THIS_STAYS
+        "{0}. This version is still there"
+        "새 버전을 설치하지 못했습니다. 지금 버전은 그대로 있습니다. {0!}";
+    IS_BACK
+        "{0} does not work here, so ohand {1} is back: {2}"
+        "새 버전이 여기서 되지 않아 전 버전으로 되돌렸습니다. 지금 버전은 {1}이고, 되지 않은 버전은 {0}입니다. {2!}";
+    IS_BACK_AND_BAD
+        "{0} does not work here: {1}. ohand {2} is back, but it does not work now either: {3}"
+        "새 버전이 여기서 되지 않아 전 버전으로 되돌렸지만, 지금은 전 버전도 되지 않습니다. 새 버전은 {0}, 전 버전은 {2}입니다. 먼저 새 버전이 되지 않은 이유를 말합니다. {1!} 다음은 전 버전입니다. {3!}";
+    NOT_BACK
+        "{0} does not work here: {1}. The old version could not be put back: {2}. It is in {3}"
+        "새 버전이 여기서 되지 않는데, 전 버전으로 되돌리지도 못했습니다. 전 버전은 {3} 파일에 있습니다. 새 버전은 {0}입니다. 먼저 새 버전이 되지 않은 이유를 말합니다. {1!} 다음은 되돌리지 못한 이유입니다. {2!}";
+    NOT_NEWER
+        "nothing was changed, because {0} is not newer than {1}"
+        "아무것도 바꾸지 않았습니다. 지금 버전 {1}, 새로 나온 {0}보다 낮지 않습니다.";
+    NO_ANSWER_ON_NEW
+        "cannot look for a new version: {0}"
+        "새 버전이 있는지 확인하지 못했습니다. {0!}";
+    CANNOT_GET
+        "nothing was changed. Cannot get {0}: {1}"
+        "새 버전을 내려받지 못해 아무것도 바꾸지 않았습니다. {1!}";
+    NOT_PROVEN
+        "nothing was changed, because this cannot prove who built {0}: {1}. If that stays so, look at {2} and use the install script"
+        "아무것도 바꾸지 않았습니다. 새 버전을 누가 만들었는지 확인하지 못했습니다. 계속 이러면 처음 설치할 때 쓴 명령을 다시 실행하세요. 이 버전의 주소는 {2} 입니다. {1!}";
+    CANNOT_UNPACK
+        "nothing was changed. Cannot unpack it"
+        "내려받은 파일을 풀지 못해 아무것도 바꾸지 않았습니다.";
+    NOT_REACHED
+        "nothing was changed. ohand does not reach the iPhone now, so this could not tell whether the new version works: {0}"
+        "아무것도 바꾸지 않았습니다. 지금 아이폰에 연결되지 않아서, 새 버전이 잘 되는지 확인할 수 없습니다. 아이폰이 연결되면 다시 하세요. {0!}";
+    OTHER_VERSION
+        "nothing was changed, because the installed ohand does not say that it is {0}"
+        "아무것도 바꾸지 않았습니다. 설치된 ohand의 버전이 {0}인지 확인하지 못했습니다.";
+    STILL_IN_USE
+        "nothing was changed, because the iPhone is still in use. Try again later"
+        "아이폰에서 하던 일이 끝나지 않아 아무것도 바꾸지 않았습니다. 나중에 다시 하세요.";
+    SERVED_ELSEWHERE
+        "nothing was changed, because `ohand serve` runs in another terminal. End it there with Control-C, run `ohand update` again, and start it afterwards"
+        "아무것도 바꾸지 않았습니다. 다른 터미널에서 `ohand serve`가 실행 중입니다. 그 터미널에서 Control-C로 멈추고 `ohand update` 명령을 다시 실행하세요. 끝나면 서버를 다시 시작하세요.";
+    OTHER_FOLDER
+        "nothing was changed. The server that starts at login uses the usual settings folder, so leave OHAND_STATE_DIR out"
+        "아무것도 바꾸지 않았습니다. 로그인할 때 시작하는 서버는 보통 설정 폴더를 씁니다. OHAND_STATE_DIR 변수를 빼고 다시 하세요.";
+    GIVE_FIRST
+        "nothing was changed. You have control, and until you return it the server does not connect again. Run `ohand give` first"
+        "아무것도 바꾸지 않았습니다. 아이폰을 되찾은 동안에는 서버가 다시 연결하지 않습니다. 먼저 `ohand give` 명령을 실행하세요.";
+    MAY_STILL_MOVE
+        "nothing was changed. You have control now, but this cannot tell whether everything stopped. Look at the iPhone, and return control with `ohand give`"
+        "새 버전을 설치하지 않았습니다. 아이폰은 되찾았지만 모두 멈췄는지는 알 수 없습니다. 아이폰을 확인하고, 에이전트가 다시 쓰게 하려면 `ohand give` 명령을 실행하세요.";
+    ALSO_CHANGING
+        "nothing was changed, because another ohand has been changing {0} for more than {1} seconds. It may be suspended with Ctrl-Z. Let it go on with fg, or end it, and try again"
+        "다른 ohand가 {1}초 넘게 {0} 파일을 바꾸고 있어서 아무것도 바꾸지 않았습니다. 그 ohand가 Ctrl-Z로 멈춰 있을 수 있습니다. fg 명령으로 이어 가게 하거나 끝내고 다시 하세요.";
+    TOOK_TOO_LONG
+        "it took too long"
+        "너무 오래 걸렸습니다.";
+    NO_GITHUB
+        "GitHub was not reached"
+        "GitHub에 연결하지 못했습니다. 이 컴퓨터의 인터넷 연결을 확인하세요.";
+    GITHUB_SAID
+        "GitHub said {0}"
+        "GitHub가 파일을 주지 않았습니다. 받은 답은 {0}입니다.";
+    CUT_OFF
+        "the download was cut off"
+        "내려받는 도중에 연결이 끊겼습니다. 다시 하세요.";
+    TOO_LARGE
+        "it is too large"
+        "파일이 너무 큽니다.";
+    NO_VERSION_SAID
+        "it does not say its version"
+        "새 버전이 실행되지 않거나 다른 버전입니다.";
+    SERVER_STAYED_OFF
+        "`ohand serve` did not start again"
+        "`ohand serve`가 다시 시작하지 않았습니다.";
+    HANGS
+        "it is busy or hangs"
+        "아이폰을 쓰는 중이거나 멈춰 있습니다.";
+    NO_STATUS
+        "`ohand status` did not answer"
+        "`ohand status` 명령이 답하지 않았습니다.";
+    STATUS_SAID
+        "`ohand status` says: {0}"
+        "아이폰에 연결되지 않았습니다. {0?}";
+    NOT_CONNECTED
+        "it does not reach the iPhone"
+        "아이폰에 연결하지 못했습니다.";
+}
+
+fn all() -> impl Iterator<Item = &'static Why> {
+    ALL.iter().chain(ANSWERS).chain(UPDATES)
+}
+
 impl Why {
     pub fn text(&self, parts: &[&str]) -> String {
         fill(self.english, parts)
@@ -277,17 +386,39 @@ fn fill(text: &str, parts: &[&str]) -> String {
     let mut filled = pieces.next().unwrap_or_default().to_owned();
     for piece in pieces {
         let (number, after) = piece.split_once('}').unwrap_or(("", piece));
-        let part = number.parse().ok().and_then(|n: usize| parts.get(n));
-        filled += part.copied().unwrap_or_default();
+        let part = number.trim_end_matches(['!', '?']).parse().ok();
+        let part = part.and_then(|n: usize| parts.get(n)).copied();
+        let part = part.unwrap_or_default();
+        filled += &match number.chars().last() {
+            Some('!') => because(part),
+            Some('?') => by_status(part),
+            _ => part.into(),
+        };
         filled += after;
     }
     filled
 }
 
+/// In Korean, a reason inside another one.
+fn because(text: &str) -> String {
+    match in_korean(text) {
+        Some(known) => format!("이유는 이렇습니다. {known}"),
+        None => format!("이유는 영어로 이렇습니다. {text}"),
+    }
+}
+
+/// Only its words are in the list of causes. In a text from elsewhere, the same words would
+/// blame the iPhone for something else.
+fn by_status(text: &str) -> String {
+    match Cause::of(text) {
+        Cause::Unknown => because(text),
+        cause => cause.in_korean().0.into(),
+    }
+}
+
 /// The same reason, if it is one of these.
 pub fn in_korean(text: &str) -> Option<String> {
-    let mut all = ALL.iter().chain(ANSWERS);
-    all.find_map(|why| Some(fill(why.korean, &why.parts(text)?)))
+    all().find_map(|why| Some(fill(why.korean, &why.parts(text)?)))
 }
 
 /// The whole line for whoever ran the command.
@@ -312,13 +443,16 @@ fn told_in(error: &Error, language: Language) -> String {
     format!("오류: {what} 이유는 영어로 이렇습니다. {text}")
 }
 
-/// Says it to the owner in the language of this computer, and to all others in English.
-pub fn say(error: &Error) {
-    let language = match std::io::stderr().is_terminal() {
+/// The language of this computer for the owner, and English for all others.
+pub(super) fn language() -> Language {
+    match std::io::stderr().is_terminal() {
         true => Terminal::of_a_command().language(),
         false => Language::English,
-    };
-    eprintln!("{}", told_in(error, language));
+    }
+}
+
+pub fn say(error: &Error) {
+    eprintln!("{}", told_in(error, language()));
 }
 
 #[cfg(test)]
@@ -327,16 +461,13 @@ mod tests {
 
     #[test]
     fn every_reason_is_found_again_and_whole_in_korean() {
-        for why in ALL.iter().chain(ANSWERS) {
-            let parts = ["/tmp/a b", "No such file (os error 2)"];
+        for why in all() {
+            let parts = ["/tmp/a b", "No such file (os error 2)", "2.0.0", "/tmp/c"];
             let text = why.text(&parts);
             assert!(!text.contains(['{', '}']), "{text}");
             let count = why.english.matches('{').count();
             assert_eq!(why.parts(&text).as_deref(), Some(&parts[..count]), "{text}");
-            let found = ALL
-                .iter()
-                .chain(ANSWERS)
-                .find(|other| other.parts(&text).is_some());
+            let found = all().find(|other| other.parts(&text).is_some());
             assert_eq!(found, Some(why), "{text}");
 
             let error = why.error(&parts);
@@ -344,10 +475,15 @@ mod tests {
             let korean = told_in(&error, Language::Korean);
             assert!(!korean.contains("명령을 하지 못했습니다"), "{korean}");
             assert!(!korean.contains(['{', '}']), "{korean}");
-            for part in &parts[..count] {
+            // The name of a file in a release says nothing to whoever only listens.
+            let left_out = usize::from([CANNOT_GET, NOT_PROVEN].contains(why));
+            for part in &parts[left_out..count] {
                 assert!(korean.contains(part), "{korean}");
             }
-            let end = why.korean.trim_end_matches(" {0}").trim_end_matches(" {1}");
+            let end = match why.korean.strip_suffix('}') {
+                Some(text) => text.rsplit_once(" {").unwrap().0,
+                None => why.korean,
+            };
             assert!(end.ends_with("다.") || end.ends_with("요."), "{end}");
         }
     }
@@ -381,6 +517,27 @@ mod tests {
                 let is_number = piece.parse::<u8>().is_ok();
                 assert!(is_number || sources.iter().any(is_there), "{piece}");
             }
+        }
+    }
+
+    #[test]
+    fn a_reason_inside_another_one_is_korean_too() {
+        let told = |text: &str| told_in(&Error::Invalid(text.into()), Language::Korean);
+        let cut = CANNOT_GET.text(&["a.zip", CUT_OFF.english]);
+        assert!(told(&cut).ends_with(&format!("이유는 이렇습니다. {}", CUT_OFF.korean)));
+        // As `ohand status` says it.
+        let locked = NOT_REACHED.text(&[&STATUS_SAID.text(&["the iPhone is locked"])]);
+        let said = told(&locked);
+        assert!(said.ends_with(Cause::Locked.in_korean().0), "{said}");
+        let kept = OLD_IS_KEPT.text(&[&locked, "/tmp/old"]);
+        let said = told(&kept);
+        assert!(said.contains("/tmp/old 파일에"), "{said}");
+        assert!(said.ends_with(Cause::Locked.in_korean().0), "{said}");
+        // And only then.
+        for odd in ["no way", "the script timed out"] {
+            let said = told(&IS_BACK.text(&["2.0.0", "1.0.0", odd]));
+            let end = format!("이유는 영어로 이렇습니다. {odd}");
+            assert!(said.ends_with(&end), "{said}");
         }
     }
 

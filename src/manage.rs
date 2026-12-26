@@ -15,7 +15,7 @@ use orchardhand::{
     cli::{
         own, saved,
         setup::words::{Language, Line, Words},
-        terminal::Terminal,
+        terminal::{Terminal, is_yes},
         way::{self, Device},
         why,
     },
@@ -500,7 +500,7 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
         .flush()
         .and_then(|()| std::io::stdin().lock().read_line(&mut answer))
         .map_err(|e| Error::Invalid(format!("cannot ask: {e}")))?;
-    let yes = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    let yes = is_yes(&answer);
     let given = if yes { rights } else { Rights::default() };
     if !store.update(|s| s.answer(store.now(), number, asking, given))? {
         return Err(gone());

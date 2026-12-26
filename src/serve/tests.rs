@@ -2434,12 +2434,12 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert_ne!(read["isError"], true, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(crate::elements::NOTE), "{text}");
-    assert!(text.contains("[e1] button \"Pick\" @195,120\n"), "{text}");
+    assert!(text.contains("\nbutton \"Pick\" @195,120\n"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     let sizes = result(server.call("iphone_read_screen", json!({ "sizes": true }))).await;
     let sizes = sizes["content"][0]["text"].as_str().unwrap();
     assert!(
-        sizes.contains("[e1] button \"Pick\" @195,120 350x40\n"),
+        sizes.contains("\nbutton \"Pick\" @195,120 350x40\n"),
         "{sizes}"
     );
     assert!(!read.to_string().contains("hunter2"));
@@ -2459,7 +2459,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
         "{summary}"
     );
     assert!(
-        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        !summary.contains("@195,120") && !summary.contains("hunter2"),
         "{summary}"
     );
     for mixed in [
@@ -2599,6 +2599,7 @@ async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
         ("iphone_tap", json!({ "name": "Secret plan" })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2885,6 +2886,7 @@ async fn every_action_can_answer_with_a_short_list() {
     assert_eq!(server.phone.looks(), 0);
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2916,6 +2918,10 @@ async fn a_goal_that_is_too_long_is_refused_at_once() {
         ("iphone_tap", json!({ "pick": 1, "screen": screen })),
         ("iphone_tap", json!({ "name": "Recipes", "screen": screen })),
         ("iphone_open_app", json!({ "app": APP })),
+        (
+            "iphone_scroll",
+            json!({ "direction": "down", "capture": capture }),
+        ),
         (
             "iphone_enter_text",
             json!({ "text": "a", "keyboard": "english", "capture": capture }),
@@ -3625,6 +3631,34 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     server.look().await;
     let opened = result(server.call("iphone_open_app", open_app())).await;
     assert_eq!(detail(&opened), "", "{opened}");
+}
+
+#[tokio::test]
+async fn an_agent_chooses_what_it_gets_after_a_scroll() {
+    const SAME: &str = "the same as when you last looked";
+    let server = start(keypad()).await;
+    let scroll = |capture: u64, answer: Option<&str>| {
+        let mut scroll = json!({ "direction": "down", "capture": capture });
+        if let Some(answer) = answer {
+            scroll["answer"] = answer.into();
+        }
+        server.call("iphone_scroll", scroll)
+    };
+    for (answer, pictures) in [(None, 1), (Some("picture"), 1), (Some("nothing"), 0)] {
+        let capture = server.look().await;
+        let done = result(scroll(capture, answer)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(images(&done), pictures, "{answer:?}: {done}");
+        assert!(!done.to_string().contains("Secret plan"), "{done}");
+    }
+
+    // A text is compared with the text before.
+    read_now(&server).await;
+    let capture = server.look().await;
+    let same = result(scroll(capture, Some("text"))).await;
+    assert!(same.to_string().contains("Secret plan"), "{same}");
+    assert_eq!(images(&same), 0);
+    assert!(detail(&same).contains(SAME), "{same}");
 }
 
 #[tokio::test]

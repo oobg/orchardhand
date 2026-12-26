@@ -20,16 +20,17 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep};
 
 use super::{
+    Asker,
     alias::check_name,
     answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
-    ask, preset,
+    preset,
     reason::Code,
     revealed,
     saved::{self, Address},
     script,
     session::shown,
     setup::words::Language,
-    terminal::typed_lines,
+    terminal::{is_yes, typed_lines},
     uses::{self, Went},
 };
 
@@ -97,7 +98,7 @@ impl Person {
 
 pub(super) async fn agrees(person: &Person, question: String) -> bool {
     let line = person.ask(question).await.unwrap_or_default();
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    is_yes(&line)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -803,8 +804,7 @@ impl Page {
 }
 
 struct Running<'a> {
-    dir: &'a Path,
-    address: &'a Address,
+    asker: Asker<'a>,
     own: &'a Own,
     /// How many steps are done.
     done: usize,
@@ -847,7 +847,7 @@ type Going<T> = std::result::Result<T, Ended>;
 
 impl Running<'_> {
     async fn ask(&mut self, request: &Request) -> Result<Answer> {
-        let mut answer = ask(self.dir, self.address, request).await?;
+        let mut answer = self.asker.ask(request).await?;
         self.timing.append(&mut answer.timing);
         Ok(answer)
     }
@@ -1052,8 +1052,7 @@ async fn go_through(
         });
     }
     let mut running = Running {
-        dir,
-        address,
+        asker: Asker::new(dir, address),
         own,
         done: 0,
         has_sent: false,
