@@ -289,8 +289,8 @@ While it is on:
   do nothing until you run `ohand give`.
 - **When you open Settings yourself, agents get nothing of it.** They can read, tap and scroll only after they opened it, or
   after you ran `ohand give` while it was in front. The commands and MCP follow the same rule.
-- They can read it for 5 minutes after they opened it. To tap or, over MCP, to leave it, they must have opened or read it
-  in the last 30 seconds. When `ohand` sees that somebody types there, all of this ends at once. After `ohand give`,
+- They can read it for 5 minutes after they opened it. To tap, to scroll or, over MCP, to leave it, they must have opened
+  or read it in the last 30 seconds. When `ohand` sees that somebody types there, all of this ends at once. After `ohand give`,
   everything works for 5 minutes. It also ends when you run `ohand take`, and as soon as `ohand` sees another app in front.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
