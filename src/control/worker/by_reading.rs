@@ -111,6 +111,7 @@ impl<C: Connect> Worker<C> {
         }
         let expect = kept.expect()?;
         let (shows, cursor) = (kept.shows.clone(), kept.cursor);
+        let held = kept.holds.clone();
         let is_recent = touches && kept.began.elapsed() <= READ_BEFORE;
         let before = is_recent.then(|| kept.says.clone());
         // With identifiers, less is withheld.
@@ -118,6 +119,8 @@ impl<C: Connect> Worker<C> {
         let mut says = None;
         let mut readings = 1;
         let mut is_whole = !touches;
+        // The second is only known from a reading with identifiers.
+        let (mut is_compared, mut is_other_text) = (touches, false);
         loop {
             let (mut shown, raw) = if is_whole {
                 let (shown, raw) = self.read_to_type(&how, &expect).await?;
@@ -132,6 +135,11 @@ impl<C: Connect> Worker<C> {
             if !shown.tree.is_of_an_app() {
                 return Err(Reason::CoveredBySystem);
             }
+            if let Some(raw) = raw.as_ref().filter(|raw| raw.has_ids) {
+                let now = Tree::new(raw.clone(), false, None).holds();
+                is_compared = true;
+                is_other_text |= held.is_other_in(&now);
+            }
             // Also what the caller did not get, from one reading to the next.
             let now = shown.tree.says();
             // What comes late may have been there already when the caller read quickly.
@@ -140,10 +148,14 @@ impl<C: Connect> Worker<C> {
                     && raw.as_ref().is_some_and(|raw| {
                         shows == Some(Tree::new(raw.clone(), true, None).shows())
                     });
-            let is_same = says.replace(now.clone()).is_none_or(|before| before == now)
-                && shows_the_same
-                // A finger goes to the same place wherever the cursor is.
-                && (touches || cursor == shown.tree.cursor());
+            // A finger goes to the same place wherever the cursor is.
+            let looks_the_same = shows_the_same && (touches || cursor == shown.tree.cursor());
+            // The new screen would look the same to the caller.
+            if looks_the_same && is_other_text {
+                return Err(Reason::OtherFieldText);
+            }
+            let is_same =
+                says.replace(now.clone()).is_none_or(|before| before == now) && looks_the_same;
             if !is_same && how.quick && raw.as_ref().is_some_and(RawTree::is_odd) {
                 // What came late and is not known may only have changed what is withheld.
                 (is_whole, says) = (false, None);
@@ -174,7 +186,7 @@ impl<C: Connect> Worker<C> {
             }
             // Also what was withheld from the caller has to be the same.
             let is_second = readings == 1 && before == says;
-            if self.may_go(&shown, readings + u32::from(is_second)) {
+            if is_compared && self.may_go(&shown, readings + u32::from(is_second)) {
                 return Ok(Again::Same(expect, Box::new(shown), None));
             }
             if readings == TAP_READINGS {

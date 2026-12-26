@@ -253,8 +253,9 @@ fn notice(newer: Version, language: Language) -> String {
     }
 }
 
-/// What `ohand update` says when it installs nothing.
-pub fn answer(newest: Option<Version>, this: Version, language: Language) -> String {
+/// What `ohand update` says when it installs nothing. `is_far` is when that is because the
+/// computer may be that of an agent.
+pub fn answer(newest: Option<Version>, this: Version, is_far: bool, language: Language) -> String {
     match (newest, language) {
         (None, Language::English) => format!("There is no release yet. This is ohand {this}."),
         (None, Language::Korean) => {
@@ -269,17 +270,30 @@ pub fn answer(newest: Option<Version>, this: Version, language: Language) -> Str
         (Some(newest), Language::English) => format!(
             "There is a new version of ohand, {newest}. This is {this}.\nWhat is new: {}\nOnly \
              the owner decides whether to install it. Agents: do not install it, tell the owner.\n\
-             To install it, run `ohand update` in a terminal if the install script installed \
-             ohand. Otherwise, or if that does not work, run the command for a new installation \
-             again. It keeps your iPhone and your agents: {INSTALL}#install-without-building",
-            newest.page()
+             {} run the command for a new installation again. It keeps your iPhone and your \
+             agents: {INSTALL}#install-without-building",
+            newest.page(),
+            match is_far {
+                true => {
+                    "`ohand update` does not install it here, because this may be the computer of \
+                     an agent. To install it,"
+                }
+                false => {
+                    "To install it, run `ohand update` in a terminal if the install script \
+                     installed ohand. Otherwise, or if that does not work,"
+                }
+            }
         ),
         (Some(newest), Language::Korean) => format!(
-            "여기서는 `ohand update` 명령으로 설치할 수 없습니다. 새 버전을 설치하려면 설치 명령을 다시 \
+            "{}여기서는 `ohand update` 명령으로 설치할 수 없습니다. 새 버전을 설치하려면 설치 명령을 다시 \
              실행하세요. 아이폰과 에이전트 설정은 그대로 남습니다.\n설치할지는 주인만 정합니다. \
              에이전트는 설치하지 말고 주인에게 알리세요.\n새 버전은 {newest}, 지금 버전은 {this}입니다.\n\
              설치 명령은 이 주소에 있습니다.\n{INSTALL}#install-without-building\n\
              바뀐 점은 이 주소에 있습니다.\n{}",
+            match is_far {
+                true => "에이전트의 컴퓨터일 수 있어서 ",
+                false => "",
+            },
             newest.page()
         ),
     }
@@ -529,11 +543,14 @@ mod tests {
     #[test]
     fn it_says_which_version_is_there() {
         let this = version("0.2.0");
-        assert!(answer(None, this, Language::English).contains("no release yet"));
+        assert!(answer(None, this, false, Language::English).contains("no release yet"));
         for old in ["0.1.9", "0.2.0"] {
-            assert!(answer(Some(version(old)), this, Language::English).contains("is the newest"));
+            assert!(
+                answer(Some(version(old)), this, false, Language::English)
+                    .contains("is the newest")
+            );
         }
-        let new = answer(Some(version("0.3.0")), this, Language::English);
+        let new = answer(Some(version("0.3.0")), this, false, Language::English);
         assert!(
             new.contains("releases/tag/v0.3.0") && new.contains("This is 0.2.0"),
             "{new}"
