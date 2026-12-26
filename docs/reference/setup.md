@@ -35,11 +35,14 @@ It goes through these steps:
    It first says that the computer of your agent has to reach this one over Tailscale. For an agent in the cloud, see
    [Use a cloud agent](../guides/cloud-agent.md).
    You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
-   The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
-   on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An
-   invitation from `ohand invite` never does that.
-8. When the first tap or other input of your agent arrived, not only the opening of an app, setup asks you to check the result with the agent. If none
-   comes within 90 seconds after the first action, it says that too. Then it asks whether the server should start by itself when you log in.
+   The first message asks the agent to open Calculator. It asks for one tap on 7 only when the display is zero,
+   All Clear is available and no calculation is in progress.
+   It asks the agent to leave an existing 7 alone and never clear or retry. This is an instruction to the agent.
+   It does not limit the agent's permissions. An invitation from `ohand invite` includes no such task.
+8. Setup reports when the agent sends a tap, scroll or text. Ask the agent what changed.
+   Opening an app or finishing a batch alone cannot confirm input. The log does not list the steps in a batch.
+   After 90 seconds with only that evidence, setup says it could not confirm a tap.
+   Then it asks whether the server should start by itself when you log in.
    The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 
 When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
@@ -113,7 +116,7 @@ on and setup says why.
 - While `ohand serve` runs, it checks nothing and pairs nothing. For a new pairing it waits until you stop the server.
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
-**How it was tested:** only with a pretend iPhone, a pretend pairing and a stand-in for the `tailscale` command. Not yet
-to the end with a real iPhone, or with a screen reader. The way to the passcode was followed on one iPhone in Korean (iOS
-27.2.1). What follows the passcode was not seen, and neither were the English names
-of the two lists and of the button to confirm.
+**How it was tested:** [an earlier run on macOS](https://github.com/oobg/orchardhand/issues/111#issuecomment-8061930016) reached the first tap
+on a real iPhone. The new invitation and setup messages were checked with a pretend iPhone and terminal.
+They have not been tried with a real agent or a screen reader.
+The menus up to the passcode were checked in Korean on iOS 27.2.1. The English list and button names are unconfirmed.

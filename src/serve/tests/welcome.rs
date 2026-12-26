@@ -954,6 +954,10 @@ async fn only_the_setup_lets_the_agent_start_at_once_and_says_so_before() {
         let owner = async {
             someone.hears(Line::OtherWays).await;
             assert_eq!(someone.count(Line::WillTry), usize::from(starts));
+            assert_eq!(someone.count(Line::TrySeven), 0);
+            assert_eq!(someone.said().contains("only at zero"), starts);
+            let korean = Said::from(Line::WillTry).told_in(Language::Korean, "ohand");
+            assert!(korean.contains("0일 때만"));
             let page = http().get(&home.page).send().await.unwrap();
             let page = page.text().await.unwrap();
             // Before the button, and next to the text.
@@ -962,11 +966,21 @@ async fn only_the_setup_lets_the_agent_start_at_once_and_says_so_before() {
                 if starts { 2 } else { 0 }
             );
             assert_eq!(page.contains("Your agent now opens"), starts);
+            assert_eq!(page.contains("only at zero"), starts);
+            let korean = http().get(&home.page).header("Accept-Language", "ko");
+            let korean = korean.send().await.unwrap().text().await.unwrap();
+            assert_eq!(korean.contains("0일 때만"), starts);
             types.send("c").unwrap();
             someone.hears(Line::Copied).await;
             let text = someone.copied.lock().unwrap().clone().unwrap();
             assert_eq!(text.contains(TASK), starts, "{text}");
             assert_eq!(text.contains("Only once"), starts);
+            if starts {
+                let task = text.split_once("Only once").unwrap().1;
+                assert!(task.contains("already shows 7"));
+                assert!(task.contains("iphone_tap only if the display is zero, All Clear"));
+                assert!(task.contains("Do not clear or retry"));
+            }
             home.log_in(&text).await
         };
         let (done, login) = tokio::join!(someone.is_invited(), owner);
@@ -1145,11 +1159,15 @@ async fn says_when_it_is_not_known_whether_the_agent_stopped() {
 #[tokio::test]
 async fn stopping_the_command_ends_the_invitation() {
     let home = home().await;
+    let rules = crate::cli::rules::Rules::in_folder(home.server.store.dir().into());
     let (someone, types) = Someone::new(&home);
     let going = someone.is_invited();
     let text = tokio::select! {
         _ = going => panic!("it goes on"),
         text = async {
+            someone.hears(Line::OtherWays).await;
+            // The optional screen and tap checks use the same command gate.
+            assert_eq!(rules.arrive().unwrap_err().code, "taken_over");
             types.send("a").unwrap();
             someone.hears(Line::PageDigits).await;
             let made = home.send("/invite", &someone.code()).await.1;
@@ -1157,6 +1175,7 @@ async fn stopping_the_command_ends_the_invitation() {
         } => text,
     };
     assert_eq!((home.step(), home.is_taken()), (Step::Over, false));
+    assert!(rules.arrive().is_ok());
     assert!(!someone.said().contains("not known"), "{}", someone.said());
     assert_eq!(home.log_in(&text).await.0, 400);
 }

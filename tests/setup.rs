@@ -499,6 +499,16 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
     assert!(world.run(&folder).await);
     let lines = [Line::AlreadyPaired, Line::Connecting, Line::Connected];
     assert_eq!(world.lines(), lines);
+
+    // Listening adds no question about the optional tap, even on the first run.
+    let folder = untouched();
+    let world = Pretend::ready().there();
+    world.listens.set(Some("y"));
+    assert!(world.run(&folder).await);
+    assert_eq!(world.count(Line::Listens), 1);
+    assert_eq!(world.count(Line::TrySeven), 0);
+    assert!(world.run(&folder).await);
+    assert_eq!(world.lines(), lines);
 }
 
 #[tokio::test(start_paused = true)]

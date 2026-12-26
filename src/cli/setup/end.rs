@@ -380,7 +380,7 @@ enum Agent {
     /// And it cannot get one with this invitation.
     Ended,
     Waits,
-    /// It opened an app, or something of it arrived only in part.
+    /// It opened an app or the log cannot confirm a separate input.
     Began,
     /// All of an input after that arrived.
     Used,
@@ -400,7 +400,10 @@ fn agent(store: &Store, invitation: &str) -> Option<Agent> {
     let mut now = Agent::Waits;
     for entry in its {
         match News::of_entry(entry) {
-            Some(News::Agent(Act::Open, Ended::Sent) | News::Agent(_, Ended::Partly)) => {
+            // A batch can just open an app. Its log has counts, not the steps.
+            Some(
+                News::Agent(Act::Open | Act::Other, Ended::Sent) | News::Agent(_, Ended::Partly),
+            ) => {
                 now = Agent::Began;
             }
             Some(News::Agent(_, Ended::Sent)) => return Some(Agent::Used),
@@ -464,18 +467,14 @@ mod tests {
             ("iphone_open_app", "sent"),
             ("iphone_tap", "not_sent"),
             ("iphone_batch", "sent 1 of 3"),
+            // A whole batch may just open Calculator and wait for it.
+            ("iphone_batch", "sent 1 of 1"),
+            ("iphone_batch", "sent 3 of 3"),
         ] {
             journal::write(&store, Kind::Action, &id, "-", action, result);
             assert_eq!(agent(&store, "one"), Some(Agent::Began), "{action}");
         }
-        journal::write(
-            &store,
-            Kind::Action,
-            &id,
-            "-",
-            "iphone_batch",
-            "sent 3 of 3",
-        );
+        journal::write(&store, Kind::Action, &id, "-", "iphone_tap", "sent");
         assert_eq!(agent(&store, "one"), Some(Agent::Used));
         assert_eq!(agent(&store, "two"), Some(Agent::Ended));
     }

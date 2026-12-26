@@ -37,6 +37,9 @@ time all 60 times that `iphone_status` asked, which asks in the same way. Whethe
 
 ## Before inviting an agent
 
+While setup waits for you to invite an agent, it pauses these checks. Press Control-C before making the
+invitation. Run `ohand setup` again after the check to continue with the saved pairing.
+
 On the computer, run `ohand status --read` with an unprotected app open on the paired iPhone.
 It checks for a complete list of screen elements without printing their contents, taking a picture or sending input.
 It uses the usual background connection, starting one if needed. The cable and the runner only get a connection check.

@@ -347,8 +347,8 @@ lines! {
         "Until it is connected, your other agents cannot use the iPhone."
         "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
     WillTry
-        "When you paste the invitation, your agent opens the Calculator and presses 7. Keep the iPhone unlocked for that."
-        "초대를 붙여 넣으면 에이전트가 계산기를 열고 7을 누릅니다. 그때까지 아이폰이 잠기지 않게 두세요.";
+        "Keep the iPhone unlocked. The invitation asks your agent to open Calculator and press 7 once only at zero with no calculation in progress."
+        "아이폰이 잠기지 않게 두세요. 초대하면 에이전트가 계산기를 열고 진행 중인 계산 없이 표시가 0일 때만 7을 한 번 누릅니다.";
     MustReach
         "Your agent's computer has to reach this one over Tailscale."
         "에이전트의 컴퓨터에서 Tailscale로 이 컴퓨터에 연결할 수 있어야 합니다.";
@@ -410,11 +410,11 @@ lines! {
         "Your agent is connected. It runs on {detail}."
         "에이전트가 {detail}에서 연결했습니다.";
     TriesIt
-        "Now it opens the Calculator and presses 7. If nothing happens, ask it to do that."
-        "이제 에이전트가 계산기를 열고 7을 누릅니다. 아무 일도 없으면 그렇게 해 달라고 하세요.";
+        "If Calculator already shows 7, your agent should leave it alone. Ask what it found."
+        "계산기에 이미 7이 표시되면 에이전트는 그대로 두어야 합니다. 무엇을 확인했는지 물어보세요.";
     AskIt
-        "Ask it to open the Calculator and press 7."
-        "계산기를 열고 7을 눌러 달라고 해 보세요.";
+        "Ask your agent to open Calculator and tell you what it shows without pressing a key."
+        "에이전트에게 계산기를 열고 아무 키도 누르지 않은 채 표시된 내용을 알려 달라고 하세요.";
     YouHaveControl
         "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
         "아직 에이전트가 아이폰을 쓰지 못하게 해 두셨습니다. 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
@@ -555,8 +555,8 @@ lines! {
         "Your agent sent input. Ask it what changed on the screen. To take the iPhone back at any time, run `{ohand} take`."
         "에이전트가 입력을 보냈습니다. 화면에서 무엇이 바뀌었는지 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     OnlyBegan
-        "Your agent used your iPhone, but I did not see that it pressed 7. Ask it what happened. To take the iPhone back at any time, run `{ohand} take`."
-        "에이전트가 아이폰을 썼지만, 7을 눌렀는지는 확인하지 못했습니다. 어떻게 됐는지 에이전트에게 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+        "I could not confirm a tap. Ask your agent what Calculator showed. To take the iPhone back at any time, run `{ohand} take`."
+        "눌렀는지 확인하지 못했습니다. 계산기에 무엇이 표시됐는지 에이전트에게 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     AtLogin
         "Start ohand by itself when you log in to this computer? Then you can close this window. For yes, type y and press Return. For no, only press Return."
         "로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
