@@ -122,6 +122,7 @@ struct State {
     preparations: usize,
     is_preparing: bool,
     ready: bool,
+    has_keys: bool,
     finger: bool,
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
@@ -192,6 +193,7 @@ impl Default for Fake {
             preparations: 0,
             is_preparing: false,
             ready: false,
+            has_keys: false,
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
@@ -291,6 +293,11 @@ impl Fake {
     /// Whether it was made ready for touches or keys and not released since.
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// Whether our keyboard is connected, which hides the one on the screen.
+    pub fn has_keys(&self) -> bool {
+        self.state().has_keys
     }
 
     /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
@@ -714,7 +721,7 @@ impl Device for Fake {
         Ok(())
     }
 
-    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+    async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         if self.state().trouble == Trouble::SlowStart {
             tokio::time::sleep(SLOW).await;
         }
@@ -734,11 +741,18 @@ impl Device for Fake {
         let mut state = self.state();
         state.is_preparing = false;
         state.ready = true;
+        state.has_keys |= input == Input::Keys;
         Ok(())
     }
 
     async fn release(&mut self) {
-        self.state().ready = false;
+        let mut state = self.state();
+        (state.ready, state.has_keys) = (false, false);
+    }
+
+    async fn unplug_keys(&mut self) -> bool {
+        self.state().has_keys = false;
+        true
     }
 
     fn changes(&mut self) -> Option<Changes> {

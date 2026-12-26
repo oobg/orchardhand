@@ -184,22 +184,48 @@ pub async fn keep<C: Connect>(
 
 /// The same for whoever has the right already.
 pub async fn keep_claimed<C: Connect>(
-    _claim: Claim,
+    claim: Claim,
     dir: &Path,
     address: Address,
     connect: C,
     idle: Duration,
 ) -> io::Result<()> {
-    keep_with(dir, address, connect, idle, Arc::new(OnePassword)).await
+    keep_with_patience(claim, dir, address, connect, idle, PATIENCE).await
+}
+
+/// Only the tests call this by itself, so that they do not wait for a minute. No command
+/// and no setting changes how long a request waits for the others.
+#[doc(hidden)]
+pub async fn keep_with_patience<C: Connect>(
+    _claim: Claim,
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+    patience: Duration,
+) -> io::Result<()> {
+    keep_all(dir, address, connect, idle, Arc::new(OnePassword), patience).await
 }
 
 /// With passwords from there. Whoever calls this has the right to keep it.
+#[cfg(test)]
 pub(crate) async fn keep_with<C: Connect>(
     dir: &Path,
     address: Address,
     connect: C,
     idle: Duration,
     vault: Arc<dyn Vault>,
+) -> io::Result<()> {
+    keep_all(dir, address, connect, idle, vault, PATIENCE).await
+}
+
+async fn keep_all<C: Connect>(
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+    vault: Arc<dyn Vault>,
+    patience: Duration,
 ) -> io::Result<()> {
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
@@ -229,6 +255,7 @@ pub(crate) async fn keep_with<C: Connect>(
         watching: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
         working: AtomicUsize::new(0),
+        patience,
         sending: AtomicUsize::new(0),
         leaving: CancellationToken::new(),
         ending: CancellationToken::new(),
@@ -333,6 +360,8 @@ struct Keeper {
     noted: AtomicU32,
     /// How many clients wait for the answer to a request.
     working: AtomicUsize,
+    /// How long a request waits for the others before it is given up.
+    patience: Duration,
     /// How many of them have an answer that is on its way. Counts from before the next
     /// one has its turn.
     sending: AtomicUsize,
@@ -697,7 +726,7 @@ impl Keeper {
                   }
               }
               // Turning the screen off is never given up.
-              () = sleep_until(came + PATIENCE), if !request.only_locks() => {
+              () = sleep_until(came + self.patience), if !request.only_locks() => {
                   let answer = Answer::refused(request, Why::new(Code::Busy, GIVEN_UP));
                   let answer = FromKeeper::Done(Box::new(answer));
                   let _ = wire::send(&mut to, &answer, &[]).await;
@@ -1711,6 +1740,13 @@ fn detach(command: &mut Command) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The test that waits for it has a shorter one.
+    #[test]
+    fn a_command_is_given_up_after_the_minute_that_it_names() {
+        assert_eq!(PATIENCE, Duration::from_secs(60));
+        assert!(GIVEN_UP.contains("more than 60 seconds"));
+    }
 
     /// As a program has the files that this process starts while it holds them.
     #[test]
