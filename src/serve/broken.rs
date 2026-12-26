@@ -164,7 +164,17 @@ async fn follow_with<W: Future<Output = Way>>(
 ) {
     let mut breaks = Breaks::default();
     loop {
-        let news = link().and_then(|link| breaks.see(&link, Instant::now()));
+        let link = link();
+        let news = link
+            .as_ref()
+            .and_then(|link| breaks.see(link, Instant::now()));
+        // A voice session cannot wait for the public warning or resume after a short break.
+        feed.link_down(match link {
+            Some(Link::Up) => false,
+            Some(Link::Down { .. }) => true,
+            Some(Link::Quiet) => breaks.is_told,
+            _ => breaks.was_up,
+        });
         note(&breaks, news, &feed);
         match news {
             Some(News::Lost(cause)) => {
@@ -278,6 +288,27 @@ mod tests {
             assert_eq!(lines.next().unwrap().trim_end(), reason);
             assert_eq!(lines.next(), Some(step));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn even_a_short_break_changes_the_link_generation() {
+        let feed = Feed::new(Path::new("/nowhere"), CancellationToken::new());
+        let link = Arc::new(Mutex::new(Some(Link::Up)));
+        let current = link.clone();
+        let _following = AbortOnDropHandle::new(tokio::spawn(follow_with(
+            move || current.lock().unwrap().clone(),
+            || async { Way::default() },
+            feed.clone(),
+            |_| panic!("no public warning for a short break"),
+        )));
+        sleep(LOOK * 2).await;
+        let first = feed.link_generation().unwrap();
+        *link.lock().unwrap() = Some(down(REFUSED));
+        sleep(LOOK * 2).await;
+        assert!(feed.link_generation().is_none());
+        *link.lock().unwrap() = Some(Link::Up);
+        sleep(LOOK * 2).await;
+        assert_ne!(feed.link_generation().unwrap(), first);
     }
 
     #[tokio::test(start_paused = true)]
