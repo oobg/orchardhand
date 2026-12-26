@@ -410,7 +410,7 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
             let has_why = text.to_lowercase().contains(why);
             assert!(!ok && has_why, "{command}: {text}");
             assert!(text.contains("state.json") && text.contains("delete it"));
-            let is_told = text.contains("You have control") && text.contains("Look at the iPhone");
+            let is_told = text.contains("You have control") && text.contains("restart the iPhone");
             assert_eq!(is_told, command == "take", "{command}: {text}");
         }
         if file.is_dir() {

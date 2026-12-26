@@ -1,0 +1,308 @@
+//! Tells once when the iPhone cannot be reached any more, and once when it is back.
+//! Somebody who does not see the screen would otherwise wait for nothing.
+
+use std::fmt::Write as _;
+
+use tokio::time::{Duration, Instant, sleep};
+
+use super::greeting;
+use crate::{
+    cli::{
+        cause::{Cause, by_line},
+        setup::words::{Language, Line, Words},
+        way::Way,
+    },
+    control::Link,
+    notices::{Feed, Kind},
+};
+
+/// A break that is over by then is not worth a word.
+const SHORT: Duration = Duration::from_secs(10);
+/// The same while the connection is still open, but nothing comes back. An iPhone that
+/// sleeps may do that, and to say so again and again would be worse than to say it late.
+/// Not measured with a real iPhone yet.
+const ASLEEP: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum News {
+    Lost(Cause),
+    /// It answers, and waits for something that only the owner can do.
+    Waits(Cause),
+    Back,
+}
+
+#[derive(Default)]
+struct Breaks {
+    /// Before the first connection nothing can be lost.
+    was_up: bool,
+    /// Since when nothing comes back, with or without a connection.
+    silent: Option<Instant>,
+    /// Since when there is no connection.
+    down: Option<Instant>,
+    is_told: bool,
+    /// What the owner was asked to do.
+    asked: Option<Cause>,
+}
+
+impl Breaks {
+    fn see(&mut self, link: &Link, now: Instant) -> Option<News> {
+        let cause = match link {
+            Link::Up => {
+                let was_told = self.is_told || self.asked.is_some();
+                *self = Self {
+                    was_up: true,
+                    ..Self::default()
+                };
+                return was_told.then_some(News::Back);
+            }
+            Link::Preparing(what) => Cause::of(what),
+            Link::Down { error, .. } => Cause::of(error),
+            Link::Connecting | Link::Quiet => Cause::NoAnswer,
+        };
+        if matches!(link, Link::Preparing(_)) || is_for_the_owner(cause) {
+            // It answers, so it is not lost.
+            (self.silent, self.down) = (None, None);
+            if !is_for_the_owner(cause) || self.asked == Some(cause) {
+                return None;
+            }
+            self.asked = Some(cause);
+            return Some(News::Waits(cause));
+        }
+        if !self.was_up || self.is_told {
+            return None;
+        }
+        let silent = *self.silent.get_or_insert(now);
+        let down = match link {
+            Link::Quiet => None,
+            _ => Some(*self.down.get_or_insert(now)),
+        };
+        self.down = down;
+        self.is_told = now.duration_since(silent) >= ASLEEP
+            || down.is_some_and(|down| now.duration_since(down) >= SHORT);
+        self.is_told.then_some(News::Lost(match cause {
+            // That it broke is told already, and nothing answered since.
+            Cause::Lost | Cause::Connecting => Cause::NoAnswer,
+            cause => cause,
+        }))
+    }
+}
+
+fn is_for_the_owner(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Locked | Cause::DeveloperMode | Cause::Asks | Cause::AsksLocation
+    )
+}
+
+/// What to do. The reason comes before it, unless there are several possible ones: those
+/// are long to hear, and the steps go through them anyway.
+fn with_steps(line: Line, cause: Cause) -> Words {
+    Words::of(line, |language| {
+        let (means, next) = match language {
+            Language::English => cause.without_message(),
+            Language::Korean => cause.without_message_in_korean(),
+        };
+        let mut text = String::new();
+        let _ = match next.starts_with("1. ") {
+            true => write!(text, "\n{}", by_line(next)),
+            false => write!(text, "{means} {next}"),
+        };
+        text
+    })
+}
+
+/// Never ends. `link` is `None` before anyone connected. `way` is what Tailscale knows
+/// about the iPhone.
+pub(super) async fn follow<W: Future<Output = Way>>(
+    link: impl Fn() -> Option<Link>,
+    way: impl Fn() -> W,
+    feed: Feed,
+) {
+    follow_with(link, way, feed, |words| greeting::say(&words)).await;
+}
+
+async fn follow_with<W: Future<Output = Way>>(
+    link: impl Fn() -> Option<Link>,
+    way: impl Fn() -> W,
+    feed: Feed,
+    say: impl Fn(Words),
+) {
+    let mut breaks = Breaks::default();
+    loop {
+        match link().and_then(|link| breaks.see(&link, Instant::now())) {
+            Some(News::Lost(cause)) => {
+                feed.tell(Kind::Lost);
+                let cause = cause.with(&way().await);
+                say(with_steps(Line::ConnectionLost, cause));
+            }
+            Some(News::Waits(cause)) => say(with_steps(Line::IphoneWaits, cause)),
+            Some(News::Back) => say(Line::ConnectionBack.into()),
+            None => {}
+        }
+        sleep(LOOK).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    use tokio::sync::broadcast;
+    use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+
+    use super::*;
+    use crate::cli::way::Peer;
+
+    struct Server {
+        link: Arc<Mutex<Option<Link>>>,
+        said: Arc<Mutex<Vec<Words>>>,
+        notices: broadcast::Receiver<crate::notices::Notice>,
+        _following: AbortOnDropHandle<()>,
+    }
+
+    impl Server {
+        fn new(peer: Peer) -> Self {
+            let link = Arc::new(Mutex::new(None));
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let feed = Feed::new(Path::new("/nowhere"), CancellationToken::new());
+            let notices = feed.listen();
+            let (now, heard) = (link.clone(), said.clone());
+            let following = tokio::spawn(follow_with(
+                move || now.lock().unwrap().clone(),
+                move || async move {
+                    Way {
+                        peer,
+                        ..Way::default()
+                    }
+                },
+                feed,
+                move |words| heard.lock().unwrap().push(words),
+            ));
+            Self {
+                link,
+                said,
+                notices,
+                _following: AbortOnDropHandle::new(following),
+            }
+        }
+
+        /// What is said while it stays so.
+        async fn becomes(&self, link: Link, seconds: u64) -> Vec<Words> {
+            *self.link.lock().unwrap() = Some(link);
+            sleep(Duration::from_secs(seconds)).await;
+            std::mem::take(&mut *self.said.lock().unwrap())
+        }
+
+        fn told(&mut self) -> usize {
+            std::iter::from_fn(|| self.notices.try_recv().ok())
+                .inspect(|notice| assert_eq!(notice.kind, Kind::Lost))
+                .count()
+        }
+    }
+
+    fn down(error: &str) -> Link {
+        Link::Down {
+            error: error.into(),
+            failures: 1,
+            retry_in: Duration::ZERO,
+        }
+    }
+
+    const REFUSED: &str = "connecting to port 1: connection refused";
+    const LOCKED: &str = "The iPhone is locked. Unlock it to continue.";
+    const MOUNTING: &str = "Mounting Apple's developer disk image, needed after every restart...";
+
+    fn lines(said: &[Words]) -> Vec<Line> {
+        said.iter().map(|words| words.line).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn says_a_long_break_once_and_its_end_once() {
+        let mut server = Server::new(Peer::Unknown);
+        // It was never there.
+        assert_eq!(server.becomes(down(REFUSED), 60).await, []);
+        assert_eq!(server.becomes(Link::Up, 60).await, []);
+        // Back in time, also when it comes and goes.
+        for _ in 0..3 {
+            assert_eq!(server.becomes(down(REFUSED), 8).await, []);
+            assert_eq!(server.becomes(Link::Up, 1).await, []);
+        }
+        assert_eq!(server.becomes(Link::Connecting, 8).await, []);
+        assert_eq!(server.told(), 0);
+        let lost = server.becomes(down(REFUSED), 8).await;
+        assert_eq!(lines(&lost), [Line::ConnectionLost]);
+        assert_eq!(server.told(), 1);
+        assert_eq!(server.becomes(Link::Connecting, 600).await, []);
+        let back = server.becomes(Link::Up, 600).await;
+        assert_eq!(lines(&back), [Line::ConnectionBack]);
+        assert_eq!(server.told(), 0, "only the loss is an event");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_iphone_that_may_sleep_gets_a_minute() {
+        let mut server = Server::new(Peer::Unknown);
+        assert_eq!(server.becomes(Link::Up, 1).await, []);
+        assert_eq!(server.becomes(Link::Quiet, 58).await, []);
+        assert_eq!(server.becomes(Link::Up, 1).await, []);
+        // Without a connection it is no longer only asleep.
+        assert_eq!(server.becomes(Link::Quiet, 40).await, []);
+        assert_eq!(server.becomes(down(REFUSED), 8).await, []);
+        assert_eq!(server.becomes(down(REFUSED), 4).await.len(), 1);
+        assert_eq!(server.becomes(Link::Up, 1).await.len(), 1);
+        assert_eq!(server.becomes(Link::Quiet, 58).await, []);
+        assert_eq!(server.becomes(Link::Quiet, 4).await.len(), 1);
+        assert_eq!(server.told(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_restart_only_the_owner_is_asked_to_unlock() {
+        let mut server = Server::new(Peer::Unknown);
+        assert_eq!(server.becomes(Link::Up, 1).await, []);
+        assert_eq!(server.becomes(down(REFUSED), 5).await, []);
+        let asked = server.becomes(Link::Preparing(LOCKED.into()), 300).await;
+        assert_eq!(lines(&asked), [Line::IphoneWaits]);
+        let korean = asked[0].told_in(Language::Korean, "ohand");
+        assert!(korean.contains(Cause::Locked.in_korean().1), "{korean}");
+        assert_eq!(server.becomes(down("it stayed locked"), 300).await, []);
+        let preparing = Link::Preparing(MOUNTING.into());
+        assert_eq!(server.becomes(preparing.clone(), 300).await, []);
+        let back = server.becomes(Link::Up, 60).await;
+        assert_eq!(lines(&back), [Line::ConnectionBack]);
+        // Nothing to do, and nothing to say.
+        assert_eq!(server.becomes(preparing, 300).await, []);
+        assert_eq!(server.becomes(Link::Up, 60).await, []);
+        assert_eq!(server.told(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn says_what_helps_against_this_reason() {
+        for (peer, error, cause) in [
+            (Peer::Unknown, REFUSED, Cause::Refused),
+            (Peer::Offline, "it timed out", Cause::Offline),
+            (Peer::Unknown, "the connection was lost", Cause::NoAnswer),
+            (
+                Peer::Unknown,
+                "Tailscale is not running here",
+                Cause::NoTailscale,
+            ),
+            (Peer::Unknown, "something new", Cause::Unknown),
+        ] {
+            let server = Server::new(peer);
+            server.becomes(Link::Up, 1).await;
+            let lost = server.becomes(down(error), 20).await;
+            assert_eq!(lines(&lost), [Line::ConnectionLost]);
+            let english = lost[0].told_in(Language::English, "ohand");
+            let korean = lost[0].told_in(Language::Korean, "ohand");
+            let next = (
+                cause.without_message().1,
+                cause.without_message_in_korean().1,
+            );
+            assert!(english.contains(&by_line(next.0)), "{error}: {english}");
+            assert!(korean.contains(&by_line(next.1)), "{error}: {korean}");
+        }
+    }
+}

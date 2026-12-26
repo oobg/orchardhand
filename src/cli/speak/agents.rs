@@ -8,10 +8,13 @@ use std::{io, time::Duration};
 
 use tokio::time::sleep;
 
-use super::News;
-use crate::serve::{
-    journal::{Entry, Recent},
-    state::Store,
+use super::{News, Words};
+use crate::{
+    elements::Language,
+    serve::{
+        journal::{Entry, Recent},
+        state::Store,
+    },
 };
 
 /// How often the log is looked at. Nothing is read while it stays the same.
@@ -46,7 +49,10 @@ impl News {
     pub fn of_entry(entry: &Entry) -> Option<Self> {
         let result = entry.result.as_str();
         if result.contains("may still be pressed") {
-            return Some(Self::Refused("A finger may still be down. Look after it."));
+            return Some(Self::Refused(Words::new(
+                "A finger may still be down. Look after it.",
+                "손가락이 아직 눌려 있을 수 있습니다. 아이폰을 확인하세요.",
+            )));
         }
         if result.contains("taken over") {
             return None;
@@ -97,7 +103,7 @@ impl Acts {
         self.0.iter().any(|(_, ended)| *ended != Ended::Sent)
     }
 
-    pub fn words(&self) -> Vec<String> {
+    pub fn words(&self, language: Language) -> Vec<String> {
         let sent = self.0.iter().filter(|(_, ended)| *ended == Ended::Sent);
         let sent: Vec<_> = sent.map(|(act, _)| *act).collect();
         let mut said = Vec::new();
@@ -106,38 +112,79 @@ impl Acts {
                 true => *first,
                 false => Act::Other,
             };
-            let times = sent.len();
-            said.push(match (act, times) {
-                (Act::Tap, 1) => "An agent tapped.".into(),
-                (Act::Tap, _) => format!("Agents tapped {times} times."),
-                (Act::Scroll, 1) => "An agent scrolled.".into(),
-                (Act::Scroll, _) => format!("Agents scrolled {times} times."),
-                (Act::Open, 1) => "An agent opened an app.".into(),
-                (Act::Open, _) => format!("Agents opened apps {times} times."),
-                (Act::Type, 1) => "An agent typed.".into(),
-                (Act::Type, _) => format!("Agents typed {times} times."),
-                (Act::Other, 1) => "An agent did several steps.".into(),
-                (Act::Other, _) => format!("Agents did {times} things."),
+            said.push(match language {
+                Language::English => in_english(act, sent.len()),
+                Language::Korean => in_korean(act, sent.len()),
             });
         }
         for (wanted, words) in [
-            (Ended::Partly, "An agent did only a part of its steps."),
+            (
+                Ended::Partly,
+                Words::new(
+                    "An agent did only a part of its steps.",
+                    "에이전트가 여러 단계 중 일부만 했습니다.",
+                ),
+            ),
             (
                 Ended::Unclear,
-                "It is unclear if something from an agent arrived.",
+                Words::new(
+                    "It is unclear if something from an agent arrived.",
+                    "에이전트가 보낸 것이 도착했는지 알 수 없습니다.",
+                ),
             ),
-            (Ended::NotSent, "Something from an agent was not sent."),
+            (
+                Ended::NotSent,
+                Words::new(
+                    "Something from an agent was not sent.",
+                    "에이전트가 하려던 일이 아이폰에 보내지지 않았습니다.",
+                ),
+            ),
             (
                 Ended::Refused,
-                "An agent was refused. It has no permission.",
+                Words::new(
+                    "An agent was refused. It has no permission.",
+                    "권한이 없는 에이전트를 거절했습니다.",
+                ),
             ),
         ] {
             if self.0.iter().any(|(_, ended)| *ended == wanted) {
-                said.push(words.into());
+                said.push(words.told_in(language).into());
             }
         }
         said
     }
+}
+
+fn in_english(act: Act, times: usize) -> String {
+    match (act, times) {
+        (Act::Tap, 1) => "An agent tapped.".into(),
+        (Act::Tap, _) => format!("Agents tapped {times} times."),
+        (Act::Scroll, 1) => "An agent scrolled.".into(),
+        (Act::Scroll, _) => format!("Agents scrolled {times} times."),
+        (Act::Open, 1) => "An agent opened an app.".into(),
+        (Act::Open, _) => format!("Agents opened apps {times} times."),
+        (Act::Type, 1) => "An agent typed.".into(),
+        (Act::Type, _) => format!("Agents typed {times} times."),
+        (Act::Other, 1) => "An agent did several steps.".into(),
+        (Act::Other, _) => format!("Agents did {times} things."),
+    }
+}
+
+fn in_korean(act: Act, times: usize) -> String {
+    let times = match times {
+        1 if act == Act::Other => return "에이전트가 여러 단계를 했습니다.".into(),
+        times if act == Act::Other => return format!("에이전트가 {times}가지 일을 했습니다."),
+        1 => "한".into(),
+        times => times.to_string(),
+    };
+    let did = match act {
+        Act::Tap => "눌렀습니다",
+        Act::Scroll => "화면을 넘겼습니다",
+        Act::Open => "앱을 열었습니다",
+        Act::Type | Act::Other => "글자를 입력했습니다",
+    };
+    let space = if times == "한" { " " } else { "" };
+    format!("에이전트가 {times}{space}번 {did}.")
 }
 
 /// Tells what comes from now on. Only ends when the log cannot be read any more.
@@ -223,11 +270,12 @@ mod tests {
 
     #[test]
     fn several_are_told_together() {
-        let words = |all: &[(Act, Ended)]| {
+        let words_in = |language, all: &[(Act, Ended)]| {
             let mut acts = Acts::default();
             all.iter().for_each(|(act, ended)| acts.add(*act, *ended));
-            acts.words().join(" ")
+            acts.words(language).join(" ")
         };
+        let words = |all: &[_]| words_in(Language::English, all);
         let tap = (Act::Tap, Ended::Sent);
         assert_eq!(words(&[]), "");
         assert_eq!(words(&[tap]), "An agent tapped.");
@@ -237,6 +285,17 @@ mod tests {
         assert_eq!(
             words(&[tap, typed, lost, lost]),
             "Agents did 2 things. Something from an agent was not sent."
+        );
+        let korean = |all: &[_]| words_in(Language::Korean, all);
+        assert_eq!(korean(&[]), "");
+        assert_eq!(korean(&[tap]), "에이전트가 한 번 눌렀습니다.");
+        assert_eq!(
+            korean(&[typed, typed]),
+            "에이전트가 2번 글자를 입력했습니다."
+        );
+        assert_eq!(
+            korean(&[tap, typed, lost, lost]),
+            "에이전트가 2가지 일을 했습니다. 에이전트가 하려던 일이 아이폰에 보내지지 않았습니다."
         );
     }
 }

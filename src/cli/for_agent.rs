@@ -218,7 +218,7 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
     let text = RefCell::new(String::new());
     let at = Cell::new(At::Text);
     let (typed, is_right) = (Notify::new(), Cell::new(false));
-    let say = |words: &Words| world.say(words);
+    let say = |words: &Words| world.say(&words.for_agent());
     let ask = |line: Line| {
         world.say(&line.into());
         now.replace(vec![line.into()]);
@@ -228,6 +228,7 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
         false => {
             world.say(&Line::TextForAgent.into());
             world.show(&text.borrow());
+            world.say(&Line::TextEnds.into());
         }
     };
     let ready = |invitation: &str| {
@@ -249,7 +250,7 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
     let once = |line: Line| {
         if !told.borrow().contains(&line) {
             told.borrow_mut().push(line);
-            world.say(&line.into());
+            say(&line.into());
         }
     };
     let telling = Telling::new(&say, &now, true, world.has_pairings());
@@ -265,7 +266,12 @@ async fn help(world: &impl World, iphone: IpAddr, stand: &Cell<Stand>) -> Result
             typed.notify_one();
         }
         (At::Pairing, _) if telling.let_go() => {}
-        _ => now.borrow().iter().for_each(&say),
+        (at, _) => {
+            if at == At::Pairing {
+                telling.help(&once);
+            }
+            now.borrow().iter().for_each(|words| say(&words.again()));
+        }
     };
     let hints = async {
         // They are about the page on the iPhone.

@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 pub use super::link::{Invitation, Tried, Why};
 use super::{
-    Announced, Event, LIMITS, MODEL, NAME, is_iphone,
+    AGENT_NAME, Announced, Event, LIMITS, MODEL, is_iphone,
     link::{
         GREETING, LIFE, PHONES, ToFar, ToNear, VERSION, binding, is_answer, is_from_pairing,
         number, promise, read_message, receive, send, server, write_message,
@@ -483,7 +483,7 @@ fn entry(identifier: &str, tag: &str) -> Option<(Vec<(String, String)>, String)>
     if id != identifier || bytes.len() != 6 {
         return None;
     }
-    let host = PairableHostInfo::generate(NAME, MODEL);
+    let host = PairableHostInfo::generate(AGENT_NAME, MODEL);
     let mut records = host.mdns_txt_records(&id);
     let own = records.iter_mut().find(|(key, _)| key == "authTag")?;
     own.1 = tag.to_owned();
