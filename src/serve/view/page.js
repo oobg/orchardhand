@@ -276,9 +276,21 @@ const STATES = {
   unknown: T.unknown,
 };
 
+const PLACES = [
+  [T.top_left, T.top, T.top_right],
+  [T.at_left, T.middle, T.at_right],
+  [T.bottom_left, T.bottom, T.bottom_right],
+];
+
+/** Where the mark on the picture is, for whoever does not see it. */
+function place({ x, y }) {
+  const third = (part) => Math.min(2, Math.max(0, Math.floor(part * 3)));
+  return PLACES[third(y)][third(x)];
+}
+
 function describe(event) {
   switch (event.type) {
-    case "input.tap": return T.tap;
+    case "input.tap": return event.point ? `${T.tap}, ${place(event.point)}` : T.tap;
     case "input.scroll": return T.scroll;
     case "input.swipe": return T.swipe;
     case "input.key": return T.key;
