@@ -277,6 +277,7 @@ mod tests {
         /// As the control module has it.
         device: Watched<Fake>,
         store: Store,
+        screen: Memory,
         logins: Logins,
         feed: Feed,
         heard: Receiver<Notice>,
@@ -310,6 +311,7 @@ mod tests {
                 _following: AbortOnDropHandle::new(tokio::spawn(following)),
                 phone,
                 store,
+                screen,
                 logins,
                 feed,
                 heard,
@@ -478,7 +480,7 @@ mod tests {
             ["app.changed com.example.notes false"]
         );
 
-        let login = desk.logins.begin();
+        let login = desk.logins.begin(&desk.screen);
         assert_eq!(desk.shows(app(SHOP)).await, [""; 0]);
         desk.phone.stops_moving();
         assert_eq!(desk.told().await, [""; 0]);

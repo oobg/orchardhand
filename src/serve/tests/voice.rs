@@ -317,6 +317,26 @@ async fn one_chosen_agent_gets_a_request_and_its_answer_is_heard() {
     assert!(!server.voice.may_answer(&server.id));
 }
 
+/// A password that was typed may have been a part of it. A check types nothing.
+#[tokio::test]
+async fn a_request_is_not_given_out_again_after_a_login() {
+    for check in [true, false] {
+        let (both, phone) = heard(|_| {}).await;
+        let server = &both.server;
+        let (other, tokens) = connect(&server.store, Rights::ALL, &server.site.resource());
+        voice::choose(&server.store, &other).unwrap();
+        phone.say("one").await;
+        let request = next(server).await["request"].clone();
+        assert!(request.is_u64(), "{request}");
+        let login = json!({ "entry": "shop", "check": check });
+        result(server.call("iphone_login", login)).await;
+        server.store.update(|s| s.disconnect(&server.id)).unwrap();
+        let again = server.call_as(Some(&tokens.access), "iphone_next_request", json!({}));
+        let again = result(again).await["structuredContent"]["request"].clone();
+        assert_eq!(again, if check { request } else { Value::Null });
+    }
+}
+
 #[tokio::test]
 async fn a_request_is_done_at_most_once() {
     let (both, phone) = heard(|voice| voice.times.kept = Duration::from_secs(3)).await;

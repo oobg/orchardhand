@@ -184,110 +184,128 @@ enum StepCommand {
 
 /// Reads all lines before anything is done, so that a mistake in the last one
 /// does not stop halfway. Every step comes with the number of its line. `place` finds
-/// what a saved place stands for, and `zone` the zones with a name.
+/// what a saved place stands for, and `zone` the zones with a name. With `all`, every
+/// mistake is told and not only the first one.
 pub fn steps(
     text: &str,
+    all: bool,
     mut place: impl FnMut(&str) -> Result<Spot>,
     mut zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
 ) -> Result<Vec<(usize, Move)>> {
     let mut steps = Vec::new();
+    let mut mistakes: Vec<String> = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        let number = i + 1;
-        let step =
-            parse::<StepLine>(line).map_err(|e| Error::Invalid(format!("line {number}: {e}")))?;
-        let Some(StepLine { step }) = step else {
-            continue;
-        };
-        let chosen = |name, kind| {
-            Named::chosen(name, kind).map_err(|why| Error::Invalid(format!("line {number}: {why}")))
-        };
-        let step = match step {
-            StepCommand::Tap {
-                at,
-                y,
-                name,
-                kind,
-                double,
-                hold,
-                zone: inside,
-            } => {
-                let press = Press::from_options(double, hold);
-                let step = match (at, y) {
-                    (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
-                    (Some(Target::Center), None) => Move::Tap {
-                        x: 0.5,
-                        y: 0.5,
-                        press,
-                    },
-                    (Some(Target::Place(name)), None) => Move::TapSpot {
-                        spot: place(&name)
-                            .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
-                        press,
-                    },
-                    (None, None) => {
-                        let Named { name, kind, .. } = chosen(name, kind)?;
-                        Move::TapNamed { name, kind, press }
-                    }
-                    (Some(Target::Beside(..)), None) => {
-                        return Err(Error::Invalid(format!(
-                            "line {number}: a point beside a place does not work in run yet"
-                        )));
-                    }
-                    _ => {
-                        return Err(Error::Invalid(format!(
-                            "line {number}: give a point, a place or a name"
-                        )));
-                    }
-                };
-                match inside {
-                    None => step,
-                    Some(name) => zone(&name)
-                        .and_then(|zones| step.inside(zones))
-                        .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
-                }
-            }
-            StepCommand::Swipe { path, time, hold } => Move::Swipe {
-                path: super::swipe_path(&path, time, hold)
-                    .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
-            },
-            StepCommand::Pinch { x, y, zoom, time } => Move::Swipe {
-                path: super::pinch((x, y), zoom, time),
-            },
-            StepCommand::Rotate { x, y, by, time } => Move::Swipe {
-                path: super::rotation((x, y), by, time),
-            },
-            StepCommand::Type {
-                text,
-                keyboard,
-                name,
-                kind,
-            } => Move::Type {
-                text,
-                keyboard,
-                into: match (&name, kind) {
-                    (None, None) => None,
-                    _ => Some(chosen(name, kind)?),
-                },
-            },
-            StepCommand::Open { app, link } => Move::Open { app, link },
-            StepCommand::Home => Move::Go { to: Go::Home },
-            StepCommand::Back => Move::Go { to: Go::Back },
-            StepCommand::Recents => Move::Go { to: Go::Recents },
-            StepCommand::Wait { seconds } => {
-                if Duration::try_from_secs_f64(seconds).is_err() {
-                    return Err(Error::Invalid(format!(
-                        "line {number}: give the seconds as a number from 0"
-                    )));
-                }
-                Move::Wait { seconds }
-            }
-        };
-        steps.push((number, step));
+        match step((i + 1, line), &mut place, &mut zone) {
+            Ok(step) => steps.extend(step.map(|step| (i + 1, step))),
+            Err(mistake) if all => mistakes.push(mistake.to_string()),
+            Err(mistake) => return Err(mistake),
+        }
+    }
+    if !mistakes.is_empty() {
+        return Err(Error::Invalid(mistakes.join("\n")));
     }
     if steps.is_empty() {
         return Err(Error::Invalid("there are no steps in it".into()));
     }
     Ok(steps)
+}
+
+/// The step in one line. `None` for an empty one.
+fn step(
+    (number, line): (usize, &str),
+    place: &mut impl FnMut(&str) -> Result<Spot>,
+    zone: &mut impl FnMut(&str) -> Result<Vec<Bounds>>,
+) -> Result<Option<Move>> {
+    let step =
+        parse::<StepLine>(line).map_err(|e| Error::Invalid(format!("line {number}: {e}")))?;
+    let Some(StepLine { step }) = step else {
+        return Ok(None);
+    };
+    let chosen = |name, kind| {
+        Named::chosen(name, kind).map_err(|why| Error::Invalid(format!("line {number}: {why}")))
+    };
+    let step = match step {
+        StepCommand::Tap {
+            at,
+            y,
+            name,
+            kind,
+            double,
+            hold,
+            zone: inside,
+        } => {
+            let press = Press::from_options(double, hold);
+            let step = match (at, y) {
+                (Some(Target::Across(x)), Some(y)) => Move::Tap { x, y, press },
+                (Some(Target::Center), None) => Move::Tap {
+                    x: 0.5,
+                    y: 0.5,
+                    press,
+                },
+                (Some(Target::Place(name)), None) => Move::TapSpot {
+                    spot: place(&name)
+                        .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+                    press,
+                },
+                (None, None) => {
+                    let Named { name, kind, .. } = chosen(name, kind)?;
+                    Move::TapNamed { name, kind, press }
+                }
+                (Some(Target::Beside(..)), None) => {
+                    return Err(Error::Invalid(format!(
+                        "line {number}: a point beside a place does not work in run yet"
+                    )));
+                }
+                _ => {
+                    return Err(Error::Invalid(format!(
+                        "line {number}: give a point, a place or a name"
+                    )));
+                }
+            };
+            match inside {
+                None => step,
+                Some(name) => zone(&name)
+                    .and_then(|zones| step.inside(zones))
+                    .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+            }
+        }
+        StepCommand::Swipe { path, time, hold } => Move::Swipe {
+            path: super::swipe_path(&path, time, hold)
+                .map_err(|e| Error::Invalid(format!("line {number}: {e}")))?,
+        },
+        StepCommand::Pinch { x, y, zoom, time } => Move::Swipe {
+            path: super::pinch((x, y), zoom, time),
+        },
+        StepCommand::Rotate { x, y, by, time } => Move::Swipe {
+            path: super::rotation((x, y), by, time),
+        },
+        StepCommand::Type {
+            text,
+            keyboard,
+            name,
+            kind,
+        } => Move::Type {
+            text,
+            keyboard,
+            into: match (&name, kind) {
+                (None, None) => None,
+                _ => Some(chosen(name, kind)?),
+            },
+        },
+        StepCommand::Open { app, link } => Move::Open { app, link },
+        StepCommand::Home => Move::Go { to: Go::Home },
+        StepCommand::Back => Move::Go { to: Go::Back },
+        StepCommand::Recents => Move::Go { to: Go::Recents },
+        StepCommand::Wait { seconds } => {
+            if Duration::try_from_secs_f64(seconds).is_err() {
+                return Err(Error::Invalid(format!(
+                    "line {number}: give the seconds as a number from 0"
+                )));
+            }
+            Move::Wait { seconds }
+        }
+    };
+    Ok(Some(step))
 }
 
 #[cfg(test)]
@@ -297,6 +315,7 @@ mod tests {
     fn steps(text: &str) -> Result<Vec<(usize, Move)>> {
         super::steps(
             text,
+            false,
             |_| Err(Error::Invalid("there is no such place".into())),
             |_| Ok(Vec::new()),
         )
@@ -359,6 +378,19 @@ mod tests {
             assert!(error.starts_with("line 2:"), "{error}");
         }
         assert!(steps("# nothing").is_err());
+    }
+
+    #[test]
+    fn a_check_names_every_line_with_a_mistake() {
+        let text = "swipe up\ntap 0.5\n\nhome\nwait -1";
+        let no_place = |_: &str| Err(Error::Invalid("there is no such place".into()));
+        let told = super::steps(text, true, no_place, |_| Ok(Vec::new()));
+        let told = told.err().unwrap().to_string();
+        assert!(told.starts_with("line 2:"), "{told}");
+        assert!(told.contains("\nline 5:"), "{told}");
+        // A run ends at the first one.
+        let first = steps(text).err().unwrap().to_string();
+        assert!(!first.contains("line 5:"), "{first}");
     }
 
     #[test]

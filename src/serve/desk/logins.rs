@@ -10,6 +10,8 @@ use std::{
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
+use crate::cli::switcher::{Memory, Still};
+
 /// A picture is older than it seems, so this long afterwards one can still be from before.
 const LATE: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(50);
@@ -59,16 +61,22 @@ impl Drop for Login {
 }
 
 /// A login runs until this is dropped.
-pub(crate) struct Running(Logins);
+pub(crate) struct Running {
+    logins: Logins,
+    /// What is said about the screen stands still too.
+    screen: Option<Still>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
         #[cfg(test)]
         {
-            let at_end = self.0.now().for_tests.at_end.take();
+            let at_end = self.logins.now().for_tests.at_end.take();
             at_end.into_iter().for_each(|at_end| at_end());
         }
-        let mut now = self.0.now();
+        // Whoever waits for the end hears of the screen as it is then.
+        drop(self.screen.take());
+        let mut now = self.logins.now();
         now.is_running = false;
         now.ended = Some(Instant::now());
     }
@@ -119,9 +127,13 @@ impl Logins {
         }
     }
 
-    pub(crate) fn begin(&self) -> Running {
+    pub(crate) fn begin(&self, screen: &Memory) -> Running {
+        let screen = Some(screen.stands_still());
         self.now().is_running = true;
-        Running(self.clone())
+        Running {
+            logins: self.clone(),
+            screen,
+        }
     }
 
     /// Ends every login that is there now, also one that waits. `false` when there is none.
@@ -165,7 +177,7 @@ mod tests {
     fn no_picture_from_while_a_login_runs_is_shown() {
         let (logins, start) = (Logins::default(), Instant::now());
         assert!(logins.may_show(None, start));
-        let running = logins.begin();
+        let running = logins.begin(&Memory::new(None));
         assert!(!logins.may_show(None, start), "not even one from before");
         assert!(!logins.may_show(Some(start), Instant::now()));
         drop(running);

@@ -29,11 +29,9 @@ const LONG: Duration = Duration::from_secs(600);
 /// What `tailscale status --json` says about the iPhone, or a script in its place.
 #[cfg(unix)]
 fn tailscale(folder: &Folder, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let file = folder.0.join("bin").join("tailscale");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::program::write_program(&file, format!("#!/bin/sh\n{script}\n"));
 }
 
 #[cfg(unix)]
