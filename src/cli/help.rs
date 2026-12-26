@@ -1090,6 +1090,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "note restore",
+        notes: &[
+            "Also for a note that is marked because its app was updated: it says that the note is still right.",
+        ],
         examples: &["ohand note restore n3f9a"],
         ..NONE
     },
