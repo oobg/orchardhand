@@ -589,7 +589,7 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `key`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
@@ -625,6 +625,12 @@ swipe up
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
   the screen has two fields of the same type and name after the tap.
+- After `type`, use `key` to press `backspace`, `tab`, `up`, `down`, `left` or `right`. Only other keys and `wait` can
+  come between `type` and `key`. Before every key, the run reads the screen and stops unless the same field still has
+  the cursor and is not a password field. The run checks for changes to the text only before the first key after
+  `type`. After `tab`, tap a field again and use `type` before another key. No key works after `type --keyboard`
+  because the field was not read. `return` can send a text, so it is refused (`risky`). Press it after the run.
+  This was only tried with a pretend iPhone.
 - After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
   screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
@@ -1237,6 +1243,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and `slide` in `run`.
+- `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

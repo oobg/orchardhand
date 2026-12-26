@@ -1951,6 +1951,7 @@ impl Session {
                     | Move::TapInside { .. }
                     | Move::Swipe { .. }
                     | Move::Type { .. }
+                    | Move::Key { .. }
             )
         };
         match problems {
@@ -2934,6 +2935,9 @@ fn stand_in(step: &Move) -> control::Step {
     }
 }
 
+const RETURN_ALONE: &str = "Return can send a text, so it does not work as a step. Press it after the run, with \
+                            `ohand key return`";
+
 /// The second says why a tap by name chose nothing.
 fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
     let step = match step {
@@ -2959,6 +2963,8 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             clear: false,
             submit: false,
         },
+        Move::Key { key: Key::Return } => return Err(Why::new(Code::Risky, RETURN_ALONE)),
+        Move::Key { key } => control::Step::Key((*key).into()),
         Move::Open { app, link } => control::Step::Open(Launch {
             app: app.clone(),
             link: link.clone(),
