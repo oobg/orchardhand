@@ -1078,8 +1078,15 @@ async fn commands_get_nothing_of_settings_that_the_owner_opened() {
     tokio::time::sleep(Duration::from_secs(60)).await;
     let refused = ask(&mut session, named("General", None, None)).await;
     let why = refused.reason.unwrap();
-    assert_eq!((refused.outcome, &*why.code), (Ending::NotSent, "protected"));
-    assert!(why.message.contains("Read the screen again"), "{}", why.message);
+    assert_eq!(
+        (refused.outcome, &*why.code),
+        (Ending::NotSent, "protected")
+    );
+    assert!(
+        why.message.contains("Read the screen again"),
+        "{}",
+        why.message
+    );
     assert!(is_guided(&mut session).await);
     // Not without an end.
     for _ in 0..3 {
