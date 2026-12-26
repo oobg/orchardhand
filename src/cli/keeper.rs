@@ -300,7 +300,12 @@ async fn keep_all<C: Connect>(
         // Now and then, look whether the connection is still there.
         let now = Instant::now();
         let wake = (*keeper.last_used() + limit).min(now + IDLE_OFFLINE / 2);
-        // It may be over while something else still keeps this process. That takes a while.
+        // A stream of state requests can win every race with the timer. Check the
+        // deadline here, before another request can put the next look off.
+        if wake <= now && keeper.is_idle(clients.len()) && !keeper.is_breaking() {
+            break;
+        }
+        // Something else may still keep this process after the deadline.
         let wake = if wake > now { wake } else { now + LOOK_AGAIN };
         tokio::select! {
             client = listener.accept() => {
@@ -317,14 +322,7 @@ async fn keep_all<C: Connect>(
                     break;
                 }
             }
-            () = sleep_until(wake) => {
-                // Whether the connection is lost shows in a moment, and somebody may wait
-                // to hear that.
-                let is_over = keeper.last_used().elapsed() >= limit && !keeper.is_breaking();
-                if keeper.is_idle(clients.len()) && is_over {
-                    break;
-                }
-            }
+            () = sleep_until(wake) => {}
             () = keeper.stop.notified() => break,
             () = &mut handed_over => break,
             () = &mut told_to_end => break,
@@ -961,15 +959,17 @@ pub(crate) async fn tell_event(
 ) {
     let (mut from, mut to) = tokio::io::split(client);
     let hides = |app: &str| screens::is_unnamed(rules, app);
-    let telling = async {
-        let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
-        let told = FromKeeper::Told(waited.await.into());
-        wire::send(&mut to, &told, &[]).await
+    let waited = tokio::select! {
+        waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true) => waited,
+        _ = wire::until_left(&mut from) => return,
     };
-    tokio::select! {
-        _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
-    }
+    // On Windows the last bytes may still be in the pipe when send returns. Keep the
+    // answer until the reader leaves, just as for a command.
+    let taken = async {
+        wire::send(&mut to, &FromKeeper::Told(waited.into()), &[]).await?;
+        wire::until_left(&mut from).await
+    };
+    let _ = timeout(RECEIVING, taken).await;
 }
 
 /// Tells a client whenever something on the screen moved, until it leaves. Everything from
