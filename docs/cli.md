@@ -753,8 +753,16 @@ ohand do family "I am on my way"
 - When some steps are done already, the result is `partial`, with their number in `done`.
 - **`ohand preset list` shows how each of your presets went:** how often it worked and when it was last used. A `!` marks one
   that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
-  says what to do. Nothing is changed or removed by itself, and a mark or a count does not change what a preset may do or when
-  it asks. A step only counts as not fitting while the right app is in front and the whole screen was read. `--walk` counts too.
+  says what to do. Nothing is changed or removed by itself. A step only counts as not fitting while the right app is in front
+  and the whole screen was read. `--walk` counts too.
+- **A preset that goes on not fitting is not trusted any more.** This happens when it did not fit 3 times in a row, or once
+  after the app was updated. Then it only runs while a person is at the terminal, and says why. Without one it does nothing and
+  says `needs_person`. Agents do not see its name. When it works once, it is trusted again, and agents see it if you let
+  them before. A preset that often worked asks as much as any other.
+- For this, `ohand` asks the iPhone for its list of apps after some runs: once a day when a preset worked, and when it stops
+  fitting. It keeps only whether the version is the same as before. When the iPhone names no version, only the
+  3 times count. An update alone changes nothing, because each step is compared with the screen anyway. While the history is
+  off, nothing is counted.
 - **When the app calls a thing by a similar name now, `ohand do` proposes to change the preset.** It shows the saved step and the
   new one, and changes only the name in that step, only after you agree in the terminal. It does so when the right app is
   in front, the whole screen was read, and exactly one thing of the same type has the same words, or all of them and some more.
@@ -955,7 +963,8 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
   only your user can read, and it has no log of the libraries that `ohand` uses.
 - `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
 - The same goes for [how your presets went](#your-own-presets). That is kept until then, or until you remove the preset: how
-  often it worked, when it was last used, and the number of the step that did not fit.
+  often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
+  whether its app has another version now.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
