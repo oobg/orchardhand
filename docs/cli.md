@@ -146,7 +146,8 @@ When `ohand key return` comes right after it, the field is read once more. If th
 address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
 repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
-holds the text so far, and otherwise stops with `field_changed`.
+holds the text so far, and otherwise stops with `field_changed`. The same goes for a field without a name, as on many web
+pages. When it is still in the same place, one letter is enough, and else it takes three.
 
 | Result | Meaning |
 | --- | --- |

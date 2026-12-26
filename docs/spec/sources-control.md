@@ -80,6 +80,10 @@ On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Not
 | Whether the iPhone tells if Caps Lock is on | The keyboard that `idevice` describes to it has no lights, so there is no way to hear it. Not tried |
 | After the keyboard is removed | The keyboard on the screen is the one that Caps Lock changed to |
 
+On 2026-12-26, in a field with several lines on a web page in Safari that has no label: once it held a text, the iPhone told its
+name in another way (8 of 8). Both ways show as an empty name, so it was an empty one and none at all, in an order that was not
+noted. Its kind, left edge and width stayed the same.
+
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.
