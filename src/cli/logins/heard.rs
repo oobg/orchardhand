@@ -39,7 +39,9 @@ impl Asked<'_> {
                 "From now on, everyone who can run ohand here may have it typed there, without \
                  another question."
                     .into(),
-                "The password can show on the iPhone afterwards.".into(),
+                "The password can show on the iPhone afterwards. Then every agent that may see \
+                 the screen can see it too."
+                    .into(),
                 format!("ohand gets it with {program}, and with no other program."),
             ],
             Korean => vec![
@@ -52,7 +54,9 @@ impl Asked<'_> {
                 "허락하면 이 컴퓨터에서 ohand를 실행할 수 있는 사람과 에이전트는 누구나, 다시 묻지 \
                  않고 그 앱에 비밀번호를 입력하게 할 수 있습니다."
                     .into(),
-                "입력한 뒤에는 아이폰 화면에 비밀번호가 보일 수 있습니다.".into(),
+                "입력한 뒤에는 아이폰 화면에 비밀번호가 보일 수 있습니다. 그러면 화면을 볼 수 있는 \
+                 에이전트는 모두 비밀번호를 볼 수 있습니다."
+                    .into(),
                 format!("비밀번호는 {program} 프로그램으로만 가져옵니다."),
             ],
         };
@@ -123,7 +127,7 @@ pub(super) fn declined(language: Language) -> &'static str {
 /// One name with its app.
 pub(super) fn listed(name: &str, app: &str, language: Language) -> String {
     match language {
-        English => format!("{name}  {app}"),
+        English => format!("{name}{}{app}", crate::plain::gap()),
         Korean => format!("{name} 항목의 비밀번호는 {app} 앱에 입력할 수 있습니다."),
     }
 }

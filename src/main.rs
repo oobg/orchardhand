@@ -22,12 +22,14 @@ use orchardhand::{
         through::{self, check_new},
         versions,
         way::{self, Kind, Way},
+        why, wrong,
     },
     developer_mode,
     fake::Fake,
     launch,
     native::{Native, NativeAt, REMOTE_PAIRING_PORT, usb_provider},
     phone::{Error, Phone, Reach, Result},
+    plain,
     proxy::LocalProxy,
     runner::RunnerAt,
     serve::{self, shortcut::Works, state::Store, voice},
@@ -40,6 +42,10 @@ use orchardhand::{
 struct Cli {
     #[command(flatten)]
     target: Target,
+    /// Print no columns, for screen readers. A list then has one line for each entry, with
+    /// commas between its parts [env: OHAND_PLAIN=1]
+    #[arg(long, global = true)]
+    plain: bool,
     /// Without one, the help is shown.
     #[command(subcommand)]
     command: Option<Command>,
@@ -232,15 +238,21 @@ fn main() -> ExitCode {
     std::thread::Builder::new()
         .stack_size(STACK_SIZE)
         .spawn(|| {
+            // The help is written before the arguments are read.
+            if wants_plain() {
+                plain::turn_on();
+            }
             let root = help::dress(Cli::command());
-            let matches = root.clone().get_matches();
-            let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+            let cli = root
+                .clone()
+                .try_get_matches()
+                .and_then(|matches| Cli::from_arg_matches(&matches))
+                .unwrap_or_else(|e| wrong::exit(&e, &root));
             if let Some(Command::Phone(command)) = &cli.command
                 && let Err(e) = command.check()
             {
-                root.clone()
-                    .error(ErrorKind::MissingRequiredArgument, e)
-                    .exit();
+                let e = root.clone().error(ErrorKind::MissingRequiredArgument, e);
+                wrong::exit(&e, &root);
             }
             // Not after what the background process or `update` itself does.
             let may_tell = !matches!(
@@ -259,9 +271,17 @@ fn main() -> ExitCode {
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
 
+/// `--plain` anywhere before a `--`, or the setting for every command.
+fn wants_plain() -> bool {
+    let mut words = std::env::args_os().skip(1).take_while(|word| word != "--");
+    words.any(|word| word == "--plain")
+        || std::env::var_os("OHAND_PLAIN").is_some_and(|value| value == "1")
+}
+
 fn start(
     Cli {
         mut target,
+        plain: _,
         command,
     }: Cli,
     root: &clap::Command,
@@ -283,7 +303,7 @@ fn start(
             return match show_help(root, &topic, json) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    why::say(&e);
                     ExitCode::from(2)
                 }
             };
@@ -291,7 +311,7 @@ fn start(
         Command::Other(words) => match cli::aliased(&words, root) {
             Ok(command) => Command::Phone(command),
             Err(e) => {
-                eprintln!("error: {e}");
+                why::say(&e);
                 return ExitCode::from(2);
             }
         },
@@ -354,7 +374,7 @@ fn show_help(root: &clap::Command, topic: &[String], json: bool) -> Result<()> {
 }
 
 fn fail(e: &Error) -> ExitCode {
-    cli::why::say(e);
+    why::say(e);
     ExitCode::FAILURE
 }
 
@@ -1009,5 +1029,93 @@ mod tests {
         // It would stop every agent.
         assert!(!near("tree").contains("ohand take"));
         assert!(!near("photograph").contains("Did you mean"));
+    }
+
+    #[test]
+    fn a_wrong_command_is_explained_in_short_korean() {
+        let root = root();
+        let told = |line: &str| {
+            let words = help::words(line).unwrap();
+            let wrong = match parse(&root, line) {
+                Err(wrong) => wrong,
+                Ok(Cli {
+                    command: Some(Command::Phone(command)),
+                    ..
+                }) => root.clone().error(
+                    ErrorKind::MissingRequiredArgument,
+                    command.check().unwrap_err(),
+                ),
+                Ok(_) => panic!("{line} is right"),
+            };
+            let told = wrong::in_korean(&wrong, &root, &words[1..], "ohand");
+            assert!(told.starts_with("오류: "), "{told}");
+            assert!(told.lines().count() <= 3, "{told}");
+            told
+        };
+        for (line, parts) in [
+            (
+                "ohand take --nope",
+                &[
+                    "`ohand take` 명령에는 `--nope` 옵션이 없습니다.",
+                    "`ohand take --help`",
+                ][..],
+            ),
+            (
+                "ohand --nope",
+                &[
+                    "`ohand` 명령에는 `--nope` 옵션이 없습니다.",
+                    "`ohand --help`",
+                ],
+            ),
+            (
+                "ohand invite --txt",
+                &["비슷한 명령은 `ohand invite --text`입니다."],
+            ),
+            ("ohand give extra", &["`extra`"]),
+            (
+                "ohand point remvoe",
+                &[
+                    "`ohand point remvoe` 명령은 없습니다.",
+                    "비슷한 명령은 `ohand point remove`입니다.",
+                ],
+            ),
+            (
+                "ohand vault",
+                &[
+                    "`allow`, `list`, `remove` 중에서",
+                    "`ohand vault list`",
+                    "`ohand vault --help`",
+                ],
+            ),
+            (
+                "ohand serve --port abc",
+                &["`abc` 값은 쓸 수 없습니다. 숫자를 쓰세요."],
+            ),
+            ("ohand serve --port 5", &["1024부터 65535까지"]),
+            ("ohand serve --port", &["값이 빠졌습니다."]),
+            (
+                "ohand --host 192.0.2.1 approve",
+                &[
+                    "`<NUMBER>` 부분이 빠졌습니다.",
+                    "`ohand approve 123456`",
+                    "`ohand approve --help`",
+                ],
+            ),
+            (
+                "ohand tap 0.5 0.5 --double --hold 1",
+                &["함께 쓸 수 없습니다."],
+            ),
+            ("ohand take --plain --plain", &["한 번만"]),
+            (
+                "ohand tap 1",
+                &["점은 숫자 두 개로 씁니다.", "`ohand tap --help`"],
+            ),
+        ] {
+            let told = told(line);
+            for part in parts {
+                assert!(told.contains(part), "{line}: {told}");
+            }
+            assert!(!told.contains("영어로"), "{line}: {told}");
+        }
     }
 }

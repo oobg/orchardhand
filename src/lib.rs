@@ -29,6 +29,7 @@ macro_rules! complain {
 mod wait;
 
 mod aloud;
+pub mod app_link;
 pub mod bounded;
 pub mod check;
 pub mod cli;
@@ -50,6 +51,7 @@ pub mod network;
 pub mod notices;
 pub mod pair;
 pub mod phone;
+pub mod plain;
 pub mod proxy;
 pub mod risk;
 pub mod runner;

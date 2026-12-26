@@ -10,7 +10,7 @@ Before you begin, you need:
 - The same Wi-Fi for both, once.
 - An AI agent that can run commands. Let it run on another computer, or as another user of this one.
   [Why](../safety.md)
-- If the agent runs on another computer, that computer in the same Tailscale network. For one in the cloud, read [Use a
+- If the agent runs on another computer, that computer in the same Tailscale network. For one in the cloud, follow way 1 of [Use a
   cloud agent](../guides/cloud-agent.md) first.
 
 ## 1. Install `ohand`

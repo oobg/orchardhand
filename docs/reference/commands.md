@@ -14,6 +14,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `--proxy <[http://]IP:PORT>` | `OHAND_PROXY` | Reach the iPhone through this [SOCKS5 or HTTP proxy](../guides/proxy.md) on this computer. Needs `--host` or a saved iPhone |
 | `--proxy-trusted` | none | Also accept a proxy at a [private address of another computer](../guides/proxy.md#a-proxy-on-another-computer) |
 | `--runner <URL>` | `OHAND_RUNNER` | Use a [runner](../guides/runner.md), like `http://<iPhone>:8100`. Not together with `--host`, `--proxy`, `use` or `shell` |
+| `--plain` | `OHAND_PLAIN=1` | Print [no columns](../cli.md#output-for-screen-readers), for screen readers |
 
 `pair` uses the Wi-Fi, or the cable with `--cable`. `start` always uses the cable.
 
@@ -44,7 +45,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | `pair --show-developer-mode` | Asks the iPhone on the cable to [show Developer Mode](../start/connect.md#1-turn-on-developer-mode) in Settings. Does not turn it on | Pretend iPhone | Not needed |
 | `start <BUNDLE_ID>` | Starts an installed runner and stays connected until Ctrl-C | | Not tried |
 | `serve` | Runs the [MCP server](../access.md) for agents until Ctrl-C. It uses the iPhone from `ohand use`, or the one from `--host` and `--pairing-file` | Pretend iPhone, and a real one once | Not supported |
-| `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, [`ask`](../guides/ask-by-voice.md), `view`, `protected`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
+| `invite`, `certificate`, `approve`, `connections`, `disconnect`, `take`, `give`, `shortcut`, [`ask`](../guides/ask-by-voice.md), `view`, `protected`, `links`, [`hook`](events.md#wait-and-hooks), `activity` | [Manage the agents](../access.md#commands) of the server on this computer | No iPhone needed | |
 | `help [COMMAND]`, `help agent`, `help results` | Shows examples, what an agent has to know, or all results and reasons. `help agent --all` has everything on one page, `--json` is for programs | No iPhone needed | |
 
 `start` has two more options: `--bind <IP>`, the iPhone address on which the runner listens (default `127.0.0.1`), and

@@ -305,7 +305,7 @@ impl Said {
                      실행해 주세요."
                 )
             }
-            Self::NoControl { is_blocked: true } => "아직 제어권을 가져오지 못했지만, 에이전트도 \
+            Self::NoControl { is_blocked: true } => "아직 아이폰을 되찾지 못했지만, 에이전트도 \
                                                      아무것도 할 수 없어요. 컴퓨터를 확인해 주세요."
                 .into(),
             Self::NoControl { is_blocked: false } => "못 멈췄을 수 있어요. 에이전트가 계속할 수 \

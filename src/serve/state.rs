@@ -591,7 +591,8 @@ impl State {
         is_found
     }
 
-    fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
+    /// Also those for other iPhones.
+    pub fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
         self.connections
             .iter()
             .chain(self.elsewhere.values().flatten())
@@ -1604,7 +1605,7 @@ impl Store {
         self.dir.join(STATE)
     }
 
-    fn load_locked(&self, lock: &fs::File) -> Result<State> {
+    pub(super) fn load_locked(&self, lock: &fs::File) -> Result<State> {
         self.parse(self.whole_locked(lock, STATE))
     }
 

@@ -1,7 +1,6 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use super::{calls::Call, reason::Code, zones::Zone};
@@ -9,7 +8,7 @@ use crate::{
     check::{Language, Refusal},
     control::{self, Asks, Front, Outcome, Reason, tree::Unread},
     elements::{
-        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Spot, Unclear, Unfit, Wanted,
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Row, Spot, Unclear, Unfit, Wanted,
     },
     phone,
 };
@@ -108,6 +107,15 @@ pub enum Request {
         way: Way,
         screen: String,
         show: bool,
+        /// Read the screen afterwards.
+        read: bool,
+    },
+    /// The same for a text. Only into the field that had the cursor there.
+    TypeRead {
+        text: String,
+        screen: String,
+        keep_words: bool,
+        show: bool,
     },
     Swipe {
         path: Path,
@@ -122,6 +130,7 @@ pub enum Request {
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        keep_words: bool,
         capture: Option<String>,
         show: bool,
     },
@@ -143,8 +152,20 @@ pub enum Request {
         url: String,
         show: bool,
     },
+    /// The same with a link, as an agent may give one. See [`crate::app_link`].
+    Follow {
+        app: String,
+        link: String,
+        show: bool,
+    },
     Go {
         to: Go,
+        show: bool,
+    },
+    /// Presses keys of a calculator one after the other, with one reading before the first
+    /// and one after the last.
+    Keys {
+        row: Row,
         show: bool,
     },
     /// Several steps without coming back in between.
@@ -192,6 +213,8 @@ pub enum Move {
     },
     Open {
         app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     Go {
         to: Go,
@@ -449,7 +472,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -579,8 +602,11 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            // The caller looks for what is different.
+            Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::NoWordsKept { .. } => Code::NoWordsKept,
             Reason::PasswordField(_) => Code::NoPasswordField,
             Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,

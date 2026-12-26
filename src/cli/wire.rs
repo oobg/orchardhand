@@ -84,6 +84,8 @@ pub enum ToKeeper {
         version: String,
         name: String,
     },
+    /// Ends an `ohand login` that the server is running.
+    EndLogin,
     /// Must stay the same in every version.
     Stop,
 }
@@ -126,6 +128,8 @@ pub enum FromKeeper {
     Drafted(Draft),
     LeftOut(Option<Kept>),
     Stopping,
+    /// Whether there was one to end.
+    LoginEnded(bool),
 }
 
 pub async fn send(

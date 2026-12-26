@@ -2,13 +2,25 @@
 
 mod common;
 
-use std::time::Duration;
-
-use common::{BANK, Fake, Folder, keep, run, text};
-use orchardhand::control::{
-    Front, Touch,
-    tree::{Orientation, RawElement, RawTree},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
+
+use common::{BANK, Fake, Folder, keep, run, save, text};
+use orchardhand::{
+    cli::wire,
+    control::{
+        Front, Touch,
+        tree::{Orientation, RawElement, RawTree},
+    },
+    serve::state::State,
+};
+use serde_json::{Value, json};
 
 const LONG: Duration = Duration::from_secs(600);
 const CALC: &str = "com.apple.calculator";
@@ -87,10 +99,12 @@ async fn the_calculator_finds_its_keys_by_their_names() {
         assert_eq!(code, Some(0), "{answer}");
         assert_eq!(
             (&answer["outcome"], &answer["done"]),
-            (&"sent".into(), &7.into())
+            (&"sent".into(), &6.into())
         );
-        // Clear twice, 1, 2, +, 3 and =.
-        let wanted = [(0, 1), (0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
+        // One before the keys and one after them.
+        assert_eq!(phone.at().trees, 2);
+        // Clear, 1, 2, +, 3 and =.
+        let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
         assert_eq!(tapped(&phone), wanted);
         let check = run(&folder, &["preset", "check", "calc"]).await;
         let said = text(&check.stdout);
@@ -205,27 +219,96 @@ async fn nothing_goes_out_for_a_wrong_value_or_in_another_app() {
     assert_eq!((phone.taps(), phone.at().launched.len()), (0, 0));
 }
 
+/// Changes the pretend iPhone as soon as it got this many taps.
+fn after(phone: &Fake, taps: usize, change: impl FnOnce(&Fake) + Send + 'static) {
+    let phone = phone.clone();
+    tokio::spawn(async move {
+        while phone.taps() < taps {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        change(&phone);
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn it_stops_when_a_key_is_gone_in_the_middle() {
+async fn it_is_unknown_when_the_keys_are_not_in_their_places_afterwards() {
+    let gone: fn(&mut RawTree) = |page| page.elements.truncate(4);
+    let moved: fn(&mut RawTree) = |page| {
+        let keys = page.elements.iter_mut();
+        keys.for_each(|key| key.frame = key.frame.map(|[x, y, w, h]| [x, y - 100.0, w, h]));
+    };
+    let turned: fn(&mut RawTree) = |page| page.elements.swap(12, 13);
+    for change in [gone, moved, turned] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        after(&phone, 3, move |phone| {
+            let mut page = keypad(ENGLISH);
+            let frames: Vec<_> = page.elements.iter().map(|key| key.frame).collect();
+            change(&mut page);
+            // Two keys that changed places, and not only their order in the list.
+            if page.elements.len() == frames.len() && page.elements[12].name != Some("1".into()) {
+                page.elements[12].frame = frames[12];
+                page.elements[13].frame = frames[13];
+            }
+            phone.at().tree = Some(page);
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown");
+        assert_eq!(answer["reason"]["code"], "screen_differs", "{answer}");
+        assert_eq!(phone.taps(), 4);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_stops_when_another_app_comes() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     phone.at().tree = Some(keypad(ENGLISH));
-    let turning = phone.clone();
-    tokio::spawn(async move {
-        while turning.taps() < 3 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let mut page = keypad(ENGLISH);
-        page.elements.truncate(4);
-        turning.at().tree = Some(page);
+    after(&phone, 2, |phone| {
+        phone.at().front = Front::App("com.example.notes".into());
     });
-    let (answer, code) = calc(&folder, &["12"]).await;
-    assert_ne!(code, Some(0), "{answer}");
-    assert_eq!(
-        (&answer["outcome"], &answer["done"]),
-        (&"partial".into(), &3.into())
-    );
-    assert_eq!(phone.taps(), 3);
+    let (answer, code) = calc(&folder, &["1+1+1+1+1+1"]).await;
+    assert!(matches!(code, Some(4 | 5)), "{answer}");
+    let most = 2 + orchardhand::control::Limits::default().quick_taps;
+    assert!(phone.taps() <= most, "{} taps", phone.taps());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_unknown_when_another_app_comes_after_the_last_key() {
+    for other in ["com.example.notes", BANK] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        // The last question says Calculator, and then the other app has the same keys.
+        after(&phone, 3, move |phone| {
+            phone.at().front_after_tree = Some(Front::App(other.into()));
+        });
+        let (answer, code) = calc(&folder, &["12"]).await;
+        assert_eq!(code, Some(4), "{answer}");
+        assert_eq!(answer["outcome"], "unknown", "{answer}");
+        assert_eq!(phone.taps(), 4);
+        assert!(!answer.to_string().contains(other), "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_pressed_when_something_is_over_a_key() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let mut page = keypad(ENGLISH);
+    page.elements.push(RawElement {
+        name: Some("Something".into()),
+        frame: Some([200.0, 600.0, 80.0, 80.0]),
+        traits: Some(BUTTON),
+        ..RawElement::default()
+    });
+    phone.at().tree = Some(page);
+    let (answer, code) = calc(&folder, &["12+3"]).await;
+    assert_eq!(code, Some(3), "{answer}");
+    assert_eq!(answer["reason"]["code"], "overlapped", "{answer}");
+    assert_eq!(phone.taps(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -392,4 +475,149 @@ async fn aliases_stand_for_apps_and_commands() {
     assert!(run(&folder, &add).await.status.success());
     let out = run(&folder, &["open", "b"]).await;
     assert!(text(&out.stdout).contains("protected"));
+}
+
+/// Stands between the command and the process that has the iPhone. Right after so many
+/// requests were answered, and before the command hears the answer, the owner takes control
+/// and returns it. Gives how many requests came.
+async fn owner_steps_in_after(
+    requests: usize,
+    (folder, own): (PathBuf, PathBuf),
+    address: Value,
+    came: Arc<AtomicUsize>,
+) {
+    let mut listener = wire::Listener::open(&folder).unwrap();
+    loop {
+        let mut client = listener.accept().await.unwrap();
+        // The first one only looked whether anybody listens.
+        let Ok((mut asked, _)) = wire::receive::<Value>(&mut client).await else {
+            continue;
+        };
+        let is_work = asked.get("work").is_some();
+        if is_work {
+            asked["work"]["address"] = address.clone();
+        }
+        let mut keeper = wire::connect(&own).await.unwrap();
+        wire::send(&mut keeper, &asked, &[]).await.unwrap();
+        while let Ok((said, attachment)) = wire::receive::<Value>(&mut keeper).await {
+            if is_work
+                && said.get("done").is_some()
+                && came.fetch_add(1, Ordering::SeqCst) + 1 == requests
+            {
+                let mut state = State::default();
+                state.take();
+                state.give();
+                // First where the command looks.
+                common::write_state(&folder, &state);
+                common::write_state(&own, &state);
+            }
+            if wire::send(&mut client, &said, &attachment).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// The page, the command, and after how many requests the owner had control. Gives the
+/// answer, how many requests came, and the taps.
+async fn with_the_owner(page: RawTree, command: &[&str], requests: usize) -> (Value, usize, usize) {
+    let (phone, folder, own) = (Fake::new(), Folder::new(), Folder::new());
+    let _keeping = keep(&own, &phone, LONG).await;
+    save(&folder);
+    phone.at().tree = Some(page);
+    let steps = ["7", "8"].map(|key| format!("tap --type key --name {key}"));
+    std::fs::create_dir(folder.0.join("presets")).unwrap();
+    std::fs::write(
+        folder.0.join("presets/two.json"),
+        json!({ "version": 1, "app": CALC, "steps": steps }).to_string(),
+    )
+    .unwrap();
+    let came = Arc::new(AtomicUsize::new(0));
+    let between = tokio::spawn(owner_steps_in_after(
+        requests,
+        (folder.0.clone(), own.0.clone()),
+        json!(save(&own)),
+        came.clone(),
+    ));
+    // Not before it listens, or the command starts a process of its own.
+    while wire::connect(&folder.0).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let out = run(&folder, &[command, &["--json"]].concat()).await;
+    between.abort();
+    let answer = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    (answer, came.load(Ordering::SeqCst), phone.taps())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
+    let mut full = ENGLISH;
+    full[0][1] = "Clear";
+    let calc = &["do", "calc", "12"][..];
+    let two = &["do", "two"][..];
+    for (page, command, requests, taps) in [
+        // After it was opened.
+        (keypad(ENGLISH), calc, 1, 0),
+        // After looking for the keys, and after a press of the key that clears.
+        (keypad(full), calc, 3, 0),
+        (keypad(full), calc, 4, 1),
+        // Opened, read and tapped.
+        (keypad(ENGLISH), two, 1, 0),
+        (keypad(ENGLISH), two, 2, 0),
+        (keypad(ENGLISH), two, 3, 1),
+    ] {
+        let what = format!("{command:?} after {requests}");
+        let (answer, came, tapped) = with_the_owner(page, command, requests).await;
+        assert_eq!(answer["reason"]["code"], "taken_over", "{what}: {answer}");
+        let why = answer["reason"]["message"].as_str().unwrap();
+        assert!(why.contains("after this was asked for"), "{what}: {why}");
+        let outcome = if taps > 0 { "partial" } else { "not_sent" };
+        assert_eq!(answer["outcome"], outcome, "{what}: {answer}");
+        // The one that was refused is the last one.
+        assert_eq!((came, tapped), (requests + 1, taps), "{what}");
+    }
+    // The owner does not step in, so all of this works through the one in between.
+    for (command, taps) in [(calc, 4), (two, 2)] {
+        let (answer, _, tapped) = with_the_owner(keypad(ENGLISH), command, 0).await;
+        assert_eq!(
+            (&answer["outcome"], tapped),
+            (&"sent".into(), taps),
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_that_an_app_was_protected_while_a_key_is_pressed_and_after_the_last() {
+    /// Long after the rules are read again, but not too long for the iPhone.
+    const SLOW: Duration = Duration::from_millis(1500);
+    for taps in [2, 4] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().tree = Some(keypad(ENGLISH));
+        let dir = folder.0.clone();
+        let mut lifts = 0;
+        phone.at().on_lift = Some(Box::new(move |phone| {
+            lifts += 1;
+            if lifts == taps {
+                // Lifting the finger takes long, or the look after the last key does.
+                match taps {
+                    2 => phone.touch_time = SLOW,
+                    _ => phone.tree_time = SLOW,
+                }
+                let mut state = State::default();
+                state.protected = [BANK, "com.example.more"].map(String::from).into();
+                common::write_state(&dir, &state);
+            }
+        }));
+        let (answer, _) = calc(&folder, &["12"]).await;
+        // Nobody asked any more what was in front after that tap.
+        assert_eq!(answer["outcome"], "unknown", "{answer}");
+        assert_eq!(answer["reason"]["code"], "protected", "{answer}");
+        let why = answer["reason"]["message"].as_str().unwrap();
+        assert!(why.contains("protected another app meanwhile"), "{why}");
+        assert_eq!(phone.taps(), taps, "{answer}");
+        assert!(taps == 4 || answer["done"] == 1, "{answer}");
+        assert!(!phone.is_held());
+    }
 }

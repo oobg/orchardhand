@@ -15,7 +15,7 @@ use common::Folder;
 use orchardhand::{
     cli::{
         for_agent::{self, Ended, Stand, World},
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         way::{Iphone, Tailnet},
     },
     pair::{
@@ -234,14 +234,24 @@ async fn the_whole_way_can_be_heard() {
             Line::WhichNumber,
             Line::ThatNumber,
             Line::SameWifi,
+            Line::OpenMenu,
             Line::Choose,
             Line::PasscodeOnIphone,
+            Line::NotThere,
             Line::Came,
             Line::Digits,
             Line::DigitsAgain,
             Line::AgentPaired,
             Line::AgentReached,
         ]
+    );
+    // The iPhone shows this name, and not that of a pairing with this computer.
+    let said = world.said.borrow();
+    let choose = said.iter().find(|w| w.line == Line::Choose).unwrap();
+    let choose = choose.told_in(Language::English, "ohand");
+    assert!(
+        choose.contains("\"Pair with orchardhand agent\""),
+        "{choose}"
     );
     assert_eq!(world.iphone.get(), Some(iphone("mine", 3).address));
     let copied = world.copied.borrow();

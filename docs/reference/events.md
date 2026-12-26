@@ -20,7 +20,10 @@ There are four ways to hear what happens, besides the Rust module:
 | `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
-| `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | Only by `ohand serve`, for its agents and for hooks. `ohand wait` [not yet](https://github.com/oobg/orchardhand/issues/75) |
+
+`iphone_wait_event` only lists the events that `ohand` notices today and that are not only for hooks. Asking for another one
+is answered at once with `unknown` and the reason.
 
 ```sh
 ohand wait control.returned --timeout 300
@@ -171,6 +174,9 @@ ohand events --speak
 The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. It never says the
 name of an app or typed text.
 
+- In a terminal it speaks Korean when the computer is set to Korean, and else English. `--speak=ko` and `--speak=en`
+  choose. What it prints stays English, and so does `--json`.
+- Without a Korean voice it says so once in the terminal and speaks English. On Linux it cannot know that.
 - Commands never wait for the voice.
 - What ends within a second, or while the voice still speaks, is told together, like "3 done."
 - A refusal and a change of control cut in at once. The same refusal is not repeated within 5 seconds.

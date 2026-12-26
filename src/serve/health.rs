@@ -2,7 +2,6 @@
 //! something will not work. The same facts as `ohand status`, but never a message as it
 //! came, because one can hold an address.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 use tokio::time::Duration;
 
@@ -18,7 +17,7 @@ use crate::cli::{
 const LOW: u8 = 20;
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Told<T> {
     Known(T),
@@ -32,7 +31,7 @@ impl<T> From<Option<T>> for Told<T> {
 }
 
 /// What nobody could tell is `unknown`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Health {
     pub connected: bool,
     /// How it is reached.
@@ -55,19 +54,21 @@ pub struct Health {
     pub cause: Option<Why>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     Unreachable,
     /// Only the user can unlock it.
     Locked,
+    /// Only the user can answer it.
+    IosAsks,
     /// At most 20 percent, and not known to be charging.
     LowBattery,
     DeveloperModeOff,
     DeveloperImageMissing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Why {
     pub code: &'static str,
     pub message: String,
@@ -104,6 +105,10 @@ impl Health {
         let stops = [
             (!status.connected, Stop::Unreachable),
             (status.locked == Some(true), Stop::Locked),
+            (
+                matches!(cause, Some(Cause::Asks | Cause::AsksLocation)),
+                Stop::IosAsks,
+            ),
             (is_low && status.charging != Some(true), Stop::LowBattery),
             (status.developer_mode == Some(false), Stop::DeveloperModeOff),
             (image == Some(false), Stop::DeveloperImageMissing),
@@ -132,6 +137,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::control::Asks;
 
     fn found(connected: bool, error: Option<&str>) -> Found {
         Found {
@@ -156,6 +162,22 @@ mod tests {
             assert_eq!(said[field], "unknown", "{field}");
         }
         assert_eq!((&said["stops"], &said["cause"]), (&json!([]), &json!(null)));
+    }
+
+    #[test]
+    fn a_question_of_ios_stops_a_task() {
+        for asks in Asks::ALL {
+            let found = found(true, Some(asks.as_str()));
+            let health = Health::new(found, Way::default(), None);
+            assert_eq!(json!(health)["stops"], json!(["ios_asks"]));
+            assert!(
+                health
+                    .cause
+                    .unwrap()
+                    .next
+                    .starts_with("Answer it on the iPhone")
+            );
+        }
     }
 
     #[test]

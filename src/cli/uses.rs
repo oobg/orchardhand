@@ -102,7 +102,7 @@ fn note_at(dir: &Path, name: &str, steps: &[String], went: Went, now: u64) -> Re
             });
         }
     }
-    saved::replace(&file(dir, name), &uses)
+    saved::replace_record(&file(dir, name), &uses)
 }
 
 /// For when the preset is removed.

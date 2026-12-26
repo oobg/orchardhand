@@ -76,6 +76,7 @@ async fn work(desk: Desk, caller: Caller) {
         let text = Order::Type {
             text: "apples".into(),
             keyboard: Layout::English,
+            keep_words: false,
             capture,
             then: Then::Picture,
         };
@@ -96,6 +97,7 @@ async fn work(desk: Desk, caller: Caller) {
         };
         let open = Order::Open {
             app: "com.example.orchard".into(),
+            link: None,
             then: Then::Picture,
         };
         let orders = [input, open.clone(), open];

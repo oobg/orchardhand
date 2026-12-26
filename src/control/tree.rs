@@ -317,6 +317,59 @@ impl FocusedField {
     }
 }
 
+impl FocusedField {
+    /// With the identifier of a later reading of the same field.
+    pub(super) fn identified_by(self, later: Self) -> Self {
+        Self {
+            identifier: later.identifier,
+            ..self
+        }
+    }
+
+    /// Whether it may suggest how a text goes on, as for a search, an address or somebody to
+    /// write to. `None` when nobody here can tell.
+    pub(super) fn may_suggest(&self) -> Option<bool> {
+        if self.kind == Kind::SearchField {
+            return Some(true);
+        }
+        let name = self.name.as_deref().filter(|name| says_a_purpose(name))?;
+        let mut says = [Some(name), self.identifier.as_deref()]
+            .into_iter()
+            .flatten();
+        if says.any(names_suggestions) {
+            return Some(true);
+        }
+        let is_plain = self.kind == Kind::TextField && !self.is_odd;
+        (is_plain && !crate::risk::has_foreign_letters(name)).then_some(false)
+    }
+}
+
+/// Going by its name or identifier, in English and Korean.
+fn names_suggestions(text: &str) -> bool {
+    const PARTS: [&str; 15] = [
+        "address",
+        "search",
+        "website",
+        "webpage",
+        "email",
+        "recipient",
+        "location",
+        "주소",
+        "검색",
+        "웹사이트",
+        "링크",
+        "이메일",
+        "받는사람",
+        "받는이",
+        "수신",
+    ];
+    const WORDS: [&str; 7] = ["url", "uri", "web", "link", "to", "cc", "bcc"];
+    let letters = without_signs(&text.to_lowercase());
+    // `Add to note` is no field for a name.
+    let is_whole = |word: &str| WORDS.contains(&word) && (word.len() > 2 || letters == word);
+    PARTS.iter().any(|part| letters.contains(part)) || words(text).any(|word| is_whole(&word))
+}
+
 impl From<RawElement> for FocusedField {
     fn from(field: RawElement) -> Self {
         let value = field.value.unwrap_or_default();
@@ -341,7 +394,106 @@ impl std::fmt::Debug for FocusedField {
     }
 }
 
+/// What a screen says beside the keyboard on it, and where its cursor is. There is no text
+/// in it, but it also tells when something changed that callers do not get.
+#[derive(PartialEq)]
+pub(super) struct Rest {
+    app: Option<String>,
+    says: Vec<u64>,
+    cursor: usize,
+}
+
 impl RawTree {
+    /// The same without what only a complete reading has.
+    pub(super) fn without_identifiers(&self) -> Self {
+        let mut tree = self.clone();
+        tree.has_ids = false;
+        tree.elements.iter_mut().for_each(|e| e.identifier = None);
+        tree
+    }
+
+    /// A name or an identifier came in a form that is not known.
+    pub(super) fn is_odd(&self) -> bool {
+        self.elements.iter().any(|e| e.is_odd)
+    }
+
+    /// What it says without the keyboard, which hides while keys come from a computer and
+    /// moves the rest. `None` when the reading is not complete or has no one cursor.
+    pub(super) fn rest(&self) -> Option<Rest> {
+        if self.has_gaps || !self.has_ids {
+            return None;
+        }
+        let kind = |e: &RawElement| Kind::of(e.traits.unwrap_or_default());
+        let keyboard = self.places_of_keyboard();
+        let is_beside = |i: &usize| !keyboard.contains(i);
+        let beside: Vec<_> = (0..self.elements.len()).filter(is_beside).collect();
+        let beside = beside.into_iter().map(|i| &self.elements[i]);
+        let is_focused =
+            |e: &RawElement| e.traits.unwrap_or_default() & FOCUSED != 0 && kind(e).is_field();
+        let mut focused = beside.clone().enumerate().filter(|(_, e)| is_focused(e));
+        let (Some((cursor, _)), None) = (focused.next(), focused.next()) else {
+            return None;
+        };
+        let says = |e: &RawElement| sealed(kind(e), e.name.as_deref(), e.value.as_deref());
+        Some(Rest {
+            app: self.app_name.clone(),
+            says: beside.map(says).collect(),
+            cursor,
+        })
+    }
+
+    /// Where the keyboard is in the list: the nameless frame at the bottom of the screen
+    /// with keys in it, those keys, and the words that it suggests right above. Nothing
+    /// when that is not certain, such as for the keys of an app.
+    fn places_of_keyboard(&self) -> Vec<usize> {
+        /// Rounding in what the phone gives.
+        const ABOUT: f64 = 1.0;
+        let kind = |i: usize| Kind::of(self.elements[i].traits.unwrap_or_default());
+        let is_empty = |text: &Option<String>| text.as_deref().is_none_or(str::is_empty);
+        let Some((width, height)) = self.size else {
+            return Vec::new();
+        };
+        let all = 0..self.elements.len();
+        let keys_in = |[x, y, w, h]: [f64; 4]| -> Vec<usize> {
+            let is_in = |&i: &usize| {
+                kind(i) == Kind::Key
+                    && self.elements[i].frame.is_some_and(|[kx, ky, kw, kh]| {
+                        kx >= x - ABOUT
+                            && ky >= y - ABOUT
+                            && kx + kw <= x + w + ABOUT
+                            && ky + kh <= y + h + ABOUT
+                    })
+            };
+            all.clone().filter(is_in).collect()
+        };
+        let mut boards = all.clone().filter_map(|i| {
+            let e = &self.elements[i];
+            let frame @ [_, y, w, h] = e.frame?;
+            let is_one = kind(i) == Kind::Unknown
+                && is_empty(&e.name)
+                && is_empty(&e.value)
+                && w >= width - ABOUT
+                && y + h >= height - ABOUT;
+            let keys = keys_in(frame);
+            (is_one && !keys.is_empty()).then_some((i, y, keys))
+        });
+        let (Some((board, top, keys)), None) = (boards.next(), boards.next()) else {
+            return Vec::new();
+        };
+        let first = keys[0].min(board);
+        let is_suggested = |&i: &usize| {
+            let e = &self.elements[i];
+            let ends = e.frame.map(|[_, y, _, h]| y + h);
+            kind(i) == Kind::Button
+                && is_empty(&e.identifier)
+                && ends.is_some_and(|ends| (ends - top).abs() <= ABOUT)
+        };
+        let mut places: Vec<_> = (0..first).rev().take_while(is_suggested).collect();
+        places.push(board);
+        places.extend(keys);
+        places
+    }
+
     /// Where letters go, and the keyboard that is up, when no caller has looked. So
     /// everything has to be certain that a caller would see in a picture.
     pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
@@ -1124,6 +1276,16 @@ impl Tree {
         Says(self.elements.iter().map(shows).collect())
     }
 
+    /// Where the only element with the cursor is in the list.
+    pub(super) fn cursor(&self) -> Option<usize> {
+        let mut with = self.elements.iter().enumerate();
+        let mut with = with.by_ref().filter(|(_, e)| e.focused == Some(true));
+        match (with.next(), with.next()) {
+            (Some((place, _)), None) => Some(place),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_quick(&self) -> bool {
         self.not_requested.contains(&"identifier")
     }
@@ -1268,6 +1430,12 @@ impl Element {
         (self.kind, &self.name, &self.identifier) == (old.kind, &old.name, &old.identifier)
             && (self.frame, self.tap) == (old.frame, old.tap)
             && (self.on, self.enabled) == (old.on, old.enabled)
+    }
+
+    /// Whether it is of the same type and in the same place, whatever it is called.
+    pub(super) fn is_placed_like(&self, old: &Self) -> bool {
+        (self.kind, self.frame, self.tap, self.enabled)
+            == (old.kind, old.frame, old.tap, old.enabled)
     }
 
     /// Also gives the value if it is surely a password or a code. It must not leave
@@ -2177,6 +2345,64 @@ mod tests {
             placed(&[KEY], Some("a"), [x, top + y, 40.0, 50.0])
         };
         (0..30).map(key).collect()
+    }
+
+    /// As a real iPhone gave a note, with the keyboard on the screen and without.
+    fn note(has_keyboard: bool) -> RawTree {
+        let below = if has_keyboard { 528.0 } else { 855.0 };
+        let mut elements = vec![
+            placed(&[BUTTON], Some("완료"), [368.0, 51.0, 36.0, 36.0]),
+            placed(&[FIELD, 21], Some("메모"), [0.0, 0.0, 428.0, below + 51.0]),
+            placed(&[BUTTON], Some("포맷"), [13.0, below, 48.0, 38.0]),
+        ];
+        if has_keyboard {
+            elements.push(placed(&[BUTTON], Some("I"), [0.0, 579.0, 143.0, 44.0]));
+            elements.push(placed(&[BUTTON], Some("The"), [143.0, 579.0, 143.0, 44.0]));
+            elements.extend(keyboard(630.0));
+            elements.push(placed(&[], None, [0.0, 623.0, 428.0, 303.0]));
+            elements.push(placed(&[KEY], Some("받아쓰기"), [346.0, 858.0, 80.0, 68.0]));
+        }
+        RawTree {
+            size: Some((428.0, 926.0)),
+            app_name: Some("메모".into()),
+            elements,
+            has_ids: true,
+            ..RawTree::default()
+        }
+    }
+
+    #[test]
+    fn a_screen_is_the_same_without_its_keyboard() {
+        let rest = |tree: &RawTree| tree.rest().unwrap();
+        assert!(rest(&note(true)) == rest(&note(false)));
+        let changed = |change: &dyn Fn(&mut RawTree)| {
+            let mut tree = note(false);
+            change(&mut tree);
+            rest(&note(true)) != rest(&tree)
+        };
+        let new = |name: &str| placed(&[BUTTON], Some(name), [0.0, 579.0, 143.0, 44.0]);
+        assert!(changed(&|tree| tree.elements.push(new("I"))));
+        assert!(changed(&|tree| tree.elements.swap(0, 2)));
+        assert!(changed(&|tree| tree.elements[1].value = Some("a".into())));
+        assert!(changed(&|tree| tree.elements[2].traits = Some(1 << 6)));
+        assert!(changed(&|tree| tree.app_name = Some("전화".into())));
+        // The keys of an app stay, and so does what a finger-wide gap divides from the rest.
+        let mut keypad = note(false);
+        keypad.elements.extend(keyboard(300.0));
+        assert!(rest(&keypad) != rest(&note(false)));
+        let mut apart = note(true);
+        apart.elements[2].frame = Some([13.0, 541.0, 48.0, 38.0]);
+        assert!(rest(&apart) == rest(&note(false)));
+        for change in [
+            (|tree| tree.has_gaps = true) as fn(&mut RawTree),
+            |tree| tree.has_ids = false,
+            |tree| tree.elements[1].traits = Some(1 << FIELD),
+            |tree| tree.elements[2].traits = Some(1 << FIELD | FOCUSED),
+        ] {
+            let mut tree = note(false);
+            change(&mut tree);
+            assert!(tree.rest().is_none());
+        }
     }
 
     #[test]

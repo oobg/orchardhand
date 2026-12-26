@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    app_link::{self, Allowed},
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
@@ -14,12 +15,13 @@ use crate::{
     },
     elements::{Named, Part},
     serve::commands,
+    vault::{OnePassword, Vault},
 };
 
 /// A server with the socket for commands.
 pub(super) struct Both {
     pub(super) server: Server,
-    desk: Desk,
+    pub(super) desk: Desk,
     pub(super) address: Address,
     pub(super) dir: std::path::PathBuf,
     answering: tokio::task::JoinHandle<()>,
@@ -66,12 +68,22 @@ async fn both_limited(
     limits: Limits,
     before: impl FnOnce(&Store),
 ) -> Both {
+    both_having(dir, phone, limits, before, Arc::new(OnePassword)).await
+}
+
+pub(super) async fn both_having(
+    dir: std::path::PathBuf,
+    phone: Fake,
+    limits: Limits,
+    before: impl FnOnce(&Store),
+    vault: Arc<dyn Vault>,
+) -> Both {
     let store = Store::open(&dir).unwrap();
     before(&store);
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
     let address = address(&dir);
     let home = Some((dir.clone(), address.clone()));
-    let desk = Desk::open(move || used, access, limits, home).unwrap();
+    let desk = Desk::open_with(move || used, access, limits, home, vault).unwrap();
     let server = start_at(
         phone,
         tailnet::allow,
@@ -109,7 +121,7 @@ impl Both {
         wire::receive(&mut client).await.unwrap().0
     }
 
-    fn logged(&self) -> Vec<(String, String, String)> {
+    pub(super) fn logged(&self) -> Vec<(String, String, String)> {
         let log = journal::read(&self.server.store, 100).unwrap();
         let entry = |e: journal::Entry| (e.app, e.action, e.result);
         log.into_iter().map(entry).collect()
@@ -146,6 +158,7 @@ fn long_text() -> Request {
     Request::Type {
         text: "a".repeat(900),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     }
@@ -909,6 +922,230 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
     }
 }
 
+/// The four ways in which an agent can have an app open a link: whether it was sent, and
+/// what was said.
+async fn every_way(both: &Both, app: &str, link: &str) -> Vec<(bool, String)> {
+    let mut all = Vec::new();
+    let one = Request::Follow {
+        app: app.into(),
+        link: link.into(),
+        show: false,
+    };
+    let step = Step::Open {
+        app: app.into(),
+        link: Some(link.into()),
+    };
+    let steps = Request::Batch {
+        steps: vec![step],
+        capture: None,
+        show: false,
+    };
+    for request in [one, steps] {
+        let told = both.ask(request).await;
+        all.push((told.outcome == Ending::Sent, format!("{told:?}")));
+    }
+    let one = json!({ "app": app, "link": link, "answer": "nothing" });
+    let step = json!({ "action": "open_app", "app": app, "link": link });
+    let steps = json!({ "steps": [step], "show": false });
+    for (tool, arguments) in [("iphone_open_app", one), ("iphone_batch", steps)] {
+        let told = result(both.server.call(tool, arguments)).await;
+        let is_sent = told["structuredContent"]["outcome"] == "sent";
+        all.push((is_sent, told.to_string()));
+    }
+    all
+}
+
+async fn allow_links(dir: &std::path::Path, app: &str) {
+    let person = own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("yes".into()) })
+    });
+    let one = Allowed::new(app, "notes-example").unwrap();
+    let done = app_link::saved::allow(dir, one, Some(&person));
+    done.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
+    const NOTES: &str = "com.example.notes";
+    let both = both(Fake::default()).await;
+    let store = &both.server.store;
+    let link = "notes-example://open?name=private-word";
+    let opened = |app: &str, link: &str| vec![format!("open {app} {link}"); 4];
+    let refused = async |app: &str, link: &str, words: &str| {
+        let before = both.server.phone.actions();
+        for (is_sent, said) in every_way(&both, app, link).await {
+            assert!(!is_sent && said.contains(words), "{said}");
+            assert!(!said.contains("private-word"), "{said}");
+        }
+        assert_eq!(both.server.phone.actions(), before);
+    };
+
+    let maps = "https://maps.apple.com/?q=private-word";
+    let ways = every_way(&both, "com.apple.Maps", maps).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    assert_eq!(both.server.phone.actions(), opened("com.apple.Maps", maps));
+    // Whatever came, what was checked is what goes out.
+    let odd = "https://maps.apple.com:443/place/..?q=private-word";
+    let ways = every_way(&both, "com.apple.Maps", odd).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    let sent = both.server.phone.actions().split_off(4);
+    assert_eq!(sent, opened("com.apple.Maps", maps));
+
+    refused(
+        NOTES,
+        link,
+        "ohand links allow com.example.notes notes-example",
+    )
+    .await;
+    allow_links(store.dir(), NOTES).await;
+    let ways = every_way(&both, NOTES, link).await;
+    assert!(ways.iter().all(|(is_sent, _)| *is_sent), "{ways:?}");
+    let sent = both.server.phone.actions().split_off(8);
+    assert_eq!(sent, opened(NOTES, link));
+
+    // What else is allowed is not told.
+    refused("com.example.other", link, "Only the owner").await;
+    let (_, said) = every_way(&both, "com.example.other", link).await.remove(0);
+    assert!(!said.contains(NOTES), "{said}");
+    refused("Orchard", link, "bundle ID").await;
+    refused(NOTES, "tel:private-word", "never opened").await;
+    refused(NOTES, "https://example.com/private-word", "never opened").await;
+
+    store.update(|state| state.protect(NOTES.into())).unwrap();
+    refused(NOTES, link, "protects").await;
+    store.update(|state| state.guide(state::SETTINGS)).unwrap();
+    refused(state::SETTINGS, "notes-example://private-word", "protects").await;
+    store.update(|state| state.unprotect(NOTES)).unwrap();
+    handover::take(store).unwrap();
+    refused(NOTES, link, "control").await;
+
+    // The link is in no file and no event.
+    let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+    assert!(!events.contains("private-word"), "{events}");
+    for file in std::fs::read_dir(&both.dir).unwrap().flatten() {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        let has = String::from_utf8_lossy(&data).contains("private-word");
+        assert!(!has, "{:?}", file.path());
+    }
+}
+
+#[tokio::test]
+async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
+    const NOTES: &str = "com.example.notes";
+    let link = "notes-example://open?name=private-word";
+    for over_mcp in [false, true] {
+        let both = both(Fake::default()).await;
+        let dir = both.server.store.dir().to_owned();
+        allow_links(&dir, NOTES).await;
+        let folder = dir.clone();
+        both.server.phone.during_input(move || {
+            let one = Allowed::new(NOTES, "notes-example").unwrap();
+            assert!(app_link::saved::remove(&folder, &one).unwrap());
+        });
+        let said = if over_mcp {
+            let first = json!({ "action": "open_app", "app": APP });
+            let second = json!({ "action": "open_app", "app": NOTES, "link": link });
+            let steps = json!({ "steps": [first, second], "show": false });
+            let told = result(both.server.call("iphone_batch", steps)).await;
+            assert_eq!(
+                told["structuredContent"]["outcome"], "partly_sent",
+                "{told}"
+            );
+            told.to_string()
+        } else {
+            let open = |app: &str, link: Option<&str>| Step::Open {
+                app: app.into(),
+                link: link.map(str::to_owned),
+            };
+            let steps = Request::Batch {
+                steps: vec![open(APP, None), open(NOTES, Some(link))],
+                capture: None,
+                show: false,
+            };
+            let told = both.ask(steps).await;
+            assert_ne!(told.outcome, Ending::Sent, "{told:?}");
+            format!("{told:?}")
+        };
+        assert!(said.contains("Only the owner"), "{said}");
+        assert!(!said.contains("private-word"), "{said}");
+        assert_eq!(both.server.phone.actions(), [format!("open {APP}")]);
+    }
+}
+
+/// The owner takes a link back while the iPhone is asked something, whichever question it is.
+#[tokio::test]
+async fn no_link_goes_out_after_it_was_taken_back() {
+    const NOTES: &str = "com.example.notes";
+    let link = "notes-example://open";
+    let went = move |phone: &Fake| phone.actions().iter().any(|did| did.ends_with(link));
+    for over_mcp in [false, true] {
+        let mut came_too_late = false;
+        for number in 1.. {
+            let both = both(Fake::default()).await;
+            let dir = both.server.store.dir().to_owned();
+            allow_links(&dir, NOTES).await;
+            let had_gone = Arc::new(Mutex::new(None));
+            let (tells, phone) = (had_gone.clone(), both.server.phone.clone());
+            both.server.phone.at_question(number, move || {
+                let one = Allowed::new(NOTES, "notes-example").unwrap();
+                assert!(app_link::saved::remove(&dir, &one).unwrap());
+                *tells.lock().unwrap() = Some(went(&phone));
+            });
+            if over_mcp {
+                let step = json!({ "action": "open_app", "app": NOTES, "link": link });
+                let steps = json!({ "steps": [step], "show": false });
+                result(both.server.call("iphone_batch", steps)).await;
+            } else {
+                let step = Step::Open {
+                    app: NOTES.into(),
+                    link: Some(link.into()),
+                };
+                both.ask(Request::Batch {
+                    steps: vec![step],
+                    capture: None,
+                    show: false,
+                })
+                .await;
+            }
+            let had_gone = *had_gone.lock().unwrap();
+            assert_eq!(went(&both.server.phone), had_gone.unwrap_or(true));
+            if had_gone != Some(false) {
+                came_too_late = number > 1;
+                break;
+            }
+        }
+        assert!(came_too_late);
+    }
+}
+
+#[tokio::test]
+async fn without_a_readable_list_no_link_is_opened_and_the_rest_goes_on() {
+    let both = both(Fake::default()).await;
+    let file = both.server.store.dir().join(app_link::saved::FILE);
+    std::fs::write(file, "{").unwrap();
+    let maps = "https://maps.apple.com/?q=private-word";
+    for (is_sent, said) in every_way(&both, "com.apple.Maps", maps).await {
+        assert!(!is_sent && said.contains("damaged"), "{said}");
+    }
+    assert!(both.server.phone.actions().is_empty());
+    let open = json!({ "app": APP });
+    assert_eq!(both.server.outcome("iphone_open_app", open).await.0, "sent");
+}
+
+#[tokio::test]
+async fn a_repeat_sends_no_link() {
+    let server = start(Fake::default()).await;
+    let step = json!({
+        "action": "open_app",
+        "app": "com.apple.Maps",
+        "link": "https://maps.apple.com/?q=private-word"
+    });
+    let steps = json!([{ "action": "repeat_until_name", "name": "Nowhere", "steps": [step] }]);
+    let told = result(server.call("iphone_batch", json!({ "steps": steps }))).await;
+    assert!(told.to_string().contains("only once"), "{told}");
+    assert!(server.phone.actions().is_empty());
+}
+
 #[tokio::test]
 async fn an_agent_sees_only_the_presets_that_the_owner_shows_it() {
     let both = both(with_a_person()).await;
@@ -1428,6 +1665,7 @@ async fn commands_have_four_places_and_leave_the_others_to_agents() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1628,6 +1866,7 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let typed = Request::Type {
         text: "hunter2 \u{1f351}".into(),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1646,20 +1885,6 @@ async fn the_page_does_not_quote_what_a_command_was_given() {
     let far = both(Fake::with(Trouble::Unreachable)).await;
     assert_eq!(code(&far.ask(home()).await), "not_connected");
     assert!(!shown(&far).contains("there is no iPhone"));
-}
-
-/// Its page shows the screen all the time.
-#[tokio::test]
-async fn no_password_is_typed_while_the_server_runs() {
-    let both = both(Fake::default()).await;
-    let login = Request::Login {
-        entry: "Shop".into(),
-        submit: false,
-    };
-    let answer = both.ask(login).await;
-    assert_eq!(answer.outcome, Ending::NotSent);
-    assert_eq!(code(&answer), "never_here");
-    assert!(both.server.phone.actions().is_empty());
 }
 
 fn has_locked(both: &Both) -> bool {
@@ -1724,6 +1949,7 @@ async fn turning_the_screen_off_has_a_place_of_its_own_before_the_others() {
     let text = Request::Type {
         text: "a".repeat(100),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };
@@ -1811,6 +2037,7 @@ async fn an_agent_with_the_name_of_the_commands_is_told_apart() {
     };
     let order = crate::serve::desk::Order::Open {
         app: APP.into(),
+        link: None,
         then: crate::serve::desk::Then::Nothing,
     };
     both.desk.submit(caller, order).await;
@@ -1832,7 +2059,7 @@ async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
     super::in_use(&both.server.phone).await;
     let stop = CancellationToken::new();
     let (asked, says) = (home(), |_: &str| {});
-    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, &says, &|| {});
+    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, None, &says, &|| {});
     let stops = async {
         wait_while!(both.desk.waiting() == 0);
         stop.cancel();
@@ -1880,6 +2107,7 @@ async fn a_server_that_starts_lets_a_command_end_and_gets_those_that_wait() {
     let text = Request::Type {
         text: "a".repeat(60),
         keyboard: Some(crate::cli::answer::Keyboard::English),
+        keep_words: false,
         capture: None,
         show: false,
     };

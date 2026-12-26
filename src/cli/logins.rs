@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use super::own::Person;
-use super::{answer::Why, reason::Code, saved, setup::words::Language};
+use super::{answer::Why, reason::Code, saved, setup::words::Language, terminal::letter};
 use crate::{
     check::is_hidden,
     phone::{Error, Result},
@@ -207,6 +207,16 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
     begun.map_err(|e| unreadable(&e))?
 }
 
+/// Whether the owner still allows it, while its keys go out.
+pub fn still_allowed(dir: &Path, asked: &Allowed) -> Result<()> {
+    match load(dir)?.allowed.iter().any(|a| a.is(asked)) {
+        true => Ok(()),
+        false => Err(Error::Invalid(
+            "the owner does not allow this entry any more".into(),
+        )),
+    }
+}
+
 /// How that went.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Went {
@@ -280,7 +290,7 @@ pub async fn allow(
     };
     let question = question.question(language);
     let answer = person.ask(question).await;
-    if answer.as_deref().map(str::trim) != Some("yes") {
+    if answer.as_deref().map(letter).as_deref() != Some("yes") {
         return Err(Error::Invalid(heard::declined(language).into()));
     }
     let new = Allowed {

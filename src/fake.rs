@@ -107,6 +107,8 @@ struct State {
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
+    /// When the last key or touch went down.
+    acted: Option<std::time::Instant>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
     /// See [`Fake::has_an_app_with_a_dot`].
@@ -128,9 +130,12 @@ struct State {
     screen: watch::Sender<Scene>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
+    /// Its video does not say when a picture was made.
+    is_undated: bool,
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    at_question: Option<(usize, Then)>,
     after_reading: Option<Then>,
 }
 
@@ -140,11 +145,12 @@ impl State {
     }
 
     fn frame(&self) -> Frame {
+        let now = std::time::Instant::now();
         Frame {
             is_key: true,
             data: self.picture().0.into(),
-            came: std::time::Instant::now(),
-            made: Some(std::time::Instant::now()),
+            came: now,
+            made: (!self.is_undated).then_some(now),
         }
     }
 
@@ -176,6 +182,7 @@ impl Default for Fake {
             tree: None,
             flashes: false,
             actions: Vec::new(),
+            acted: None,
             homes: Vec::new(),
             dotted: false,
             listings: 0,
@@ -194,8 +201,10 @@ impl Default for Fake {
                 ..Scene::default()
             }),
             heard: None,
+            is_undated: false,
             before_input: None,
             during_input: None,
+            at_question: None,
             after_reading: None,
         })))
     }
@@ -295,6 +304,11 @@ impl Fake {
         self.state().listings
     }
 
+    /// When the last of [`Self::actions`] began.
+    pub fn acted(&self) -> Option<std::time::Instant> {
+        self.state().acted
+    }
+
     /// When each press of the Home button arrived.
     pub fn homes(&self) -> Vec<std::time::Instant> {
         self.state().homes.clone()
@@ -370,10 +384,21 @@ impl Fake {
         self.state().during_input = Some(Box::new(act));
     }
 
+    /// Does this once, when it is asked for the app in front for this time, from 1.
+    #[cfg(test)]
+    pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_question = Some((number, Box::new(act)));
+    }
+
     /// Does this once, when the next list of elements was read and is about to arrive.
     #[cfg(test)]
     pub fn after_reading(&self, act: impl FnOnce() + Send + 'static) {
         self.state().after_reading = Some(Box::new(act));
+    }
+
+    #[cfg(test)]
+    pub fn leaves_out_times(&self, is_undated: bool) {
+        self.state().is_undated = is_undated;
     }
 
     #[cfg(test)]
@@ -405,6 +430,7 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
+            state.acted = Some(std::time::Instant::now());
             match state.trouble {
                 Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
                 trouble => trouble,
@@ -559,7 +585,14 @@ impl Device for Fake {
         let (pace, asking) = {
             let mut state = self.state();
             state.questions += 1;
-            (state.pace, state.asking.clone())
+            let questions = state.questions;
+            let then = state.at_question.take_if(|(at, _)| *at == questions);
+            let found = (state.pace, state.asking.clone());
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+            found
         };
         let Some(pace) = pace else {
             let front = self.state().front.clone();
@@ -794,7 +827,10 @@ impl Device for Fake {
                 // It writes nothing on its own.
                 return Ok(());
             }
-            self.act(format!("key {usage}")).await
+            self.takes(|pace| pace.touch).await;
+            self.act(format!("key {usage}")).await?;
+            self.moves();
+            Ok(())
         } else {
             self.state().keys.remove(&usage);
             Ok(())

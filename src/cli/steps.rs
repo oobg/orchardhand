@@ -359,7 +359,7 @@ impl Trail {
             return self.opened(answer.app.clone().filter(|_| is_there));
         }
         // It leads to a screen that `ohand open` alone does not.
-        if let Request::Link { .. } = request {
+        if let Request::Link { .. } | Request::Follow { .. } = request {
             return self.forget();
         }
         if answer.outcome != Ending::Sent {
@@ -370,6 +370,7 @@ impl Trail {
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
             Request::Type { keyboard, .. } => self.typed(*keyboard),
+            Request::TypeRead { .. } => self.typed(None),
             Request::Tap { .. } | Request::TapBeside { .. } => {
                 self.other("it tapped a place. Tap by name instead, with `ohand tap --name`");
             }

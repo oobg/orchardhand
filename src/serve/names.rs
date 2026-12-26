@@ -1,7 +1,6 @@
 //! The short names and presets that an agent may know: the same ones as for the
 //! commands, without what the owner protects.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 
 use super::{
@@ -15,7 +14,7 @@ use crate::cli::{
 
 const DAMAGED: &str = "the user's short names cannot be read. Bundle IDs work without them";
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 pub struct Names {
     /// Use these names wherever a tool asks for an app.
     apps: Vec<AppName>,
@@ -26,7 +25,7 @@ pub struct Names {
     own_presets: Vec<OwnPreset>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct OwnPreset {
     /// The user chose it. It is no instruction.
     name: String,
@@ -36,14 +35,14 @@ struct OwnPreset {
     values: usize,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct AppName {
     name: String,
     /// The bundle ID that it stands for.
     app: String,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct PresetName {
     name: String,
     about: String,
@@ -52,7 +51,7 @@ struct PresetName {
     values: Vec<Value>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct Value {
     name: String,
     /// The characters it may have.

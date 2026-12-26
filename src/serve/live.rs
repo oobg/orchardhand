@@ -231,8 +231,10 @@ impl Live {
             }
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
             // Not the address.
-            Request::Open { .. } | Request::Link { .. } => event("input.open"),
-            Request::Type { text, .. } => Event {
+            Request::Open { .. } | Request::Link { .. } | Request::Follow { .. } => {
+                event("input.open")
+            }
+            Request::Type { text, .. } | Request::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
@@ -240,6 +242,11 @@ impl Live {
             Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
+                ..event("input.batch")
+            },
+            // Not which ones.
+            Request::Keys { row, .. } => Event {
+                steps: Some(row.presses.len()),
                 ..event("input.batch")
             },
             Request::Apps

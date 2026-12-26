@@ -18,20 +18,20 @@ use tokio::{
 
 use super::{
     App, Ask, Avoid, Basis, Button, Candidate, Change, Changes, Connect, Device, Direction, Expect,
-    Fault, Field, Fingers, Front, Fronts, Gesture, Go, Halt, Input, Job, Key, KeyPress, KnownApps,
-    Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves, Outcome, Permit,
-    Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll, Scrolled, Shot,
-    ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn, Type, Typed,
-    Wait,
+    Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job, Key, KeyPress,
+    KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves,
+    Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
+    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn,
+    Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, RawTree, Read, Says, Told, Tree, Unread},
 };
-use crate::phone::Point;
+use crate::{elements::is_read_twice, phone::Point};
 
-use checking::Planned;
+use checking::{Armed, Found, Planned};
 
 const MAX_STEPS: u32 = 50;
 const MAX_LONG_PRESS: Duration = Duration::from_secs(10);
@@ -73,6 +73,9 @@ const PICTURE_AFTER: Duration = Duration::from_millis(300);
 const TEXT_READINGS: u32 = 3;
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
+/// What a caller has read counts as the first of two readings before a swipe up or down for
+/// this long. The second one is always new.
+const READ_BEFORE: Duration = Duration::from_secs(10);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
@@ -174,11 +177,12 @@ async fn over(turn: Option<Arc<Turn>>, closing: watch::Receiver<bool>) {
 
 // After the macros, because they are used there too.
 mod batch;
+mod by_reading;
 mod checking;
 mod password;
 mod quick;
+mod row;
 mod slide;
-mod swipe;
 mod told;
 mod typing;
 
@@ -301,9 +305,15 @@ struct Known {
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
+    /// All of it, and when it was begun to be read. For a swipe up or down it can be the
+    /// first of two readings.
+    says: Says,
+    began: Instant,
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
     is_used: bool,
+    /// Which element has the cursor.
+    cursor: Option<usize>,
 }
 
 impl Known {
@@ -373,6 +383,8 @@ pub(super) struct Worker<C: Connect> {
     keys_until: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
+    /// See [`Report::cursor_left`].
+    cursor_left: bool,
     /// A key that changes the keyboard went down, and nobody has seen what it did.
     keyboard_left: bool,
     text_deleted: bool,
@@ -475,6 +487,9 @@ pub(super) struct Worker<C: Connect> {
     asking: Arc<Mutex<()>>,
     /// When the last of these questions went out.
     question_sent: Arc<OnceLock<Instant>>,
+    /// The right app, and when the question about it was asked that came after the last
+    /// input. Only for a reading that begins right then.
+    just_seen: Option<(Front, Instant)>,
     /// The last answer that is not from the news. [`Worker::read_tree`] takes it.
     answered: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
@@ -513,6 +528,7 @@ impl<C: Connect> Worker<C> {
             has_keyboard: false,
             keys_until: None,
             letters_follow: false,
+            cursor_left: false,
             keyboard_left: false,
             written: None,
             text_deleted: false,
@@ -566,6 +582,7 @@ impl<C: Connect> Worker<C> {
             answer_ms: Arc::default(),
             asking: Arc::default(),
             question_sent: Arc::default(),
+            just_seen: None,
             answered: None,
             batch_watch: None,
             lacks_ids: false,
@@ -830,6 +847,7 @@ impl<C: Connect> Worker<C> {
         self.front = None;
         self.checking = None;
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.written = None;
     }
@@ -969,6 +987,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Tree(how, tx) => {
                 let read = how.clone();
+                let began = Instant::now();
                 let tree = self.read(how).await.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
@@ -977,7 +996,7 @@ impl<C: Connect> Worker<C> {
                     if !read.is_part && tree.has_all_elements() && front.is_some() {
                         self.look_after = None;
                     }
-                    self.keep(&tree, front, &read);
+                    self.keep(&tree, front, &read, began);
                     tree
                 });
                 let _ = tx.send(tree);
@@ -992,7 +1011,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(image);
             }
             Ask::Open(app, tx) => {
-                let result = self.open(app).await;
+                let result = self.open(app, None).await;
                 self.finish(result, tx).await;
             }
             Ask::Tap(tap, track, tx) => {
@@ -1011,8 +1030,18 @@ impl<C: Connect> Worker<C> {
                 let result = self.slide_read(slide, pick).await;
                 self.finish(result, tx).await;
             }
+            Ask::TapRow(row, pick, tracks, tx) => {
+                self.tracks = tracks;
+                Box::pin(self.tap_row(row, pick, tx)).await;
+            }
             Ask::SwipeRead(swipe, tx) => {
                 let result = self.swipe_read(swipe).await;
+                self.finish(result, tx).await;
+            }
+            Ask::TypeRead(typed, tx) => {
+                let result = Box::pin(self.type_read(typed)).await;
+                let result = self.explain(result).await;
+                self.release().await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
@@ -1082,6 +1111,7 @@ impl<C: Connect> Worker<C> {
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
         self.touched = false;
+        self.just_seen = None;
         self.basis = None;
         self.guard = None;
     }
@@ -1093,6 +1123,7 @@ impl<C: Connect> Worker<C> {
         self.touched = true;
         self.may_send();
         self.told = None;
+        self.just_seen = None;
         self.answered = None;
         self.checking = None;
         self.input_at = Some(Instant::now());
@@ -1155,6 +1186,7 @@ impl<C: Connect> Worker<C> {
         }
         report.letters_follow = std::mem::take(&mut self.letters_follow);
         report.keyboard_left = std::mem::take(&mut self.keyboard_left);
+        report.cursor_left = std::mem::take(&mut self.cursor_left);
         report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
@@ -1337,14 +1369,45 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
     ) -> Result<(Tree, Option<Front>, Instant, Option<told::Said>), Unread> {
+        let quick = how.quick;
+        let (raw, front, ended, said) = self.read_raw(how, None).await?;
+        let tree = Tree::new(raw, quick, front.as_ref());
+        self.refuse_app_list(&tree)?;
+        Ok((tree, front, ended, said))
+    }
+
+    /// Opened by a finger, where nobody told us. It shows other apps.
+    fn refuse_app_list(&self, tree: &Tree) -> Result<(), Unread> {
+        match !self.keep_out.is_empty() && tree.is_app_list() {
+            true => Err(Unread::Refused(Reason::AppSwitcher)),
+            false => Ok(()),
+        }
+    }
+
+    /// `known` was said to be in front when it was asked then. The phone is asked after the
+    /// reading in any case. Whoever calls this looks for a list of apps in it.
+    async fn read_raw(
+        &mut self,
+        how: Read,
+        known: Option<(Front, Instant)>,
+    ) -> Result<(RawTree, Option<Front>, Instant, Option<told::Said>), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
-        let began = Instant::now();
-        let before = match self.front_or_unclear().await.map_err(Unread::Refused)? {
-            Front::Locked => return Err(Unread::Locked),
-            front => front,
+        // Whatever came since that question shows after the reading.
+        let just_seen = self.just_seen.take();
+        let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
+        let (before, began) = match known.or(just_seen) {
+            Some(seen) => seen,
+            None => {
+                let began = Instant::now();
+                let before = self.front_or_unclear().await.map_err(Unread::Refused)?;
+                (before, began)
+            }
         };
+        if before == Front::Locked {
+            return Err(Unread::Locked);
+        }
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
         let lost = || Unread::Disconnected("not connected".into());
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
@@ -1370,12 +1433,7 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
         let front = (after == before).then_some(after);
-        let tree = Tree::new(raw, how.quick, front.as_ref());
-        // Opened by a finger, where nobody told us. It shows other apps.
-        if !is_open && tree.is_app_list() {
-            return Err(Unread::Refused(Reason::AppSwitcher));
-        }
-        Ok((tree, front, ended, said))
+        Ok((raw, front, ended, said))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -1944,8 +2002,8 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    /// The same as [`Self::arm_touch`] for a tap on what was just read. False when the answer
-    /// from the end of the reading is not enough.
+    /// The same as [`Self::arm_touch`] for a tap on what was just read, or for a swipe up or
+    /// down there. False when the answer from the end of the reading is not enough.
     async fn arm_after(&mut self, said: &told::Said, expect: &Expect) -> Result<bool, Reason> {
         if self.armed_at.is_none() || !self.is_enough(said, expect) {
             return Ok(false);
@@ -2498,16 +2556,18 @@ impl<C: Connect> Worker<C> {
                 return Ok(moved);
             }
         };
+        // The tap could still be on another number than the one that was read.
+        let is_read_twice = slide.is_none() && is_read_twice(&shown.tree, &picked);
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
             let path = slide.map(|to| slide::path(&shown.tree, &picked, to));
             let path = path.transpose()?;
-            // Only for a tap, not for a slider.
+            // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
-            if self.may_go(&shown, readings) {
+            if self.may_go(&shown, readings) && (readings > 1 || !is_read_twice) {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
@@ -2534,6 +2594,7 @@ impl<C: Connect> Worker<C> {
 
     /// The caller can choose again from what is there now.
     async fn moved(&mut self, how: &Read, shown: Shown) -> Result<Report, Reason> {
+        let began = shown.began;
         let first = Glance {
             tree: shown.tree,
             front: Some(shown.front),
@@ -2541,7 +2602,7 @@ impl<C: Connect> Worker<C> {
         };
         let shown = self.read_shown(how.clone(), Some(first)).await;
         let (tree, front) = shown.map_err(unread_to_tap)?;
-        self.keep(&tree, front, how);
+        self.keep(&tree, front, how, began);
         Ok(Report {
             tree: Some(tree),
             ..Report::new(Outcome::NotSent, Some(Reason::Moved))
@@ -2568,7 +2629,7 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read) {
+    fn keep(&mut self, tree: &Tree, front: Option<Front>, how: &Read, began: Instant) {
         self.settle_screens();
         self.screens
             .retain(|known| !how.gone.contains(&known.reader));
@@ -2582,8 +2643,11 @@ impl<C: Connect> Worker<C> {
             told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
+            says: tree.says(),
+            began,
             is_quick: tree.is_quick(),
             is_used: false,
+            cursor: tree.cursor(),
         });
     }
 
@@ -2599,6 +2663,15 @@ impl<C: Connect> Worker<C> {
         let began = Instant::now();
         let read = self.read_tree(how.clone()).await;
         let (tree, front, _, said) = read.map_err(unread_to_tap)?;
+        self.fit_to_tap((tree, front, said), (began, changes), expect)
+    }
+
+    fn fit_to_tap(
+        &mut self,
+        (tree, front, said): (Tree, Option<Front>, Option<told::Said>),
+        (began, changes): (Instant, Option<Changes>),
+        expect: &mut Option<Expect>,
+    ) -> Result<Shown, Reason> {
         let arrived = Instant::now();
         // Otherwise nobody knows what was read.
         let front = front.ok_or(Reason::Moved)?;
@@ -2652,7 +2725,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// The last thing before a tap: the phone takes touches and the app is in front.
-    /// `said` is from a reading that ended just now and has the place of the tap.
+    /// `said` is from a reading that ended just now and has the place of the tap, or is the
+    /// screen to swipe on.
     async fn get_ready(
         &mut self,
         expect: &Expect,
@@ -2946,7 +3020,7 @@ impl<C: Connect> Worker<C> {
             app,
             ..Launch::default()
         };
-        let mut report = self.open(app).await?;
+        let mut report = self.open(app, None).await?;
         report.front_changed = report.front.as_ref().and_then(|front| match front {
             Front::Hidden | Front::Unclear(_) => None,
             _ => Some(true),
@@ -3118,13 +3192,28 @@ impl<C: Connect> Worker<C> {
     /// by the letters on the screen before and after. Where it does not, it would
     /// lock the capitals, so a second press takes that back. Gives the keyboard that
     /// is up then, if the screen shows it.
-    async fn try_caps_lock(&mut self, expect: &Expect) -> Result<Option<Layout>, Reason> {
-        let Some(before) = self.keyboard_on_screen().await? else {
+    ///
+    /// `ready` is the keyboard that a reading has just shown, once ours is connected, and
+    /// when the right app was in front.
+    async fn try_caps_lock(
+        &mut self,
+        expect: &Expect,
+        ready: Option<(Layout, Instant)>,
+    ) -> Result<Option<Layout>, Reason> {
+        let before = match ready {
+            Some((before, _)) => Some(before),
+            None => self.keyboard_on_screen().await?,
+        };
+        let Some(before) = before else {
             return Ok(None);
         };
+        let mut known = ready.map(|(_, known)| known);
         let mut now = None;
         for _ in 0..2 {
-            let known = self.arm_keys(expect).await?;
+            let known = match known.take() {
+                Some(known) => known,
+                None => self.arm_keys(expect).await?,
+            };
             self.press_all(expect, &[Stroke::SWITCH], Some(known))
                 .await?;
             now = self.keyboard_on_screen().await?;
@@ -3159,21 +3248,48 @@ impl<C: Connect> Worker<C> {
     /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
     async fn type_text(
         &mut self,
-        request: Type,
+        mut request: Type,
         after: After,
-        found: Option<checking::Ready>,
+        found: Option<Found>,
     ) -> Result<Report, Reason> {
+        let keeps = request.method == Method::KeepWords;
+        if keeps {
+            // Whoever looked cannot tell what the field is for.
+            request.field = Field::Focused;
+        }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         let vouched = request.field != Field::Read;
         let mut focused = None;
         let is_in_batch = found.is_some();
+        let mut first = None;
         let (mut before, layout) = match request.field {
             Field::Focused => {
                 let (field, layout) = match found {
-                    Some(found) => found,
-                    None => self.find_field(&expect, &request.text, None, None).await?,
+                    Some(found) => {
+                        first = found.first;
+                        found.ready
+                    }
+                    None => {
+                        let found = self.find_field(&expect, &request.text, None, None).await;
+                        found.map_err(|why| match why {
+                            Reason::FieldUnclear | Reason::KeyboardUnknown if keeps => {
+                                Reason::NoWordsKept { suggests: false }
+                            }
+                            why => why,
+                        })?
+                    }
                 };
+                if keeps {
+                    match field.may_suggest() {
+                        Some(false) => {}
+                        suggests => {
+                            return Err(Reason::NoWordsKept {
+                                suggests: suggests.is_some(),
+                            });
+                        }
+                    }
+                }
                 focused = Some(field);
                 (None, layout)
             }
@@ -3197,8 +3313,9 @@ impl<C: Connect> Worker<C> {
                 (field.value.clone(), screen.keyboard())
             }
         };
-        let has_keys = request.method == Method::Keys && !request.text.is_empty();
-        let mut planned = Planned::new(if has_keys { &request.text } else { "" }, layout)?;
+        let has_keys = request.method.has_keys() && !request.text.is_empty();
+        let keys = if has_keys { &*request.text } else { "" };
+        let mut planned = Planned::new(keys, layout, request.method)?;
         // Before the first key, so that a text that is refused changes nothing.
         let mut slow = planned.strokes.clone();
         if self.caps_switches != Some(true) {
@@ -3206,39 +3323,52 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let (known, mut field) = match &focused {
+        let tries_switch = focused.is_some()
+            && is_in_batch
+            && planned.has_switch()
+            && self.caps_switches.is_none();
+        let (known, mut field) = match (&focused, &first) {
+            // The whole screen is compared before any key, and Caps Lock is one.
+            (Some(wanted), Some(first)) => match self.arm_on_same(&expect, wanted, first).await? {
+                Armed::Ready(known, field) => (known, field),
+                Armed::Moved(report) => return Ok(*report),
+            },
             // Nobody else has seen where the letters go.
-            Some(wanted) => self.arm_for(&expect, wanted).await?,
-            None if has_keys => self.arm_and_look(&expect).await?,
-            None => (self.arm_keys(&expect).await?, None),
+            (Some(wanted), None) => self.arm_for(&expect, wanted).await?,
+            (None, _) if has_keys => self.arm_and_look(&expect).await?,
+            (None, _) => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
         let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
-        if has_emoji && request.method == Method::Keys && layout.is_some() {
+        if has_emoji && request.method.has_keys() && layout.is_some() {
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
-        if let Some(wanted) = &focused
-            && is_in_batch
-            && planned.has_switch()
-            && self.caps_switches.is_none()
-        {
+        if let Some(wanted) = focused.as_ref().filter(|_| tries_switch) {
             // Letters that show it might have to be deleted again.
-            let up = self.try_caps_lock(&expect).await?;
+            let ready = layout.zip(known);
+            let up = self.try_caps_lock(&expect, ready).await?;
             if self.caps_switches.is_none() {
                 return Err(Reason::KeyboardUnknown);
             }
-            let (now, there) = self.arm_for(&expect, wanted).await?;
+            let (now, there) = match &first {
+                Some(first) => match self.arm_on_same(&expect, wanted, first).await? {
+                    Armed::Ready(known, field) => (known, field),
+                    // No letter went out, but the keyboard may be another one now.
+                    Armed::Moved(_) => return Err(Reason::Moved),
+                },
+                None => self.arm_for(&expect, wanted).await?,
+            };
             (known, field) = (Some(now), there);
-            planned = Planned::new(&request.text, up)?;
+            planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
-            let up = self.try_caps_lock(&expect).await?;
+            let up = self.try_caps_lock(&expect, None).await?;
             // That took a while, so look again where the letters go.
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
             if up.is_some() {
-                planned = Planned::new(&request.text, up)?;
+                planned = Planned::new(&request.text, up, request.method)?;
             }
         }
         // What it held is gone then.
@@ -3451,9 +3581,9 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn open(&mut self, mut app: Launch) -> Result<Report, Reason> {
+    async fn open(&mut self, mut app: Launch, gate: Option<&dyn Gate>) -> Result<Report, Reason> {
         // Only bringing an app to the front does no harm when it is done again.
-        if app.restarts() {
+        if app.restarts() || app.link.is_some() {
             self.is_settled()?;
         } else if !self.held.is_empty() {
             return Err(Reason::StillDown);
@@ -3497,6 +3627,7 @@ impl<C: Connect> Worker<C> {
         }
         let watched = is_under.then(|| self.watch());
         self.permitted()?;
+        gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.may_send();
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
@@ -3520,7 +3651,9 @@ impl<C: Connect> Worker<C> {
             && self.switcher.is_none()
             && self.unwanted().is_none()
         {
-            let opening = (!is_expected(&front, &expect)).then_some(&expect);
+            // The app in front does not show that it got the link too.
+            let shows = !is_expected(&front, &expect) && app.link.is_none();
+            let opening = shows.then_some(&expect);
             return Err(self.without_answer(Reason::AppsSilent, opening).await);
         }
         launched.map_err(Reason::Phone)?;
@@ -3761,12 +3894,12 @@ fn check_text(request: &Type) -> Result<(), Reason> {
             "emptying a field and pressing Return need the screen to be read".into(),
         ));
     }
-    if request.method != Method::Keys && request.field == Field::Focused {
+    if !request.method.has_keys() && request.field == Field::Focused {
         return Err(Reason::Invalid(
             "only keys go into a field that nobody has seen".into(),
         ));
     }
-    if request.method == Method::Keys {
+    if request.method.has_keys() {
         keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
     }
     Ok(())

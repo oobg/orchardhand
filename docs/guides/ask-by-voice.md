@@ -62,11 +62,11 @@ Only you run these commands, not an agent.
 
    It puts one address on the clipboard, with the key in it. If your Mac and your iPhone share the clipboard, you can paste
    it on the iPhone right away. Without `--copy`, the command prints the address.
-4. If an agent should get your other requests, let it. `ohand connections` lists the IDs. The command shows the name of the
+4. If an agent should get your other requests, let it. `ohand connections` lists the numbers. The command shows the name of the
    agent, and you type `yes`:
 
    ```sh
-   ohand ask allow <ID>
+   ohand ask allow 1
    ```
 
    Then tell the agent: "Wait for request.waiting, and do what I ask for by voice."
@@ -76,7 +76,7 @@ An agent that you invite again is a new one, so allow it again. `ohand ask on` a
 stops working. What waited is dropped then.
 
 `ohand ask off` ends all of this: it drops what waits, stops a preset that you started by voice, and allows no agent any
-more. `ohand ask deny <ID>` does it for one agent. An agent that already got a request may go on until `ohand take`.
+more. `ohand ask deny 1` does it for one agent. An agent that already got a request may go on until `ohand take`.
 
 ## On the iPhone, with VoiceOver
 

@@ -39,11 +39,12 @@ use super::{
 };
 use crate::{
     aloud::warn,
+    app_link::{self, Checked, Given},
     cli::{
         calls::{Calls, Measured},
         cause::Cause,
         picture,
-        rules::Rules,
+        rules::{NO_LINK, Rules},
         runs,
         saved::Address,
         screen_state::ScreenState,
@@ -66,18 +67,22 @@ use crate::{
     elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
     guide,
     phone::Point,
+    vault::{OnePassword, Vault},
 };
 
 mod batch;
 mod command;
 mod guiding;
 mod learn;
+mod logins;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
 use guiding::Guiding;
 use learn::Tasks;
+pub(crate) use logins::Login;
+pub use logins::Logins;
 
 /// Requests of all agents together. Those that were given up stay in it until it is their
 /// turn.
@@ -92,6 +97,10 @@ const NAMES: Duration = Duration::from_secs(3);
 const PATIENCE: u32 = 2;
 /// How often a running request looks whether it may still run.
 const WATCH: Duration = Duration::from_millis(100);
+/// How long the owner may take to agree in the vault. Others give up after twice
+/// [`Limits::queue`]. Before that the password has to be typed too, and the login ends about
+/// 2 seconds after the last key.
+const AGREEING: Duration = Duration::from_secs(30);
 /// The control module has its own limits. This one is for when they fail.
 const LONGEST: Duration = Duration::from_secs(240);
 /// An app needs a moment to draw itself, from when the iPhone was told to open it.
@@ -155,15 +164,19 @@ pub enum Order {
     Scroll {
         direction: Direction,
         capture: u64,
+        then: Then,
     },
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
+        /// Only with a bundle ID.
+        link: Option<Given>,
         then: Then,
     },
     Type {
         text: String,
         keyboard: Layout,
+        keep_words: bool,
         capture: u64,
         then: Then,
     },
@@ -224,6 +237,7 @@ impl Order {
             | Self::Tap { then, .. }
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
+            | Self::Scroll { then, .. }
             | Self::Type { then, .. }
             | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
@@ -793,6 +807,7 @@ pub struct Desk {
     switcher: Memory,
     /// What the commands did.
     steps: Steps,
+    logins: Logins,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -809,6 +824,17 @@ impl Desk {
         access: Arc<dyn Access>,
         limits: Limits,
         home: Option<(PathBuf, Address)>,
+    ) -> std::io::Result<Self> {
+        Self::open_with(phone, access, limits, home, Arc::new(OnePassword))
+    }
+
+    /// With passwords from there.
+    pub(in crate::serve) fn open_with<C: Connect>(
+        phone: impl FnOnce() -> C + Send + 'static,
+        access: Arc<dyn Access>,
+        limits: Limits,
+        home: Option<(PathBuf, Address)>,
+        vault: Arc<dyn Vault>,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel(QUEUE);
         let (lock, locks) = mpsc::channel(QUEUE_OF_ONE);
@@ -839,6 +865,8 @@ impl Desk {
         let shared = switcher.clone();
         let steps = Steps::default();
         let noted = steps.clone();
+        let logins = Logins::default();
+        let typing = logins.clone();
         std::thread::Builder::new()
             .name("desk".into())
             .stack_size(crate::STACK_SIZE)
@@ -874,6 +902,8 @@ impl Desk {
                         reach,
                         session: None,
                         steps: noted,
+                        logins: typing,
+                        vault,
                         tasks: Tasks::default(),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
@@ -923,10 +953,16 @@ impl Desk {
             started,
             switcher,
             steps,
+            logins,
             closing,
             released,
             stopped,
         })
+    }
+
+    /// Whether a password is being typed.
+    pub fn logins(&self) -> &Logins {
+        &self.logins
     }
 
     /// What happens right now.
@@ -958,6 +994,9 @@ impl Desk {
     /// has not told. It asks nothing.
     pub fn may_show(&self, front: Option<&Front>) -> Result<Shows, Hidden> {
         self.started.get().ok_or(Hidden::NotConnected)?;
+        if self.logins.is_running() {
+            return Err(Hidden::Password);
+        }
         if !protects_any(&*self.access) {
             return Ok(Shows::Everything);
         }
@@ -1165,6 +1204,9 @@ struct Worker<F> {
     session: Option<Session>,
     /// Of the commands.
     steps: Steps,
+    logins: Logins,
+    /// Where they get passwords.
+    vault: Arc<dyn Vault>,
     /// Of the agents.
     tasks: Tasks,
 }
@@ -1230,6 +1272,10 @@ pub enum Shows {
 pub enum Hidden {
     /// The owner protects the app in front.
     Protected,
+    /// `ohand login` is running.
+    Password,
+    /// After a login, a picture has to say when it was made, and those that come do not.
+    Undated,
     /// The app switcher may be open.
     Switcher,
     /// It is not clear which app is in front.
@@ -1296,7 +1342,7 @@ at most 5 minutes after you opened it, or within 5 minutes after the user gave c
 and `ohand give`";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, and nothing \
 while the user types. Ask the user to do the rest";
-const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
+pub(super) const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
 const CHANGED: &str =
@@ -1732,7 +1778,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         access.record(&caller, action, &result);
         if held.get() {
             warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
+                complain!("warning: {HELD}. Check its screen, or restart the iPhone")
             });
         }
     }
@@ -1764,6 +1810,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     self.limits.seen,
                     self.steps.clone(),
                 )
+                .with_vault(self.vault.clone())
+                .agreeing_within(AGREEING)
+                .ending_after(self.limits.last_letter)
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
@@ -1845,20 +1894,20 @@ struct Hands<'a> {
 
 /// What Tailscale is asked about.
 #[derive(Clone, Copy)]
-enum Reach {
+pub(super) enum Reach {
     Tailscale(IpAddr),
     Proxy,
 }
 
 impl Reach {
-    fn of(address: &Address) -> Self {
+    pub(super) fn of(address: &Address) -> Self {
         match address.proxy {
             Some(_) => Self::Proxy,
             None => Self::Tailscale(address.host),
         }
     }
 
-    async fn way(self) -> Way {
+    pub(super) async fn way(self) -> Way {
         match self {
             Self::Tailscale(host) => way::find(host).await,
             Self::Proxy => Way {
@@ -1867,6 +1916,16 @@ impl Reach {
             },
         }
     }
+}
+
+/// Whether an agent may have this link opened in this app now. `app` has to be the bundle ID.
+fn check_link(access: &dyn Access, app: &str, link: &str) -> Result<Checked, String> {
+    if access.is_protected(app)? {
+        return Err(NO_LINK.into());
+    }
+    let allowed = access.links();
+    let checked = allowed.and_then(|allowed| app_link::check(app, link, &allowed));
+    checked.map_err(|why| why.to_string())
 }
 
 impl Hands<'_> {
@@ -2020,7 +2079,7 @@ impl Hands<'_> {
     ) -> Result<Answer, String> {
         let (front, tree) = self.tree(run, ids, *part != Part::All).await?;
         self.saw(run, &tree);
-        let text = elements::part(&tree, part, sizes).map_err(|none| match none {
+        let text = elements::part_for_agent(&tree, part, sizes).map_err(|none| match none {
             NoSection::Unknown => "no section has this name now. Ask for the outline",
             NoSection::Incomplete => {
                 "a part of the screen did not arrive, and what did has no section with this name. \
@@ -2114,7 +2173,7 @@ impl Hands<'_> {
             let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
             return Ok((list.of(&front), is_same));
         }
-        let text = elements::text(&tree);
+        let text = elements::text_for_agent(&tree);
         run.told.replace(Some(tree.told.clone()));
         let text = Text {
             text,
@@ -2263,8 +2322,15 @@ impl Hands<'_> {
         };
         let kept_out = run.keep_out.borrow().clone();
         let guided = run.guided.borrow().clone();
+        let link = match &run.order {
+            Order::Open { app, link, .. } => link.clone().map(|link| (app.clone(), link)),
+            _ => None,
+        };
         control.asking_first(move || {
             check_guided(&*access, guided.as_deref())?;
+            if let Some((app, link)) = &link {
+                check_link(&*access, app, &link.0)?;
+            }
             access.may_begin(&caller, needs, takes, kept_out.as_deref())
         })
     }
@@ -2434,9 +2500,12 @@ impl Hands<'_> {
             _ => None,
         };
         // Before asking what is in front, so that the answer is new when it is used.
-        let mut opened = match run.order {
-            Order::Open { app, .. } => Some(self.app_called(app).await?),
-            _ => None,
+        let (mut opened, link) = match run.order {
+            Order::Open { app, link, .. } => {
+                let link = link.as_ref().map(|link| self.link_for(app, link));
+                (Some(self.app_called(app).await?), link.transpose()?)
+            }
+            _ => (None, None),
         };
         // Agents may open it, and then only show the way in it.
         let mut guided = match &opened {
@@ -2618,7 +2687,7 @@ impl Hands<'_> {
                             Some(list) => list.text,
                             None => {
                                 run.told.replace(Some(tree.told.clone()));
-                                elements::text(&tree)
+                                elements::text_for_agent(&tree)
                             }
                         };
                         Some((CHOOSE_AGAIN, text))
@@ -2637,13 +2706,24 @@ impl Hands<'_> {
                 };
                 control.scroll(scroll).await
             }
-            (Order::Type { text, keyboard, .. }, _) => {
+            (
+                Order::Type {
+                    text,
+                    keyboard,
+                    keep_words,
+                    ..
+                },
+                _,
+            ) => {
                 let text = Type {
                     expect,
                     seen,
                     text,
                     field: Field::Vouched(keyboard),
-                    method: Method::Keys,
+                    method: match keep_words {
+                        true => Method::KeepWords,
+                        false => Method::Keys,
+                    },
                     clear: false,
                     submit: false,
                 };
@@ -2654,13 +2734,19 @@ impl Hands<'_> {
                 let mut launch = Launch {
                     app: opened.clone().unwrap_or(app),
                     ready: then == Then::Picture,
+                    link,
                     ..Launch::default()
                 };
                 if self.switcher.is_open() {
                     self.switcher.begins();
                 }
                 let report = control.open(launch.clone()).await;
-                match control.app_meant(&launch.app, &report).await {
+                // A link is only for the app that was named by its bundle ID.
+                let meant = match launch.link {
+                    None => control.app_meant(&launch.app, &report).await,
+                    Some(_) => None,
+                };
+                match meant {
                     None => report,
                     Some(id) => {
                         if self.access.is_protected(&id).unwrap_or(true) {
@@ -2766,6 +2852,11 @@ impl Hands<'_> {
         }
         run.apps.borrow_mut().push(id.clone());
         Ok(id)
+    }
+
+    /// The link itself, if an agent may have it opened in this app.
+    fn link_for(&self, app: &str, link: &Given) -> Result<String, String> {
+        check_link(&**self.access, app, &link.0).map(Checked::into_link)
     }
 
     /// Like the function, but says when the other app in front is a protected one or
@@ -3035,6 +3126,12 @@ pub fn for_owner(why: &str) -> String {
     said.unwrap_or_else(|| why.to_owned())
 }
 
+/// Every reason that [`for_owner`] has words for.
+#[cfg(test)]
+pub fn said_to_the_owner() -> impl Iterator<Item = &'static str> {
+    FOR_OWNER.iter().map(|(_, owner)| *owner)
+}
+
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
@@ -3139,6 +3236,8 @@ mod tests {
             reach: None,
             session: None,
             steps: Steps::default(),
+            logins: Logins::default(),
+            vault: Arc::new(OnePassword),
             tasks: Tasks::default(),
         };
         (worker, jobs)
