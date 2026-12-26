@@ -65,8 +65,8 @@ use crate::{
     },
     control::{
         Asks, Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
-        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
-        TypeRead, Wait, event,
+        Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, SwipeRead, Tap, TapRead,
+        Target, Type, TypeRead, Wait, event,
         keys::{Layout, Verdict},
         tree::{Read, Told, Tree, Unread},
     },
@@ -172,6 +172,13 @@ pub enum Order {
         capture: u64,
         then: Then,
     },
+    /// On a screen that this agent has read. It is read again right before, so it needs no
+    /// picture. Only for agents that may look.
+    ScrollRead {
+        direction: Direction,
+        screen: String,
+        then: Then,
+    },
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
@@ -244,6 +251,7 @@ impl Order {
             | Self::TapNamed { then, .. }
             | Self::Pick { then, .. }
             | Self::Scroll { then, .. }
+            | Self::ScrollRead { then, .. }
             | Self::Type { then, .. }
             | Self::TypeRead { then, .. }
             | Self::Batch { then, .. } => then,
@@ -258,7 +266,7 @@ impl Order {
             Self::Screenshot => "iphone_screenshot",
             Self::Read { .. } | Self::Choices { .. } => "iphone_read_screen",
             Self::Tap { .. } | Self::TapNamed { .. } | Self::Pick { .. } => "iphone_tap",
-            Self::Scroll { .. } => "iphone_scroll",
+            Self::Scroll { .. } | Self::ScrollRead { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
             Self::Type { .. } | Self::TypeRead { .. } => "iphone_enter_text",
             Self::Batch { .. } | Self::Check { .. } => "iphone_batch",
@@ -281,9 +289,10 @@ impl Order {
     fn check(&self, access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
         check_allowed(access, caller, self.need(), takes)?;
         match self {
-            Self::TapNamed { .. } | Self::Pick { .. } | Self::TypeRead { .. } => {
-                check_allowed(access, caller, Need::Look, takes)
-            }
+            Self::TapNamed { .. }
+            | Self::Pick { .. }
+            | Self::ScrollRead { .. }
+            | Self::TypeRead { .. } => check_allowed(access, caller, Need::Look, takes),
             Self::Draft => check_allowed(access, caller, Need::Act, takes),
             _ => Ok(()),
         }
@@ -1394,8 +1403,8 @@ fn unclear(front: &Front) -> &'static str {
 const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
-the rows that are known, and iphone_tap with `name` opens some of them. There is no picture. Ask the user to do the \
-rest and then to leave the app. You can tap there and leave it only within 30 seconds after you opened or last read \
+the rows that are known, iphone_tap with `name` opens some of them, and iphone_scroll with `screen` shows more. There is \
+no picture. Ask the user to do the rest and then to leave the app. You can tap and scroll there and leave it only within 30 seconds after you opened or last read \
 it, and read it for 5 minutes after you opened it. All of this also works within 5 minutes after the user gave control \
 back in it with `ohand take` and `ohand give`";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, when all of it \
@@ -1403,7 +1412,10 @@ is on the screen, and nothing while the user types. Ask the user to do the rest"
 const NOT_OPENED: &str = "the user may be busy in Settings, so nothing of it is told or tapped. Ask the user to leave \
                           it, and then open it yourself to begin";
 const READ_AGAIN: &str = "you last read Settings more than 30 seconds ago, and the user may be busy there. Read the \
-                          screen again before you tap";
+                          screen again before you tap or scroll";
+const NO_SWIPE: &str = "in this app, a scroll only begins on a row that is all on the screen, that is known and that is \
+                        no switch, and never where there is a slider or while the user types. That is not so here. Ask \
+                        the user to scroll";
 pub(super) const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -2471,9 +2483,10 @@ impl Hands<'_> {
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
         let needs: &[Need] = match run.order {
-            Order::TapNamed { .. } | Order::Pick { .. } | Order::TypeRead { .. } => {
-                &[Need::Act, Need::Look]
-            }
+            Order::TapNamed { .. }
+            | Order::Pick { .. }
+            | Order::ScrollRead { .. }
+            | Order::TypeRead { .. } => &[Need::Act, Need::Look],
             _ => &[Need::Act],
         };
         let kept_out = run.keep_out.borrow().clone();
@@ -2681,7 +2694,7 @@ impl Hands<'_> {
         };
         let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
-            None if chosen.is_some() => {
+            None if chosen.is_some() || matches!(run.order, Order::ScrollRead { .. }) => {
                 let (front, app) = self.front_to_guide(run, false).await?;
                 guided = app;
                 (front, false)
@@ -2729,7 +2742,8 @@ impl Hands<'_> {
             _ => Expect::Home,
         });
         let types_by_reading = matches!(run.order, Order::TypeRead { .. });
-        if chosen.is_some() || types_by_reading {
+        let scrolls_by_reading = matches!(run.order, Order::ScrollRead { .. });
+        if chosen.is_some() || types_by_reading || scrolls_by_reading {
             if self.switcher.memory.watch.is_leaving() {
                 self.wait_for_switcher(&front).await;
             }
@@ -2866,6 +2880,59 @@ impl Hands<'_> {
                     max_steps: 1,
                 };
                 control.scroll(scroll).await
+            }
+            (
+                Order::ScrollRead {
+                    direction, screen, ..
+                },
+                _,
+            ) => {
+                let keep_out = run.keep_out.borrow().clone().unwrap_or_default();
+                let is_guided = guided.is_some();
+                let swipe = SwipeRead {
+                    how: Read {
+                        keep_out: without(keep_out, guided.as_deref()),
+                        quick: !is_guided,
+                        reader: run.caller.connection.clone(),
+                        ..Read::default()
+                    },
+                    seen: screen,
+                    direction,
+                    wait: then.wait(Wait::Drawn),
+                };
+                let mut report = if is_guided {
+                    let guiding = self.guiding.clone();
+                    let may_start = move |tree: &Tree, point| {
+                        if guide::is_typing(tree) {
+                            guiding.typing();
+                        }
+                        guide::may_swipe_from(tree, point)
+                    };
+                    control.swipe_read_from(swipe, may_start).await
+                } else {
+                    control.swipe_read(swipe).await
+                };
+                let newer = report.tree.take();
+                if is_guided {
+                    if newer.as_ref().is_some_and(guide::is_typing) {
+                        self.guiding.typing();
+                    }
+                    if report.outcome == Outcome::NotSent && newer.is_none() {
+                        // Its reason need not say that another app came to the front.
+                        self.front_there(run).await?;
+                    }
+                    if matches!(report.reason, Some(Reason::NotPicked(_))) {
+                        return Err(NO_SWIPE.into());
+                    }
+                    // They could show more than is told.
+                    (report.screen, report.capture) = (None, None);
+                }
+                found = newer.map(|tree| {
+                    let tree = if is_guided { guide::told(&tree) } else { tree };
+                    run.told.replace(Some(tree.told.clone()));
+                    (SCROLL_AGAIN, elements::text_for_agent(&tree))
+                });
+                report
             }
             (
                 Order::Type {
@@ -3124,6 +3191,12 @@ impl Hands<'_> {
                 _ => {}
             }
         }
+        if matches!(run.order, Order::ScrollRead { .. })
+            && report.outcome == Outcome::NotSent
+            && matches!(report.reason, Some(Reason::Moved | Reason::ScreenMoved))
+        {
+            acted.detail = Some(MOVED_BEFORE_SCROLL.into());
+        }
         if report.reason == Some(Reason::StillDown) {
             run.held.set(true);
         }
@@ -3244,6 +3317,10 @@ const TYPE_AGAIN: &str = "nothing was typed, because the screen changed before t
 Decide again from the screen below, with its number";
 const MOVED_BEFORE_TEXT: &str = "nothing was typed, because the screen changed before the text or keeps moving. \
 Read it again";
+const SCROLL_AGAIN: &str = "nothing was scrolled, because the screen changed before it or keeps moving. \
+Decide again from the screen below, with its number";
+const MOVED_BEFORE_SCROLL: &str = "nothing was scrolled, because the screen changed before it or keeps moving. \
+Read it again";
 const TEXT_IS_THERE: &str = "The field was read afterwards, and all of the text is there";
 const TAP_FIELD: &str = "If no field has the cursor, tap one by its name with `answer` \"text\", and use the \
 number of that screen. If this one may be for a password, ask the user to type there";
@@ -3267,7 +3344,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 35] = [
+const FOR_OWNER: [(&str, &str); 38] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -3299,6 +3376,8 @@ const FOR_OWNER: [(&str, &str); 35] = [
     (CHOOSE_AGAIN, "The screen changed before the tap."),
     (TYPE_AGAIN, "The screen changed before the text."),
     (MOVED_BEFORE_TEXT, "The screen changed before the text."),
+    (SCROLL_AGAIN, "The screen changed before the scroll."),
+    (MOVED_BEFORE_SCROLL, "The screen changed before the scroll."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
@@ -3321,6 +3400,10 @@ const FOR_OWNER: [(&str, &str); 35] = [
     (
         ONLY_ROWS,
         "You protect this app, and this would do more than open another screen.",
+    ),
+    (
+        NO_SWIPE,
+        "You protect this app, and scrolling there could change a setting.",
     ),
     (
         READ_AGAIN,
