@@ -28,7 +28,7 @@ use super::{
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
     Go, Input, Launch, Listing, Naming, Next, Powering, Reading, Reason, Report, Say, Scene, Shot,
-    Step, Touch, TreeReading, tree::Tree, watching::Film,
+    Step, Touch, TreeReading, Turning, tree::Tree, watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -565,6 +565,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn read(&mut self) -> Reading {
         self.inner.read()
+    }
+
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        self.inner.ask_orientation(ready)
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

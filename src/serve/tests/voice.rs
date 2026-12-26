@@ -171,7 +171,8 @@ async fn a_preset_that_went_on_not_fitting_waits_for_a_person_at_the_computer() 
     let server = &both.server;
     save(server, "good-night", PRESET);
     let (dir, steps) = (server.store.dir(), [PRESET.to_owned()]);
-    let note = |went| uses::note(dir, "good-night", &steps, went, None).unwrap();
+    let is_saved = || own::has(dir, APP, &steps);
+    let note = |went| uses::note(dir, "good-night", &steps, went, None, is_saved).unwrap();
     (0..3).for_each(|_| note(uses::Went::Differed(1)));
     let (state, said) = phone.say("good night").await;
     assert_eq!(state, "failed", "{said}");

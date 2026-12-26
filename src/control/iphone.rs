@@ -62,7 +62,7 @@ use video::Reel;
 use super::{
     App, Asking, Asks, AtHome, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts,
     Input, Launch, Listing, Naming, Power, Powering, Reading, Say, Scene, Services, Touch,
-    TreeReading,
+    TreeReading, Turning,
     pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
@@ -845,13 +845,27 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
 }
 
 /// Which way the screen is turned. `None` when the phone does not say.
-async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Orientation> {
-    let asking = async {
-        let mut client: SpringBoardServicesClient =
-            media::open_service(&mut adapter, &rsd).await.ok()?;
-        client.get_interface_orientation().await.ok()
-    };
-    match timeout(TURNED, asking).await.ok()?? {
+async fn orientation(
+    mut adapter: AdapterHandle,
+    rsd: RsdHandshake,
+    ready: Option<oneshot::Receiver<()>>,
+) -> Option<Orientation> {
+    let began = Instant::now();
+    let mut client: SpringBoardServicesClient =
+        timeout(TURNED, media::open_service(&mut adapter, &rsd))
+            .await
+            .ok()?
+            .ok()?;
+    // Only the time spent opening and asking counts against the service timeout.
+    let left = TURNED.saturating_sub(began.elapsed());
+    if let Some(ready) = ready {
+        ready.await.ok()?;
+    }
+    match timeout(left, client.get_interface_orientation())
+        .await
+        .ok()?
+        .ok()?
+    {
         InterfaceOrientation::Portrait => Some(Orientation::Portrait),
         InterfaceOrientation::LandscapeLeft => Some(Orientation::LandscapeLeft),
         InterfaceOrientation::LandscapeRight => Some(Orientation::LandscapeRight),
@@ -991,11 +1005,19 @@ impl Device for IPhone {
         self.has_emoji_keyboard.load(Ordering::Relaxed)
     }
 
+    fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
+        Box::pin(orientation(
+            self.adapter.clone(),
+            self.rsd.clone(),
+            Some(ready),
+        ))
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         match self.rsd.services.get(tree::SERVICE) {
             Some(service) => {
                 let reading = tree::read(&self.adapter, service.port, &self.turns, quick);
-                let turned = orientation(self.adapter.clone(), self.rsd.clone());
+                let turned = orientation(self.adapter.clone(), self.rsd.clone(), None);
                 Box::pin(async move {
                     let (tree, orientation) = tokio::join!(reading, turned);
                     tree.map(|tree| RawTree {
