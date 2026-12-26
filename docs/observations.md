@@ -162,6 +162,21 @@ On 2026-12-26, with an iPhone 13 Pro Max on iOS 27.2.1 over Tailscale, apps were
 - iOS asked nothing first, and the list of apps was not needed.
 - An icon on the Home Screen was not timed.
 
+## Names of apps
+
+On an iPhone in Korean, read once:
+
+- The list of apps had the names of Apple's apps in English, such as `Clock` and `Weather`.
+- The layout of the Home Screen could be read too, with a `displayName` next to the bundle ID of each app. It had every app
+  that was installed from elsewhere, also those in folders, and **none of Apple's**. It was not checked whether those were
+  on the Home Screen at all.
+- Most names there were the same as in the list. A few were in Korean there and not in the list.
+
+## The timer in Clock
+
+- The wheels for hours, minutes and seconds were three elements of an unknown type, without a name and without a value.
+- The title and the tab are both called "타이머". With `--type button`, only the tab fits.
+
 ## Not tested
 
 - The exact moment the connection comes back around the first unlock
