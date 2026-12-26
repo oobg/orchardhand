@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # The others are missing on a draft, not skipped, so nobody takes them for passed.
-        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest", "macos-latest"]
     runs-on: ${{ matrix.os }}
     # Without a cache, Windows builds OpenSSL for about 10 minutes, and that twice.
     timeout-minutes: 60
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest", "macos-latest"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
