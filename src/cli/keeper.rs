@@ -952,11 +952,7 @@ pub(crate) async fn tell_event(
     client: Server,
 ) {
     let (mut from, mut to) = tokio::io::split(client);
-    let hides = |app: &str| {
-        // The owner may have protected it just now.
-        let is_protected = rules.read().map_or(true, |policy| policy.protects(app));
-        is_protected || screens::is_closed(rules.folder(), app)
-    };
+    let hides = |app: &str| screens::is_unnamed(rules, app);
     let telling = async {
         let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
         let told = FromKeeper::Told(waited.await.into());

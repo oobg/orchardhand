@@ -935,7 +935,9 @@ ohand do weather
 On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
 in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
 
-There is no preset for a timer yet, because that needs the names of the buttons in the Clock app.
+If iOS asks for the location, nothing is pressed. The answer is `ios_asks`, and you answer on the iPhone.
+
+There is no preset for a timer yet. The buttons and the way to set the time in the Clock app were not read on an iPhone yet.
 
 ## Links
 
