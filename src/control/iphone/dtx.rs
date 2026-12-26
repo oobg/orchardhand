@@ -14,6 +14,8 @@ const HEADER: usize = 32;
 const START: u32 = 0x1F3D_5B79;
 /// The Home Screen is said to take about half a megabyte.
 const LARGEST: usize = 32 << 20;
+/// How many messages may be on their way in pieces at once.
+const MOST_IN_PIECES: usize = 64;
 const FAILED: u32 = 4;
 
 /// A method call on the channel that is always there.
@@ -29,10 +31,20 @@ pub fn call(id: u32, method: &str, argument: impl Into<Value>, wants_reply: bool
 
 /// The same without an argument. It always wants an answer.
 pub fn question(id: u32, method: &str) -> Vec<u8> {
+    question_on(0, id, method, None)
+}
+
+/// On a channel that was opened before, or on the one that is always there.
+pub fn question_on(
+    channel: u32,
+    id: u32,
+    method: &str,
+    arguments: Option<Vec<AuxValue>>,
+) -> Vec<u8> {
     Message::new(
-        MessageHeader::new(0, 1, id, 0, 0, true),
+        MessageHeader::new(0, 1, id, 0, channel.cast_signed(), true),
         PayloadHeader::method_invocation(),
-        None,
+        arguments.map(Aux::from_values),
         Some(Value::from(method)),
     )
     .serialize()
@@ -55,6 +67,11 @@ pub struct Received {
 impl Received {
     pub fn answers(&self, id: u32) -> bool {
         self.turn > 0 && self.id == id && self.kind != FAILED
+    }
+
+    /// The iPhone answered that it failed.
+    pub fn refuses(&self, id: u32) -> bool {
+        self.turn > 0 && self.id == id && self.kind == FAILED
     }
 
     /// Says that the message came, and nothing more.
@@ -120,7 +137,8 @@ impl Inbox {
             let key = (id, turn, channel);
             let so_far = self.pieces.entry(key).or_default();
             so_far.append(&mut data);
-            if so_far.len() > LARGEST {
+            let all: usize = self.pieces.values().map(Vec::len).sum();
+            if all > LARGEST || self.pieces.len() > MOST_IN_PIECES {
                 return Err(broken("too large"));
             }
             if piece + 1 < pieces {
@@ -216,6 +234,16 @@ pub mod tests {
         all
     }
 
+    /// What the iPhone would say to this, with an archive in it.
+    pub fn answer_with(message: &Received, body: &[u8]) -> Vec<u8> {
+        let mut answer = message.acknowledgement();
+        let length = u32::try_from(body.len()).unwrap();
+        answer[12..16].copy_from_slice(&(length + 16).to_le_bytes());
+        answer[HEADER + 8..HEADER + 12].copy_from_slice(&length.to_le_bytes());
+        answer.extend(body);
+        answer
+    }
+
     async fn all(bytes: &[u8]) -> io::Result<Vec<Received>> {
         let (mut inbox, mut stream) = (Inbox::default(), bytes);
         let mut messages = Vec::new();
@@ -253,6 +281,21 @@ pub mod tests {
             let bytes = [in_pieces(&one, count), two.clone()].concat();
             assert_eq!(all(&bytes).await.unwrap(), whole, "{count}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_so_many_messages_come_in_pieces_at_once() {
+        let begun = |many: u32| {
+            let first = |id| {
+                let whole = in_pieces(&call(id, "one:", "text", false), 2);
+                let length = u32_at(&whole, HEADER + 12).unwrap() as usize;
+                whole[..2 * HEADER + length].to_vec()
+            };
+            (1..=many).flat_map(first).collect::<Vec<_>>()
+        };
+        let most = MOST_IN_PIECES as u32;
+        assert!(all(&begun(most)).await.unwrap().is_empty());
+        assert!(all(&begun(most + 1)).await.is_err());
     }
 
     #[tokio::test]
