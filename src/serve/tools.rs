@@ -322,11 +322,10 @@ enum Direction {
 #[derive(Deserialize, JsonSchema)]
 struct Scroll {
     direction: Direction,
-    /// The number after "screen" in your newest reading. It scrolls only if the screen still
-    /// says the same.
+    /// The number after "screen" in your newest reading.
     #[serde(default)]
     screen: Option<String>,
-    /// Instead of `screen`: the number of your newest screenshot.
+    /// Or the number of your newest screenshot.
     #[serde(default)]
     capture: Option<u64>,
     /// What to show afterwards. The default is "picture".
@@ -1151,8 +1150,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Scroll the middle of the iPhone's screen by about a third of its height. With \
-                       `screen`, no picture is needed, but the permission to see the screen is.",
+        description = "Scroll the screen by about a third of its height.",
         annotations(title = "Scroll", read_only_hint = false, idempotent_hint = false)
     )]
     async fn iphone_scroll(
