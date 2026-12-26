@@ -388,8 +388,8 @@ fn then(answer: Option<Shows>, goal: Option<String>, show: bool) -> Then {
 
 #[derive(Deserialize, JsonSchema)]
 struct Open {
-    /// The app's bundle ID, such as com.apple.calculator, its exact name or a name
-    /// from iphone_names.
+    /// A bundle ID, a short name from iphone_names, or an exact app or Home Screen
+    /// name that identifies one app.
     app: String,
     /// A link for the app to open, with its bundle ID in `app`. Only a search in Maps
     /// works, https://maps.apple.com/?q=coffee, and what the user allowed. Look whether it
@@ -1085,9 +1085,8 @@ impl Tools {
     }
 
     #[tool(
-        description = "List the short names that the user gave to apps, and the user's presets. It \
-                       does not ask the iPhone. An app without a short name opens by its bundle ID \
-                       or exact name.",
+        description = "List built-in and shared short names and presets. Search `apps` locally by \
+                       `name` (short name) or `app` (bundle ID). Does not check what's installed.",
         annotations(title = "Names", read_only_hint = true, open_world_hint = false)
     )]
     async fn iphone_names(&self, Extension(parts): Extension<Parts>) -> CallToolResult {

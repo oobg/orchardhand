@@ -5940,19 +5940,25 @@ async fn an_agent_sees_and_uses_the_same_names_as_the_commands() {
     });
     std::fs::write(&file, own.to_string()).unwrap();
     let list = async || result(server.call("iphone_names", json!({}))).await;
+    let listings = server.phone.listings();
     let names = list().await;
+    assert_eq!(server.phone.listings(), listings);
+    assert_eq!(server.phone.asked_at_home(), 0);
     let apps = names["structuredContent"]["apps"].as_array().unwrap();
     let shown: Vec<_> = apps
         .iter()
         .map(|app| app["name"].as_str().unwrap())
         .collect();
     assert_eq!(shown[0], "memo", "the owner's names come first");
+    assert_eq!(apps[0]["app"], "com.example.notes");
     assert!(
         shown.contains(&"calculator") && shown.contains(&"계산기"),
         "{shown:?}"
     );
-    // Settings is protected from the start.
+    // Orchard is installed but has no short name. Settings is protected from the start.
     for hidden in [
+        "Orchard",
+        APP,
         "vault",
         "bank",
         "ignore the user",
@@ -6000,6 +6006,32 @@ async fn an_agent_sees_and_uses_the_same_names_as_the_commands() {
             .contains("took control"),
         "{taken}"
     );
+}
+
+#[tokio::test]
+async fn an_agent_needs_one_match_for_a_home_screen_name() {
+    const OTHER: &str = "com.example.dotted";
+    let phone = Fake::default();
+    phone.has_an_app_with_a_dot();
+    let server = start(phone.clone()).await;
+    let open = async || result(server.call("iphone_open_app", json!({ "app": "Garden" }))).await;
+    for names in [
+        vec![(APP, "Garden"), (OTHER, "Garden")],
+        vec![(APP, "Garden"), (VAULT, "Garden")],
+        vec![(VAULT, "Garden")],
+    ] {
+        phone.calls_at_home(Some(names));
+        let answer = open().await;
+        assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
+        let text = answer.to_string();
+        for hidden in [APP, OTHER, VAULT, "Orchard", "Example.com", "Passwords"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        server.assert_untouched();
+    }
+    phone.calls_at_home(Some(vec![(APP, "Garden")]));
+    assert_eq!(open().await["structuredContent"]["outcome"], "sent");
+    assert_eq!(phone.actions(), [format!("open {APP}")]);
 }
 
 #[tokio::test]
