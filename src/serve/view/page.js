@@ -485,7 +485,7 @@ function frames(take) {
     while (all.length - at >= 5) {
       const length = new DataView(all.buffer, at + 1).getUint32(0);
       if (all.length - at < 5 + length) break;
-      if (length) take(all[at] === 1, all.subarray(at + 5, at + 5 + length));
+      if (length) take(all[at], all.subarray(at + 5, at + 5 + length));
       at += 5 + length;
     }
     rest = all.slice(at);
@@ -526,11 +526,23 @@ async function supports(codec) {
   }
 }
 
-function draw(frame) {
+/** A frame can have a little more than the screen at its right and lower edges. */
+const EDGE = 64;
+
+/** How much of a frame is the screen. All of it when the size of the screen is not known or
+    does not fit, for example when only one of the two is turned. */
+function shown(frame, screen) {
+  const all = [frame.displayWidth, frame.displayHeight];
+  const fits = screen && all.every((n, i) => n >= screen[i] && n - screen[i] < EDGE);
+  return fits ? screen : all;
+}
+
+function draw(frame, screen) {
   const canvas = $("video");
-  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-    canvas.width = frame.displayWidth;
-    canvas.height = frame.displayHeight;
+  const [width, height] = shown(frame, screen);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
   }
   canvas.getContext("2d").drawImage(frame, 0, 0);
   frame.close();
@@ -540,14 +552,21 @@ async function play(signal) {
   let decoder = null;
   let codec = null;
   let count = 0;
+  let screen = null;
   const stop = new AbortController();
   signal.addEventListener("abort", () => stop.abort());
   try {
-    await read("/video", stop.signal, frames((isKey, data) => {
+    await read("/video", stop.signal, frames((kind, data) => {
+      if (kind === 2) {
+        const size = new DataView(data.buffer, data.byteOffset);
+        screen = [size.getUint32(0), size.getUint32(4)];
+        return;
+      }
+      const isKey = kind === 1;
       const wanted = isKey ? codecOf(data) : codec;
       if (isKey && wanted && wanted !== codec) {
         codec = wanted;
-        decoder ??= new VideoDecoder({ output: draw, error: () => stop.abort() });
+        decoder ??= new VideoDecoder({ output: (frame) => draw(frame, screen), error: () => stop.abort() });
         decoder.configure({ codec, optimizeForLatency: true });
       }
       if (!codec) return;

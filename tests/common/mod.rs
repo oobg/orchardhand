@@ -619,6 +619,45 @@ pub fn pair(file: &std::path::Path) {
     orchardhand::cli::saved::write_new(file, &bytes).unwrap();
 }
 
+/// Both ends of a terminal.
+#[cfg(unix)]
+pub fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::{fs::File, os::fd::FromRawFd, ptr::null_mut};
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both numbers live longer than the call, and nobody else closes the files.
+    unsafe {
+        let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // Otherwise every program that starts meanwhile keeps the terminal open.
+        for end in [ours, theirs] {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        (File::from_raw_fd(ours), File::from_raw_fd(theirs))
+    }
+}
+
+/// What the program prints when somebody runs it in a terminal.
+#[cfg(unix)]
+pub fn in_terminal(mut command: std::process::Command) -> String {
+    use std::io::Read;
+    let (mut ours, theirs) = terminal();
+    command
+        .stdin(theirs.try_clone().unwrap())
+        .stdout(theirs.try_clone().unwrap())
+        .stderr(theirs);
+    let mut child = command.spawn().unwrap();
+    // It has the other end of the terminal too.
+    drop(command);
+    let mut said = Vec::new();
+    let mut part = [0; 4096];
+    // Linux ends with an error.
+    while let Ok(n @ 1..) = ours.read(&mut part) {
+        said.extend_from_slice(&part[..n]);
+    }
+    child.wait().unwrap();
+    String::from_utf8(said).unwrap().replace("\r\n", "\n")
+}
+
 /// Runs the program with this folder and without any iPhone of this computer.
 pub fn ohand(folder: &Folder) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ohand"));

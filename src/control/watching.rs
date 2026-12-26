@@ -44,6 +44,8 @@ pub struct Film {
     wanted: Arc<watch::Sender<Wanted>>,
     /// Frames were left out, and what comes next needs them.
     has_gap: Arc<AtomicBool>,
+    /// How large the last picture of the screen was, in pixels.
+    size: Arc<Mutex<Option<(u32, u32)>>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -62,6 +64,7 @@ impl Default for Film {
             fronts: Arc::default(),
             wanted: Arc::default(),
             has_gap: Arc::default(),
+            size: Arc::default(),
         }
     }
 }
@@ -138,6 +141,24 @@ impl Film {
         let _ = self.frames.send(frame);
     }
 
+    /// The size of the screen in pixels, as the last picture had it. A frame of the video can
+    /// have more than the screen at its right and lower edges. `None` before any picture.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        *self.size.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the size from this PNG of the screen.
+    pub fn has_size_of(&self, png: &[u8]) {
+        // After the signature and the length of the first part, which is always this one.
+        if png.get(12..16) != Some(b"IHDR") {
+            return;
+        }
+        let number = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+        if let (Some(width), Some(height)) = (number(16), number(20)) {
+            *self.size.lock().unwrap_or_else(PoisonError::into_inner) = Some((width, height));
+        }
+    }
+
     /// Where the iPhone tells from now on which app is in front.
     pub fn hears(&self, fronts: Option<Fronts>) {
         *self.fronts.lock().unwrap_or_else(PoisonError::into_inner) = fronts;
@@ -197,5 +218,20 @@ mod tests {
             got.map(|frame| frame.data[0]).collect::<Vec<_>>(),
             [1, 4, 5]
         );
+    }
+
+    #[test]
+    fn the_size_of_the_screen_comes_from_a_picture_of_it() {
+        let film = Film::default();
+        let picture = |name: &[u8]| {
+            let size = [1284_u32.to_be_bytes(), 2778_u32.to_be_bytes()].concat();
+            [b"\x89PNG\r\n\x1a\n\0\0\0\x0d", name, &size].concat()
+        };
+        for other in [&[][..], &picture(b"IDAT"), &picture(b"IHDR")[..20]] {
+            film.has_size_of(other);
+            assert_eq!(film.size(), None);
+        }
+        film.has_size_of(&picture(b"IHDR"));
+        assert_eq!(film.size(), Some((1284, 2778)));
     }
 }

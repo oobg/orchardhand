@@ -41,6 +41,8 @@ enum LastInput {
     None,
     /// The step before it in the same row.
     Tap,
+    /// A text in a field that was read, or a key that stays in this field.
+    Text,
     Other,
 }
 
@@ -56,6 +58,8 @@ impl Path {
             },
             last: match step {
                 Step::Tap { .. } | Step::TapRead { .. } => LastInput::Tap,
+                step if is_for_focused(step) => LastInput::Text,
+                Step::Key(key) if *key != Key::Tab => self.last,
                 step if step.is_input() => LastInput::Other,
                 _ => self.last,
             },
@@ -121,6 +125,8 @@ pub(super) struct Run {
     pub before_text: bool,
     /// The field that such a tap was on.
     pub tapped: Option<Tapped>,
+    /// The field of the last text, once a key went there.
+    typed: Option<checking::Written>,
     /// What the last [`Step::If`] or [`Step::Until`] saw.
     holds: Option<bool>,
     turns: Option<Turns>,
@@ -148,6 +154,7 @@ impl Run {
             sent: false,
             before_text: false,
             tapped: None,
+            typed: None,
             holds: None,
             turns: None,
             ground: None,
@@ -164,6 +171,7 @@ impl Run {
             sent: false,
             before_text: false,
             tapped: None,
+            typed: None,
             holds: None,
             turns: None,
             ground: Some(ground),
@@ -643,7 +651,14 @@ impl<C: Connect> Worker<C> {
             let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
             return Err(Reason::Invalid(why.into()));
         }
-        if is_for_focused(step) && path.last == LastInput::Other {
+        if let Step::Key(key) = step {
+            check_key(*key)?;
+            if path.last != LastInput::Text {
+                let why = "a key can only come after a text in the same row of steps, and none after `tab`, because then nobody knows where it goes; press it on its own";
+                return Err(Reason::Invalid(why.into()));
+            }
+        }
+        if is_for_focused(step) && matches!(path.last, LastInput::Text | LastInput::Other) {
             let why = "tap the field right before a text, unless the text is the first input";
             return Err(Reason::Invalid(why.into()));
         }
@@ -697,6 +712,7 @@ impl<C: Connect> Worker<C> {
                 }
                 Ok(())
             }
+            Step::Key(key) => check_key(*key),
             Step::Scroll {
                 until, max_steps, ..
             } => check_scroll(until.as_ref(), *max_steps),
@@ -833,6 +849,7 @@ impl<C: Connect> Worker<C> {
             } => {
                 let expect = run.expect()?;
                 let tapped = run.tapped.take();
+                (run.typed, self.written) = (None, None);
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let result = async {
                     if run.sent && field == Field::Read {
@@ -851,6 +868,22 @@ impl<C: Connect> Worker<C> {
                 }
                 .await;
                 let result = self.explain(result).await;
+                self.after_text(&result, true).await;
+                result
+            }
+            Step::Key(key) => {
+                let expect = run.expect()?;
+                let latest = self.written.take();
+                let is_first = latest.is_some();
+                run.typed = latest.or(run.typed.take());
+                let written = run.typed.as_ref().ok_or(Reason::FieldUnclear)?;
+                let stroke = stroke_of(key).ok_or(Reason::FieldUnclear)?;
+                let result = async {
+                    let known = self.arm_in_field(&expect, written, is_first).await?;
+                    self.press_all(&expect, &[stroke], Some(known)).await?;
+                    self.aftermath(&expect, None, run.after()).await
+                }
+                .await;
                 self.after_text(&result, true).await;
                 result
             }
@@ -1477,6 +1510,17 @@ fn needs_field(rest: &[Step]) -> bool {
 pub(super) fn leads_to_text(rest: &[Step]) -> bool {
     let next = rest.iter().find(|step| step.is_input());
     next.is_some_and(is_for_focused)
+}
+
+/// Only those that edit a text or move in it. Return can send it, and the buttons do
+/// something else.
+fn check_key(key: Key) -> Result<(), Reason> {
+    match key {
+        Key::Backspace | Key::Tab | Key::Up | Key::Down | Key::Left | Key::Right => Ok(()),
+        Key::Return | Key::Button(_) => Err(Reason::Invalid(
+            "this key does not work among other steps; press it on its own".into(),
+        )),
+    }
 }
 
 fn is_for_focused(step: &Step) -> bool {

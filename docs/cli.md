@@ -589,7 +589,7 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `key`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
@@ -625,6 +625,12 @@ swipe up
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
   the screen has two fields of the same type and name after the tap.
+- After `type`, use `key` to press `backspace`, `tab`, `up`, `down`, `left` or `right`. Only other keys and `wait` can
+  come between `type` and `key`. Before every key, the run reads the screen and stops unless the same field still has
+  the cursor and is not a password field. The run checks for changes to the text only before the first key after
+  `type`. After `tab`, tap a field again and use `type` before another key. No key works after `type --keyboard`
+  because the field was not read. `return` can send a text, so it is refused (`risky`). Press it after the run.
+  This was only tried with a pretend iPhone.
 - After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
   screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
@@ -1174,6 +1180,19 @@ output, and the result goes to standard error.
 `ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
 things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
 
+`ohand setup` asks once at the start whether you listen to the screen. The answer is no unless you type `y`.
+`ohand listening` shows it, and `ohand listening on` and `off` change it. With `on`, in a terminal:
+
+- Every command works as with `--plain`.
+- `ohand events` and `ohand screen --summary` speak as with `--speak`. No other command begins to speak.
+- What you give yourself counts more: `OHAND_PLAIN=0` brings the columns back, and `--no-speak` keeps a command quiet.
+- **Programs and agents get the same as before**, because nothing changes with `--json`, or when the input or the output
+  is not a terminal. An agent that runs commands in a terminal of its own gets lines without columns too.
+- It is saved in a file that only your user can read. It is in no event, no history and no answer to an agent, and
+  `ohand listening` tells it only in a terminal. A program that runs as your user can still read the file.
+
+About the output:
+
 - Nothing is left out. `--json` stays the same.
 - No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the
   address as a text instead. A picture of the screen only goes into the file of `--image`.
@@ -1224,6 +1243,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and `slide` in `run`.
+- `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.
