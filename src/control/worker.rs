@@ -458,6 +458,7 @@ pub(super) struct Worker<C: Connect> {
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
+    text_answers: std::sync::Weak<super::FrontLog>,
     latest: Option<Screen>,
     pending: Option<Pending>,
     /// The names of the last screens that callers got, what was in front and what they
@@ -604,6 +605,7 @@ impl<C: Connect> Worker<C> {
             unreadable: false,
             caps_switches: None,
             careful: false,
+            text_answers: Default::default(),
             latest: None,
             pending: None,
             screens: VecDeque::new(),
@@ -1862,6 +1864,9 @@ impl<C: Connect> Worker<C> {
     /// With apps to keep out of, [`Self::picture`] has already made sure.
     async fn still_shows(&mut self, before: &Front) -> Result<(), Reason> {
         let after = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+        if let Some(span) = self.text_answers.upgrade() {
+            span.record(&after);
+        }
         match after {
             Front::App(_) | Front::Home | Front::Hidden if after == *before => Ok(()),
             _ => Err(Reason::OutdatedPicture(after)),
@@ -2118,8 +2123,15 @@ impl<C: Connect> Worker<C> {
             asking.await
         });
         let (asked, answer_ms) = (Instant::now(), self.answer_ms.clone());
+        // Bind the answer to the request that asked, even if news wins the race.
+        let span = self.text_answers.clone();
         Ok(tokio::spawn(async move {
             let answer = asking.await.unwrap_or(Err(Fault::Slow));
+            if let Ok(front) = &answer
+                && let Some(log) = span.upgrade()
+            {
+                log.record(front);
+            }
             answer_ms.store(asked.elapsed().as_millis() as u64, Ordering::Release);
             answer
         }))
@@ -3662,7 +3674,7 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let mut continuity = self.text_continuity(&planned.strokes, initial);
+        let mut continuity = Some(self.text_continuity(initial));
         let tries_switch = focused.is_some()
             && is_in_batch
             && planned.has_switch()

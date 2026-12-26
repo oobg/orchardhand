@@ -363,11 +363,22 @@ impl<A: Ask> Session<'_, A> {
         match message.arguments.first().and_then(|a| change_from(a)) {
             Some(change) => {
                 let Some(shown) = &mut self.shown else {
+                    // An arrival can contradict the target. It cannot prove the
+                    // full foreground, so leave Heard empty until the list.
+                    match change.shown.and_then(|app| app.bundle_id) {
+                        Some(id) => self.log.record(&Front::App(id)),
+                        None => self.log.gap(),
+                    }
                     return;
                 };
                 change.apply(shown);
             }
-            None => self.shown = None,
+            None => {
+                if self.shown.is_none() {
+                    self.log.gap();
+                }
+                self.shown = None;
+            }
         }
         self.tell();
     }
@@ -694,6 +705,34 @@ mod tests {
 
     fn app(id: &str) -> Front {
         Front::App(id.into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn before_the_first_list_even_an_unrelated_departure_can_pause_typing() {
+        let mut s = start(Answers {
+            is_busy: true,
+            list: HashMap::from([
+                (1, shown("SpringBoard", HOME_SCREEN)),
+                (3, shown("Notes", NOTES)),
+            ]),
+            ..Answers::default()
+        });
+        assert_eq!(s.switched.recv().await, Some(true));
+        let mut heard = s.listener.heard().unwrap();
+        let before = s.listener.log.revision();
+        s.orders.send(change(3, NOTES, 8)).ok().unwrap();
+        sleep(Duration::from_millis(2)).await;
+        let first = s.listener.log.revision();
+        assert_eq!(first.gaps, before.gaps);
+        assert_eq!(first.last.as_deref(), Some(&app(NOTES)));
+        s.orders.send(change(4, WEB, 4)).ok().unwrap();
+        sleep(Duration::from_millis(2)).await;
+        assert!(heard.borrow().is_none());
+        s.phone.0.lock().unwrap().is_busy = false;
+        heard.wait_for(Option::is_some).await.unwrap();
+        assert_eq!(s.front(), app(NOTES));
+        assert_eq!(s.listener.log.revision().gaps, first.gaps + 1);
+        s.listener.stop().await;
     }
 
     #[tokio::test(start_paused = true)]
