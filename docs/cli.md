@@ -147,7 +147,8 @@ When `ohand key return` comes right after it, the field is read once more. If th
 address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
 repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
-holds the text so far, and otherwise stops with `field_changed`.
+holds the text so far, and otherwise stops with `field_changed`. The same goes for a field without a name, as on many web
+pages. When it is still in the same place, one letter is enough, and else it takes three.
 
 | Result | Meaning |
 | --- | --- |
@@ -346,7 +347,8 @@ twice. The names are in `ohand screen`, and this needs no picture either.
 - Before every move, `ohand` asks for your rules again and checks the app in front.
 - It does not work with `--runner`, nor as a step of `run`.
 
-This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
+On one iPhone 13 Pro Max it moved a slider to 0 and 100 exactly. Between them it can end one off, such as 39 instead of
+40, and says `partial` with the value. The refusals were only tried with a pretend iPhone.
 
 ## Short choices
 
@@ -370,6 +372,8 @@ $ ohand pick 1f0c22ab-1:1 --look
 
 - What shares words with `--goal` comes first, then the order of the screen. **`ohand` calls no model**, so this is only a
   hint. Read all of them before you choose. A goal has at most 200 characters.
+- **When several fit the goal best and equally well**, a line says so, such as `(1 to 3 fit the goal equally well)`. With
+  `--json` it is `equal_fits`, their number. Without a goal, or when nothing shares a word with it, there is no such line.
 - **A number only counts for its own screen.** If another app is in front or the screen says something else by now, nothing
   is tapped. After `screen_changed` the answer has the new list. The last 8 lists are known (`old_screen`).
 - **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The
@@ -977,11 +981,13 @@ ohand do weather
 - Agents cannot use them through `ohand serve`.
 
 On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
-in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` brought
+Weather to the front, once, and iOS asked for nothing.
 
 If iOS asks for the location, nothing is pressed. The answer is `ios_asks`, and you answer on the iPhone.
 
-There is no preset for a timer yet. The buttons and the way to set the time in the Clock app were not read on an iPhone yet.
+There is no preset for a timer. In the Clock app of a real iPhone, the wheels for hours, minutes and seconds had no name
+and no value, so `ohand` could not check which time it had set.
 
 ## Links
 
@@ -1208,6 +1214,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and swipes between two points in `run`.
+- `key` and `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

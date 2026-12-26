@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{
     access::{Access, Caller, Need},
-    desk::{Answer, Hidden, Move, Order, Then},
+    desk::{Answer, Hidden, Move, Order, Then, about_the_one_in_use},
     live::Live,
     state::{ACCESS_TOKEN_LIFE, APPROVAL_LIFE, Tokens, temporary},
     *,
@@ -3061,6 +3061,23 @@ async fn an_agent_picks_by_number_and_gets_the_next_list() {
 }
 
 #[tokio::test]
+async fn a_short_list_says_when_several_fit_the_goal_equally_well() {
+    const LINE: &str = "0 none of these\n(1 and 2 fit the goal equally well)\n";
+    let server = start(recipes("Secret recipes")).await;
+    let list = choices(&server, "secret").await;
+    let text = list["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(LINE), "{text}");
+    let pick = json!({ "pick": 1, "screen": screen_in(&list), "answer": "choices" });
+    let picked = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(picked["structuredContent"]["outcome"], "sent", "{picked}");
+    assert!(read_after(&picked).unwrap().contains(LINE), "{picked}");
+    for goal in ["", "weather", "secret recipes"] {
+        let list = choices(&server, goal).await;
+        assert!(!list.to_string().contains("equally well"), "{list}");
+    }
+}
+
+#[tokio::test]
 async fn every_action_can_answer_with_a_short_list() {
     let server = start(recipes("Recipes")).await;
     let list = |answer: &Value| read_after(answer).unwrap().to_owned();
@@ -4140,6 +4157,29 @@ async fn protecting_an_app_stops_what_runs_in_it() {
         let detail = result["structuredContent"]["detail"].as_str().unwrap();
         assert!(detail.contains("protects"), "{detail}");
     }
+}
+
+#[test]
+fn a_refused_input_says_whether_the_app_in_use_was_protected() {
+    let store = temporary();
+    let (connection, _) = connect(&store, Rights::ALL, "test");
+    let caller = Caller {
+        connection,
+        app: "Test".into(),
+    };
+    let why = |in_use: &str| {
+        let refused = store.may_begin(&caller, &[Need::Act], 0, Some(&[]));
+        about_the_one_in_use(&store, &[in_use.into()], refused.unwrap_err())
+    };
+    store.update(|s| s.protected.insert(APP.into())).unwrap();
+    let said = why(APP);
+    assert!(said.contains("protects the app that is in front"), "{said}");
+    let said = why("com.example.other");
+    assert!(said.contains("protected another app"), "{said}");
+    // Whoever has control matters more.
+    let taken = access::TAKEN.to_owned();
+    let said = about_the_one_in_use(&store, &[APP.into()], taken.clone());
+    assert_eq!(said, taken);
 }
 
 #[tokio::test]
