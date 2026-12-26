@@ -260,14 +260,14 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
     // What a frame shows: before the login, during it with the moment after it, or later.
     let logins = both.desk.logins().clone();
     let films = async {
-        let mut has_begun = false;
         loop {
-            let is_running = logins.is_running();
-            has_begun |= is_running;
-            let shows = match (is_running, has_begun) {
-                (false, false) => 1,
-                (true, _) => 2,
-                (false, true) => 3,
+            let is_soon_after =
+                |ended: std::time::Instant| ended.elapsed() < Duration::from_secs(2);
+            let shows = match logins.ended() {
+                _ if logins.is_running() => 2,
+                None => 1,
+                Some(ended) if is_soon_after(ended) => 2,
+                Some(_) => 3,
             };
             let now = tokio::time::Instant::now();
             film.show(VideoFrame {
