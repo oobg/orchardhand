@@ -21,13 +21,14 @@ use crate::{
     cli::{
         answer::{Answer, Request},
         devices::Found,
-        keeper::{HEARING, RECEIVING, pass_on, tell_moves, tell_states},
+        keeper::{HEARING, RECEIVING, pass_on, tell_event, tell_moves, tell_states},
         rules::Rules,
         saved::Address,
         session::describe,
         setup::words::{Line, Words},
         wire::{self, FromKeeper, Listener, Server, ToKeeper},
     },
+    notices::Feed,
 };
 
 const RUNNING: &str = "`ohand serve` keeps the connection to the iPhone. To end it, stop the \
@@ -43,6 +44,7 @@ const AFTER_AN_ERROR: Duration = Duration::from_secs(1);
 
 struct Door {
     desk: Desk,
+    feed: Feed,
     rules: Rules,
     address: Address,
     /// Whether a command has reached the iPhone before.
@@ -55,12 +57,14 @@ struct Door {
 pub async fn serve(
     mut listener: Listener,
     desk: Desk,
+    feed: Feed,
     folder: &Path,
     address: Address,
     stop: CancellationToken,
 ) {
     let door = Arc::new(Door {
         desk,
+        feed,
         rules: Rules::in_folder(folder.to_owned()),
         address,
         was_up: AtomicBool::new(false),
@@ -112,6 +116,7 @@ impl Door {
             | ToKeeper::State { address, .. }
             | ToKeeper::Follow { address, .. }
             | ToKeeper::Moves { address, .. }
+            | ToKeeper::Await { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if is_other(&address) =>
@@ -138,6 +143,9 @@ impl Door {
                     () = self.stop.cancelled() => {}
                 }
                 return;
+            }
+            ToKeeper::Await { event, millis, .. } => {
+                return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
             ToKeeper::Watch { .. } => return self.watch(client).await,
             ToKeeper::Net { .. } => refused(NO_NET),

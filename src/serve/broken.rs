@@ -13,7 +13,7 @@ use crate::{
         way::Way,
     },
     control::Link,
-    notices::{Feed, Kind},
+    notices::{Feed, Kind, Source},
 };
 
 /// A break that is over by then is not worth a word.
@@ -88,6 +88,26 @@ impl Breaks {
     }
 }
 
+/// Tells the feed what became of the connection, and whether it could tell at all.
+fn note(breaks: &Breaks, news: Option<News>, feed: &Feed) {
+    feed.is_lost(breaks.is_told);
+    if let Some(News::Lost(_)) = news {
+        feed.tell(Kind::Lost);
+    }
+    // Before the first connection, or after a loss, there is none that could be lost.
+    feed.hears(Source::Link, breaks.was_up && !breaks.is_told);
+}
+
+/// The same as [`follow`] without a word, for a process that nobody listens to.
+pub(crate) async fn follow_quietly(link: impl Fn() -> Link, feed: Feed) {
+    let mut breaks = Breaks::default();
+    loop {
+        let news = breaks.see(&link(), Instant::now());
+        note(&breaks, news, &feed);
+        sleep(LOOK).await;
+    }
+}
+
 fn is_for_the_owner(cause: Cause) -> bool {
     matches!(
         cause,
@@ -130,9 +150,10 @@ async fn follow_with<W: Future<Output = Way>>(
 ) {
     let mut breaks = Breaks::default();
     loop {
-        match link().and_then(|link| breaks.see(&link, Instant::now())) {
+        let news = link().and_then(|link| breaks.see(&link, Instant::now()));
+        note(&breaks, news, &feed);
+        match news {
             Some(News::Lost(cause)) => {
-                feed.tell(Kind::Lost);
                 let cause = cause.with(&way().await);
                 say(with_steps(Line::ConnectionLost, cause));
             }

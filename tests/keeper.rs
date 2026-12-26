@@ -1610,7 +1610,17 @@ async fn waiting_says_whether_it_came_and_whether_anyone_can_tell() {
     assert_eq!(outcome(&["control.returned"]).await, ("already".into(), 0));
     let late = outcome(&["control.taken", "--timeout", "1"]).await;
     assert_eq!(late, ("timed_out".into(), 6));
-    assert_eq!(outcome(&["app.changed"]).await, ("unknown".into(), 4));
+    // Without a connection, nobody hears the iPhone.
+    save(&folder);
+    for event in [
+        "app.changed",
+        "screen.changed",
+        "phone.locked",
+        "control.lost",
+    ] {
+        let told = outcome(&[event, "--timeout", "1"]).await;
+        assert_eq!(told, ("unknown".into(), 4), "{event}");
+    }
     let (came, ()) = tokio::join!(outcome(&["control.taken", "--timeout", "20"]), async {
         sleep(Duration::from_secs(1)).await;
         handover::take(&store).unwrap();

@@ -197,10 +197,16 @@ pub fn hook_added(number: u64, command: &str, event: &str, language: Language) -
     }
 }
 
-pub fn hook_unknown(event: &str, language: Language) -> String {
+pub fn hook_can_miss(event: &str, language: Language) -> String {
     match language {
-        English => format!("warning: ohand cannot notice {event} yet."),
-        Korean => format!("주의: ohand는 {event} 이벤트를 아직 알아차리지 못합니다."),
+        English => format!(
+            "It can miss {event}: the iPhone only tells this for about 30 seconds after an \
+             input."
+        ),
+        Korean => format!(
+            "이 훅은 {event} 이벤트를 놓칠 수 있습니다. 아이폰은 명령이나 에이전트가 입력을 보낸 뒤 \
+             30초쯤 동안만 이 소식을 알려 줍니다."
+        ),
     }
 }
 
@@ -250,7 +256,7 @@ mod tests {
                 certificate_replaced(3, l),
                 certificate_saved("/tmp/ca.pem", l),
                 hook_added(7, "[\"say\"]", "control.taken", l),
-                hook_unknown("app.changed", l),
+                hook_can_miss("app.changed", l),
                 no_hook(l).into(),
             ]
         };
@@ -269,6 +275,7 @@ mod tests {
             "[\"say\"]",
             "control.taken",
             "app.changed",
+            "30",
         ];
         for (english, korean) in all(English).iter().zip(all(Korean)) {
             for part in same {
