@@ -7,13 +7,19 @@
 //! What a row says can name a network, a device or a person. So agents get a name from
 //! here in its place, and of the values only whether a switch is on.
 
-use crate::control::tree::{Element, Kind, Tree, ValueStatus};
+use crate::{
+    control::tree::{Element, Kind, Tree, ValueStatus},
+    phone::Point,
+};
 
 const BACK: &str = "BackButton";
 /// In place of its name, which is the title of the screen before.
 const BACK_NAME: &str = "Back";
-/// Each of them opens another screen and does nothing else. Not Bluetooth: devices nearby
-/// can find the iPhone while that screen is open.
+/// Devices nearby can find the iPhone while its screen is open.
+const BLUETOOTH: &str = "com.apple.settings.bluetooth";
+const HOTSPOT: &str = "com.apple.settings.personalHotspot";
+/// Each of them opens another screen and does nothing else. Not [`BLUETOOTH`] or
+/// [`HOTSPOT`].
 const OPENS: &[&str] = &[
     "com.apple.settings.wifi",
     "com.apple.settings.general",
@@ -32,9 +38,9 @@ const SCREENS: &[&[Row]] = &[
     &[
         ("com.apple.settings.airplaneMode", "Airplane Mode"),
         ("com.apple.settings.wifi", "Wi-Fi"),
-        ("com.apple.settings.bluetooth", "Bluetooth"),
+        (BLUETOOTH, "Bluetooth"),
         ("com.apple.settings.cellular", "Cellular"),
-        ("com.apple.settings.personalHotspot", "Personal Hotspot"),
+        (HOTSPOT, "Personal Hotspot"),
         ("com.apple.settings.battery", "Battery"),
         ("com.apple.settings.vpn", "VPN"),
         ("com.apple.settings.general", "General"),
@@ -209,16 +215,53 @@ fn reference(tree: &Tree, id: &str) -> Option<String> {
     Some(element.id)
 }
 
+/// Whether all of it is on the screen. Something of iOS can lie over the edges.
+pub(crate) fn is_whole(tree: &Tree, element: &Element) -> bool {
+    /// Points are rounded.
+    const ROUGH: f64 = 0.5;
+    let inside = |from: f64, long: f64, most: Option<f64>| {
+        from >= -ROUGH && most.is_some_and(|most| from + long <= most + ROUGH)
+    };
+    element.frame.is_some_and(|f| {
+        inside(f.x, f.width, tree.screen.width) && inside(f.y, f.height, tree.screen.height)
+    })
+}
+
 /// Whether pressing this one only leads to another screen. `tree` is the whole screen.
 fn may_press(tree: &Tree, id: &str) -> bool {
     let rows = rows(tree);
     tree.elements.iter().find(|e| e.id == id).is_some_and(|e| {
+        if !is_whole(tree, e) {
+            return false;
+        }
         let is_row = e.kind == Kind::Button
             && OPENS.contains(&identifier(e))
             && name(tree, rows, e).is_some()
             && !is_typing(tree);
         is_row || goes_back(tree, e)
     })
+}
+
+/// Whether a swipe up or down may begin here. `tree` is the whole screen. When it breaks off
+/// right after the finger went down, it is a tap. So it only begins on a known row that is
+/// no switch and all on the screen, with nothing else there but text. Never with a slider anywhere, which could
+/// have moved along.
+pub(crate) fn may_swipe_from(tree: &Tree, point: Point) -> bool {
+    let is_text = |e: &Element| matches!(e.kind, Kind::Heading | Kind::Text);
+    // It could be anywhere.
+    let is_lost = |e: &Element| e.frame.is_none() && !is_text(e) && e.kind != Kind::Button;
+    let is_unfit = |e: &Element| e.is_adjustable() || is_lost(e);
+    if is_typing(tree) || tree.elements.iter().any(is_unfit) {
+        return false;
+    }
+    let rows = rows(tree);
+    let is_row = |e: &Element| {
+        let is_known = rows.iter().any(|(id, _)| *id == identifier(e));
+        let is_harmless = e.kind == Kind::Button && ![BLUETOOTH, HOTSPOT].contains(&identifier(e));
+        is_harmless && is_known && is_single(tree, e) && is_whole(tree, e)
+    };
+    let there: Vec<_> = tree.at(point).collect();
+    there.iter().any(|e| is_row(e)) && there.iter().all(|e| is_row(e) || is_text(e))
 }
 
 #[cfg(test)]
@@ -248,6 +291,7 @@ pub(crate) mod tests {
             ..RawElement::default()
         });
         RawTree {
+            size: Some((390.0, 844.0)),
             elements: elements.collect(),
             has_ended: true,
             ..RawTree::default()
@@ -304,6 +348,29 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains(SOME_ROWS), "{text}");
+    }
+
+    #[tokio::test]
+    async fn only_what_is_wholly_on_the_screen_is_pressed() {
+        let rows = [(BUTTON, "com.apple.settings.general")];
+        let is_pressed = async |frame, size| {
+            let mut raw = raw(&rows);
+            (raw.elements[0].frame, raw.size) = (frame, size);
+            let tree = read(raw).await;
+            !pressed(&tree, &rows).is_empty()
+        };
+        let screen = Some((390.0, 844.0));
+        assert!(is_pressed(Some([0.0, 804.0, 390.0, 40.0]), screen).await);
+        for frame in [
+            [0.0, 805.0, 390.0, 40.0],
+            [0.0, -1.0, 390.0, 40.0],
+            [-1.0, 100.0, 300.0, 40.0],
+            [91.0, 100.0, 300.0, 40.0],
+        ] {
+            assert!(!is_pressed(Some(frame), screen).await, "{frame:?}");
+        }
+        assert!(!is_pressed(None, screen).await);
+        assert!(!is_pressed(Some([0.0, 100.0, 390.0, 40.0]), None).await);
     }
 
     #[tokio::test]
@@ -417,6 +484,70 @@ pub(crate) mod tests {
         let rows = [(BUTTON, BACK), (BUTTON, BACK)];
         let tree = screen(&rows).await;
         assert!(names(&tree).is_empty() && pressed(&tree, &rows).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_swipe_only_begins_on_a_known_row_that_is_no_control() {
+        const SLIDER: u64 = 1 << 12;
+        let general = (BUTTON, "com.apple.settings.general");
+        let place = |y: f64| Point::new(0.4, y / 800.0).unwrap();
+        let raw = |rows: &[(u64, &str)]| RawTree {
+            size: Some((400.0, 800.0)),
+            ..raw(rows)
+        };
+        // The second row begins at 90 and ends at 130.
+        for (second, may) in [
+            (general, true),
+            ((BUTTON, "com.apple.settings.passcodeAndBiometrics"), false),
+            ((BUTTON, BLUETOOTH), false),
+            ((BUTTON, HOTSPOT), false),
+            ((SWITCH, "com.apple.settings.general"), false),
+            ((SLIDER, "com.apple.settings.general"), false),
+            ((FIELDS[1], "com.apple.settings.search"), false),
+            ((HEADING, "title"), false),
+        ] {
+            let rows = [(BUTTON, "com.apple.settings.wifi"), second];
+            let tree = read(raw(&rows)).await;
+            assert_eq!(may_swipe_from(&tree, place(110.0)), may, "{second:?}");
+            // Between two rows, and below them all.
+            assert!(!may_swipe_from(&tree, place(87.0)));
+            assert!(!may_swipe_from(&tree, place(600.0)));
+        }
+        // Something else is in the same place, or could be.
+        for (traits, frame, may) in [
+            (HEADING, Some(2), true),
+            (BUTTON, Some(2), false),
+            (SLIDER, Some(2), false),
+            (0, Some(2), false),
+            (SLIDER, Some(1), false),
+            (SWITCH, Some(1), true),
+            (SLIDER, None, false),
+            (SWITCH, None, false),
+        ] {
+            let mut raw = raw(&[(BUTTON, "com.apple.settings.wifi"), general, (traits, "x")]);
+            raw.elements[2].frame = frame.and_then(|line: usize| raw.elements[line - 1].frame);
+            let tree = read(raw).await;
+            let is = may_swipe_from(&tree, place(110.0));
+            assert_eq!(is, may, "{traits} {frame:?}");
+        }
+        // A part of the row is not on the screen.
+        let mut raw_cut = raw(&[(BUTTON, "com.apple.settings.wifi"), general]);
+        raw_cut.elements[1].frame = Some([150.0, 90.0, 300.0, 40.0]);
+        assert!(!may_swipe_from(&read(raw_cut).await, place(110.0)));
+        // On a screen that is not known, twice there, or while somebody types.
+        let about = (BUTTON, "com.apple.settings.general.about");
+        for rows in [
+            &[(BUTTON, "other"), about][..],
+            &[(BUTTON, BACK), general],
+            &[general, general],
+            &[(BUTTON, "other"), general, (KEY, "a")],
+            &[(BUTTON, "other"), general, (FIELDS[0] | FOCUSED, "field")],
+        ] {
+            let tree = read(raw(rows)).await;
+            assert!(!may_swipe_from(&tree, place(110.0)), "{rows:?}");
+        }
+        let below = read(raw(&[(BUTTON, BACK), about])).await;
+        assert!(may_swipe_from(&below, place(110.0)));
     }
 
     #[tokio::test]

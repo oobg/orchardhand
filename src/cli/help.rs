@@ -240,7 +240,8 @@ pub const MORE: &[More] = &[
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
-            "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
+            "`question.asked` means that ohand waits for the owner's answer in a terminal. It does not say what is asked or how it ended, and it is no permission.",
+            "While `ohand serve` runs, it only shows who has control and such questions. With --speak it also says what agents do, without names or texts.",
             "In a terminal, --speak speaks Korean on a computer that is set to Korean, and else English. --speak=ko and --speak=en choose. What is printed stays English.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
@@ -291,6 +292,7 @@ pub const MORE: &[More] = &[
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
             "`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own, which it only does for about 30 seconds after an input. When it did not tell all the time, the outcome at the end is `unknown`.",
+            "`orientation.changed` has `from` and `to`. It comes only when a command or an agent reads the screen, so without one the outcome at the end is `unknown`.",
             "`app` in an `app.changed` is a bundle ID, `hidden` for an app that the owner protects, or missing on the Home Screen. `after_input` says whether ohand sent an input in the 3 seconds before. That need not be the cause.",
             "For `control.taken` and `control.returned`, `unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
@@ -1315,7 +1317,7 @@ pub const MORE: &[More] = &[
     More {
         command: "protected guide",
         notes: &[
-            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows, but not change a setting. To undo it, run `ohand protected add com.apple.Preferences`.",
+            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows. Before you change something there yourself, run `ohand take`. To undo it, run `ohand protected add com.apple.Preferences`.",
         ],
         examples: &["ohand protected guide com.apple.Preferences"],
         ..NONE
@@ -1373,7 +1375,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and it says `hidden` for one that you protect.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input. `orientation.changed` runs only when a command or an agent reads the screen.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE
@@ -1690,8 +1692,8 @@ const RULES: &str = "\
 - Never repeat a command that ended in `unknown`. Look first. A message could be sent twice.
 - Protected apps: some apps, such as banks, are closed to you. `ohand protected list` names them. Do not open them, do
   not look for a way around it, and tell the owner what you could not do. Where the list says `agents may open it`,
-  you can open the app for the owner, read the rows that ohand knows, and tap those that only open another screen. The
-  owner changes the setting.
+  you can open the app for the owner, read the rows that ohand knows, scroll with `ohand swipe up --screen`, and tap
+  the rows that only open another screen. The owner changes the setting.
 - When the owner pauses control, stop. Do not turn it on again yourself. Afterwards, look again before you go on.
 - Never run `ohand take --checked`. Only the person who has the iPhone can know that nothing is pressed.
 - ohand does not ask before a tap that sends, pays, posts, buys, reserves or deletes. So you ask: do such a tap only when the owner
