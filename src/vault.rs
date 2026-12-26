@@ -717,9 +717,7 @@ mod tests {
                     "#!/bin/sh\necho \"$@\" > '{}/args'\n{does}\n",
                     dir.display()
                 );
-                std::fs::write(&program, script).unwrap();
-                let mode = std::fs::Permissions::from_mode(0o700);
-                std::fs::set_permissions(&program, mode).unwrap();
+                crate::program::write_program(&program, script);
                 Self(dir)
             }
 

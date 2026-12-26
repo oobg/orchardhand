@@ -543,7 +543,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         session.stop_with(self.halting.begin(&self.locks), ending.clone());
         session.log_in_for(coming.agent.as_ref().map(|agent| agent.by.clone()));
         // Before anything is asked, and until the last key is up.
-        let login = ask.ends.as_ref().map(|_| self.logins.begin());
+        let login = ask
+            .ends
+            .as_ref()
+            .map(|_| self.logins.begin(&self.switcher.memory));
         if request.is_input() {
             self.guiding.end();
         }

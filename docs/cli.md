@@ -132,7 +132,7 @@ keeps it in its history. For anything private, use `type -`, which reads the tex
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
-seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+seconds, and up to 0.3 more when a key with Shift comes right after it, such as a capital. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
@@ -1018,6 +1018,7 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
   often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
   whether its app has another version now. For a [note](#notes-about-an-app), it is how often and when agents got it, and such a
   mark.
+- The [times of your presets and named runs](reference/learned-times.md) in `ohand stats` go with it too.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
