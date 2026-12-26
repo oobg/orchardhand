@@ -4,8 +4,13 @@ This page is for one person alone, with VoiceOver on the iPhone and a screen rea
 pictures, and no step depends on color or on a place on the screen.
 
 **The short way is [First start](first-start.md) with `ohand setup`.** It says one or two sentences at a time and what to do on the
-iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the present step again. Not checked:
-the setup with a screen reader or a real iPhone. The rest of this page is the way by hand.
+iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the pairing step again.
+At the invitation, type `c` and press Return to copy it on the computer. We have not tried setup with a screen reader.
+
+The first setup invitation asks your agent to try a tap in Calculator. With VoiceOver on, skip the optional tap
+check. For an agent that can only read, press Control-C before making the invitation, run `ohand serve`,
+then run [`ohand invite --only see`](../access.md#invite-an-agent) in another terminal.
+The rest of this page is the way by hand.
 
 Some steps end with a note:
 

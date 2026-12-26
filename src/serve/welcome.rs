@@ -193,9 +193,10 @@ const ENGLISH: Words = Words {
     may_see: "It can see this iPhone’s screen.",
     may_control: "It can control this iPhone.",
     may_both: "It can see this iPhone’s screen and control it.",
-    starts: "After you paste the invitation or allow it, your agent opens the Calculator here and \
-             presses 7.",
-    started: "You can close this page. Your agent now opens the Calculator and presses 7.",
+    starts: "After you paste the invitation or allow it, your agent is asked to open Calculator \
+             and press 7 once only at zero with no calculation in progress.",
+    started: "You can close this page. Your agent now opens Calculator. If it already shows 7, \
+              your agent should leave it alone.",
     try_it: "You can close this page. Try asking your agent to open the Calculator.",
     by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
                 tell the agent to open SITE.",
@@ -269,8 +270,8 @@ const KOREAN: Words = Words {
     may_see: "에이전트가 이 아이폰의 화면을 볼 수 있게 됩니다.",
     may_control: "에이전트가 이 아이폰을 조작할 수 있게 됩니다.",
     may_both: "에이전트가 이 아이폰의 화면을 보고 조작할 수 있게 됩니다.",
-    starts: "초대를 붙여 넣거나 허용하면 에이전트가 이 아이폰에서 계산기를 열고 7을 누릅니다.",
-    started: "이 페이지는 닫아도 됩니다. 이제 에이전트가 계산기를 열고 7을 누릅니다.",
+    starts: "초대를 붙여 넣거나 허용하면 에이전트가 계산기를 엽니다. 진행 중인 계산 없이 표시가 0일 때만 7을 한 번 누르도록 요청합니다.",
+    started: "이 페이지는 닫아도 됩니다. 계산기에 이미 7이 표시되면 에이전트는 그대로 두어야 합니다.",
     try_it: "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
     by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
                 에이전트에게 이 주소를 열라고 하세요. SITE",

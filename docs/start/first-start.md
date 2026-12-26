@@ -52,13 +52,15 @@ these:
 
 If you stop halfway, run `ohand setup` again. It goes on from there.
 
-**Optional, before you invite anyone.** In another terminal, [check screen reading or one tap](../reference/status.md#before-inviting-an-agent).
-The tap leaves 7 on the display. The first invitation below asks for a separate tap.
+**Optional, before you invite anyone.** To [check screen reading or one tap](../reference/status.md#before-inviting-an-agent),
+press Control-C when setup offers to invite your agent. The invitation pauses these checks, even in another terminal.
+After the check, run `ohand setup` again. It uses the saved pairing.
 
 ## 3. Invite your agent
 
-The setup goes on with this. **As soon as you paste the invitation, your agent opens the Calculator and presses 7.**
-Keep the iPhone unlocked for that.
+Keep the iPhone unlocked. The first invitation asks your agent to open Calculator and read the display.
+It asks for one tap on 7 only at zero with no calculation in progress. If you left 7 on the display, the agent
+should tell you that and leave it alone.
 
 **If you talk to your agent on this computer:** type `c` and press Return. The invitation is copied here. Paste it to your
 agent.
@@ -73,8 +75,8 @@ Until it is used, the text is a secret. It works once, for 10 minutes. If the pa
 
 ## 4. See that it works
 
-Setup tells you when your agent sends input. Ask the agent what changed on the screen.
-If the result is uncertain, check Calculator before asking for another tap.
+Ask your agent what Calculator showed before and after. Opening the app or finding a 7 already there
+does not confirm a tap. If the result is uncertain, leave the calculation alone.
 
 The setup then asks whether `ohand` should start by itself when you log in to the computer. Type `y` for yes. Otherwise
 your agent can use the iPhone as long as the window is open.
@@ -90,7 +92,9 @@ your agent can use the iPhone as long as the window is open.
 
 Read [Safety](../safety.md) before you let an agent do more.
 
-**How it was tested:** the setup only with a pretend iPhone so far, and not with a screen reader.
+**How it was tested:** [an earlier setup on a Mac](https://github.com/oobg/orchardhand/issues/111#issuecomment-8061930016)
+reached the first tap on a real iPhone. The new instructions were checked with a pretend iPhone only.
+We have not tried them with a screen reader.
 
 More: [everything the setup does](../reference/setup.md), [every way to invite an agent](../access.md#invite-an-agent),
 [a cloud agent](../guides/cloud-agent.md), [connecting by hand](connect.md).

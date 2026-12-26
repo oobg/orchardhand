@@ -275,10 +275,12 @@ fn text(
     if starts {
         let _ = write!(
             text,
-            "\n{}. Only once, right after you connect for the first time: open the Calculator \
-             (com.apple.calculator), press 7, and tell me what the screen shows. I was told that you \
-             do this. Do not do it again when you connect again or read this again. If ohand \
-             refuses it, tell me why and do not look for another way.\n",
+            "\n{}. Only once, on your first connection, open Calculator (com.apple.calculator) and \
+             read the display. If it already shows 7, leave it alone and tell me. Otherwise press 7 \
+             once with iphone_tap only if the display is zero, All Clear is available and no \
+             calculation is in progress. Check the next screen and tell me whether zero changed \
+             to 7. If unsure or refused, stop and tell me why. Do not clear or retry, even after \
+             reconnecting or reading this again. Do not look for another way.\n",
             next()
         );
     }
