@@ -862,6 +862,12 @@ ohand do family "On my way"
 - **The steps begin at the last `ohand open`**, and only those that were sent count. Going to the Home Screen or locking
   ends the task. If you take control or an agent uses the iPhone in between, the steps are forgotten.
 - A tap at a [named place](#named-places) such as `@chat.new` counts as a tap by name. `@screen.center` is a point.
+- **When you did the same task 3 times, `ohand` says so** right after its last step, once: in the terminal, or as `repeated` in
+  JSON. The same means the same app and the same buttons and fields, whatever you typed. It makes no draft by itself. It only
+  counts tasks that could become a draft, with 2 steps or more, and none that is a preset already. It counts in memory
+  only, so it begins again when the background process has ended, which it does after 30 minutes without a command.
+  **While the [history](#history) is off, it counts nothing and says nothing**, also for agents. After `ohand history on` or
+  `ohand history clear` it begins again.
 - **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
   at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, a field without
   a name, text without
@@ -880,6 +886,8 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 - **It only gets what it did itself.** Its steps are forgotten when another agent or one of your commands sends an input, and
   when you take control.
+- After the 3rd time, the agent hears that it did the same steps, and that it can make a draft. Each agent is counted for itself, as
+  long as the server runs.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
   When a preset that it can see or any waiting draft has the name, it hears that the name is taken. So it can find out that
@@ -1165,6 +1173,19 @@ output, and the result goes to standard error.
 
 `ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
 things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
+
+`ohand setup` asks once at the start whether you listen to the screen. The answer is no unless you type `y`.
+`ohand listening` shows it, and `ohand listening on` and `off` change it. With `on`, in a terminal:
+
+- Every command works as with `--plain`.
+- `ohand events` and `ohand screen --summary` speak as with `--speak`. No other command begins to speak.
+- What you give yourself counts more: `OHAND_PLAIN=0` brings the columns back, and `--no-speak` keeps a command quiet.
+- **Programs and agents get the same as before**, because nothing changes with `--json`, or when the input or the output
+  is not a terminal. An agent that runs commands in a terminal of its own gets lines without columns too.
+- It is saved in a file that only your user can read. It is in no event, no history and no answer to an agent, and
+  `ohand listening` tells it only in a terminal. A program that runs as your user can still read the file.
+
+About the output:
 
 - Nothing is left out. `--json` stays the same.
 - No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the

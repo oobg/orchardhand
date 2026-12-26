@@ -54,6 +54,15 @@ lines! {
     Hello
         "Let's connect your iPhone. You can stop at any time with Control-C."
         "아이폰을 연결하겠습니다. 언제든 Control-C로 멈출 수 있습니다.";
+    AsksWhoListens
+        "Do you listen to the screen, for example with a screen reader? Type y and press Return for yes. For no, only press Return."
+        "화면 읽기 프로그램 등으로 화면을 소리로 듣고 쓰시나요? 그러면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+    Listens
+        "You listen to the screen. So lists in a terminal have no columns, and `{ohand} events` and `{ohand} screen --summary` also speak. To change that, run `{ohand} listening off`."
+        "화면을 소리로 듣는 것으로 되어 있습니다. 그래서 터미널에서 목록을 칸 없이 보여 주고, `{ohand} events` 명령과 `{ohand} screen --summary` 명령은 소리로도 말합니다. 바꾸려면 `{ohand} listening off` 명령을 실행하세요.";
+    DoesNotListen
+        "ohand prints as usual, and only speaks when you add --speak. If you listen to the screen, run `{ohand} listening on`."
+        "평소처럼 보여 주고, --speak를 붙일 때만 소리로 말합니다. 화면을 소리로 듣는다면 `{ohand} listening on` 명령을 실행하세요.";
     LooksForNew
         "Once a day I ask GitHub whether there is a new version of ohand. To turn that off, run `{ohand} update off`."
         "하루에 한 번 GitHub에 ohand의 새 버전이 있는지 물어봅니다. 끄려면 `{ohand} update off` 명령을 실행하세요.";
@@ -761,6 +770,9 @@ lines! {
     DraftSaved
         "Saved. To use it, run `{ohand} do {detail}`."
         "저장했습니다. 쓰려면 `{ohand} do {detail}` 명령을 실행하세요.";
+    TaskRepeated
+        "You did these same steps {detail} times. To keep them as a preset, run `{ohand} skill draft NAME` now."
+        "같은 단계를 {detail}번 했습니다. 프리셋으로 만들려면 지금 `{ohand} skill draft 이름` 명령을 실행하세요.";
     DraftNotSaved
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";

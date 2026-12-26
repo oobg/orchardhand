@@ -44,6 +44,8 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    /// Why not.
+    pub unreachable: &'static str,
     /// What the question about the app in front gets instead of an answer.
     pub no_front: Option<Fault>,
     pub power: Power,
@@ -168,6 +170,7 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            unreachable: "there is no iPhone",
             no_front: None,
             power: Power::default(),
             power_time: Duration::ZERO,
@@ -318,7 +321,7 @@ impl Connect for Fake {
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {
-            return Err(Fault::Failed("there is no iPhone".into()));
+            return Err(Fault::Failed(phone.unreachable.into()));
         }
         drop(phone);
         Ok(self.clone())
@@ -614,6 +617,45 @@ pub fn pair(file: &std::path::Path) {
     let mut bytes = Vec::new();
     plist::to_writer_xml(&mut bytes, &all).unwrap();
     orchardhand::cli::saved::write_new(file, &bytes).unwrap();
+}
+
+/// Both ends of a terminal.
+#[cfg(unix)]
+pub fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::{fs::File, os::fd::FromRawFd, ptr::null_mut};
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both numbers live longer than the call, and nobody else closes the files.
+    unsafe {
+        let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // Otherwise every program that starts meanwhile keeps the terminal open.
+        for end in [ours, theirs] {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        (File::from_raw_fd(ours), File::from_raw_fd(theirs))
+    }
+}
+
+/// What the program prints when somebody runs it in a terminal.
+#[cfg(unix)]
+pub fn in_terminal(mut command: std::process::Command) -> String {
+    use std::io::Read;
+    let (mut ours, theirs) = terminal();
+    command
+        .stdin(theirs.try_clone().unwrap())
+        .stdout(theirs.try_clone().unwrap())
+        .stderr(theirs);
+    let mut child = command.spawn().unwrap();
+    // It has the other end of the terminal too.
+    drop(command);
+    let mut said = Vec::new();
+    let mut part = [0; 4096];
+    // Linux ends with an error.
+    while let Ok(n @ 1..) = ours.read(&mut part) {
+        said.extend_from_slice(&part[..n]);
+    }
+    child.wait().unwrap();
+    String::from_utf8(said).unwrap().replace("\r\n", "\n")
 }
 
 /// Runs the program with this folder and without any iPhone of this computer.

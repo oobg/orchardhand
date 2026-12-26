@@ -11,7 +11,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::Erro
 use orchardhand::{
     STACK_SIZE,
     cli::{
-        self, for_agent, help, keeper,
+        self, for_agent, help, keeper, listening,
         saved::{self, Address, write_new},
         setup::{
             self, World,
@@ -271,11 +271,20 @@ fn main() -> ExitCode {
         .unwrap_or_else(|e| fail(&Error::Invalid(format!("cannot start: {e}"))))
 }
 
-/// `--plain` anywhere before a `--`, or the setting for every command.
+/// `--plain` anywhere before a `--`, or the setting for every command, or what the owner
+/// said about how they use the screen.
 fn wants_plain() -> bool {
-    let mut words = std::env::args_os().skip(1).take_while(|word| word != "--");
-    words.any(|word| word == "--plain")
-        || std::env::var_os("OHAND_PLAIN").is_some_and(|value| value == "1")
+    let has = |wanted: &str| {
+        let mut words = std::env::args_os().skip(1).take_while(|word| word != "--");
+        words.any(|word| word == wanted)
+    };
+    if has("--plain") {
+        return true;
+    }
+    match std::env::var_os("OHAND_PLAIN").filter(|value| !value.is_empty()) {
+        Some(value) => value == "1",
+        None => !has("--json") && saved::folder().is_ok_and(|dir| listening::is_default(&dir)),
+    }
 }
 
 fn start(

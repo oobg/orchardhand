@@ -270,6 +270,14 @@ async fn one_chosen_agent_gets_a_request_and_its_answer_is_heard() {
         result(server.call_as(Some(&tokens.access), tool, arguments)).await
     };
     let waiting = json!({ "event": "request.waiting", "seconds": 20 });
+    let read = Rights {
+        read: true,
+        control: false,
+    };
+    let (reader, token) = connect(&server.store, read, &resource);
+    assert!(voice::choose(&server.store, &reader).is_err());
+    let wait = server.call_as(Some(&token.access), "iphone_wait_event", waiting.clone());
+    assert_eq!(wait.send().await.unwrap().status(), 403);
     for (tool, arguments) in [
         ("iphone_next_request", json!({})),
         ("iphone_wait_event", waiting.clone()),
@@ -340,6 +348,30 @@ async fn a_request_is_not_given_out_again_after_a_login() {
         let again = server.call_as(Some(&tokens.access), "iphone_next_request", json!({}));
         let again = result(again).await["structuredContent"]["request"].clone();
         assert_eq!(again, if check { request } else { Value::Null });
+    }
+}
+
+#[tokio::test]
+async fn a_request_is_not_given_out_again_after_a_scroll() {
+    for by_reading in [true, false] {
+        let (both, phone) = heard(|_| {}).await;
+        let server = &both.server;
+        let (other, _) = connect(&server.store, Rights::ALL, &server.site.resource());
+        voice::choose(&server.store, &other).unwrap();
+        phone.say("one").await;
+        assert!(next(server).await["request"].is_u64());
+
+        // The other number can be left out or sent as null.
+        let mut scroll = json!({ "direction": "down", "screen": null, "capture": null });
+        if by_reading {
+            scroll["screen"] = read_now(server).await.into();
+        } else {
+            scroll["capture"] = server.look().await.into();
+        }
+        let done = result(server.call("iphone_scroll", scroll)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        server.store.update(|s| s.disconnect(&server.id)).unwrap();
+        assert_eq!(server.voice.next(&other), Ok(None));
     }
 }
 
