@@ -13,7 +13,7 @@ use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     app_link::{self, Allowed},
     cli::{
-        own, saved,
+        own, question, saved,
         setup::words::{Language, Line, Words},
         terminal::{Terminal, is_yes},
         way::{self, Device},
@@ -495,11 +495,20 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
     let language = Terminal::of_a_command().language();
     let device = &way::devices(&[asking.device]).await[0];
     print!("{}", about_app(asking, rights, device, language));
-    let mut answer = String::new();
-    std::io::stdout()
-        .flush()
-        .and_then(|()| std::io::stdin().lock().read_line(&mut answer))
-        .map_err(|e| Error::Invalid(format!("cannot ask: {e}")))?;
+    let cannot = |e| Error::Invalid(format!("cannot ask: {e}"));
+    std::io::stdout().flush().map_err(cannot)?;
+    let answer = tokio::task::spawn_blocking(|| {
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        Ok(answer)
+    });
+    let answer = async { answer.await.unwrap_or_else(|e| Err(e.into())) };
+    let answer = if std::io::stdin().is_terminal() {
+        question::waiting(store.dir(), answer).await
+    } else {
+        answer.await
+    }
+    .map_err(cannot)?;
     let yes = is_yes(&answer);
     let given = if yes { rights } else { Rights::default() };
     if !store.update(|s| s.answer(store.now(), number, asking, given))? {
@@ -658,6 +667,9 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
             println!("{added}");
             if event.can_be_missed() {
                 println!("{}", heard::hook_can_miss(event.name(), language()));
+            }
+            if event == Kind::OrientationChanged {
+                println!("{}", heard::hook_needs_a_reading(event.name(), language()));
             }
         }
         Hook::Remove { number } => {

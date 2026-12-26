@@ -179,7 +179,9 @@ impl<C: Connect> Worker<C> {
                 let screen = &shown.tree.screen;
                 match screen.orientation {
                     Some(Orientation::Portrait) if screen.width <= screen.height => {}
-                    None => return Err(Reason::OrientationUnknown),
+                    None | Some(Orientation::UpsideDown) => {
+                        return Err(Reason::OrientationUnknown);
+                    }
                     _ => return Err(Reason::Landscape),
                 }
                 // The same as for a tap by name.

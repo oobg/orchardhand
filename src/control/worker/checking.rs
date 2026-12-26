@@ -268,14 +268,26 @@ impl<C: Connect> Worker<C> {
         first: &First,
     ) -> Result<Armed, Reason> {
         let (known, tree) = self.arm_and_read(expect, false).await?;
-        let is_same = tree.as_ref().and_then(RawTree::rest).as_ref() == Some(&first.rest);
+        let rest = tree.as_ref().map(RawTree::whole_rest);
+        let is_same = matches!(&rest, Some(Ok(rest)) if *rest == first.rest);
+        let why = match &rest {
+            None => "the screen was not read".into(),
+            Some(Err(why)) => (*why).into(),
+            Some(Ok(rest)) if !is_same => rest.differs_from(&first.rest),
+            Some(Ok(_)) => "the field is not certainly the same".into(),
+        };
         match self.field_of(tree).await? {
             Some(field)
                 if is_same && field.is_for_a_secret() == Some(false) && field.is_still(wanted) =>
             {
                 return Ok(Armed::Ready(known, Some(field.before_typing())));
             }
-            _ => self.release().await,
+            _ => {
+                if let Some(device) = &mut self.device {
+                    device.note(format!("connects the keyboard twice: {why}"));
+                }
+                self.release().await;
+            }
         };
         let (shown, raw) = self.read_to_type(&first.how, expect).await?;
         if raw.rest().as_ref() != Some(&first.rest) {

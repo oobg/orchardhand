@@ -27,6 +27,7 @@ pub mod own;
 pub(crate) mod picture;
 mod points;
 pub(crate) mod preset;
+pub mod question;
 pub mod read_aloud;
 pub mod reason;
 pub mod revealed;
@@ -499,8 +500,9 @@ pub enum Command {
         /// Print one JSON object per line
         #[arg(long)]
         json: bool,
-        /// Also say aloud on this computer when commands start, end or are refused
-        /// and who has control. Never says the name of an app or typed text. In a
+        /// Also say aloud on this computer when commands start, end or are refused,
+        /// when ohand asks you something in a terminal, and who has control. Never
+        /// says the question, the name of an app or typed text. In a
         /// terminal in the language of this computer, or choose with --speak=ko
         #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true)]
         speak: Option<Option<elements::Language>>,
@@ -1321,7 +1323,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             };
             if handover::is_served(&Store::open(&dir)?) {
                 eprintln!(
-                    "`ohand serve` uses the iPhone, so this only shows who has control. \
+                    "`ohand serve` uses the iPhone, so this only shows who has control, and \
+                     when ohand asks you something in a terminal. \
                      `ohand activity` shows what agents did."
                 );
                 let store = Store::open(&dir)?;
@@ -1332,7 +1335,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                     std::future::pending::<()>().await;
                 };
                 tokio::select! {
-                    ended = follow(&dir, each) => ended?,
+                    ended = follow(&dir, &each) => ended?,
+                    ended = question::follow(&dir, &each) => ended?,
                     () = agents => {}
                     _ = tokio::signal::ctrl_c() => {}
                 }
@@ -1340,7 +1344,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             }
             let address = saved_or(find(given)?)?;
             tokio::select! {
-                ended = keeper::watch(&dir, &address, each) => {
+                ended = question::follow(&dir, &each) => ended?,
+                ended = keeper::watch(&dir, &address, &each) => {
                     ended?;
                     eprintln!("The connection was closed.");
                     if let Some(speaker) = speaker {

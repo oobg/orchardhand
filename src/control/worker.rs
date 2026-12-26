@@ -2808,7 +2808,7 @@ impl<C: Connect> Worker<C> {
         tree: &Tree,
         element: &tree::Element,
     ) -> Result<Report, Reason> {
-        let (_, point) = tree.place_of(element)?;
+        let point = tree.place_of(element, false)?;
         self.may_touch(Some(expect), &[point])?;
         let handle = element.handle.clone();
         let handle = handle.ok_or(Reason::Phone(Fault::Unsupported))?;

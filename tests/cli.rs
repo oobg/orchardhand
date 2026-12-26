@@ -1615,6 +1615,30 @@ fn two_fingers(from: f64, to: f64, turn: f64) -> Request {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tap_by_name_still_checks_the_point_and_presses_with_focus_on() {
+    let (phone, folder) = with_keypad();
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    let mut session = start(&phone, &folder);
+    let save = || named("Save", None, None);
+    let mut keys = keypad();
+    keys.elements[2].handle = Some(vec![3; 20]);
+    keys.orientation = Some(Orientation::UpsideDown);
+    phone.at().tree = Some(keys.clone());
+    assert_refused(&ask(&mut session, save()).await, "orientation_unknown");
+    keys.orientation = Some(Orientation::Portrait);
+    let mut covered = keys.clone();
+    covered.elements[1].frame = covered.elements[2].frame;
+    phone.at().tree = Some(covered);
+    assert_refused(&ask(&mut session, save()).await, "overlapped");
+    assert!(phone.at().touches.is_empty());
+    phone.at().tree = Some(keys);
+    let sent = ask(&mut session, save()).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(phone.taps(), 1);
+    assert!(phone.at().focused.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn two_fingers_go_out_with_a_picture_and_are_lifted_together() {
     for (from, to, turn) in [(0.3, 0.6, 0.0), (0.6, 0.3, 0.0), (0.6, 0.6, -45.0)] {
         let (phone, folder) = with_keypad();

@@ -154,6 +154,8 @@ struct Phone {
     times_armed: usize,
     /// How often only the keyboard was let go.
     unplugged: usize,
+    /// What was told to whoever measures the calls.
+    notes: Vec<String>,
     /// Letting go of only the keyboard does not work.
     keeps_keys: bool,
     /// How many events had come by the time of each release.
@@ -836,6 +838,10 @@ impl Device for Line {
         (p.armed, p.has_keys) = (false, false);
     }
 
+    fn note(&mut self, what: String) {
+        at(&self.0).notes.push(what);
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let mut p = self.0.lock().unwrap();
         p.unplugged += 1;
@@ -1008,6 +1014,7 @@ fn phone() -> Shared {
         has_keys: false,
         times_armed: 0,
         unplugged: 0,
+        notes: Vec::new(),
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
@@ -8543,7 +8550,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
 #[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_unless_the_reading_shows_where() {
     type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         // Control Center, while the app below still counts as in front.
         (
             |t| t.app_name = Some(" ".into()),
@@ -8564,7 +8571,15 @@ async fn nothing_is_tapped_unless_the_reading_shows_where() {
             |r| *r == Reason::OrientationUnknown,
         ),
         (
-            |t| t.orientation = Some(Orientation::Landscape),
+            |t| t.orientation = Some(Orientation::UpsideDown),
+            |r| *r == Reason::OrientationUnknown,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeLeft),
+            |r| *r == Reason::Landscape,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeRight),
             |r| *r == Reason::Landscape,
         ),
         (
@@ -8911,7 +8926,9 @@ async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     // It lay on its side already.
     for (orientation, reason) in [
         (None, Reason::OrientationUnknown),
-        (Some(Orientation::Landscape), Reason::Landscape),
+        (Some(Orientation::UpsideDown), Reason::OrientationUnknown),
+        (Some(Orientation::LandscapeLeft), Reason::Landscape),
+        (Some(Orientation::LandscapeRight), Reason::Landscape),
     ] {
         let phone = phone();
         tree_of(&mut at(&phone)).orientation = orientation;
@@ -8986,7 +9003,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
             Reason::CoveredBySystem,
         ),
         (
-            |p| tree_of(p).orientation = Some(Orientation::Landscape),
+            |p| tree_of(p).orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
         // The same button, but of another dialog.
@@ -10316,7 +10333,7 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
         ),
         (
             message(""),
-            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::Landscape),
+            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
     ];
@@ -11210,13 +11227,18 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         tree_of(p).has_ids = false;
         p.during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
     };
-    for (has_board, change, before_the_keys) in [
-        (true, None, 2),
-        (true, Some(moves), 2),
+    for (has_board, change, before_the_keys, why) in [
+        (true, None, 2, None),
+        (true, Some(moves), 2, None),
         // Nothing tells that these keys are the keyboard, or the second one is not enough.
-        (false, None, 4),
-        (true, Some(is_cut), 4),
-        (true, Some(has_no_ids), 4),
+        (false, None, 4, Some("key +0 -")),
+        (true, Some(is_cut), 4, Some("a part could not be read")),
+        (
+            true,
+            Some(has_no_ids),
+            4,
+            Some("the identifiers did not come"),
+        ),
     ] {
         let (phone, control, typed) = before_a_text_by_reading(has_board).await;
         at(&phone).during_later_tree = change.map(|change| (3, change));
@@ -11225,6 +11247,9 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert_eq!(written(&phone), "가");
         // The first was for the caller, and the last saw the text.
         assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+        let notes = std::mem::take(&mut at(&phone).notes);
+        assert_eq!(notes.len(), usize::from(why.is_some()), "{notes:?}");
+        assert!(why.is_none_or(|why| notes[0].contains(why)), "{notes:?}");
         // Only the keyboard goes away, so the next tap does not have to wait.
         assert!(at(&phone).armed && !at(&phone).has_keys);
     }
@@ -11269,6 +11294,8 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
             assert_eq!(report.outcome, Outcome::NotSent, "{name}");
             assert_eq!(key_presses(&phone), 0, "{name}");
             assert!(!at(&phone).armed && !at(&phone).has_keys, "{name}");
+            let is_ascii = |note: &String| note.is_ascii() && !note.contains("Web");
+            assert!(at(&phone).notes.iter().all(is_ascii), "{name}");
         }
     }
 }

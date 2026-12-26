@@ -311,6 +311,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.focus(handle).await
     }
 
+    fn note(&mut self, what: String) {
+        self.inner.note(what);
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let _running = self.clock.begin(Phase::Ready);
         self.inner.unplug_keys().await
