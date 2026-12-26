@@ -78,6 +78,8 @@ const OPENING: Duration = Duration::from_secs(1);
 const READER: &str = "-";
 const NOT_OPENED: &str = "the owner may be busy in Settings, so nothing of it is told or tapped. Ask the owner to leave \
                           it, and then open it yourself to begin";
+const READ_AGAIN: &str = "you last read Settings more than 30 seconds ago, and the owner may be busy there. Read the \
+                          screen again before you tap";
 
 /// How long the steps of a command may take, also while `ohand serve` runs. Its own
 /// limit is for agents, which give up sooner.
@@ -820,7 +822,11 @@ impl Session {
 
     /// Before a protected app that agents may open is read or used. The owner may have opened
     /// it, and then it is not for agents, see [`Guiding`]. Also what it is read with.
-    async fn guided_front(&mut self, timer: &mut Timer) -> Result<(Front, Read), Why> {
+    async fn guided_front(
+        &mut self,
+        only_reads: bool,
+        timer: &mut Timer,
+    ) -> Result<(Front, Read), Why> {
         self.recheck_switcher(timer).await;
         self.allowed(&Front::Home)?;
         let policy = self.still_permitted()?;
@@ -830,8 +836,11 @@ impl Session {
         if !is_guided(&policy, &front) {
             return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
         }
-        if !self.guiding.may_act(READER, self.takes()).await {
+        if !self.guiding.may_read(READER, self.takes()).await {
             return Err(Why::new(Code::Protected, NOT_OPENED));
+        }
+        if !only_reads && !self.guiding.may_act(READER, self.takes()).await {
+            return Err(Why::new(Code::Protected, READ_AGAIN));
         }
         let how = Read {
             keep_out: policy.closed(),
@@ -849,7 +858,7 @@ impl Session {
     /// Reads a protected app that agents may open. Comes back with only what [`guide`]
     /// knows of it, and what marks the reading as told.
     async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
-        let (_, how) = self.guided_front(timer).await?;
+        let (_, how) = self.guided_front(true, timer).await?;
         let how = Read {
             is_part: true,
             ..how
@@ -909,7 +918,7 @@ impl Session {
         if press != Press::Once {
             return Err(Why::new(Code::Protected, ONLY_ROWS));
         }
-        let (front, how) = self.guided_front(timer).await?;
+        let (front, how) = self.guided_front(false, timer).await?;
         let tap = TapRead {
             how,
             seen: named.screen.clone(),
@@ -2777,8 +2786,8 @@ fn is_guided(policy: &Policy, front: &Front) -> bool {
 
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
                       reads the rows that ohand knows, and `ohand tap --name` opens some of them, within 30 \
-                      seconds after you opened or last read it, for at most 5 minutes after you opened it. You can also \
-                      go home or open another app";
+                      seconds after you opened or last read it. All of this ends 5 minutes after you opened it. You can \
+                      also go home or open another app";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, when all of it is \
                          on the screen, and nothing while the owner types. Ask the owner to do the rest";
 

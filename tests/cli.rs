@@ -1074,12 +1074,19 @@ async fn commands_get_nothing_of_settings_that_the_owner_opened() {
         Ending::Sent
     );
     assert!(is_guided(&mut session).await);
-    // Reading it goes on for a while, but not without an end.
-    for _ in 0..14 {
-        tokio::time::sleep(Duration::from_secs(20)).await;
+    // The owner looks for a switch for a minute. Then it has to be read before a tap.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let refused = ask(&mut session, named("General", None, None)).await;
+    let why = refused.reason.unwrap();
+    assert_eq!((refused.outcome, &*why.code), (Ending::NotSent, "protected"));
+    assert!(why.message.contains("Read the screen again"), "{}", why.message);
+    assert!(is_guided(&mut session).await);
+    // Not without an end.
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(70)).await;
         assert_eq!(ask(&mut session, READ).await.outcome, Ending::Ok);
     }
-    tokio::time::sleep(Duration::from_secs(25)).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
     assert!(!is_guided(&mut session).await);
 
     // Anything that ends it, and then the owner is there.
