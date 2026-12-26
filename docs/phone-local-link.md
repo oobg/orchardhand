@@ -28,11 +28,13 @@ checks a caller-supplied rectangle. Use normalized coordinates from the lower
 left of an upright frame. The entire shared frame reaches the app even when
 the rectangle is small. No frame or recognized text is saved or sent.
 
-Call `stop()` locally to cancel. Cancellation during startup requests closure
-as soon as startup returns. A ten-second deadline after selection also
-requests a stop. Neither guarantees a deadline for system callbacks. Discard
-late results. If closure fails, report `stopFailed` and have the owner check
-system sharing controls. Start a new probe for each new approval.
+Call `stop()` locally to cancel. The report callback gives the outcome.
+If startup or closure is still pending ten seconds after selection, the
+probe reports `stopUnconfirmed` without waiting for iOS. It requests closure
+even if startup is pending and retries if startup succeeds late. A closure
+error gives `stopFailed`. In either case the owner should check the system
+sharing controls. Ignore late results and require fresh approval to start
+again. The deadline requires the app to be scheduled.
 
 Use a tight rectangle around a single digit. Vision missed a lone 7, so the
 probe lays three copies of that crop side by side in memory. A match means
@@ -73,7 +75,9 @@ On a synthetic single-digit fixture, Vision revision 2 with repeated crops
 matched 7 at six crop widths and rejected the other nine digits at each
 width. It also rejected a blank area, a 7 outside the region and three
 multi-digit examples. The fixtures use one font at a known position.
-The positive stream test injects a match to check reporting and cancellation.
+The stream tests hold startup and closure past the deadline, then release
+each callback to check that the result stays unconfirmed. The positive
+stream test injects a match to check reporting and cancellation.
 It provides no evidence that Calculator can be read.
 
 The [separate scheduling model](../phone-link/tests/FrameComparison.swift)

@@ -8,11 +8,16 @@ import CoreImage
 final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDelegate, SCStreamOutput {
     private let region: CGRect
     private let report: (FrameCheck.Result) -> Void
-    private var stream: SCStream?
+    // Retain the stream for cleanup even if the caller releases the probe
+    // on a timeout. A late start can still require a second stop.
+    private final class Source {
+        var stream: SCStream?
+    }
+    private let source = Source()
     private var presented = false
     private var ownsPicker = false
-    private lazy var check = FrameCheck(endStream: { [weak self] in
-        guard let stream = self?.stream else { throw CocoaError(.coderInvalidValue) }
+    private lazy var check = FrameCheck(endStream: { [source] in
+        guard let stream = source.stream else { throw CocoaError(.coderInvalidValue) }
         try await stream.stopCapture()
     }, report: { [weak self] result in
         guard let self else { return }
@@ -21,7 +26,8 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
             picker.remove(self)
             picker.isActive = false
         }
-        stream = nil
+        try? source.stream?.removeStreamOutput(self, type: .screen)
+        if result != .stopUnconfirmed { source.stream = nil }
         report(result)
     })
 
@@ -59,7 +65,7 @@ final class DisplayProbe: NSObject, SCContentSharingPickerObserver, SCStreamDele
         let capture = SCStream(filter: filter, configuration: SCStreamConfiguration(), delegate: self)
         Task { @MainActor in
             await check.selected {
-                self.stream = capture
+                self.source.stream = capture
                 try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
                 try await capture.startCapture()
             }

@@ -6,17 +6,20 @@ import Vision
 @MainActor
 final class FrameCheck {
     enum Result: Equatable {
-        case sevenInRegion, noMatch, unavailable, cancelled, stopFailed
+        case sevenInRegion, noMatch, unavailable, cancelled, stopFailed, stopUnconfirmed
     }
 
     private enum Phase { case waiting, starting, streaming, stopping, recognizing, finished }
     private var phase = Phase.waiting
     private var finish: Result?
     private var timeout: Task<Void, Never>?
+    private let limit: Duration
     private let report: (Result) -> Void
     private let endStream: @MainActor () async throws -> Void
 
-    init(endStream: @escaping @MainActor () async throws -> Void, report: @escaping (Result) -> Void) {
+    init(limit: Duration = .seconds(10),
+         endStream: @escaping @MainActor () async throws -> Void, report: @escaping (Result) -> Void) {
+        self.limit = limit
         self.endStream = endStream
         self.report = report
     }
@@ -24,9 +27,9 @@ final class FrameCheck {
     func selected(start: @MainActor () async throws -> Void) async {
         guard phase == .waiting else { return }
         phase = .starting
-        timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            await self?.fail()
+        timeout = Task { [weak self, limit] in
+            do { try await Task.sleep(for: limit) } catch { return }
+            self?.expired()
         }
         do {
             try await start()
@@ -34,8 +37,26 @@ final class FrameCheck {
             complete(finish ?? .unavailable)
             return
         }
+        guard phase != .finished else {
+            // A late start may have outlived the first stop request.
+            try? await endStream()
+            return
+        }
         phase = .streaming
         if finish != nil { _ = await close() }
+    }
+
+    private func expired() {
+        switch phase {
+        case .starting, .streaming:
+            // Reporting must never wait for either system callback.
+            let stop = endStream
+            Task { try? await stop() }
+            complete(.stopUnconfirmed)
+        case .stopping: complete(.stopUnconfirmed)
+        case .recognizing: complete(.unavailable)
+        case .waiting, .finished: break
+        }
     }
 
     func frame(_ read: @MainActor () async throws -> Digit.Reading) async {
@@ -77,6 +98,7 @@ final class FrameCheck {
             complete(.stopFailed)
             return false
         }
+        guard phase != .finished else { return false }
         if let finish {
             complete(finish)
             return false
@@ -85,6 +107,7 @@ final class FrameCheck {
     }
 
     private func complete(_ result: Result) {
+        guard phase != .finished else { return }
         phase = .finished
         timeout?.cancel()
         report(result)

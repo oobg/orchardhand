@@ -24,6 +24,7 @@ enum ProbeTests {
     @MainActor
     static func main() async throws {
         compareFrames()
+        await delayedCallbacks()
         // The test knows the bounds of a single glyph. A real caller
         // would need its own evidence of what the rectangle contains.
         for width: CGFloat in [76, 84, 90, 96, 100, 110] {
@@ -104,5 +105,35 @@ enum ProbeTests {
         await noMatch.frame { .other }
         precondition(stops == 6 && reports.count == 9 && reports.last == .noMatch)
         print("Stream and frame scheduling checks passed.")
+    }
+}
+
+@MainActor
+private func delayedCallbacks() async {
+    // Hold each system callback past the deadline. Release it only after
+    // the caller has received the result.
+    for stallStart in [true, false] {
+        var reports: [FrameCheck.Result] = []
+        var stops = 0
+        var resume: CheckedContinuation<Void, Never>?
+        let check = FrameCheck(limit: .milliseconds(30), endStream: {
+            stops += 1
+            if !stallStart { await withCheckedContinuation { resume = $0 } }
+        }, report: { reports.append($0) })
+        let work = Task {
+            await check.selected {
+                if stallStart { await withCheckedContinuation { resume = $0 } }
+            }
+            await check.frame { fatalError("Read after deadline") }
+        }
+        for _ in 0..<200 where reports.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(reports == [.stopUnconfirmed] && resume != nil)
+        resume?.resume()
+        await work.value
+        await check.stop()
+        precondition(stops == (stallStart ? 2 : 1))
+        precondition(reports == [.stopUnconfirmed])
     }
 }
