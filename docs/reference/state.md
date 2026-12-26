@@ -8,6 +8,7 @@ $ ohand state
 In front: com.apple.calculator
 Covered: no
 Keyboard: none
+Orientation: portrait
 4 s old. It may have changed since.
 ```
 
@@ -26,12 +27,13 @@ open by hand shows up with their next look. `at`, `age_ms` and `sure` alone make
 It starts no connection. Without one, it says that nothing is known and goes on when there is one.
 
 To run a program or to wait for a change, use the event [`screen.state`](events.md#wait-and-hooks). It says only that
-something else is known, not what. [`app.changed`](events.md#what-the-iphone-tells) says which app came.
+something else is known, not what. [`app.changed`](events.md#what-the-iphone-tells) says which app came, and
+[`orientation.changed`](events.md#orientation) which way the screen turned.
 
 ## JSON
 
 ```json
-{"v":1,"at":"2026-01-02T03:04:05.678Z","age_ms":4200,"place":"app","app":"com.apple.calculator","covered_by":null,"keyboard":null,"sure":false,"reason":null}
+{"v":1,"at":"2026-01-02T03:04:05.678Z","age_ms":4200,"place":"app","app":"com.apple.calculator","covered_by":null,"keyboard":null,"orientation":"portrait","sure":false,"reason":null}
 ```
 
 What nobody knows is `unknown`. `null` means that there is none.
@@ -45,12 +47,13 @@ What nobody knows is `unknown`. `null` means that there is none.
 | `app` | bundle ID, `hidden`, `unknown`, null | `hidden` when you protect it, or when a protected app could be on the screen |
 | `covered_by` | `system`, `unknown`, null | Whether something of iOS is on top of the app, such as Control Center or Notification Center |
 | `keyboard` | `korean`, `english`, `other`, `unknown`, null | The keyboard on the screen. `other` is for example one for numbers |
+| `orientation` | `portrait`, `landscape_left`, `landscape_right`, `upside_down`, `unknown` | Which way the screen was turned. `unknown` when `app` is `hidden` |
 | `sure` | boolean | `true` when the screen was watched ever since, did not change, and nothing was sent. `false` when `app` is `hidden` |
 | `reason` | object or null | Why nothing is said, for example `taken_over` while you have control. The exit code is 1 then |
 
 - **`system` does not say which.** Control Center, Notification Center, an app switcher that you opened by hand and a
   question of iOS for a permission look the same so far.
-- `covered_by` and `keyboard` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
+- `covered_by`, `keyboard` and `orientation` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
   `unknown` until the next one. On the Home Screen, `covered_by` is always `unknown`.
 - `app_switcher` needs a reading too, and only counts when `ohand` opened it. Until it is surely gone, `place` can be
   `unknown`.

@@ -21,16 +21,14 @@ use tokio::{
 };
 
 use super::{
-    rules::Rules,
+    rules::{Policy, Rules},
     saved,
     screen_state::{ScreenState, Shown, When},
 };
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
-    Touch, TreeReading,
-    tree::{RawTree, Tree},
-    watching::Film,
+    Touch, TreeReading, tree::Tree, watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -88,13 +86,16 @@ impl Memory {
     /// What is known about the screen, as far as the rules allow to say it.
     pub fn state(&self, rules: &Rules) -> ScreenState {
         match rules.permit() {
-            Ok(policy) => {
-                let front = self.watch.shown.front_since();
-                let has_left = front.is_some_and(|asked| self.watch.has_left_before(asked));
-                self.watch.shown.state(&policy, self.is_open(), has_left)
-            }
+            Ok(policy) => self.state_under(&policy),
             Err(why) => ScreenState::nothing(Some(why)),
         }
+    }
+
+    /// The same by rules that permit it.
+    pub(crate) fn state_under(&self, policy: &Policy) -> ScreenState {
+        let front = self.watch.shown.front_since();
+        let has_left = front.is_some_and(|asked| self.watch.has_left_before(asked));
+        self.watch.shown.state(policy, self.is_open(), has_left)
     }
 
     /// Comes back as soon as something else is known than `last`. It asks the iPhone
@@ -136,7 +137,8 @@ impl Memory {
     /// A reading that nothing speaks against, for somebody who may see it.
     pub(crate) fn was_told(&self, tree: &Tree, asked: When) {
         if let Some(surface) = tree.surface() {
-            self.watch.shown.was_read(surface, asked);
+            let turned = tree.screen.orientation;
+            self.watch.shown.was_read(surface, turned, asked);
         }
     }
 
@@ -528,9 +530,10 @@ impl<D: Device> Device for Watched<D> {
         Box::pin(async move {
             let tree = reading.await;
             if asked.is_open
-                && let Some(surface) = tree.as_ref().ok().and_then(RawTree::surface)
+                && let Ok(tree) = &tree
+                && let Some(surface) = tree.surface()
             {
-                shown.was_read(surface, asked);
+                shown.was_read(surface, tree.orientation, asked);
             }
             tree
         })

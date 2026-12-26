@@ -863,8 +863,7 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
     fault_from(&error, !matches!(port, Ok(Err(_))))
 }
 
-/// Which way the screen is turned. `None` when the phone does not say, or holds it
-/// upside down, where nobody checked what positions mean.
+/// Which way the screen is turned. `None` when the phone does not say.
 async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Orientation> {
     let asking = async {
         let mut client: SpringBoardServicesClient =
@@ -873,10 +872,10 @@ async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Or
     };
     match timeout(TURNED, asking).await.ok()?? {
         InterfaceOrientation::Portrait => Some(Orientation::Portrait),
-        InterfaceOrientation::LandscapeLeft | InterfaceOrientation::LandscapeRight => {
-            Some(Orientation::Landscape)
-        }
-        InterfaceOrientation::PortraitUpsideDown | InterfaceOrientation::Unknown => None,
+        InterfaceOrientation::LandscapeLeft => Some(Orientation::LandscapeLeft),
+        InterfaceOrientation::LandscapeRight => Some(Orientation::LandscapeRight),
+        InterfaceOrientation::PortraitUpsideDown => Some(Orientation::UpsideDown),
+        InterfaceOrientation::Unknown => None,
     }
 }
 

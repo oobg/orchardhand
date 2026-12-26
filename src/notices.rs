@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cli::{
     rules::Rules,
-    screen_state::{HIDDEN, Place, ScreenState, Unknown},
+    screen_state::{HIDDEN, Place, ScreenState, Turned, Unknown},
     switcher::Memory,
 };
 
@@ -53,6 +53,10 @@ pub enum Kind {
     #[serde(rename = "screen.changed")]
     #[value(name = "screen.changed")]
     ScreenChanged,
+    /// The screen turned. Noticed only when something reads the screen
+    #[serde(rename = "orientation.changed")]
+    #[value(name = "orientation.changed")]
+    OrientationChanged,
     /// The iPhone was locked
     #[serde(rename = "phone.locked")]
     #[value(name = "phone.locked")]
@@ -86,9 +90,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::AppChanged,
         Self::ScreenChanged,
+        Self::OrientationChanged,
         Self::Locked,
         Self::ScreenState,
         Self::Taken,
@@ -104,6 +109,7 @@ impl Kind {
         match self {
             Self::AppChanged => "app.changed",
             Self::ScreenChanged => "screen.changed",
+            Self::OrientationChanged => "orientation.changed",
             Self::Locked => "phone.locked",
             Self::ScreenState => "screen.state",
             Self::Taken => "control.taken",
@@ -117,7 +123,11 @@ impl Kind {
     /// Whether it says something about the screen, which not every agent may see.
     pub fn is_about_the_screen(self) -> bool {
         match self {
-            Self::AppChanged | Self::ScreenChanged | Self::Locked | Self::ScreenState => true,
+            Self::AppChanged
+            | Self::ScreenChanged
+            | Self::OrientationChanged
+            | Self::Locked
+            | Self::ScreenState => true,
             Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
         }
     }
@@ -142,6 +152,7 @@ impl Kind {
         match self {
             Self::AppChanged | Self::Locked => Some(Source::Fronts),
             Self::ScreenChanged => Some(Source::Screen),
+            Self::OrientationChanged => Some(Source::Readings),
             Self::Lost => Some(Source::Link),
             Self::ScreenState | Self::Taken | Self::Returned | Self::Invited | Self::Reused => None,
         }
@@ -155,6 +166,8 @@ pub(crate) enum Source {
     Fronts,
     /// The video of the screen.
     Screen,
+    /// What is read of the screen for something else. So it can never tell all the time.
+    Readings,
     /// The connection.
     Link,
 }
@@ -170,6 +183,7 @@ struct Hearing {
 struct Senses {
     fronts: Hearing,
     screen: Hearing,
+    readings: Hearing,
     link: Hearing,
     /// Whether these are so now, as far as a live source told.
     is_locked: bool,
@@ -183,6 +197,7 @@ impl Senses {
         match source {
             Source::Fronts => &mut self.fronts,
             Source::Screen => &mut self.screen,
+            Source::Readings => &mut self.readings,
             Source::Link => &mut self.link,
         }
     }
@@ -250,6 +265,11 @@ pub struct Notice {
     app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_input: Option<AfterInput>,
+    /// Which way the screen was turned when it was last told, and which way it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<Turned>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<Turned>,
     /// For [`Notice::without`]. No app that the owner protects is in here either.
     #[serde(skip)]
     sides: Option<(Side, Side)>,
@@ -278,7 +298,7 @@ impl Notice {
         match self.kind {
             Kind::AppChanged if from == to => return None,
             Kind::AppChanged => self.goes_to(&to),
-            Kind::ScreenChanged if to == Side::Hidden => return None,
+            Kind::ScreenChanged | Kind::OrientationChanged if to == Side::Hidden => return None,
             _ => {}
         }
         self.sides = Some((from, to));
@@ -371,6 +391,7 @@ const TOO_QUICK: &str = "control may have changed hands for a moment";
 const UNREADABLE: &str = "ohand cannot read who has control";
 /// The iPhone only tells for a while after an input.
 const NOT_ALL_THE_TIME: &str = "ohand did not hear from the iPhone all the time";
+const ONLY_READ: &str = "ohand only notices this when something reads the screen";
 pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not open all the time";
 const STOPPING: &str = "ohand is stopping";
 
@@ -411,7 +432,12 @@ impl Feed {
     /// As if every source told all the time.
     #[cfg(test)]
     pub(crate) fn that_knows_all(self) -> Self {
-        for source in [Source::Fronts, Source::Screen, Source::Link] {
+        for source in [
+            Source::Fronts,
+            Source::Screen,
+            Source::Readings,
+            Source::Link,
+        ] {
             self.hears(source, true);
         }
         self.with_the_connection()
@@ -464,14 +490,28 @@ impl Feed {
 
     /// Never waits for a listener.
     pub fn tell(&self, kind: Kind) {
-        self.tell_after(kind, None, None);
+        self.send(kind, |_| {});
     }
 
     pub(crate) fn tell_seen(&self, kind: Kind, seen: Sight) {
-        self.tell_after(kind, None, Some(seen));
+        self.send(kind, |notice| {
+            notice.after_input = Some(seen.after_input);
+            if kind == Kind::AppChanged {
+                notice.goes_to(&seen.to);
+            }
+            notice.sides = Some((seen.from, seen.to));
+        });
     }
 
-    fn tell_after(&self, kind: Kind, takes: Option<u64>, seen: Option<Sight>) {
+    /// The screen turned while this was in front.
+    pub(crate) fn tell_turned(&self, side: Side, from: Turned, to: Turned) {
+        self.send(Kind::OrientationChanged, |notice| {
+            (notice.from, notice.to) = (Some(from), Some(to));
+            notice.sides = Some((side.clone(), side));
+        });
+    }
+
+    fn send(&self, kind: Kind, fill: impl FnOnce(&mut Notice)) {
         // Held while sending, so that they come out in the order of their numbers.
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         *last += 1;
@@ -484,13 +524,13 @@ impl Feed {
             kind,
             place: None,
             app: None,
-            after_input: seen.as_ref().map(|seen| seen.after_input),
-            sides: seen.map(|seen| (seen.from, seen.to)),
-            takes,
+            after_input: None,
+            from: None,
+            to: None,
+            sides: None,
+            takes: None,
         };
-        if let (Kind::AppChanged, Some((_, to))) = (kind, notice.sides.clone()) {
-            notice.goes_to(&to);
-        }
+        fill(&mut notice);
         // Without listeners nobody needs it.
         let _ = self.out.send(notice);
     }
@@ -507,7 +547,7 @@ impl Feed {
             if let Some(before) = before {
                 changes(before, now)
                     .iter()
-                    .for_each(|kind| self.tell_after(*kind, Some(now.0), None));
+                    .for_each(|kind| self.send(*kind, |notice| notice.takes = Some(now.0)));
             }
             before = Some(now);
         }
@@ -539,6 +579,7 @@ impl Feed {
             Kind::Lost => return Ok(Some((self.senses().is_lost, 0))),
             Kind::AppChanged
             | Kind::ScreenChanged
+            | Kind::OrientationChanged
             | Kind::ScreenState
             | Kind::Invited
             | Kind::Reused => return Ok(None),
@@ -639,6 +680,7 @@ impl Feed {
                 Ok(_) if hearing != self.hearing(kind) || hearing.is_some_and(|h| !h.is_live) => {
                     Waited::Unknown(match kind {
                         Kind::Lost => NOT_CONNECTED,
+                        Kind::OrientationChanged => ONLY_READ,
                         _ => NOT_ALL_THE_TIME,
                     })
                 }
@@ -843,6 +885,8 @@ mod tests {
                 place: None,
                 app: None,
                 after_input: None,
+                from: None,
+                to: None,
                 sides: None,
                 takes: Some(takes),
             };
@@ -881,6 +925,7 @@ mod tests {
             (Kind::AppChanged, Source::Fronts, NOT_ALL_THE_TIME),
             (Kind::Locked, Source::Fronts, NOT_ALL_THE_TIME),
             (Kind::ScreenChanged, Source::Screen, NOT_ALL_THE_TIME),
+            (Kind::OrientationChanged, Source::Readings, ONLY_READ),
             (Kind::Lost, Source::Link, NOT_CONNECTED),
         ] {
             let unknown = Waited::Unknown(why);
@@ -976,6 +1021,17 @@ mod tests {
         let notes = hears(moved, app(NOTES), app(NOTES), &[BANK]).await;
         assert_eq!(notes, Some((null.clone(), null)));
         assert_eq!(hears(moved, app(BANK), app(BANK), &[BANK]).await, None);
+        // Also when it became hidden only after the screen turned.
+        for (hidden, is_told) in [(NOTES, true), (BANK, false)] {
+            let hides = |app: &str| app == hidden;
+            let turned = Kind::OrientationChanged;
+            let (told, ()) =
+                tokio::join!(feed.wait_for(turned, 4 * SHORT, hides, || true), async {
+                    sleep(SHORT).await;
+                    feed.tell_turned(app(BANK), Turned::Portrait, Turned::LandscapeLeft);
+                });
+            assert_eq!(matches!(told, Waited::Came(Some(_))), is_told, "{told:?}");
+        }
         // It was in front for a part of the time, whether anything moved there or not.
         let hides = |app: &str| app == BANK;
         let waits = || feed.wait_for(moved, 4 * SHORT, hides, || true);

@@ -1377,7 +1377,8 @@ impl Tools {
                        back. control.taken: the user took it. app.changed: another app came to \
                        the front, \"hidden\" if the user protects it. after_input says whether \
                        an input went out in the 3 seconds before, not that it was the cause. \
-                       screen.changed: something on the screen changed. phone.locked. \
+                       screen.changed: something on the screen changed. orientation.changed: the \
+                       screen turned, noticed when something reads it. phone.locked. \
                        screen.state: something else is known about the screen, which \
                        iphone_status tells. control.lost: the iPhone is out of reach. The iPhone \
                        only tells of apps, the screen and the lock for about 30 seconds after an \
