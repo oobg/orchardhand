@@ -275,7 +275,7 @@ impl FocusedField {
         is_like && self.is_only_one && other.is_only_one
     }
 
-    fn is_nameless(&self) -> bool {
+    pub(super) fn is_nameless(&self) -> bool {
         self.name.as_deref().is_none_or(str::is_empty)
     }
 

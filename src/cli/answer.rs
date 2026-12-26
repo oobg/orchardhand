@@ -220,6 +220,10 @@ pub enum Move {
         /// Only into the field with this name.
         into: Option<Named>,
     },
+    /// Behind a text, in the same field.
+    Key {
+        key: Key,
+    },
     Open {
         app: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
