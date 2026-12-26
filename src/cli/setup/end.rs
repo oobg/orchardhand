@@ -54,6 +54,20 @@ pub trait Home {
     /// The hash of the invitation that an agent used. `starts`: the agent tries the
     /// iPhone at once.
     fn let_in(&self, starts: bool) -> impl Future<Output = Result<Option<String>>>;
+    /// What is known about this invitation if the owner stops waiting.
+    fn invitation_stopped(&self) -> Line {
+        Line::WaitStopped
+    }
+    /// Say what to try only once there is a connection for this invitation.
+    fn after_connection(
+        &self,
+        invitation: &str,
+        may_skip: bool,
+        connected: impl FnOnce(),
+    ) -> impl Future<Output = FirstUse> {
+        connected();
+        self.first_use(invitation, may_skip)
+    }
     /// Only the owner can shorten this wait, and only after this agent connected.
     fn first_use(&self, invitation: &str, may_skip: bool) -> impl Future<Output = FirstUse>;
     fn can_be_at_login(&self) -> bool;
@@ -99,10 +113,7 @@ pub async fn finish(home: &impl Home, at_login: bool, is_new: bool) -> Result<bo
             } else {
                 tokio::select! {
                     () = first_agent(home, false, true) => {}
-                    () = home.asked_to_end() => home.say(&match home.has_agent()? {
-                        true => Line::AgentStays.into(),
-                        false => Line::InviteStopped.into(),
-                    }),
+                    () = home.asked_to_end() => home.say(&home.invitation_stopped().into()),
                 }
             }
             return Ok(true);
@@ -230,6 +241,9 @@ async fn answer_after_wait(home: &impl Home, prompt: Line) -> Option<String> {
     home.say(&prompt.into());
     loop {
         let line = home.answer().await?;
+        if prompt == Line::InviteAgain && !line.trim().is_empty() {
+            continue;
+        }
         if letter(&line) != "k" {
             return Some(line);
         }
@@ -242,23 +256,29 @@ async fn first_agent(home: &impl Home, is_served_here: bool, may_skip: bool) {
     loop {
         match home.let_in(starts).await {
             Ok(Some(invitation)) => {
-                home.say(&match std::mem::take(&mut starts) {
-                    true => Line::TriesIt.into(),
-                    false => Line::AskIt.into(),
-                });
-                if is_served_here {
-                    home.say(&Line::WhileOpen.into());
-                }
-                match home.first_use(&invitation, may_skip).await {
+                let first = std::mem::take(&mut starts);
+                let connected = || {
+                    home.say(&if first { Line::TriesIt } else { Line::AskIt }.into());
+                    if is_served_here {
+                        home.say(&Line::WhileOpen.into());
+                    }
+                };
+                match home
+                    .after_connection(&invitation, may_skip, connected)
+                    .await
+                {
                     FirstUse::Done => return home.say(&Line::AllSet.into()),
                     FirstUse::Began => return home.say(&Line::OnlyBegan.into()),
                     FirstUse::Skipped => return home.say(&Line::SkippedWait.into()),
-                    FirstUse::Ended => {}
+                    FirstUse::Ended => home.say(&Line::AgentAbsent.into()),
                     FirstUse::NeverCame => home.say(&Line::NeverCame.into()),
                 }
             }
-            Ok(None) => {}
-            Err(why) => home.say(&Words::because(Line::NotInvited, &why)),
+            Ok(None) => starts &= home.invitation_stopped() == Line::InviteStopped,
+            Err(why) => {
+                starts = false;
+                home.say(&Words::because(Line::NotInvited, &why));
+            }
         }
         if answer_after_wait(home, Line::InviteAgain).await.is_none() {
             // Nobody can press it anymore, but `ohand invite` still works.
@@ -280,13 +300,18 @@ async fn start_at_login(home: &impl Home) -> bool {
 
 pub struct Real<'a> {
     store: Store,
+    round: welcome::Round,
     terminal: &'a Terminal,
 }
 
 impl<'a> Real<'a> {
     pub fn new(dir: &Path, terminal: &'a Terminal) -> Result<Self> {
         let store = Store::open(dir)?;
-        Ok(Self { store, terminal })
+        Ok(Self {
+            store,
+            terminal,
+            round: Default::default(),
+        })
     }
 }
 
@@ -348,16 +373,35 @@ impl Home for Real<'_> {
             rights: Rights::ALL,
             starts,
         };
-        welcome::let_in(&self.store, invite, self.terminal).await
+        self.round.let_in(&self.store, invite, self.terminal).await
+    }
+
+    fn invitation_stopped(&self) -> Line {
+        self.round.stopped(&self.store)
     }
 
     async fn first_use(&self, invitation: &str, may_skip: bool) -> FirstUse {
+        self.after_connection(invitation, may_skip, || {}).await
+    }
+
+    async fn after_connection(
+        &self,
+        invitation: &str,
+        may_skip: bool,
+        connected: impl FnOnce(),
+    ) -> FirstUse {
+        let mut announce = Some(connected);
         let mut came = false;
         let mut began: Option<Instant> = None;
         let start = Instant::now();
         let mut offered = false;
         loop {
             let current = agent(&self.store, invitation);
+            if matches!(current, Some(Agent::Used | Agent::Waits | Agent::Began))
+                && let Some(announce) = announce.take()
+            {
+                announce();
+            }
             match current {
                 Some(Agent::Used) => return FirstUse::Done,
                 Some(Agent::Waits) => came = true,
@@ -489,6 +533,7 @@ mod tests {
         let store = temporary();
         let home = Real {
             store: store.clone(),
+            round: Default::default(),
             terminal: &terminal,
         };
         assert!(!home.adopts_agents().unwrap());
@@ -559,6 +604,7 @@ mod tests {
         });
         let home = Real {
             store: store.clone(),
+            round: Default::default(),
             terminal: &terminal,
         };
         let before = store.read().unwrap();
@@ -601,6 +647,7 @@ mod tests {
         let store = temporary();
         let home = Real {
             store: store.clone(),
+            round: Default::default(),
             terminal: &terminal,
         };
         let invite = |s: &mut State| {
@@ -626,7 +673,8 @@ mod tests {
         let invitation = store.update(invite).unwrap();
         types.send("k".into()).unwrap();
         let start = Instant::now();
-        assert_eq!(home.first_use(&invitation, true).await, FirstUse::NeverCame);
+        let wait = home.after_connection(&invitation, true, || panic!("not connected"));
+        assert_eq!(wait.await, FirstUse::NeverCame);
         assert!(start.elapsed() >= Duration::from_secs(CODE_LIFE));
         // The owner may invite another one now, so this one cannot come late.
         assert!(!store.read().unwrap().is_invited(&invitation));

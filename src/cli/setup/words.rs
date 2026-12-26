@@ -344,8 +344,8 @@ lines! {
         "Now let your agent in. It may control the iPhone, but not see it."
         "이제 에이전트를 초대합니다. 에이전트가 아이폰을 조작할 수 있지만 보지는 못합니다.";
     OthersWait
-        "Until it is connected, your other agents cannot use the iPhone."
-        "연결될 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다.";
+        "Other agents cannot use the iPhone until this invitation is used or ends. If you already had control, they still cannot use it afterward."
+        "초대가 쓰이거나 끝날 때까지 다른 에이전트는 아이폰을 쓸 수 없습니다. 미리 아이폰을 되찾아 두셨다면 그 뒤에도 에이전트는 쓸 수 없습니다.";
     WillTry
         "Keep the iPhone unlocked. The invitation asks your agent to open Calculator and press 7 once only at zero with no calculation in progress."
         "아이폰이 잠기지 않게 두세요. 초대하면 에이전트가 계산기를 열고 진행 중인 계산 없이 표시가 0일 때만 7을 한 번 누릅니다.";
@@ -373,24 +373,33 @@ lines! {
     PageLocked
         "The iPhone is locked. Unlock it, and the invitation opens."
         "아이폰이 잠겨 있습니다. 잠금을 풀면 초대 화면이 열립니다.";
+    PageUnconfirmed
+        "I could not tell whether the invitation opened. Check the iPhone."
+        "초대 화면이 열렸는지 확인하지 못했습니다. 아이폰을 확인하세요.";
     NotOpen
         "The invitation did not open on the iPhone. To try again, press Return. To copy it here instead, type c and press Return. {detail}"
         "아이폰에 초대 화면이 열리지 않았습니다. 다시 열려면 Return을 누르세요. 대신 여기서 복사하려면 c를 넣고 Return을 누르세요. 이유는 영어로 이렇습니다. {detail}";
     Invited
-        "The invitation is made on the iPhone. Choose Copy there, and paste it to your agent."
-        "아이폰에서 초대를 만들었습니다. 거기서 복사하기를 누르고 에이전트에게 붙여 넣으세요.";
+        "If you have not given your agent the invitation yet, choose Copy on the iPhone and paste it once. Otherwise wait for the connection."
+        "아직 초대를 주지 않았다면 아이폰에서 복사하기를 누르고 에이전트에게 한 번만 붙여 넣으세요. 이미 줬다면 연결을 기다리세요.";
+    MadeHere
+        "Give your agent the invitation from this computer only once. If you already did, wait for it to connect."
+        "이 컴퓨터에서 만든 초대를 에이전트에게 한 번만 주세요. 이미 줬다면 연결을 기다리세요.";
     Copied
-        "Copied. Paste it to your agent. It works once, for 10 minutes."
-        "복사했습니다. 에이전트에게 붙여 넣으세요. 10분 동안 한 번만 쓸 수 있습니다.";
+        "Copied. Paste the invitation to your agent once if you have not already done so."
+        "복사했습니다. 아직 붙여 넣지 않았다면 에이전트에게 한 번만 붙여 넣으세요.";
     GiveText
-        "This computer has no clipboard. Give your agent the text that comes next. It works once, for 10 minutes."
-        "이 컴퓨터에서는 복사할 수 없습니다. 이제 나오는 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
+        "I could not copy the invitation here. Give your agent the following text only once."
+        "여기서 초대를 복사하지 못했습니다. 이제 나오는 글을 에이전트에게 한 번만 주세요.";
     TextEnds
         "That was the end of the text for your agent."
         "에이전트에게 줄 글은 여기까지입니다.";
+    DoNotPaste
+        "Do not paste this text. I could not confirm the invitation is still valid."
+        "이 글을 붙여 넣지 마세요. 초대가 아직 유효한지 확인하지 못했습니다.";
     OnlyOnce
-        "The invitation is made already, and I give its text only once. To start again, press Control-C and run the same command again."
-        "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
+        "If you already gave your agent the invitation, do not paste it again. I can show the text only once."
+        "초대를 이미 줬다면 다시 붙여 넣지 마세요. 초대 글은 한 번만 보여 드립니다.";
     ShortAddress
         "On the iPhone, open {detail} in Safari."
         "아이폰의 Safari에서 {detail} 주소를 여세요.";
@@ -403,6 +412,9 @@ lines! {
     QrBelow
         "A QR code comes next. Point the camera of the iPhone at it."
         "이제 QR 코드가 나옵니다. 아이폰의 카메라로 비추세요.";
+    ConnectionUnconfirmed
+        "The invitation was used. Do not paste it again. Ask your agent whether it connected."
+        "초대가 쓰였습니다. 다시 붙여 넣지 마세요. 에이전트에게 연결됐는지 물어보세요.";
     AgentConnected
         "Your agent is connected."
         "에이전트가 연결됐습니다.";
@@ -415,12 +427,18 @@ lines! {
     AskIt
         "Ask your agent to open Calculator and tell you what it shows without pressing a key."
         "에이전트에게 계산기를 열고 아무 키도 누르지 않은 채 표시된 내용을 알려 달라고 하세요.";
+    AgentsStillPaused
+        "You still have control of the iPhone. Agents that were already connected still cannot use it."
+        "아이폰을 되찾아 둔 상태가 유지됩니다. 이미 연결된 에이전트도 여전히 아이폰을 쓸 수 없습니다.";
     YouHaveControl
-        "You still have control of the iPhone. To let your agent use it, run `{ohand} give`."
-        "아직 에이전트가 아이폰을 쓰지 못하게 해 두셨습니다. 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+        "You still have control of the iPhone. Run `{ohand} give` only if you want all connected agents to use it."
+        "아이폰을 되찾아 둔 상태입니다. 연결된 모든 에이전트가 아이폰을 쓰도록 하려는 경우에만 `{ohand} give` 명령을 실행하세요.";
     HearsNoMore
         "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
         "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
+    InviteUnknown
+        "I could not check this invitation. Do not paste it again. Ask your agent whether it connected."
+        "이 초대의 상태를 확인하지 못했습니다. 다시 붙여 넣지 말고 에이전트에게 연결됐는지 물어보세요.";
     NobodyCameIn
         "The invitation is over, and nobody used it. If your agent could not connect, check that its computer is in the same Tailscale network, and that the access rules there let it reach this one."
         "초대가 끝났고, 아무도 쓰지 않았습니다. 에이전트가 연결하지 못했다면 에이전트의 컴퓨터가 같은 Tailscale 네트워크에 있는지, Tailscale의 접근 규칙이 막지 않는지 확인하세요.";
@@ -440,14 +458,17 @@ lines! {
         "The other computer does not ask any more."
         "다른 컴퓨터가 더는 묻지 않습니다.";
     Allowed
-        "You allowed it. The agent on your other computer gets the invitation. If it does not connect, press Control-C here and run the same command again."
-        "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받습니다. 연결되지 않으면 여기서 Control-C를 누르고 같은 명령을 다시 실행하세요.";
+        "You allowed the request. Wait for your agent to confirm the connection."
+        "요청을 허용했습니다. 에이전트가 연결을 확인할 때까지 기다리세요.";
     MayNotHaveStopped
         "Agents have control again. It is not known whether the one that used the iPhone stopped before. To stop everything, run `{ohand} take`."
         "에이전트가 다시 아이폰을 쓸 수 있습니다. 전에 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 모두 멈추려면 `{ohand} take` 명령을 실행하세요.";
     AgentStays
         "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the number from there."
         "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    WaitStopped
+        "Stopped waiting. Your agent may still connect. Check with your agent and run `{ohand} connections`."
+        "기다리기를 멈췄습니다. 에이전트가 나중에 연결될 수 있습니다. 에이전트에게 물어보고 `{ohand} connections` 명령을 실행하세요.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
@@ -540,17 +561,20 @@ lines! {
         "Agents that were let in before cannot use this iPhone. Each one needs a new invitation."
         "전에 초대한 에이전트는 이 아이폰을 쓸 수 없습니다. 쓰게 하려면 다시 초대하세요.";
     NeverCame
-        "The invitation was used, but no agent is connected."
-        "초대는 쓰였지만 연결된 에이전트가 없습니다.";
+        "I could not confirm a connection for this invitation. Check with your agent."
+        "이 초대로 연결됐는지 확인하지 못했습니다. 에이전트에게 물어보세요.";
+    AgentAbsent
+        "The agent that used this invitation is not connected. Input is unconfirmed."
+        "이 초대를 쓴 에이전트가 연결되어 있지 않습니다. 입력은 확인하지 못했습니다.";
     InviteAgain
-        "For a new invitation, press Return."
-        "새로 초대하려면 Return을 누르세요.";
+        "Press Return only if you need a new invitation."
+        "새 초대가 필요할 때만 Return을 누르세요.";
     NotInvited
-        "Nobody was invited. {detail}"
-        "초대하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+        "I could not confirm the invitation. Check with your agent before trying again. {detail}"
+        "초대를 확인하지 못했습니다. 다시 시도하기 전에 에이전트에게 물어보세요. 이유는 영어로 이렇습니다. {detail}";
     WhileOpen
-        "Your agent can use the iPhone while this window is open."
-        "이 창이 열려 있는 동안 에이전트가 아이폰을 쓸 수 있습니다.";
+        "Keep this window open while your agent uses the iPhone."
+        "에이전트가 아이폰을 쓰는 동안 이 창을 열어 두세요.";
     WaitingForInput
         "Waiting for your agent to send input, up to 90 seconds after it opens an app. To skip just this wait, type k and press Return."
         "에이전트가 입력을 보내기를 기다립니다. 앱을 연 뒤 최대 90초까지 기다립니다. 기다리는 단계만 건너뛰려면 k를 넣고 Return을 누르세요.";
@@ -602,8 +626,8 @@ lines! {
         "A finger or key may still be down on the iPhone, because the iPhone did not confirm that it was lifted. If you cannot see the screen, restart the iPhone. Otherwise look at it."
         "아이폰에 손가락이나 키가 눌린 채로 남았을 수 있습니다. 화면을 볼 수 없으면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인하세요.";
     StillKeptOut
-        "Agents may still be kept out. To let them in again, run `{ohand} give`."
-        "에이전트가 아직 아이폰을 쓰지 못할 수 있습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+        "Agents may still be kept out. Check whether another invitation is open."
+        "에이전트가 아직 아이폰을 쓰지 못할 수 있습니다. 다른 초대가 진행 중인지 확인하세요.";
     RefusedAway
         "Something outside your Tailscale network tried to connect, and was refused."
         "내 Tailscale 네트워크 밖에서 온 연결을 거절했습니다.";

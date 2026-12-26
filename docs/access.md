@@ -12,12 +12,14 @@ Every agent needs an invitation or your approval before it can use `ohand serve`
 2. Unlock the iPhone and press Return on the computer. `ohand` opens a page in Safari on the iPhone. If it is still
    locked, the page opens by itself after you unlock it.
 3. Press **Invite an agent** there, then **Copy**.
-4. Paste the text to your agent. The page and the terminal say when it is connected.
+4. Paste the text to your agent once. A login page can use the invitation before the agent connects.
+   If the invitation was used, ask your agent whether it connected. Do not paste it again.
+   The agent may still connect after you stop waiting. Check `ohand connections` before inviting again.
 
 These ways lead to the same invitation:
 
-- **If you talk to your agent on this computer:** type `c` and press Return. `ohand` copies the text on the computer, or prints it if there is no
-  clipboard.
+- **If you talk to your agent on this computer:** type `c` and press Return. `ohand` copies the text here
+  or prints it once if copying fails.
 - **More ways:** type `h` to hear the next two.
 - **By typing:** type `a`. Open the short address that you hear in Safari, and enter the 6 digits. `s` says the address
   letter by letter.
@@ -52,15 +54,17 @@ The activity log says when an invitation was made and used, but never contains t
 
 ### The page on the iPhone
 
-- **While `ohand invite` runs, you have [control](#take-control).** No agent can see or use the iPhone, so none can
-  invite another one. Agents stay connected. They can go on when the new one is connected or the command ends.
+- **Other agents stay connected but cannot see or use the iPhone until the invitation is used or ends.**
+  They can resume even before the new agent finishes connecting. If you [took control](#take-control)
+  separately, they stay paused. Giving control back lets all connected agents resume.
+  It cannot restore an expired invitation.
 - Only the iPhone that `ohand serve` uses gets an answer, over Tailscale, at the port after the one for agents.
 - Opening the page uses nothing up. The digits are good for 5 minutes and one invitation, and 5 wrong tries end them.
 - Safari says "Not Secure", because the page uses plain HTTP. Tailscale encrypts the way to the computer.
-- The page has no button for sharing, because Safari allows that only with HTTPS. If **Copy** does not work, touch and
-  hold the text.
+- If **Copy** fails, follow the manual copy instructions only while the page shows the invitation.
+  If you already sent it, ask your agent whether it connected. Do not paste it again.
 - The text stays on the iPhone's clipboard until you copy something else. It is worth nothing once it was used.
-- `ohand` opens the page only when no protected app is open. If the iPhone does not load it, the terminal says so.
+- `ohand` opens the page only when no protected app is open. The terminal tells you if the page does not reply.
 
 ### An agent on another computer of yours
 
