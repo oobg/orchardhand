@@ -247,7 +247,7 @@ So it decides like this:
 - When the caller asks for the app in front, and before texts or pictures of the screen are given out while there are apps to keep out (`keep_out`), the iPhone is always asked. That there was no news is not used here.
 - After an input and within a batch it asks at once, and uses what comes first: that answer, or the news once 2 seconds have passed.
 
-When typing more than 30 keys or changing keyboards, OrchardHand checks the foreground app across field and keyboard checks. If typing stops, read the field before continuing. Some letters may already have arrived. Notifications can arrive late or be missing. A separate Return has its own checks.
+Even short text entry can stop if the app changes or its history is lost. Before the first app list arrives, an unrelated process leaving the foreground or a system window appearing can stop typing even if the intended app stays open. Check the app and read the field again. Enter only what is missing. Notifications may arrive late or never arrive. A separate Return has its own checks.
 
 While typing, at most 30 keys are sent after the last moment at which the right app was proven to be in front. After that it waits with no key pressed. While news can be expected within 1 second, it asks only once every 3 seconds. Otherwise the app in front is asked for every 0.1 seconds too. An answer that took more than 3 seconds does not count, and after two of them in a row the input stops.
 

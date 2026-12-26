@@ -401,6 +401,7 @@ pub struct FrontRevision {
     observed: u64,
     // Most recent observation different from the current definite value.
     different: u64,
+    gaps: u64,
     doubts: u64,
     unclear: bool,
 }
@@ -417,6 +418,7 @@ impl Default for FrontLog {
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
             different: 0,
+            gaps: 0,
             doubts: 0,
             unclear: false,
         };
@@ -440,6 +442,12 @@ impl FrontLog {
             }
             revision.observed += 1;
         }
+    }
+
+    // A departure without a baseline cannot be attributed to a specific app.
+    // It invalidates this span without publishing a fabricated foreground.
+    fn gap(&self) {
+        self.0.lock().unwrap().gaps += 1;
     }
 
     pub fn revision(&self) -> FrontRevision {

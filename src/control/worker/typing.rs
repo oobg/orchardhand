@@ -350,6 +350,12 @@ impl<C: Connect> Worker<C> {
     // Capture both kinds of source before reading the field. A legacy
     // receiver obtained later might belong to the very first listener.
     pub(super) fn text_start(&mut self) -> Continuity {
+        let direct = Arc::new(crate::control::FrontLog::default());
+        self.text_answers = Arc::downgrade(&direct);
+        self.text_source(direct)
+    }
+
+    fn text_source(&mut self, direct: Arc<crate::control::FrontLog>) -> Continuity {
         let revision = self.device.as_ref().and_then(Device::front_revision);
         let legacy = if revision.is_none() {
             self.device.as_mut().and_then(Device::fronts)
@@ -364,6 +370,7 @@ impl<C: Connect> Worker<C> {
             })
         });
         Continuity {
+            direct,
             connection: self.connection.load(Ordering::Acquire),
             pending,
             revision,
@@ -374,41 +381,22 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    pub(super) fn text_continuity(
-        &mut self,
-        strokes: &[Stroke],
-        mut initial: Continuity,
-    ) -> Option<Continuity> {
+    pub(super) fn text_continuity(&mut self, mut initial: Continuity) -> Continuity {
         // Bind the first listener before arming, but count all its news
         // from the start. A replacement during arming is a different source.
         let absent = initial.revision.is_none() && initial.legacy.is_none();
         if absent {
-            let mut first = self.text_start();
+            let mut first = self.text_source(initial.direct);
             if let Some(revision) = &mut first.revision {
                 revision.observed = 0;
+                revision.gaps = 0;
                 revision.doubts = 0;
             }
             first.connection = initial.connection;
             initial = first;
         }
-        let count: usize = strokes
-            .iter()
-            .map(|s| 1 + usize::from(s.modifier.is_some()))
-            .sum();
-        // A layout change can become Control-Space after the field check.
-        // Keep one history even for a short text that crosses that boundary.
-        let waiting_for_first =
-            absent || initial.revision.as_ref().is_some_and(|r| r.observed == 0);
-        if !initial.pending
-            && !waiting_for_first
-            && count <= self.limits.unproven_keys
-            && !strokes
-                .iter()
-                .any(|s| matches!(*s, Stroke::SWITCH | Stroke::SLOW_SWITCH))
-        {
-            return None;
-        }
-        Some(initial)
+        // Even a short entry can span a field read and a direct answer.
+        initial
     }
 
     /// Only local state is read in the ordinary case. An unclear interval
@@ -426,10 +414,20 @@ impl<C: Connect> Worker<C> {
             if state.connection != self.connection.load(Ordering::Acquire) {
                 return Err(Reason::Interrupted);
             }
+            let answers = state.direct.revision();
+            if answers.different > 0
+                || answers
+                    .last
+                    .as_deref()
+                    .is_some_and(|front| !is_expected(front, expect))
+            {
+                return Err(Reason::Interrupted);
+            }
             let current = self.device.as_ref().and_then(Device::front_revision);
             match (&state.revision, &current) {
                 (Some(old), Some(now)) => {
                     if old.source != now.source
+                        || old.gaps != now.gaps
                         || now.different > old.observed
                         || (now.observed > old.observed
                             && now
@@ -444,7 +442,8 @@ impl<C: Connect> Worker<C> {
                 // Arming may start the first listener. Everything in its
                 // history then belongs to this request.
                 (None, Some(now)) if !state.started && state.legacy.is_none() => {
-                    if now.different > 0
+                    if now.gaps > 0
+                        || now.different > 0
                         || now
                             .last
                             .as_deref()
@@ -621,6 +620,7 @@ impl<C: Connect> Worker<C> {
 }
 
 pub(super) struct Continuity {
+    direct: Arc<crate::control::FrontLog>,
     connection: u64,
     revision: Option<crate::control::FrontRevision>,
     legacy: Option<crate::control::Fronts>,

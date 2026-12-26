@@ -12740,3 +12740,34 @@ async fn losing_the_whole_record_stops_an_ongoing_text() {
     assert_eq!(key_downs(&phone).len(), 20);
     assert!(held_keys(&phone).is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_short_entry_needs_the_same_listener_even_if_the_app_name_matches() {
+    for replace in [false, true] {
+        let phone = phone();
+        let tx = Publisher::default();
+        tell(&tx, here_front());
+        at(&phone).heard = Some(tx);
+        at(&phone).elements = field();
+        at(&phone).during_read = Some(if replace {
+            |p| {
+                let new = Publisher::default();
+                tell(&new, here_front());
+                p.heard = Some(new);
+            }
+        } else {
+            |p| tell(p.heard.as_ref().unwrap(), here_front())
+        });
+        let report = start(&phone).type_text(typing("!")).await;
+        assert_eq!(
+            report.outcome,
+            if replace {
+                Outcome::NotSent
+            } else {
+                Outcome::Sent
+            }
+        );
+        assert_eq!(key_downs(&phone).len(), if replace { 0 } else { 2 });
+        assert!(held_keys(&phone).is_empty());
+    }
+}
