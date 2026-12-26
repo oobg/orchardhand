@@ -2257,8 +2257,12 @@ impl Control {
 
     /// Requests through this handle leave these bundle IDs alone, like those of
     /// [`Batch::keep_out`]. No input goes to one, and their pictures, except those
-    /// of [`Control::capture`], certainly show none of them. A batch and
-    /// [`Control::go`] have their own list.
+    /// of [`Control::capture`], certainly show none of them.
+    ///
+    /// Some requests have their own list, which replaces this one, even when it is empty:
+    /// batches ([`Batch::keep_out`]), [`Control::go`], and all that take a [`Read`]
+    /// ([`Read::keep_out`]), such as [`Control::read_tree`], [`Control::tap_read`] and
+    /// [`Control::type_read`].
     #[must_use]
     pub fn keeping_out(&self, apps: Vec<String>) -> Self {
         Self {

@@ -4,14 +4,14 @@
 
 Say what you want to a shortcut on the iPhone and hear the answer. You do not need to see the screen.
 
-> **Not tried on a real iPhone yet.** The server side was only tried with a pretend one. Steps that say "Not checked" were not
-> done by anyone here. Names marked with * are not from Apple's guide, so yours can differ.
+> **Not tried with a real iPhone, VoiceOver or the Shortcuts app.** Only the server was tested with a pretend iPhone.
+> Steps marked "Not checked" have not been tried here. Names marked with * are not from Apple's guide, so yours can differ.
 
 ## What you can say
 
 | You say | What happens |
 | --- | --- |
-| Only "Stop" or "Cancel", also with words such as "please" and "now" | Everything stops and [you have control](../access.md#take-control). Only `ohand give` on the computer returns it |
+| Only "Stop" or "Cancel", also with words such as "please" and "now" | Asks to stop everything and [take control](../access.md#take-control). Only `ohand give` on the computer returns it |
 | "Status" or "What are you doing" | You hear what runs or waits, or the last answer |
 | "Repeat" or "Say it again" | You hear the last answer again. Nothing is done again |
 | The name of [your preset](../cli.md#your-own-presets) | It runs, without an agent |
@@ -94,7 +94,7 @@ Swipe right to go to the next item, and double-tap to activate it. Not checked: 
 7. Find **Request Body** and choose **JSON***. Double-tap **Add new field*** and choose **Text***.
 8. In the field **Key***, enter `text` in small letters. In the field **Value***, insert the variable **Dictated Text***, which is
    above the keyboard.
-9. Add the action **Speak Text***. It reads out the contents of the URL.
+9. Add **Speak Text***. Select the entire result of **Get Contents of URL** as the text. Never select the address or the dictated words.
 10. Find the name of the shortcut, double-tap, and choose **Rename**. Choose a name that Siri understands easily, such as
     "Helper". Double-tap **Done**.
 11. Copy any other text, so that the address is no longer on the clipboard. Then run `ohand give` on the computer.
@@ -114,8 +114,13 @@ should get in. Do not share the shortcut, because the key is in it.
 You can also start it with a phrase of your own. In Settings, open **Accessibility**, then **Vocal Shortcuts**. Double-tap
 **Set Up**, then **Continue**, choose the shortcut, and say your phrase a few times. Not checked: which languages this works in.
 
-**If you hear no answer, nothing is sure, also not "stop".** Use `ohand take` on the computer, or turn off Tailscale on the
-iPhone. **An answer counts only while `ohand status` says "Asking by voice: works while this computer is on".** While
+**After “Stop”, listen past “Stopped. You have control.”** “Nothing is held down” confirms the release. If you hear that
+a finger or key may still be held down or the last action may not have stopped, [check the iPhone](../access.md#take-control)
+before you run `ohand give`. An earlier action may already have reached the iPhone.
+
+**If the reply says you do not or may not have control, says nothing stopped, or is missing or incomplete,**
+use `ohand take` on the computer or turn off Tailscale on the iPhone.
+**An answer counts only while `ohand status` says "Asking by voice: works while this computer is on".** While
 `ohand serve` does not run, another program on that computer could answer in its place, and would get the address and what
 you say.
 
@@ -130,8 +135,9 @@ An assistant app is often not listening. The shortcut can then open it with the 
 have to say your request twice, because the assistant gets it from `ohand`. It has to be an agent that you allowed:
 
 1. Add `/json` to the end of the address. The answer then has two parts: `say` is to be read out, and `state` is one short word.
-2. After the request, add **Get Dictionary Value** for `say`, and give that to **Speak Text***.
-3. Add another **Get Dictionary Value** for `state`, and the action **If***: when it is `kept`, do the next step.
+2. Insert **Get Dictionary Value** before **Speak Text***. Read `say` from the URL result and have **Speak Text*** speak all of it.
+3. Wait for speech to finish. Use **Get Dictionary Value** again on the original URL result to get `state`.
+   Use **If*** to do the next step only when it is `kept`.
 4. Add **Copy to Clipboard*** with the text "Check ohand for my request", and then **Open App*** with your assistant. If your
    assistant has a link or an action that opens a conversation at once, use that instead.
 5. In the assistant, paste the text and send it, or say it. The assistant has 5 minutes to get your request.
@@ -146,7 +152,7 @@ The shortcut copies only this sentence and not your request. Whether an assistan
 | `kept` | No agent is listening. The request waits for 5 minutes |
 | `failed` | Nothing was done. A preset may have opened its app |
 | `unclear` | Something may have been done. Look, or ask for the status |
-| `stopped` | It was stopped |
+| `stopped` | Listen to `say`. The last action may still be in progress |
 | `told` | The answer to "status" or "repeat" |
 
 ## For agents
