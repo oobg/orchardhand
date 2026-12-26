@@ -8,8 +8,9 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
+    checks,
     keeper::{TELLS, interrupted, waits_for},
-    checks, logins,
+    logins,
     reason::Code,
     rules::Rules,
     session::{For, batch_time, until_connected},
