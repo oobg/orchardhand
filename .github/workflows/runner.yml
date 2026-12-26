@@ -1,7 +1,7 @@
 name: Runner
 
 on:
-  # Only with a change that can matter to it. Not for a draft.
+  # Only with a change that can matter to it. Drafts check the setup app alone.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -20,6 +20,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  setup:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: runner/Tests/run.sh
+      - name: Build the setup app without signing
+        run: |
+          xcodebuild -project runner/Setup/RunnerSetup.xcodeproj -scheme RunnerSetup \
+            -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/setup" \
+            -configuration Release CODE_SIGNING_ALLOWED=NO
+          mkdir Payload
+          cp -R "$RUNNER_TEMP/setup/Build/Products/Release-iphoneos/RunnerSetup.app" Payload/
+          zip -qr runner-setup-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-setup-unsigned
+          path: runner-setup-unsigned.ipa
+
   # Shows that users do not need a Mac to build the runner. The result is
   # unsigned and does not install until its owner signs it.
   runner:
