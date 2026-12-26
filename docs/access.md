@@ -178,7 +178,7 @@ there is no tool for it. They can wait for it with `iphone_wait_event`, also whi
 
 ### From the iPhone
 
-> **Not tried on a real iPhone yet.** Do not rely on it. `ohand take` works without it.
+> **Not tried with a real iPhone, VoiceOver or the Shortcuts app.** Do not rely on it. `ohand take` works without it.
 
 A shortcut can take control. It cannot return it, and its key opens nothing else.
 
@@ -190,13 +190,20 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
      prints it too. The port is the one after the port for agents
    - Method: POST
    - Header: `Authorization` with the value `Bearer <key>`
-4. Add the action **Show Notification** with the contents of the URL.
-5. Run it once and allow what it asks for, so that nothing asks when you are in a hurry. Then run `ohand give`.
+4. Add **Speak Text**. Select the entire result of **Get Contents of URL** as the text. Never select the address or the key.
+   If you also want **Show Notification**, put it after speech finishes and select the same result.
+5. Run it once and allow what it asks for, so that nothing asks when you are in a hurry. Listen to the end before you
+   decide whether to run `ohand give`.
 6. Put it on the Action button if your iPhone has one, in Settings > Action Button > Shortcut. In Control Center, an
    input of the agent could press another control before you reach the shortcut.
 
-**You have control only if the message says so.** If there is no message, run it again or use `ohand take`. Tailscale
-has to be on, and `ohand serve` has to run.
+**Listen past “You have control.”** The reply is in English. Tailscale has to be on, and `ohand serve` has to run.
+
+- “Nothing is held down” confirms the release. The last action may still have arrived.
+- If a finger or key may still be held down, or the last action may not have stopped, you have control but still need to
+  [check the iPhone](#take-control). Do not run `ohand give` yet.
+- If the reply says you do not or may not have control, or you hear an error, silence or only part of the reply,
+  assume agents may still be working. Run `ohand take` on the computer.
 
 This address has no HTTPS, because the iPhone does not trust the certificate that `ohand` makes. It answers only to the
 Tailscale address of your iPhone, and Tailscale encrypts the way there.
