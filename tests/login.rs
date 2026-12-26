@@ -697,10 +697,8 @@ async fn the_question_says_what_it_is_about() {
     let has = |at: usize, part: &str| questions[at].contains(part);
     assert!(has(0, "It is for shop.example.\n") && has(0, "/opt/pretend/op"));
     assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
-    assert!(has(
-        0,
-        "every agent that may see the screen can see it, also one without"
-    ));
+    assert!(has(0, "Agents of `ohand serve` cannot use this app after"));
+    assert!(has(0, "`ohand vault share`"));
     assert!(!has(0, "This replaces") && has(1, &replaces));
     assert!(has(2, "It has no site.") && !has(2, "This replaces"));
 }
