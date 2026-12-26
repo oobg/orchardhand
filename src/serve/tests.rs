@@ -321,13 +321,11 @@ async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     // Only what ohand notices. Another one still gets an answer that says why.
     let is_waiting = |tool: &&Value| tool["name"] == "iphone_wait_event";
     let wait = tools.iter().find(is_waiting).unwrap();
-    let kinds = wait["inputSchema"]["$defs"]["Kind"]["oneOf"]
-        .as_array()
-        .unwrap();
-    let kinds: Vec<_> = kinds
-        .iter()
-        .map(|kind| kind["const"].as_str().unwrap())
-        .collect();
+    let event = &wait["inputSchema"]["properties"]["event"];
+    let kinds = event["enum"].as_array().unwrap();
+    let kinds: Vec<_> = kinds.iter().map(|kind| kind.as_str().unwrap()).collect();
+    let about = event["description"].as_str().unwrap();
+    assert!(kinds.iter().all(|kind| about.contains(kind)), "{about}");
     let known = crate::notices::Kind::ALL.into_iter();
     let known = known.filter(|kind| !kind.is_for_hooks());
     assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());

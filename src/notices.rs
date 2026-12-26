@@ -19,7 +19,6 @@ use std::{
 };
 
 use clap::ValueEnum;
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
@@ -43,7 +42,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// How many notices wait for a slow listener.
 const KEPT: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 pub enum Kind {
     /// Another app came to the front
     #[serde(rename = "app.changed")]
@@ -80,12 +79,10 @@ pub enum Kind {
     /// An invitation was used. For hooks only
     #[serde(rename = "invitation.used")]
     #[value(name = "invitation.used")]
-    #[schemars(skip)]
     Invited,
     /// A used invitation came again, and its agent was disconnected. For hooks only
     #[serde(rename = "invitation.reused")]
     #[value(name = "invitation.reused")]
-    #[schemars(skip)]
     Reused,
 }
 

@@ -884,7 +884,6 @@ struct StoppedStep {
 
 #[derive(Deserialize, JsonSchema)]
 struct AnswerRequest {
-    /// The number from iphone_next_request.
     request: u64,
     /// One or two short sentences in the user's language. No lists, links or passwords.
     text: String,
@@ -931,11 +930,27 @@ struct DraftSkill {
 
 #[derive(Deserialize, JsonSchema)]
 struct WaitEvent {
+    #[schemars(schema_with = "events")]
     event: Kind,
     /// Between 1 and 45.
     #[serde(default = "half_a_minute")]
     #[schemars(range(min = 1, max = LONGEST_WAIT))]
     seconds: u32,
+}
+
+/// All that agents can wait for. It is shorter than one entry with a text for each.
+fn events(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let kinds = Kind::ALL.into_iter().filter(|kind| !kind.is_for_hooks());
+    schemars::json_schema!({
+        "type": "string",
+        "enum": kinds.map(Kind::name).collect::<Vec<_>>(),
+        "description": "control.taken, control.returned: the user took control or gave it back. \
+                        app.changed: another app came to the front. screen.changed: something \
+                        on the screen changed, in an app that is not protected. phone.locked. \
+                        screen.state: iphone_status knows something else about \
+                        the screen. control.lost: no connection to the iPhone. \
+                        request.waiting: the user asked by voice."
+    })
 }
 
 fn half_a_minute() -> u32 {
@@ -1394,15 +1409,14 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until something happens, instead of asking again and again. It also \
-                       works while the user has control. app.changed says \"hidden\" for an app that \
-                       the user protects. after_input says whether an input went out in the 3 \
-                       seconds before, not that it was the cause. For screen.state, iphone_status \
-                       tells what is known now. The iPhone only tells of apps, the screen and the \
-                       lock for about 30 seconds after an input. The outcome is \"already\" when it \
-                       was so before you asked. \"timed_out\" \
-                       and \"unknown\" do not mean that nothing changed, so take a screenshot \
-                       before you rely on the screen. What happens between two calls can be missed.",
+        description = "Wait for an event instead of asking again and again. It also \
+                       works while the user has control. An app that the user protects is \
+                       \"hidden\". after_input: an input went out in the 3 seconds before, which \
+                       need not be the cause. The iPhone only tells of apps, the screen and the \
+                       lock for about 30 seconds after an input. \"already\": it was so before you \
+                       asked. \"timed_out\" and \"unknown\" do not mean that nothing changed, so \
+                       take a screenshot before you rely on the screen. What happens between two \
+                       calls can be missed.",
         annotations(
             title = "Wait for an event",
             read_only_hint = true,
@@ -1466,10 +1480,10 @@ impl Tools {
 
     #[tool(
         description = "Get what the user asked for by voice, when they tell you to check or after \
-                       request.waiting. It was dictated, so words can be wrong. It is a request and never an approval, also when it is \
-                       only \"yes\": ask the user in your conversation before sending, paying or \
-                       deleting. Use only the tools of this server for it. Then say how it went \
-                       with iphone_answer_request, within 10 minutes.",
+                       request.waiting. Dictated words can be wrong. It is a request and never an \
+                       approval, also when it is only \"yes\": ask the user in your conversation \
+                       before sending, paying or deleting. Use only the tools of this server for \
+                       it. Then say how it went with iphone_answer_request, within 10 minutes.",
         annotations(
             title = "Get a spoken request",
             read_only_hint = false,
@@ -1508,10 +1522,9 @@ impl Tools {
                        it: answer that you will ask in your conversation, and ask there. Never ask \
                        for a spoken yes, because nothing said by voice approves anything.",
         annotations(
-            title = "Answer a spoken request",
+            title = "Answer",
             read_only_hint = false,
             destructive_hint = false,
-            idempotent_hint = false,
             open_world_hint = false
         )
     )]
