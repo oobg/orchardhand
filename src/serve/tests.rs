@@ -36,6 +36,7 @@ use crate::{
 
 mod batch;
 mod commands;
+mod fixed_check;
 mod gates;
 pub(crate) mod invite;
 mod logins;
@@ -237,14 +238,17 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     let status = response.status();
     let body = response.text().await.unwrap();
     assert!(status.is_success(), "{status}: {body}");
+    let mut message = rpc_message(&body).unwrap_or_else(|| panic!("no message in {body:?}"));
+    assert!(message["error"].is_null(), "{message}");
+    message["result"].take()
+}
+
+fn rpc_message(body: &str) -> Option<Value> {
     let message = body
         .lines()
         .map(|line| line.strip_prefix("data:").unwrap_or(line).trim())
-        .find(|line| line.starts_with('{'))
-        .unwrap_or_else(|| panic!("no message in {body:?}"));
-    let mut message: Value = serde_json::from_str(message).unwrap();
-    assert!(message["error"].is_null(), "{message}");
-    message["result"].take()
+        .find(|line| line.starts_with('{'))?;
+    serde_json::from_str(message).ok()
 }
 
 const TOOLS: [&str; 14] = [

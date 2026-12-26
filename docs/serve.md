@@ -38,6 +38,27 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
   not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
+## Check the connection from a home computer in a test
+
+Can an agent find out just whether the iPhone is connected? Run this [test](../src/serve/tests/fixed_check.rs)
+with a pretend iPhone and a server on loopback. It needs no pairing, invitation or external service.
+
+```sh
+cargo test --locked --lib serve::tests::fixed_check
+```
+
+The test models one command from [#166](https://github.com/oobg/orchardhand/issues/166). The caller sends
+`{}`. The home computer calls `iphone_status` once with its own read permission. It returns only
+`{"connected":true}` or `{"connected":false}`. A locked iPhone can still be connected. Extra arguments
+give `{"error":"invalid_request"}` before a call. If the owner takes control, access ends or the check
+times out after 15 seconds, the answer is `{"error":"unavailable"}`. The caller gets no screen details
+or diagnostic text.
+
+**This command exists only in the test.** Read permission also allows screenshots. Keep that credential
+and the pairing file out of the caller's account. Before any real use, the owner would need to verify
+that the caller can run only this command, with no shell or file access, and that the server and iPhone
+communicate only over the tailnet. The test does not establish those conditions on a real computer.
+
 ## Who can connect
 
 A request from an agent is checked in this order. The [owner's page](access.md#watch-in-a-browser) is separate: it
