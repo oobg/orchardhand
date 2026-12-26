@@ -317,3 +317,84 @@ fn titled(title: &str, mut tree: RawTree) -> RawTree {
     tree.elements[0].name = Some(title.into());
     tree
 }
+
+/// After this the iPhone is ready for input, and the next tap needs no other picture.
+async fn tap(folder: &Folder) {
+    let picture = folder.0.join("now.png");
+    let look = ["screen", "--image", picture.to_str().unwrap()];
+    assert!(run(folder, &look).await.status.success());
+    let tapped = run(folder, &["tap", "0.5", "0.5"]).await;
+    assert!(tapped.status.success(), "{}", text(&tapped.stdout));
+    assert!(run(folder, &look).await.status.success());
+}
+
+/// It begins to tell with the first input.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_can_wait_for_what_the_iphone_tells_on_its_own() {
+    const NOTES: &str = "com.example.notes";
+    let (phone, folder) = (orchardhand::fake::Fake::default(), Folder::new());
+    phone.tells();
+    let (dir, address, iphone) = (folder.0.clone(), save(&folder), phone.clone());
+    folder.protect(false, &[BANK]);
+    let _keeping =
+        tokio::spawn(
+            async move { orchardhand::cli::keeper::keep(&dir, address, iphone, LONG).await },
+        );
+    let waits = async |event: &str, seconds: &str, act: &dyn Fn()| {
+        phone.show(Front::App(NOTES.into()));
+        tap(&folder).await;
+        let wait = ["wait", event, "--timeout", seconds, "--json"];
+        let (told, ()) = tokio::join!(run(&folder, &wait), async {
+            // Nobody can tell from outside when it waits.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            act();
+        });
+        let told: Value = serde_json::from_slice(&told.stdout).unwrap();
+        (
+            told["outcome"].clone(),
+            told["event"].clone(),
+            told["reason"].clone(),
+        )
+    };
+    let (outcome, event, _) =
+        waits("app.changed", "20", &|| phone.show(Front::App(BANK.into()))).await;
+    assert_eq!((outcome, &event["app"]), ("came".into(), &json!("hidden")));
+    assert!(!event.to_string().contains(BANK));
+    let (outcome, event, _) = waits("app.changed", "20", &|| phone.show(Front::Home)).await;
+    assert_eq!((outcome, &event["place"]), ("came".into(), &json!("home")));
+    let (outcome, event, _) = waits("phone.locked", "20", &|| phone.show(Front::Locked)).await;
+    assert_eq!(
+        (outcome, &event["type"]),
+        ("came".into(), &json!("phone.locked"))
+    );
+    // It told all the time, and then not any more.
+    assert_eq!(waits("app.changed", "4", &|| ()).await.0, "timed_out");
+    let take = || {
+        let store = orchardhand::serve::state::Store::open(&folder.0).unwrap();
+        orchardhand::serve::handover::take(&store).unwrap();
+    };
+    let (outcome, _, reason) = waits("app.changed", "4", &take).await;
+    assert_eq!(outcome, "unknown");
+    assert!(
+        reason.as_str().unwrap().contains("all the time"),
+        "{reason}"
+    );
+}
+
+/// A command that finds the connection broken does not end the process before that is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_can_wait_for_the_loss_of_the_connection() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, Duration::from_secs(8)).await;
+    tap(&folder).await;
+    let wait = ["wait", "control.lost", "--timeout", "25", "--json"];
+    let (told, ()) = tokio::join!(run(&folder, &wait), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        phone.at().breaks = true;
+        phone.at().reachable = false;
+        run(&folder, &["tap", "0.5", "0.5"]).await;
+    });
+    let told: Value = serde_json::from_slice(&told.stdout).unwrap();
+    assert_eq!(told["outcome"], "came", "{told}");
+    assert_eq!(told["event"]["type"], "control.lost");
+}

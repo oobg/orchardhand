@@ -321,7 +321,7 @@ async fn an_agent_does_not_have_to_read_much_before_it_begins() {
         .map(|kind| kind["const"].as_str().unwrap())
         .collect();
     let known = crate::notices::Kind::ALL.into_iter();
-    let known = known.filter(|kind| kind.is_known() && !kind.is_for_hooks());
+    let known = known.filter(|kind| !kind.is_for_hooks());
     assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());
 }
 

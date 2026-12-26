@@ -290,12 +290,14 @@ pub const MORE: &[More] = &[
             "For an event, the outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
-            "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
-            "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
+            "`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own, which it only does for about 30 seconds after an input. When it did not tell all the time, the outcome at the end is `unknown`.",
+            "`app` in an `app.changed` is a bundle ID, `hidden` for an app that the owner protects, or missing on the Home Screen. `after_input` says whether ohand sent an input in the 3 seconds before. That need not be the cause.",
+            "For `control.taken` and `control.returned`, `unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[
             "ohand wait control.returned",
             "ohand wait control.taken --timeout 30 --json",
+            "ohand wait app.changed --timeout 30 --json",
             "ohand wait --name Wi-Fi --value on --timeout 300",
         ],
         ..NONE
@@ -1342,9 +1344,9 @@ pub const MORE: &[More] = &[
         command: "hook add",
         notes: &[
             "Only the owner runs this.",
-            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
+            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and it says `hidden` for one that you protect.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` yet, and for `control.lost` only while `ohand serve` runs.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE
