@@ -79,7 +79,7 @@ not supported.
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. The lines have no numbers like `[e5]`, because no tool takes one. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
+| `iphone_open_app` | opens an app by its bundle ID, exact name (also the one on the Home Screen, unless you protect the app) or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_login` | types a [password from 1Password](#logins). Only agents that you allowed an entry have this tool |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |

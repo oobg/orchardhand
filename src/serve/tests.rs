@@ -5022,6 +5022,67 @@ async fn an_agent_opens_an_app_with_a_dot_in_its_name() {
     desk.close().await;
 }
 
+/// Only an app that the owner does not protect is found by its name on the Home Screen, and
+/// the answer about any other says nothing about it.
+#[tokio::test]
+async fn an_agent_opens_an_app_by_its_name_on_the_home_screen() {
+    const OTHER: &str = "com.example.dotted";
+    let (phone, store) = (Fake::default(), temporary());
+    phone.has_an_app_with_a_dot();
+    phone.calls_at_home(Some(vec![
+        (OTHER, "당근"),
+        (OTHER, "메모"),
+        (OTHER, "Orchard"),
+    ]));
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
+    let desk = desk_for(&phone, store.clone());
+    let opens = async |name: &str| {
+        phone.show(app_in_front(APP));
+        let answer = desk.submit(me(), open(name)).await;
+        assert_eq!(outcome(&answer), Outcome::Sent, "{answer:?}");
+    };
+    let refused = async |name: &str| {
+        phone.show(app_in_front(APP));
+        let Answer::Acted(refused) = desk.submit(me(), open(name)).await else {
+            panic!("{name}")
+        };
+        assert_eq!(refused.outcome, Outcome::NotSent, "{refused:?}");
+        refused.detail.unwrap()
+    };
+    // The list comes first, and then nobody asks the Home Screen.
+    opens("Orchard").await;
+    let unknown = refused("메모").await;
+    assert!(unknown.contains("no single installed app"), "{unknown}");
+    assert_eq!(phone.asked_at_home(), 0);
+    opens("당근").await;
+    let opened = ["open com.example.orchard", "open com.example.dotted"];
+    assert_eq!(phone.actions(), opened);
+
+    // Two apps, then a protected one, then no answer.
+    phone.calls_at_home(Some(vec![(OTHER, "당근"), ("com.example.orchard", "당근")]));
+    assert_eq!(refused("당근").await, unknown);
+    phone.calls_at_home(Some(vec![(OTHER, "당근")]));
+    let protect = |s: &mut state::State| s.protected.insert(OTHER.into());
+    store.update(protect).unwrap();
+    assert_eq!(refused("당근").await, unknown);
+    let steps = vec![Move::Open("당근".into())];
+    let order = Order::Batch {
+        steps,
+        capture: None,
+        then: Then::Nothing,
+    };
+    let batch = format!("{:?}", desk.submit(me(), order).await);
+    assert!(batch.contains("no single installed app"), "{batch}");
+    phone.calls_at_home(None);
+    assert_eq!(refused("당근").await, unknown);
+    assert_eq!(phone.actions(), opened);
+    desk.close().await;
+}
+
 /// Whatever fails after a batch was sent, nobody may hear that it was not.
 #[tokio::test]
 async fn a_batch_that_was_sent_says_so_also_when_its_picture_cannot_be_shown() {

@@ -1,11 +1,11 @@
 //! Finds an app by the name that someone uses for it, also when they write an
 //! English name the way it sounds in their language, such as 노션 for Notion.
 //!
-//! Nothing is saved to disk. A search looks at the apps that are installed now, but for
+//! Nothing is saved to disk, and names from the Home Screen are not kept at all. A search looks at the apps that are installed now, but for
 //! an exact name that an earlier list had. What an app may do depends on its bundle ID,
 //! never on its name.
 
-use crate::control::App;
+use crate::control::{App, AtHome};
 
 #[derive(Debug, PartialEq)]
 pub enum Found<'a> {
@@ -47,50 +47,82 @@ pub fn is_too_long(name: &str) -> bool {
 /// The app with exactly this name in a list that may be old. Anything less sure needs a
 /// new one.
 pub fn known<'a>(apps: &'a [App], wanted: &str) -> Option<&'a App> {
-    let Found::One(app) = find(apps, wanted) else {
-        return None;
-    };
-    let is_own = LANGUAGES.iter().any(|language| {
-        let name = language.apple_app(&plain(wanted));
-        app.bundle_id.starts_with("com.apple.") && name == Some(app.name.as_str())
-    });
-    (is_own || plain(&app.name) == plain(wanted)).then_some(app)
+    match exact(apps, wanted) {
+        Some(Found::One(app)) => Some(app),
+        _ => None,
+    }
 }
 
-pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
-    if is_too_long(wanted) {
-        return Found::Several(Vec::new());
-    }
+fn all(apps: &[App], fits: impl Fn(&App) -> bool) -> Vec<&App> {
+    let short = apps.iter().filter(|app| !is_too_long(&app.name));
+    short.filter(|app| fits(app)).collect()
+}
+
+fn apple_app(wanted: &str) -> Option<&'static str> {
     let word = plain(wanted);
-    if word.is_empty() {
-        return Found::Several(Vec::new());
+    LANGUAGES.iter().find_map(|l| l.apple_app(&word))
+}
+
+/// By the name in the list, or by what Apple's own app is called. `None` when nothing has
+/// exactly this name.
+pub fn exact<'a>(apps: &'a [App], wanted: &str) -> Option<Found<'a>> {
+    let word = plain(wanted);
+    if is_too_long(wanted) || word.is_empty() {
+        return Some(Found::Several(Vec::new()));
     }
-    let all = |fits: &dyn Fn(&App) -> bool| {
-        let short = apps.iter().filter(|app| !is_too_long(&app.name));
-        short.filter(|app| fits(app)).collect::<Vec<_>>()
-    };
     // A plain word such as 메모 always means Apple's app first.
-    let apple = LANGUAGES.iter().find_map(|l| l.apple_app(&word));
-    if let Some(name) = apple {
-        let own = all(&|app| {
+    if let Some(name) = apple_app(wanted) {
+        let own = all(apps, |app| {
             app.bundle_id.starts_with("com.apple.")
                 && (app.name == name || plain(&app.name) == word)
         });
         if let [one] = own[..] {
-            return Found::One(one);
+            return Some(Found::One(one));
         }
     }
     // The first way that finds something decides.
-    for same in [
-        all(&|app| app.name == wanted),
-        all(&|app| plain(&app.name) == word),
-    ] {
-        match same[..] {
-            [] => {}
-            [one] => return Found::One(one),
-            _ => return Found::Several(same),
-        }
+    one_of(all(apps, |app| app.name == wanted))
+        .or_else(|| one_of(all(apps, |app| plain(&app.name) == word)))
+}
+
+fn one_of(same: Vec<&App>) -> Option<Found<'_>> {
+    match same[..] {
+        [] => None,
+        [one] => Some(Found::One(one)),
+        _ => Some(Found::Several(same)),
     }
+}
+
+/// Whether to look for this name on the Home Screen at all. Not for a word that means
+/// Apple's app: iOS leaves some of its own apps out of the list, and another app with that
+/// name would be the wrong one.
+pub fn may_be_at_home(wanted: &str) -> bool {
+    apple_app(wanted).is_none()
+}
+
+/// By the name on the Home Screen, for when nothing in the list has exactly this name.
+pub fn at_home<'a>(apps: &'a [App], home: &[AtHome], wanted: &str) -> Option<Found<'a>> {
+    let word = plain(wanted);
+    if is_too_long(wanted) || word.is_empty() || !may_be_at_home(wanted) {
+        return None;
+    }
+    let named = |fits: &dyn Fn(&str) -> bool| {
+        one_of(
+            apps.iter()
+                .filter(|app| {
+                    home.iter().any(|one| {
+                        one.bundle_id == app.bundle_id && !is_too_long(&one.name) && fits(&one.name)
+                    })
+                })
+                .collect(),
+        )
+    };
+    named(&|name| name == wanted).or_else(|| named(&|name| plain(name) == word))
+}
+
+/// By how the name sounds, for when no app has exactly this name.
+pub fn by_sound<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
+    let word = plain(wanted);
     let sounds = |app: &App| {
         LANGUAGES.iter().find(|language| {
             let (own, other) = (
@@ -104,8 +136,8 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
             }
         })
     };
-    let near = all(&|app| sounds(app).is_some());
-    if apple.is_none()
+    let near = all(apps, |app| sounds(app).is_some());
+    if apple_app(wanted).is_none()
         && let [one] = near[..]
         && let Some(language) = sounds(one)
         && if language.is_written_in(wanted) {
@@ -118,7 +150,7 @@ pub fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
     }
     let mut near = near;
     // Only shown, never opened.
-    for app in all(&|app| plain(&app.name).contains(&word)) {
+    for app in all(apps, |app| plain(&app.name).contains(&word)) {
         if !near.contains(&app) {
             near.push(app);
         }
@@ -511,6 +543,10 @@ fn spelled(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn find<'a>(apps: &'a [App], wanted: &str) -> Found<'a> {
+        exact(apps, wanted).unwrap_or_else(|| by_sound(apps, wanted))
+    }
 
     fn app(name: &str) -> App {
         App {

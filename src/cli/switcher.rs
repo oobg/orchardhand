@@ -27,8 +27,8 @@ use super::{
 };
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
-    Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
-    Touch, TreeReading,
+    Go, Input, Launch, Listing, Naming, Next, Powering, Reading, Reason, Report, Say, Scene, Shot,
+    Step, Touch, TreeReading,
     tree::{RawTree, Tree},
     watching::Film,
 };
@@ -599,6 +599,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn apps(&mut self) -> Listing {
         self.inner.apps()
+    }
+
+    fn home_names(&mut self) -> Naming {
+        self.inner.home_names()
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {

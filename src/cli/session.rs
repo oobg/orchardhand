@@ -607,17 +607,39 @@ impl Session {
             return Ok(sure);
         }
         let apps = self.control.apps().await.map_err(|r| Why::from(&r))?;
-        let find = |name: &&str| {
+        let mut home = None;
+        let mut located = Vec::with_capacity(wanted.len());
+        for name in wanted {
             if is_bundle_id(name) {
-                return Ok(Located::sure(name));
+                located.push(Located::sure(name));
+                continue;
             }
-            let near = match names::find(&apps, name) {
-                names::Found::One(app) => return Ok(Located::sure(&app.bundle_id)),
+            let mut found = names::exact(&apps, name);
+            let mut what = "Similar names";
+            if found.is_none() && names::may_be_at_home(name) {
+                // Asked once, and only when it is needed.
+                let home = match &mut home {
+                    Some(home) => home,
+                    none => {
+                        none.insert(self.control.home_names().await.map_err(|r| Why::from(&r))?)
+                    }
+                };
+                found = names::at_home(&apps, home, name);
+                if found.is_some() {
+                    what = "Apps with this name on the Home Screen";
+                }
+            }
+            let near = match found.unwrap_or_else(|| names::by_sound(&apps, name)) {
+                names::Found::One(app) => {
+                    located.push(Located::sure(&app.bundle_id));
+                    continue;
+                }
                 names::Found::Heard(app) if by_sound => {
-                    return Ok(Located {
+                    located.push(Located {
                         bundle_id: app.bundle_id.clone(),
                         by_sound: Some(shown(&app.name)),
                     });
+                    continue;
                 }
                 names::Found::Heard(app) => vec![app],
                 names::Found::Several(near) => near,
@@ -629,11 +651,11 @@ impl Session {
                 .collect();
             let mut why = Why::from(&Reason::AppChoice(Vec::new()));
             if !near.is_empty() {
-                why.message += &format!(". Similar names: {}", near.join(", "));
+                why.message += &format!(". {what}: {}", near.join(", "));
             }
-            Err(why)
-        };
-        wanted.iter().map(find).collect()
+            return Err(why);
+        }
+        Ok(located)
     }
 
     /// Right before steps that can open the app switcher.

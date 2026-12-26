@@ -47,7 +47,7 @@ use crate::{
         calls::{Calls, Measured},
         cause::Cause,
         logins::screens::CLOSED,
-        picture,
+        names, picture,
         rules::{NO_LINK, Rules},
         runs,
         saved::Address,
@@ -2994,8 +2994,29 @@ impl Hands<'_> {
     async fn app_called(&self, app: &str) -> Result<String, String> {
         match self.phone.resolve(app).await {
             Ok(id) if is_bundle_id(&id) => Ok(id),
+            Err(Reason::AppChoice(same)) if same.is_empty() => self.app_at_home(app).await,
             Ok(_) | Err(Reason::AppChoice(_)) => Err(NO_SUCH_APP.into()),
             Err(reason) => Err(explain(&reason)),
+        }
+    }
+
+    /// The bundle ID of the one app with exactly this name on the Home Screen. A protected
+    /// app is not found that way, so that no answer tells its name.
+    async fn app_at_home(&self, app: &str) -> Result<String, String> {
+        if !names::may_be_at_home(app) {
+            return Err(NO_SUCH_APP.into());
+        }
+        let home = self.phone.home_names().await;
+        let home = home.map_err(|reason| explain(&reason))?;
+        let ids: HashSet<String> = home
+            .into_iter()
+            .filter(|one| one.name == app)
+            .map(|one| one.bundle_id)
+            .collect();
+        let mut ids = ids.into_iter();
+        match (ids.next(), ids.next()) {
+            (Some(id), None) if !self.access.is_protected(&id)? => Ok(id),
+            _ => Err(NO_SUCH_APP.into()),
         }
     }
 

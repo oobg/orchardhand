@@ -9,8 +9,8 @@ use tokio::time::Instant;
 
 use super::times::Observer;
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
-    Reading, Say, Touch, TreeReading, watching::Film,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Naming,
+    Powering, Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -182,6 +182,15 @@ impl<D: Device> Device for Measured<D> {
         Box::pin(async move {
             let _running = running;
             listing.await
+        })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        let running = self.calls.begin("names at home");
+        let naming = self.inner.home_names();
+        Box::pin(async move {
+            let _running = running;
+            naming.await
         })
     }
 

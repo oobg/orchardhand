@@ -18,9 +18,9 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
-        Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
-        ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading, Type,
-        TypeRead, Unpicked, Unsure, Wait,
+        Method, Moves, Naming, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene,
+        Scroll, ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch,
+        TreeReading, Type, TypeRead, Unpicked, Unsure, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -773,6 +773,10 @@ impl Device for Line {
             reading.1 = true;
             Ok(phone.lock().unwrap().apps.clone())
         })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        Box::pin(async { Vec::new() })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
