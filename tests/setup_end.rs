@@ -32,6 +32,7 @@ struct Pretend {
     let_in: RefCell<VecDeque<Result<Option<String>>>>,
     /// Whether each invitation let its agent start at once.
     starts: RefCell<Vec<bool>>,
+    may_skip: Cell<bool>,
     never_used: bool,
     answers: RefCell<VecDeque<&'static str>>,
     /// When Ctrl-C comes.
@@ -166,8 +167,9 @@ impl Home for Pretend {
         }
     }
 
-    async fn first_use(&self, invitation: &str) -> FirstUse {
+    async fn first_use(&self, invitation: &str, may_skip: bool) -> FirstUse {
         assert_eq!(invitation, "one");
+        self.may_skip.set(may_skip);
         if let Some(cut) = self.is_cut.take() {
             return cut;
         }
@@ -228,6 +230,7 @@ async fn only_a_yes_starts_it_at_login() {
     // Asked for on the command line, so not again.
     let home = Pretend::there();
     assert_eq!(home.run(true).await, Some(true));
+    assert!(!home.may_skip.get(), "a skip would restart the server");
     let expected = [
         Line::TriesIt,
         Line::WhileOpen,
@@ -428,6 +431,32 @@ async fn is_not_all_set_when_only_the_start_worked() {
         Line::AtLogin,
     ];
     assert_eq!(home.said.take(), expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn skipping_only_ends_the_wait_for_input() {
+    let home = Pretend::there().answering(["k", "ㅏ"]);
+    home.is_cut.set(Some(FirstUse::Skipped));
+    assert_eq!(home.run(false).await, None);
+    assert!(home.may_skip.get());
+    assert_eq!(
+        home.said.take(),
+        [
+            Line::TriesIt,
+            Line::WhileOpen,
+            Line::SkippedWait,
+            Line::AtLogin
+        ]
+    );
+    assert_eq!(home.did.take(), ["serve"]);
+    assert_eq!(home.starts.take(), [true]);
+
+    // A late skip must not make another invitation.
+    let home = Pretend::there().answering(["k"]);
+    home.is_cut.set(Some(FirstUse::Ended));
+    assert_eq!(home.run(false).await, None);
+    assert_eq!(home.said.take().last(), Some(&Line::InviteAgain));
+    assert_eq!(home.starts.take(), [true]);
 }
 
 /// For example because its invitation came a second time, or it never finished its login.

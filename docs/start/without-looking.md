@@ -7,6 +7,10 @@ pictures, and no step depends on color or on a place on the screen.
 iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the pairing step again.
 At the invitation, type `c` and press Return to copy it on the computer. We have not tried setup with a screen reader.
 
+If the agent tells you it left 7 alone in Calculator, listen for the message about waiting for input.
+Type `k` and press Return to skip the wait. This leaves input unconfirmed and the agent connected.
+Wait for the next question before typing another answer.
+
 The first setup invitation asks your agent to try a tap in Calculator. With VoiceOver on, skip the optional tap
 check. For an agent that can only read, press Control-C before making the invitation, run `ohand serve`,
 then run [`ohand invite --only see`](../access.md#invite-an-agent) in another terminal.

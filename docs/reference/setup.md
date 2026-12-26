@@ -42,6 +42,10 @@ It goes through these steps:
 8. Setup reports when the agent sends a tap, scroll or text. Ask the agent what changed.
    Opening an app or finishing a batch alone cannot confirm input. The log does not list the steps in a batch.
    After 90 seconds with only that evidence, setup says it could not confirm a tap.
+   Once the invited agent connects, setup offers a shortcut while waiting for input. Type `k` and press Return
+   to stop waiting with input unconfirmed. This leaves the agent's permissions and any work in progress alone.
+   If a finger or key may still be down, setup keeps waiting. You can type `k` again after the input ends.
+   Setup offers no shortcut when `--at-login` would restart the server without asking.
    Then it asks whether the server should start by itself when you log in.
    The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 

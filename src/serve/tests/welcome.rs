@@ -1007,6 +1007,47 @@ async fn only_the_setup_lets_the_agent_start_at_once_and_says_so_before() {
 }
 
 #[tokio::test]
+async fn skipping_the_wait_leaves_the_agent_and_the_iphone_alone() {
+    use crate::cli::{
+        setup::end::{FirstUse, Home as _, Real},
+        terminal::Terminal,
+    };
+    let server = start(Fake::default()).await;
+    let store = &server.store;
+    store
+        .update(|s| s.came(&server.id, server.address.ip(), Some("one".into())))
+        .unwrap();
+    let open = json!({"app": "com.apple.calculator", "show": false});
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+    log_ends_with(store, "iphone_open_app", "sent").await;
+    let before = store.read().unwrap();
+    let actions = server.phone.actions();
+    let (types, lines) = mpsc::unbounded_channel();
+    let (says, mut heard) = mpsc::unbounded_channel();
+    let terminal = Terminal::pretend(true, Language::Korean, lines, move |text| {
+        says.send(text.to_owned()).unwrap();
+    });
+    let home = Real::new(store.dir(), &terminal).unwrap();
+    let owner = async {
+        assert!(heard.recv().await.unwrap().contains("k를 넣고 Return"));
+        // The same mark the server sets before sending an input.
+        assert!(store.input_begins());
+        types.send("ㅏ".into()).unwrap();
+        assert!(heard.recv().await.unwrap().contains("계속 기다립니다"));
+        assert!(handover::may_be_held(store.dir()));
+        store.input_ended();
+        types.send("ㅏ".into()).unwrap();
+    };
+    let both = async { tokio::join!(home.first_use("one", true), owner) };
+    let (end, ()) = timeout(Duration::from_secs(10), both).await.unwrap();
+    assert_eq!(end, FirstUse::Skipped);
+    assert_eq!(server.phone.actions(), actions);
+    assert_eq!(store.read().unwrap(), before);
+    // A later tap still works. Setup did not need it to leave the wait.
+    assert_eq!(server.tap().await.0, "sent");
+}
+
+#[tokio::test]
 async fn opens_by_itself_once_the_iphone_is_unlocked() {
     let home = home().await;
     let (someone, types) = Someone::new(&home);
