@@ -9,11 +9,12 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
 
 use super::{
     answer::{Answer, Ending, Go, Request},
@@ -251,9 +252,9 @@ pub fn is_on(dir: &Path) -> bool {
 }
 
 /// Since when `ohand` may know what the owner does. It changes when the history is turned
-/// on again or deleted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Since(Option<SystemTime>);
+/// on again or deleted. No `Debug`, because its mark is for no log and no answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Since(Option<Uuid>);
 
 impl Since {
     /// Where there is no history that could be turned off.
@@ -262,7 +263,7 @@ impl Since {
 
 /// `None` while it is off.
 pub(crate) fn since(dir: &Path) -> Option<Since> {
-    is_on(dir).then(|| Since(uses::began(dir)))
+    is_on(dir).then(|| Since(uses::mark(dir)))
 }
 
 /// The latest entries, oldest first. Also removes what is too old.

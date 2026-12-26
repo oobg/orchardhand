@@ -959,10 +959,11 @@ mod tests {
         history::switch(dir, true).unwrap();
         assert_eq!(step("Call"), None);
         assert_eq!([task(), task(), task()], [None, None, Some(3)]);
-        // Some systems tell the times of files apart only after a few milliseconds.
-        std::thread::sleep(Duration::from_millis(20));
-        history::clear(dir).unwrap();
-        assert_eq!([task(), task(), task()], [None, None, Some(3)]);
+        // As often as that is, and however soon after another.
+        for _ in 0..3 {
+            history::clear(dir).unwrap();
+            assert_eq!([task(), task(), task()], [None, None, Some(3)]);
+        }
     }
 
     #[test]
