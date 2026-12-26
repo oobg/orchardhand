@@ -232,6 +232,25 @@ Screen readers hear when control changes, when the iPhone is out of reach for 10
 picture if that stays so for 3 seconds. They do not hear every pause of an agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
 control back. This was not tried with a real screen reader yet.
 
+Nothing is shown only by a color or by something that moves:
+
+| What you see | The same as text | The same as sound |
+| --- | --- | --- |
+| The red line moves: an agent works | The title of the page says who, and the list below **Now** says what | `ohand events --speak` tells what an agent did, about a second after it ended |
+| The red line stands still: a question to you | The title, and the question with its buttons | The page moves to the question, so a screen reader reads it. `ohand serve` does not ask anything yet |
+| No red line: nobody works, or you have control | The title of the page | The page and `ohand events --speak`, only when control changes |
+| A gray picture: no connection to `ohand` | The title says so, and that the picture is old | The page, after 3 seconds |
+| A circle: where something was tapped, open while it is sent | The list says the part of the screen, such as "Tap, top left", and "Sending" or "Sent" | Not where. `ohand events --speak` says "An agent tapped." |
+| A red entry: not sent, only in part, or unclear | The entry says that, and why when it is known | `ohand events --speak`, about a second later and without the reason |
+| A green entry: you took or gave control | The entry says that | The page and `ohand events --speak`, at once |
+| A pale button: it does nothing now | The title says who has control | A screen reader says that it is not available |
+
+The page does not say each time that an agent begins or pauses, because that would never end. For that, let
+`ohand events --speak` run.
+
+In the terminal, colors only repeat what the words say. The one exception is the QR code of an invitation: `a` tells the
+same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothing of its own while an agent works.
+
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
 - **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
