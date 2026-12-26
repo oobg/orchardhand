@@ -953,15 +953,17 @@ pub(crate) async fn tell_event(
 ) {
     let (mut from, mut to) = tokio::io::split(client);
     let hides = |app: &str| screens::is_unnamed(rules, app);
-    let telling = async {
-        let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
-        let told = FromKeeper::Told(waited.await.into());
-        wire::send(&mut to, &told, &[]).await
+    let waited = tokio::select! {
+        waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true) => waited,
+        _ = wire::until_left(&mut from) => return,
     };
-    tokio::select! {
-        _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
-    }
+    // On Windows the last bytes may still be in the pipe when send returns. Keep the
+    // answer until the reader leaves, just as for a command.
+    let taken = async {
+        wire::send(&mut to, &FromKeeper::Told(waited.into()), &[]).await?;
+        wire::until_left(&mut from).await
+    };
+    let _ = timeout(RECEIVING, taken).await;
 }
 
 /// Tells a client whenever something on the screen moved, until it leaves. Everything from
