@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
-        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading, Turning,
         tree::{Orientation, RawElement, RawTree, Unread},
         watching::{Film, VideoFrame, Viewer},
     },
@@ -653,6 +653,15 @@ impl Device for Fake {
 
     fn read(&mut self) -> Reading {
         Box::pin(async { Err(Fault::Unsupported) })
+    }
+
+    fn ask_orientation(&mut self) -> Turning {
+        let orientation = self
+            .state()
+            .tree
+            .as_ref()
+            .map_or(Some(Orientation::Portrait), |tree| tree.orientation);
+        Box::pin(async move { orientation })
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

@@ -252,6 +252,11 @@ pub trait Device: Send + 'static {
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
+    /// Ask again after a reading, while getting ready to touch. A wrapper must pass
+    /// this on. Without a fresh answer a touch based on the reading is refused.
+    fn ask_orientation(&mut self) -> Turning {
+        Box::pin(async { None })
+    }
     /// The screen in the form that callers get. A reading that is dropped has to
     /// clean up by itself.
     fn read_tree(&mut self, quick: bool) -> TreeReading;
@@ -381,6 +386,7 @@ pub struct Heard {
 pub type Fronts = watch::Receiver<Option<Heard>>;
 pub type Reading = Pin<Box<dyn Future<Output = Result<RawScreen, Fault>> + Send>>;
 
+pub type Turning = Pin<Box<dyn Future<Output = Option<tree::Orientation>> + Send>>;
 pub type TreeReading = Pin<Box<dyn Future<Output = Result<RawTree, Unread>> + Send>>;
 
 /// Opens connections. Called again whenever the last one is gone.

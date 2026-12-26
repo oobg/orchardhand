@@ -8,7 +8,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::control::{
     Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
-    Reading, Say, Touch, TreeReading, watching::Film,
+    Reading, Say, Touch, TreeReading, Turning, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -252,6 +252,15 @@ impl<D: Device> Device for Timed<D> {
         Box::pin(async move {
             let _running = running;
             screen.await
+        })
+    }
+
+    fn ask_orientation(&mut self) -> Turning {
+        let answer = self.inner.ask_orientation();
+        let running = self.clock.begin(Phase::Other);
+        Box::pin(async move {
+            let _running = running;
+            answer.await
         })
     }
 

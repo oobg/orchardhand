@@ -60,7 +60,7 @@ use video::Reel;
 
 use super::{
     App, Asking, Asks, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input,
-    Launch, Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    Launch, Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading, Turning,
     pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
@@ -954,6 +954,10 @@ impl Device for IPhone {
 
     fn has_emoji_keyboard(&self) -> bool {
         self.has_emoji_keyboard.load(Ordering::Relaxed)
+    }
+
+    fn ask_orientation(&mut self) -> Turning {
+        Box::pin(orientation(self.adapter.clone(), self.rsd.clone()))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

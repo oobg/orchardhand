@@ -2743,7 +2743,12 @@ impl<C: Connect> Worker<C> {
             let path = path.transpose()?;
             // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
-            self.get_ready(&expect, tap.press, said.as_ref()).await?;
+            if let Some(report) = self
+                .ready_for_reading(&how, &expect, tap.press, said.as_ref())
+                .await?
+            {
+                return Ok(report);
+            }
             let is_last = readings == TAP_READINGS;
             if self.may_go(&shown, readings) && (readings > 1 || !is_read_twice) {
                 self.basis = Some(Basis::Tree);
@@ -2758,6 +2763,13 @@ impl<C: Connect> Worker<C> {
                 return self.moved(&how, shown).await;
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
+            // A turn can also move or hide the target. Do not let a batch
+            // retry that as an ordinary change in the list.
+            if let Some(reason) = turned(shown.tree.screen.orientation) {
+                let mut report = self.moved(&how, shown).await?;
+                report.reason = Some(reason);
+                return Ok(report);
+            }
             // The same name in the same place may be a button of another dialog.
             let now = choose(&mut pick, &shown.tree).ok();
             let now = now.filter(|now| shown.tree.says() == says && now.is_still(&picked));
@@ -2901,6 +2913,59 @@ impl<C: Connect> Worker<C> {
             Some(changes) if changes.has_changed().is_ok() && now.is_still => Since::Same,
             _ => Since::Unknown,
         }
+    }
+
+    /// Only upright readings have made it this far. Ask independently of the
+    /// stream, which can miss a turn. Never use an answer from before arming
+    /// finished to authorize a touch.
+    async fn ready_for_reading(
+        &mut self,
+        how: &Read,
+        expect: &Expect,
+        press: Press,
+        said: Option<&told::Said>,
+    ) -> Result<Option<Report>, Reason> {
+        let mut asking = self
+            .device
+            .as_mut()
+            .ok_or(Reason::OrientationUnknown)?
+            .ask_orientation();
+        let early = {
+            let ready = self.get_ready(expect, press, said);
+            tokio::pin!(ready);
+            tokio::select! {
+                biased;
+                result = &mut ready => { result?; None }
+                answer = &mut asking => { ready.await?; Some(answer) }
+            }
+        };
+        let answer = match early {
+            None => asking.await,
+            Some(Some(tree::Orientation::Portrait)) => {
+                self.device
+                    .as_mut()
+                    .ok_or(Reason::OrientationUnknown)?
+                    .ask_orientation()
+                    .await
+            }
+            Some(other) => other,
+        };
+        self.go_on()?;
+        let Some(reason) = turned(answer) else {
+            return Ok(None);
+        };
+        // Keep the refusal even if the screen turns back or cannot be read.
+        // In particular, a batch must not retry this step as a moving target.
+        if self.touched {
+            return Err(reason);
+        }
+        let mut report = Report::new(Outcome::NotSent, Some(reason));
+        if let Ok(shown) = self.read_to_tap(how, &mut Some(expect.clone())).await
+            && let Ok(fresh) = self.moved(how, shown).await
+        {
+            report.tree = fresh.tree;
+        }
+        Ok(Some(report))
     }
 
     /// The last thing before a tap: the phone takes touches and the app is in front.
@@ -3923,6 +3988,16 @@ fn after_tap(wait: Wait) -> After {
         Wait::Checked => After::Once,
         Wait::Drawn => After::Drawn,
         Wait::Settled => After::Settled,
+    }
+}
+
+/// A previous reading already established that the screen was upright.
+fn turned(now: Option<tree::Orientation>) -> Option<Reason> {
+    use tree::Orientation;
+    match now {
+        Some(Orientation::Portrait) => None,
+        Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => Some(Reason::Landscape),
+        Some(Orientation::UpsideDown) | None => Some(Reason::OrientationUnknown),
     }
 }
 

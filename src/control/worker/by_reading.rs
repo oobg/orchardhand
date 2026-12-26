@@ -186,7 +186,12 @@ impl<C: Connect> Worker<C> {
                 }
                 // The same as for a tap by name.
                 let said = shown.said.take();
-                self.get_ready(&expect, Press::Once, said.as_ref()).await?;
+                if let Some(report) = self
+                    .ready_for_reading(&how, &expect, Press::Once, said.as_ref())
+                    .await?
+                {
+                    return Ok(Again::Other(Box::new(report)));
+                }
             }
             if let (Some(raw), Some(text)) = (raw, text)
                 && let Some(found) = found_in(raw, text, &how)
