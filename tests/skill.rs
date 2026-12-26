@@ -261,6 +261,15 @@ async fn a_task_that_was_done_three_times_is_offered_once() {
     };
     assert!(other().await.is_null() && other().await.is_null());
     assert_eq!(other().await, 3);
+
+    // Nothing is noticed while the history is off, and after that it begins again.
+    done(&folder, &["history", "off"]).await;
+    for _ in 0..4 {
+        assert!(other().await.is_null());
+    }
+    done(&folder, &["history", "on"]).await;
+    assert!(other().await.is_null() && other().await.is_null());
+    assert_eq!(other().await, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

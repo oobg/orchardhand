@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use super::{
     answer::{Answer, Ending, Go, Key, Keyboard, Move, Press, Request},
+    history::Since,
     own,
 };
 use crate::{
@@ -240,6 +241,8 @@ pub(crate) struct Repeated(Arc<Mutex<Counted>>);
 #[derive(Default)]
 struct Counted {
     marks: RandomState,
+    /// `None` while the history is off, and then nothing counts.
+    since: Option<Since>,
     /// The one that was done last comes first.
     tasks: VecDeque<Task>,
 }
@@ -254,6 +257,15 @@ struct Task {
 impl Repeated {
     fn counted(&self) -> MutexGuard<'_, Counted> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// With another time, it begins again.
+    fn count_since(&self, since: Option<Since>) {
+        let mut counted = self.counted();
+        if counted.since != since {
+            counted.since = since;
+            counted.tasks.clear();
+        }
     }
 
     /// This task is over.
@@ -295,6 +307,8 @@ impl Repeated {
 #[derive(Default)]
 pub(crate) struct Trail {
     repeated: Repeated,
+    /// What counted when the app was opened. A task from before that does not count.
+    since: Option<Since>,
     app: Option<String>,
     steps: Vec<Did>,
     /// An input is under way. It may be given up, and then nobody says how it ended.
@@ -314,7 +328,9 @@ impl Trail {
     /// These steps are not the whole way any more, because someone else used the iPhone.
     pub fn forget(&mut self) {
         // What was done until then worked, if it can be a draft.
-        if let Ok(task) = self.draft("") {
+        if self.counts()
+            && let Ok(task) = self.draft("")
+        {
             self.repeated.done(&task);
         }
         *self = Self {
@@ -344,7 +360,13 @@ impl Trail {
     /// `None` when it is not certain that an app is in front now.
     pub fn opened(&mut self, app: Option<String>) {
         self.forget();
+        self.since = self.repeated.counted().since;
         self.app = app;
+    }
+
+    /// Whether the history was on all the time since the app was opened.
+    fn counts(&self) -> bool {
+        self.since.is_some() && self.since == self.repeated.counted().since
     }
 
     pub fn left(&mut self) {
@@ -663,10 +685,18 @@ impl Steps {
         steps
     }
 
+    /// Before a step is noted: what the owner allows to be counted now.
+    pub fn count_since(&self, since: Option<Since>) {
+        self.inner().trail.repeated.count_since(since);
+    }
+
     /// How often this task was done, right after its last step and only once for each task.
     /// `has` says whether there is a preset of these steps already.
     pub fn offers(&self, has: impl FnOnce(&str, &[String]) -> bool) -> Option<u32> {
         let trail = &self.inner().trail;
+        if !trail.counts() {
+            return None;
+        }
         let task = trail.draft("").ok()?;
         let count = trail.repeated.offers(&task)?;
         (!has(&task.draft.app, &task.lines())).then_some(count)
@@ -718,6 +748,7 @@ impl Steps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::history;
 
     const APP: &str = "com.example.chat";
     const PRIVATE: &str = "Mina Park";
@@ -851,6 +882,7 @@ mod tests {
     #[test]
     fn a_task_is_offered_once_when_it_was_done_three_times() {
         let steps = Steps::default();
+        steps.count_since(Some(Since::ALWAYS));
         let step = |name: &str| {
             steps.note(|trail| tap(trail, Kind::Button, name));
             steps.offers(|_, _| false)
@@ -893,6 +925,44 @@ mod tests {
         });
         assert_eq!(offer, None);
         assert_eq!(there[0], r#"tap --type button --name="Somebody""#);
+    }
+
+    #[test]
+    fn nothing_is_counted_while_the_history_is_off() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        let steps = Steps::default();
+        let step = |name: &str| {
+            steps.count_since(history::since(dir));
+            steps.note(|trail| tap(trail, Kind::Button, name));
+            steps.offers(|_, _| false)
+        };
+        let open = || {
+            steps.count_since(history::since(dir));
+            steps.note(|trail| trail.opened(Some(APP.into())));
+        };
+        let task = || {
+            open();
+            step("Search");
+            step("Call")
+        };
+        assert_eq!([task(), task()], [None, None]);
+        // Nobody did anything while it was off, and still it begins again.
+        history::switch(dir, false).unwrap();
+        history::switch(dir, true).unwrap();
+        assert_eq!([task(), task(), task()], [None, None, Some(3)]);
+        history::switch(dir, false).unwrap();
+        assert_eq!([task(), task(), task(), task()], [None; 4]);
+        // One that began before it was on does not count either.
+        open();
+        step("Search");
+        history::switch(dir, true).unwrap();
+        assert_eq!(step("Call"), None);
+        assert_eq!([task(), task(), task()], [None, None, Some(3)]);
+        // Some systems tell the times of files apart only after a few milliseconds.
+        std::thread::sleep(Duration::from_millis(20));
+        history::clear(dir).unwrap();
+        assert_eq!([task(), task(), task()], [None, None, Some(3)]);
     }
 
     #[test]

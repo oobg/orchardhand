@@ -388,6 +388,8 @@ impl Session {
         {
             answer.reason = Some(why);
         }
+        self.steps
+            .count_since(super::history::since(self.rules.folder()));
         self.steps.note(|trail| trail.command(request, &answer));
         if request.is_input() && answer.outcome == Ending::Sent {
             let dir = self.rules.folder();

@@ -12,7 +12,7 @@ pub mod devices;
 pub mod for_agent;
 mod grid;
 pub mod help;
-mod history;
+pub(crate) mod history;
 pub mod keeper;
 pub mod labs;
 pub(crate) mod links;

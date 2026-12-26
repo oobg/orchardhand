@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -248,6 +248,21 @@ fn text(at: OffsetDateTime) -> String {
 
 pub fn is_on(dir: &Path) -> bool {
     matches!(dir.join(OFF).try_exists(), Ok(false))
+}
+
+/// Since when `ohand` may know what the owner does. It changes when the history is turned
+/// on again or deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Since(Option<SystemTime>);
+
+impl Since {
+    /// Where there is no history that could be turned off.
+    pub const ALWAYS: Self = Self(None);
+}
+
+/// `None` while it is off.
+pub(crate) fn since(dir: &Path) -> Option<Since> {
+    is_on(dir).then(|| Since(uses::began(dir)))
 }
 
 /// The latest entries, oldest first. Also removes what is too old.

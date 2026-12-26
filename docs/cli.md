@@ -815,6 +815,8 @@ ohand do family "On my way"
   JSON. The same means the same app and the same buttons and fields, whatever you typed. It makes no draft by itself. It only
   counts tasks that could become a draft, with 2 steps or more, and none that is a preset already. It counts in memory
   only, so it begins again when the background process has ended, which it does after 30 minutes without a command.
+  **While the [history](#history) is off, it counts nothing and says nothing**, also for agents. After `ohand history on` or
+  `ohand history clear` it begins again.
 - **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
   at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, a field without
   a name, text without

@@ -10,6 +10,7 @@ use super::{Access, CLOSED, Hands, Kept, Move, Order, Run, Steps, check_protecte
 use crate::{
     cli::{
         answer::{Keyboard, Press},
+        history::{self, Since},
         own,
         steps::{IN_BATCH, Repeated, SWIPED, Trail},
     },
@@ -58,11 +59,20 @@ impl Tasks {
             let folder = self.folder.as_ref();
             folder.is_some_and(|dir| own::has_revealed(dir, app, lines))
         };
+        // It may have been turned off just now.
+        steps.count_since(self.since());
         let count = steps.offers(has)?;
         Some(format!(
             "You did these same steps {count} times. If the task is over, iphone_draft_skill can \
              make a draft of them, which the user may accept as a preset"
         ))
+    }
+
+    fn since(&self) -> Option<Since> {
+        match &self.folder {
+            Some(dir) => history::since(dir),
+            None => Some(Since::ALWAYS),
+        }
     }
 
     /// Somebody else used the iPhone, so no task goes on.
@@ -103,6 +113,7 @@ impl Tasks {
             }
         }
         let steps = self.now[&caller.connection].steps.clone();
+        steps.count_since(self.since());
         steps.note(|trail| {
             trail.begins();
             trail.aims(app_of(front), None);

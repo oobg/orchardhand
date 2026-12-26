@@ -9,7 +9,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -294,6 +294,11 @@ pub fn begin(dir: &Path) -> Result<()> {
             "cannot remember since when the uses of presets are known: {e}"
         ))
     })
+}
+
+/// When that was. `None` when it never was.
+pub fn began(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir.join(SINCE)).ok()?.modified().ok()
 }
 
 /// With the history.

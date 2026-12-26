@@ -6,7 +6,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
         devices::Found,
-        keeper, links, notes, own, revealed,
+        history, keeper, links, notes, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -720,6 +720,11 @@ async fn an_agent_hears_once_that_it_did_the_same_three_times() {
             "{count}: {said}"
         );
         assert!(!said.contains("Mina"), "{said}");
+    }
+    // While the history is off, nothing counts for agents either.
+    history::switch(&both.dir, false).unwrap();
+    for _ in 0..4 {
+        assert!(!does(&two).await.contains("these same steps"));
     }
     assert!(skill::list(&both.dir).is_empty());
 }
