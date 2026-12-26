@@ -37,6 +37,8 @@ use crate::{
     serve::state::is_bundle_id,
 };
 
+pub mod tasks;
+
 const FILE: &str = "times.json";
 /// While this file is there, nothing is noted.
 const OFF: &str = "times.off";
@@ -267,6 +269,8 @@ fn forget_with(mut lock: &fs::File, dir: &Path) -> Result<()> {
         lock.write_all(now.as_bytes())
     };
     write().map_err(|e: io::Error| Error::Invalid(format!("cannot change {FILE}.lock: {e}")))?;
+    // The other one first, because a folder in the place of this one stops it.
+    tasks::delete(dir)?;
     saved::sweep(&dir.join(FILE));
     remove(&dir.join(FILE))
 }
@@ -485,7 +489,7 @@ mod tests {
         summary
     }
 
-    fn saved_iphone(dir: &Path) -> Address {
+    pub(super) fn saved_iphone(dir: &Path) -> Address {
         let pairing = dir.join("pairing.plist");
         saved::write_private(&pairing, b"not a pairing").unwrap();
         let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();

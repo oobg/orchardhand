@@ -784,8 +784,9 @@ pub const MORE: &[More] = &[
         notes: &[
             "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
             "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
+            "Also how long your presets and the runs with a name took, only when they worked. From the 6th time on, the middle of the last 3 is beside the middle of the first 3. The time that a person takes to answer a question does not count. With `ohand history off` these are not kept.",
             "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
-            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
+            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last. After them come the tasks, with task, kind (preset or run), count, now_ms and first_ms, which is null until it can be compared.",
         ],
         examples: &["ohand stats", "ohand stats --json"],
         ..NONE
