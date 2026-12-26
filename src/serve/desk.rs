@@ -78,8 +78,10 @@ mod guiding;
 mod learn;
 mod logins;
 
-use batch::Progress;
-pub use batch::{Batched, Move, Stopped};
+#[cfg(test)]
+pub use batch::TOO_MANY_CHECKS;
+pub use batch::{Batched, Checked as CheckedSteps, Move, Stopped};
+use batch::{Checks, Progress};
 pub(super) use command::{Coming, News};
 use guiding::Guiding;
 use learn::Tasks;
@@ -198,6 +200,14 @@ pub enum Order {
         capture: Option<u64>,
         then: Then,
     },
+    /// Only says what is wrong with these steps, as far as that is known now. Never sends
+    /// anything.
+    Check {
+        steps: Vec<Move>,
+        /// Those that cannot be understood, counted from 0, and why.
+        wrong: Vec<(usize, String)>,
+        capture: Option<u64>,
+    },
     /// The steps that this agent just did, for a draft. Asks the iPhone nothing.
     Draft,
 }
@@ -249,7 +259,7 @@ impl Order {
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
             Self::Type { .. } | Self::TypeRead { .. } => "iphone_enter_text",
-            Self::Batch { .. } => "iphone_batch",
+            Self::Batch { .. } | Self::Check { .. } => "iphone_batch",
             Self::Draft => "iphone_draft_skill",
         }
     }
@@ -282,6 +292,10 @@ impl Order {
     fn failed(&self, sent: bool, why: impl Into<String>) -> Answer {
         if let Self::Batch { steps, .. } = self {
             return Answer::Batch(Box::new(Batched::failed(steps.len(), sent, why.into())));
+        }
+        if let Self::Check { steps, .. } = self {
+            let check = CheckedSteps::failed(steps.len(), why.into());
+            return Answer::Checked(Box::new(check));
         }
         match self.need() {
             Need::Look => Answer::Failed(why.into()),
@@ -316,6 +330,8 @@ pub enum Answer {
     Failed(String),
     Acted(Acted),
     Batch(Box<Batched>),
+    /// What is wrong with steps that nobody did.
+    Checked(Box<CheckedSteps>),
     Drafted(Box<Kept>),
 }
 
@@ -348,7 +364,8 @@ impl Answer {
                     .chain(batch.view.iter_mut().map(|v| &mut v.png))
                     .collect()
             }
-            Self::Status(..) | Self::Text(_) | Self::Failed(_) | Self::Drafted(_) => Vec::new(),
+            Self::Status(..) | Self::Text(_) | Self::Failed(_) => Vec::new(),
+            Self::Checked(_) | Self::Drafted(_) => Vec::new(),
         }
     }
 
@@ -385,6 +402,7 @@ impl Answer {
             Self::Failed(_) => false,
             Self::Acted(acted) => acted.outcome == Outcome::Sent && !acted.is_partial,
             Self::Batch(batch) => batch.stopped.is_none(),
+            Self::Checked(check) => !check.is_cut,
         }
     }
 
@@ -439,7 +457,7 @@ impl Answer {
                 batch.pictures.clear();
                 (&mut batch.view, &mut batch.detail)
             }
-            Self::Failed(_) | Self::Drafted(_) => return,
+            Self::Failed(_) | Self::Checked(_) | Self::Drafted(_) => return,
         };
         *view = None;
         let before = detail.take().map_or(String::new(), |d| format!("{d}. "));
@@ -805,6 +823,8 @@ pub struct Desk {
     /// What the commands did.
     steps: Steps,
     logins: Logins,
+    /// How often agents had one checked.
+    login_checks: Arc<Mutex<Checks>>,
     /// Where the owner's rules and the entries for logins are.
     folder: Option<PathBuf>,
     closing: CancellationToken,
@@ -913,6 +933,7 @@ impl Desk {
                         logins: typing,
                         vault,
                         tasks: Tasks::default(),
+                        checks: Checks::default(),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -962,6 +983,7 @@ impl Desk {
             switcher,
             steps,
             logins,
+            login_checks: Arc::default(),
             folder,
             closing,
             released,
@@ -1233,6 +1255,7 @@ struct Worker<F> {
     vault: Arc<dyn Vault>,
     /// Of the agents.
     tasks: Tasks,
+    checks: Checks,
 }
 
 /// The app switcher shows other apps, also protected ones, while the app from before
@@ -1399,6 +1422,7 @@ fn mark_taken(answer: &mut Answer, result: &mut String) {
     match answer {
         Answer::Acted(acted) => acted.taken_over = true,
         Answer::Batch(batch) => batch.taken_over = true,
+        Answer::Checked(check) => check.taken_over = true,
         _ => {}
     }
     result.push_str(" (taken over)");
@@ -1662,6 +1686,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             locks: &self.locks,
             halting: &self.halting,
             tasks: &mut self.tasks,
+            checks: &mut self.checks,
             reach: self.reach,
         };
         let mut work = Box::pin(hands.work(&run, reply));
@@ -1765,6 +1790,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if stopping.get() {
             self.captures.clear();
             self.looks.clear();
+        }
+        // Whatever a check found is from before.
+        if matches!(answer, Answer::Checked(_)) && is_taken_over(&*access, takes) {
+            answer = order.failed(false, TAKEN);
         }
         let mut result = result_name(&answer);
         if !answer.is_whole() && is_taken_over(&*access, takes) {
@@ -1941,6 +1970,7 @@ struct Hands<'a> {
     locks: &'a mpsc::Receiver<Turn>,
     halting: &'a Halting,
     tasks: &'a mut Tasks,
+    checks: &'a mut Checks,
     reach: Option<Reach>,
 }
 
@@ -2006,6 +2036,13 @@ impl Hands<'_> {
             } => Box::pin(self.batch(run, reply, (steps, *capture, then)))
                 .await
                 .map(|batch| Answer::Batch(Box::new(batch))),
+            Order::Check {
+                steps,
+                wrong,
+                capture,
+            } => Box::pin(self.check(run, reply, (steps, wrong, *capture)))
+                .await
+                .map(|check| Answer::Checked(Box::new(check))),
             Order::Draft => self.draft(run).map(|kept| Answer::Drafted(Box::new(kept))),
             _ => self.act(run, reply).await.map(Answer::Acted),
         };
@@ -2908,6 +2945,17 @@ impl Hands<'_> {
     /// Checks the picture that the agent decided on, and returns the one to name
     /// to the control module.
     async fn seen(&mut self, run: &Run<'_>, number: u64, front: &Front) -> Result<ShotId, String> {
+        let shot = self.own_picture(run, number, front)?;
+        if *self.latest == Some(shot) {
+            return Ok(shot);
+        }
+        // Another agent has looked since, but nobody sent an input. The control
+        // module accepts only the newest picture of all, so it needs one.
+        Ok(self.picture(run, None).await?.id)
+    }
+
+    /// The picture that the agent decided on, if it may still count.
+    fn own_picture(&self, run: &Run<'_>, number: u64, front: &Front) -> Result<ShotId, String> {
         let capture = self
             .captures
             .get(&run.caller.connection)
@@ -2919,12 +2967,7 @@ impl Hands<'_> {
         if capture.at.elapsed() > self.limits.seen {
             return Err(OLD.into());
         }
-        if *self.latest == Some(capture.shot) {
-            return Ok(capture.shot);
-        }
-        // Another agent has looked since, but nobody sent an input. The control
-        // module accepts only the newest picture of all, so it needs one.
-        Ok(self.picture(run, None).await?.id)
+        Ok(capture.shot)
     }
 
     /// The bundle ID, also of an app that the owner protects.
@@ -3256,6 +3299,7 @@ pub fn said_to_the_owner() -> impl Iterator<Item = &'static str> {
 fn result_name(answer: &Answer) -> String {
     let name = match answer {
         Answer::Batch(batch) => return batch.log(),
+        Answer::Checked(check) => return check.log(),
         Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => "ok",
         Answer::Failed(_) => "failed",
         Answer::Acted(acted) => match acted.outcome {
@@ -3361,6 +3405,7 @@ mod tests {
             logins: Logins::default(),
             vault: Arc::new(OnePassword),
             tasks: Tasks::default(),
+            checks: Checks::default(),
         };
         (worker, jobs)
     }

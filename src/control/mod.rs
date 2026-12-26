@@ -1655,6 +1655,58 @@ impl BatchReport {
     }
 }
 
+/// What [`Control::check_batch`] found. All steps are counted from 0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckReport {
+    /// The first problem of each step that has one, in order.
+    pub problems: Vec<(usize, Reason)>,
+    /// What only a run can tell, in order.
+    pub unsure: Vec<(usize, Unsure)>,
+}
+
+/// Why nobody can say yet whether a step works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsure {
+    /// The screen was not looked at, because the batch would end before that.
+    NotLooked,
+    /// A step before it changes the screen first.
+    Later,
+    /// It is not there yet, and a run would wait for it.
+    Waits,
+    /// Which steps come next depends on the screen at that moment.
+    Condition,
+    /// Only opening the app shows whether it opens.
+    Opens,
+    /// Our keyboard has to be connected first, and then the field is checked once more.
+    Field,
+    /// Only scrolling shows whether it comes up.
+    Search,
+    /// Only taking the picture shows whether there is one.
+    Picture,
+    /// The keyboard of the last text is still connected, and hides what is on the screen.
+    Keyboard,
+}
+
+impl Unsure {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotLooked => {
+                "the screen was not looked at, because the steps would end before this one"
+            }
+            Self::Later => "an earlier step changes the screen first",
+            Self::Waits => "it is not there now, and the steps would wait for it",
+            Self::Condition => "it depends on what the screen shows at that moment",
+            Self::Opens => "only opening the app shows whether it opens",
+            Self::Field => "the field is checked once more when the keyboard is connected",
+            Self::Search => "only scrolling shows whether it comes up",
+            Self::Picture => "a check takes no picture",
+            Self::Keyboard => {
+                "the keyboard for the last text is still connected, and hides a part of the screen. Check again in a minute"
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     /// Counted from 0.
@@ -1727,8 +1779,10 @@ enum Ask {
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
     PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
+    CheckPasswordField(Expect, oneshot::Sender<Result<Option<Unsure>, Reason>>),
     Password(Expect, Secret, bool, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
+    CheckBatch(Batch, bool, oneshot::Sender<Result<CheckReport, Reason>>),
 }
 
 impl Ask {
@@ -1754,6 +1808,7 @@ impl Ask {
             Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
+            Self::CheckBatch(..) | Self::CheckPasswordField(..) => false,
         }
     }
 }
@@ -2306,6 +2361,14 @@ impl Control {
             .unwrap_or_else(|(_, e)| Err(e))
     }
 
+    /// The same for a check, which leaves the keyboard alone. When ours hides the one on the
+    /// screen, this says that nobody can tell.
+    pub async fn check_password_field(&self, app: Expect) -> Result<Option<Unsure>, Reason> {
+        self.ask(|tx| Ask::CheckPasswordField(app, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
     /// Types it into that field, once, and Return after it with `submit`. No other request
     /// runs until the last key is up, so nobody gets to see the screen meanwhile. The
     /// report never says how many keys there were, or what the field holds.
@@ -2373,6 +2436,15 @@ impl Control {
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
             .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
+    }
+
+    /// Runs the checks of [`Self::batch`] and stops where it would send something. Nothing
+    /// goes out, and nothing gets ready for it. A good report is no permission: the batch
+    /// checks everything again. Without `looks`, the screen is left alone too.
+    pub async fn check_batch(&self, batch: Batch, looks: bool) -> Result<CheckReport, Reason> {
+        self.ask(|tx| Ask::CheckBatch(batch, looks, tx))
+            .await
+            .unwrap_or_else(|(_, reason)| Err(reason))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {

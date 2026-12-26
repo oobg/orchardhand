@@ -132,6 +132,8 @@ pub struct Own {
     steps: Vec<Step>,
     /// Where it was loaded from. `None` for steps that are not saved.
     name: Option<String>,
+    /// See [`PATIENCE`].
+    patience: Duration,
 }
 
 #[derive(Parser)]
@@ -299,6 +301,7 @@ impl Own {
             by: None,
             steps,
             name: None,
+            patience: PATIENCE,
         })
     }
 
@@ -355,6 +358,11 @@ impl Own {
             name: Some(name.into()),
             ..own.made_by(saved.by)
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_for(self, patience: Duration) -> Self {
+        Self { patience, ..self }
     }
 
     pub(super) fn made_by(self, by: Option<By>) -> Self {
@@ -968,7 +976,7 @@ impl Running<'_> {
         };
         let sees = self.own.steps[first..at].iter();
         let sees: Vec<_> = sees.map(|see| written(see.wants().1)).collect();
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + self.own.patience;
         loop {
             let page = self.fits(first..=at, until).await?;
             let risk = page.risk(step);
@@ -1021,25 +1029,34 @@ impl Running<'_> {
         let Step::Type { keyboard, .. } = &self.own.steps[at] else {
             return Err(Error::Invalid("this is no text".into()).into());
         };
-        self.fits(first..=at, Instant::now() + PATIENCE).await?;
-        // Typing relies on a picture. The screen has to fit after it too.
-        let picture = self.ask(&Request::Screen).await?;
-        if picture.outcome != Ending::Ok {
-            let why = picture.reason;
-            return Err(self.stop(at, Answer::new(Ending::NotSent, why)));
-        }
-        self.fits(first..=at, Instant::now()).await?;
-        let typing = Request::Type {
-            text: text.into(),
-            keyboard: Some(*keyboard),
-            keep_words: false,
-            capture: picture.capture,
-            show,
-        };
-        let answer = self.ask(&typing).await?;
-        match answer.outcome {
-            Ending::Sent => Ok(answer),
-            _ => Err(self.stop(at, answer)),
+        let until = Instant::now() + self.own.patience;
+        loop {
+            self.fits(first..=at, until).await?;
+            // Typing relies on a picture. The screen has to fit after it too.
+            let picture = self.ask(&Request::Screen).await?;
+            if picture.outcome != Ending::Ok {
+                let why = picture.reason;
+                return Err(self.stop(at, Answer::new(Ending::NotSent, why)));
+            }
+            self.fits(first..=at, Instant::now()).await?;
+            let typing = Request::Type {
+                text: text.into(),
+                keyboard: Some(*keyboard),
+                keep_words: false,
+                capture: picture.capture,
+                show,
+            };
+            let answer = self.ask(&typing).await?;
+            if answer.outcome == Ending::Sent {
+                return Ok(answer);
+            }
+            // Somebody else used the iPhone since the picture, and no key went out.
+            let is_old = answer.outcome == Ending::NotSent
+                && matches!(&answer.reason, Some(why) if why.code == Code::NoCapture.as_str());
+            if !is_old || Instant::now() >= until {
+                return Err(self.stop(at, answer));
+            }
+            sleep(PAUSE).await;
         }
     }
 }
@@ -1209,7 +1226,8 @@ impl Running<'_> {
         }
         if first < own.steps.len() {
             let end = own.steps.len() - 1;
-            self.fits(first..=end, Instant::now() + PATIENCE).await?;
+            self.fits(first..=end, Instant::now() + self.own.patience)
+                .await?;
             self.done = own.steps.len();
         }
         Ok(result)
