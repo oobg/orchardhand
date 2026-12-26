@@ -286,6 +286,10 @@ impl<D: Device> Device for Measured<D> {
         self.inner.keys(down).await
     }
 
+    fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        self.inner.front_revision()
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
     }

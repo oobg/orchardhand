@@ -1250,7 +1250,7 @@ impl<C: Connect> Worker<C> {
             }
             Ask::Type(text, wait, tx) => {
                 self.name(text.seen);
-                let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
+                let result = Box::pin(self.type_text(text, after_keys(wait), None, None)).await;
                 let result = self.explain(result).await;
                 self.after_text(&result, after_keys(wait).is_shown()).await;
                 self.finish(result, tx).await;
@@ -3535,6 +3535,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         ready: Option<(Layout, Instant)>,
+        continuity: &mut Option<typing::Continuity>,
     ) -> Result<Option<Layout>, Reason> {
         let before = match ready {
             Some((before, _)) => Some(before),
@@ -3550,7 +3551,7 @@ impl<C: Connect> Worker<C> {
                 Some(known) => known,
                 None => self.arm_keys(expect).await?,
             };
-            self.press_all(expect, &[Stroke::SWITCH], Some(known))
+            self.press_sequence(expect, &[Stroke::SWITCH], Some(known), continuity)
                 .await?;
             now = self.keyboard_on_screen().await?;
             if now == Some(before.other()) {
@@ -3587,6 +3588,7 @@ impl<C: Connect> Worker<C> {
         mut request: Type,
         after: After,
         found: Option<Found>,
+        initial: Option<typing::Continuity>,
     ) -> Result<Report, Reason> {
         let keeps = request.method == Method::KeepWords;
         if keeps {
@@ -3595,6 +3597,8 @@ impl<C: Connect> Worker<C> {
         }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
+        // Preserve notifications received while reading the field and arming.
+        let initial = initial.unwrap_or_else(|| self.text_start());
         let vouched = request.field != Field::Read;
         let mut focused = None;
         let is_in_batch = found.is_some();
@@ -3658,6 +3662,7 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
+        let mut continuity = self.text_continuity(&planned.strokes, initial);
         let tries_switch = focused.is_some()
             && is_in_batch
             && planned.has_switch()
@@ -3682,7 +3687,7 @@ impl<C: Connect> Worker<C> {
         if let Some(wanted) = focused.as_ref().filter(|_| tries_switch) {
             // Letters that show it might have to be deleted again.
             let ready = layout.zip(known);
-            let up = self.try_caps_lock(&expect, ready).await?;
+            let up = self.try_caps_lock(&expect, ready, &mut continuity).await?;
             if self.caps_switches.is_none() {
                 return Err(Reason::KeyboardUnknown);
             }
@@ -3698,7 +3703,7 @@ impl<C: Connect> Worker<C> {
             planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
-            let up = self.try_caps_lock(&expect, None).await?;
+            let up = self.try_caps_lock(&expect, None, &mut continuity).await?;
             // That took a while, so look again where the letters go.
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);
@@ -3712,7 +3717,8 @@ impl<C: Connect> Worker<C> {
 
         if request.clear && before.as_deref() != Some("") {
             let clearing = [Stroke::SELECT_ALL, Stroke::BACKSPACE];
-            self.press_all(&expect, &clearing, known.take()).await?;
+            self.press_sequence(&expect, &clearing, known.take(), &mut continuity)
+                .await?;
             let mut report = self.aftermath(&expect, None, After::Settled).await?;
             let now = field_value(&report);
             if now.as_deref() != Some("") {
@@ -3745,11 +3751,13 @@ impl<C: Connect> Worker<C> {
                 self.press_all(&expect, &[Stroke::PASTE], known.take())
                     .await?;
             } else if let (Some(field), Some(known)) = (&field, known) {
-                let checked = self.type_checked(&expect, &request.text, planned, field, known);
+                let checked =
+                    self.type_checked(&expect, &request.text, planned, field, known, continuity);
                 (seen, layout) = checked.await?;
                 cleanup_unconfirmed = seen.is_none();
             } else {
-                self.press_text(&expect, &planned.strokes, known).await?;
+                self.press_text(&expect, &planned.strokes, known, &mut continuity)
+                    .await?;
             }
             // When something else is there, a change of the keyboard may have got lost.
             self.keyboard_left &= seen.as_ref().is_some_and(Verdict::is_other);

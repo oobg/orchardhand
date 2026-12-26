@@ -85,7 +85,7 @@ struct Phone {
     /// How often it was asked what is in front.
     questions: usize,
     /// The phone tells on its own what is in front.
-    heard: Option<watch::Sender<Option<Heard>>>,
+    heard: Option<Publisher>,
     /// Front becomes this once a finger lifts.
     front_after_touch: Option<Front>,
     /// What happens once this many fingers have lifted.
@@ -96,6 +96,7 @@ struct Phone {
     covered: Option<bool>,
     read_delay: Duration,
     reads: usize,
+    during_read: Option<Then>,
     /// Rows move up by this much with each swipe.
     swipe_moves: f64,
     /// Each moment of several fingers.
@@ -659,6 +660,9 @@ impl Device for Line {
             sleep(delay).await;
             let mut p = phone.lock().unwrap();
             p.reads += 1;
+            if let Some(change) = p.during_read.take() {
+                change(&mut p);
+            }
             // A phone hides its keyboard while a computer sends the keys.
             let has_keys = p.has_keys;
             if !p.readable {
@@ -916,6 +920,14 @@ impl Device for Line {
         self.0.lock().unwrap().flickers
     }
 
+    fn front_revision(&self) -> Option<orchardhand::control::FrontRevision> {
+        let p = at(&self.0);
+        p.heard
+            .as_ref()
+            .filter(|h| !h.latest_only)
+            .map(|h| h.log.revision())
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         let p = self.0.lock().unwrap();
         p.heard.as_ref().map(|heard| heard.subscribe())
@@ -1017,6 +1029,7 @@ fn phone() -> Shared {
         covered: Some(false),
         read_delay: Duration::from_millis(100),
         reads: 0,
+        during_read: None,
         swipe_moves: 0.0,
         fingers: Vec::new(),
         tree: Ok(RawTree {
@@ -7838,7 +7851,7 @@ fn telling(phone: &Shared) {
 
 /// Like [`telling`], but the first news takes a while.
 fn telling_after(phone: &Shared, wait: Duration) {
-    at(phone).heard = Some(watch::Sender::new(None));
+    at(phone).heard = Some(Publisher::default());
     let phone = phone.clone();
     tokio::spawn(async move {
         sleep(wait).await;
@@ -7853,21 +7866,45 @@ fn telling_after(phone: &Shared, wait: Duration) {
     });
 }
 
-fn tell(heard: &watch::Sender<Option<Heard>>, front: Front) {
+struct Publisher {
+    latest_only: bool,
+    tx: watch::Sender<Option<Heard>>,
+    log: orchardhand::control::FrontLog,
+}
+impl Default for Publisher {
+    fn default() -> Self {
+        Self {
+            latest_only: false,
+            tx: watch::Sender::new(None),
+            log: Default::default(),
+        }
+    }
+}
+impl std::ops::Deref for Publisher {
+    type Target = watch::Sender<Option<Heard>>;
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+fn tell(heard: &Publisher, front: Front) {
     let now = Instant::now();
     let last = heard.borrow().clone().filter(|h| h.front == front);
-    heard.send_replace(Some(Heard {
-        front,
-        since: last.map_or(now, |last| last.since),
-        asked: now,
-        moving_since: None,
-    }));
+    heard.send_modify(|slot| {
+        heard.log.record(&front);
+        *slot = Some(Heard {
+            front,
+            since: last.map_or(now, |last| last.since),
+            asked: now,
+            moving_since: None,
+        });
+    });
 }
 
 /// Like [`telling`], but news about another app comes this much later than the app,
 /// while the signs of life go on.
 fn telling_late(phone: &Shared, late: Duration) {
-    at(phone).heard = Some(watch::Sender::new(None));
+    at(phone).heard = Some(Publisher::default());
     let phone = phone.clone();
     tokio::spawn(async move {
         let mut fronts = VecDeque::new();
@@ -7888,7 +7925,7 @@ fn telling_late(phone: &Shared, late: Duration) {
 
 /// It tells of this app from now on, whatever is in front.
 fn telling_as(phone: &Shared, front: Front) {
-    let heard = watch::Sender::new(None);
+    let heard = Publisher::default();
     tell(&heard, front.clone());
     at(phone).heard = Some(heard);
     let phone = phone.clone();
@@ -8001,6 +8038,8 @@ async fn typing_goes_on_by_asking_when_the_phone_tells_nothing_any_more() {
         for has_changed in [true, false] {
             let phone = phone();
             telling(&phone);
+            // A device without history falls back to asking on silence.
+            at(&phone).heard.as_mut().unwrap().latest_only = true;
             let (typing, _) = typing_told(&phone).await;
             let asked = at(&phone).questions;
             let heard = at(&phone).heard.take();
@@ -8284,7 +8323,7 @@ async fn the_first_picture_waits_for_the_first_news() {
         at(&phone).before_picture = then;
         match after {
             Some(after) => telling_after(&phone, Duration::from_millis(after)),
-            None => at(&phone).heard = Some(watch::Sender::new(None)),
+            None => at(&phone).heard = Some(Publisher::default()),
         }
         let control = start(&phone).keeping_out(vec!["com.example.bank".into()]);
         let front = control.front().await.unwrap();
@@ -8480,7 +8519,7 @@ async fn an_answer_that_is_behind_the_news_is_asked_again() {
     assert_eq!(control.front().await, Ok(here_front()));
     // The list still has the app from before for a moment.
     let bank = Front::App(BANK.into());
-    let heard = watch::Sender::new(None);
+    let heard = Publisher::default();
     tell(&heard, bank.clone());
     at(&phone).heard = Some(heard);
     let p = phone.clone();
@@ -9367,7 +9406,7 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
         // It comes while the phone gets ready.
         at(&phone).arm_delay = Duration::from_millis(20);
         if tells {
-            let heard = watch::Sender::new(None);
+            let heard = Publisher::default();
             tell(&heard, Front::App(APP.into()));
             at(&phone).heard = Some(heard);
         }
@@ -9424,7 +9463,7 @@ async fn an_app_that_comes_right_after_an_answer_gets_no_swipe() {
         let (phone, control) = tapped_before(900).await;
         at(&phone).arm_delay = Duration::from_millis(20);
         if tells {
-            let heard = watch::Sender::new(None);
+            let heard = Publisher::default();
             tell(&heard, Front::App(APP.into()));
             at(&phone).heard = Some(heard);
         }
@@ -12615,4 +12654,89 @@ mod unconfirmed_stop {
         assert_eq!(report.reason, Some(reason()));
         stopped(&phone, 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_listener_during_the_field_read() {
+    let first: Then = |p| {
+        let tx = Publisher::default();
+        tell(&tx, here_front());
+        p.heard = Some(tx);
+    };
+    let back: Then = |p| {
+        let tx = Publisher::default();
+        tell(&tx, Front::Home);
+        tell(&tx, here_front());
+        p.heard = Some(tx);
+    };
+    for (existing, change, n) in [(false, first, 40), (false, back, 0), (true, first, 0)] {
+        let phone = phone();
+        if existing {
+            at(&phone).heard = Some(Publisher::default());
+        }
+        at(&phone).elements = field();
+        at(&phone).during_read = Some(change);
+        let report = start(&phone).type_text(typing(&"!".repeat(20))).await;
+        assert_eq!(
+            report.outcome,
+            if n == 0 {
+                Outcome::NotSent
+            } else {
+                Outcome::Sent
+            }
+        );
+        assert_eq!(key_downs(&phone).len(), n);
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_starts_with_its_first_field_check() {
+    for batch in [false, true] {
+        for (existing, away) in [(false, false), (true, false), (true, true), (false, true)] {
+            let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+            let text = "가나".repeat(12);
+            typed.text = text.clone();
+            if existing {
+                let tx = Publisher::default();
+                tell(&tx, here_front());
+                at(&phone).heard = Some(tx);
+            }
+            let same: Then = |p| {
+                let tx = p.heard.get_or_insert_with(Publisher::default);
+                tell(tx, here_front());
+            };
+            let back: Then = |p| {
+                let tx = p.heard.get_or_insert_with(Publisher::default);
+                tell(tx, Front::Home);
+                tell(tx, here_front());
+            };
+            at(&phone).during_tree = Some(if away { back } else { same });
+            if batch {
+                let result = control.batch(steps([enter(&text, Field::Focused)])).await;
+                if away {
+                    assert_eq!(result.stopped.unwrap().report.outcome, Outcome::NotSent);
+                }
+            } else {
+                let result = control.type_read(typed).await;
+                if away {
+                    assert_eq!(result.outcome, Outcome::NotSent);
+                }
+            }
+            assert_eq!(key_downs(&phone).len(), if away { 0 } else { 48 });
+            assert!(held_keys(&phone).is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_whole_record_stops_an_ongoing_text() {
+    let phone = phone();
+    telling(&phone);
+    let (job, _) = typing_told(&phone).await;
+    at(&phone).heard = None;
+    let report = job.await.unwrap();
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(key_downs(&phone).len(), 20);
+    assert!(held_keys(&phone).is_empty());
 }

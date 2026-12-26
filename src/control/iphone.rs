@@ -1130,6 +1130,10 @@ impl Device for IPhone {
         self.unplug().await
     }
 
+    fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        self.listener.as_ref().map(Listener::revision)
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         self.listener.as_ref()?.heard()
     }

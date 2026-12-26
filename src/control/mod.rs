@@ -325,6 +325,11 @@ pub trait Device: Send + 'static {
     fn fronts(&mut self) -> Option<Fronts> {
         None
     }
+    /// A local snapshot only. Implementations without history can omit this.
+    fn front_revision(&self) -> Option<FrontRevision> {
+        None
+    }
+
     /// Somebody asked for something, or it is done. Meanwhile, nothing that is only for
     /// a viewer may get in its way. A device around another one has to pass this on, or
     /// input is slower.
@@ -385,6 +390,62 @@ impl Scene {
 }
 
 pub type Changes = watch::Receiver<Scene>;
+
+/// Local listener state for devices that retain transitions between publications.
+#[derive(Clone)]
+pub struct FrontRevision {
+    // The first definite value may already be covered by unclear news.
+    last: Option<std::sync::Arc<Front>>,
+    source: u64,
+    // Count every definite observation, even a repeat after unclear news.
+    observed: u64,
+    // Most recent observation different from the current definite value.
+    different: u64,
+    doubts: u64,
+    unclear: bool,
+}
+
+/// A fresh log belongs to exactly one notification channel.
+#[derive(Clone)]
+pub struct FrontLog(std::sync::Arc<std::sync::Mutex<FrontRevision>>);
+
+impl Default for FrontLog {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let revision = FrontRevision {
+            last: None,
+            source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            observed: 0,
+            different: 0,
+            doubts: 0,
+            unclear: false,
+        };
+        Self(std::sync::Arc::new(std::sync::Mutex::new(revision)))
+    }
+}
+
+impl FrontLog {
+    /// Call inside the watch write, including when returning to the same app.
+    pub fn record(&self, front: &Front) {
+        let mut revision = self.0.lock().unwrap();
+        let unclear = matches!(front, Front::Unclear(_));
+        if unclear && !revision.unclear {
+            revision.doubts += 1;
+        }
+        revision.unclear = unclear;
+        if !unclear {
+            if revision.last.as_deref() != Some(front) {
+                revision.different = revision.observed;
+                revision.last = Some(std::sync::Arc::new(front.clone()));
+            }
+            revision.observed += 1;
+        }
+    }
+
+    pub fn revision(&self) -> FrontRevision {
+        self.0.lock().unwrap().clone()
+    }
+}
 
 /// What is in front, as the phone tells it on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]

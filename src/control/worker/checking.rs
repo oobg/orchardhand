@@ -392,6 +392,7 @@ impl<C: Connect> Worker<C> {
         planned: Planned,
         field: &FocusedField,
         known: Instant,
+        mut continuity: Option<typing::Continuity>,
     ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
@@ -402,7 +403,8 @@ impl<C: Connect> Worker<C> {
         {
             let start = planned.starts_on();
             let begun = &planned.strokes[..until];
-            self.press_all(expect, begun, known.take()).await?;
+            self.press_sequence(expect, begun, known.take(), &mut continuity)
+                .await?;
             let so_far = keys::play(begun, start);
             let Some(value) = self.wait_for_text(field, &so_far, false).await? else {
                 return Err(Reason::NotConfirmed);
@@ -415,12 +417,16 @@ impl<C: Connect> Worker<C> {
                 Some(keys::Switched::No(steps)) => {
                     let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
                     let sent = begun[first + 1..].iter().filter(is_letter).count();
-                    if !self.take_back(expect, field, &steps, sent).await? {
+                    if !self
+                        .take_back(expect, field, &steps, sent, &mut continuity)
+                        .await?
+                    {
                         return Ok((Some(Verdict::Different), None));
                     }
                     // If that press locked the capitals, this one unlocks them. If it
                     // got lost, this one changes the keyboard.
-                    self.press_all(expect, &[Stroke::SWITCH], None).await?;
+                    self.press_sequence(expect, &[Stroke::SWITCH], None, &mut continuity)
+                        .await?;
                     let up = self.see_keyboard(expect, field).await?;
                     self.caps_switches = Some(up != start);
                     let right = keys::play(&begun[..first], start);
@@ -432,7 +438,8 @@ impl<C: Connect> Worker<C> {
             }
         }
         if !rest.is_empty() {
-            self.press_text(expect, &rest, known.take()).await?;
+            self.press_text(expect, &rest, known.take(), &mut continuity)
+                .await?;
         }
         let seen = match self.wait_for_text(field, &text, true).await {
             Err(Reason::NoScreen(_)) => return Ok((None, end)),
@@ -463,6 +470,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         strokes: &[Stroke],
         known: Option<Instant>,
+        continuity: &mut Option<typing::Continuity>,
     ) -> Result<(), Reason> {
         let is_slow = self.caps_switches != Some(true);
         let keys = strokes.iter().map(|s| match *s {
@@ -471,7 +479,7 @@ impl<C: Connect> Worker<C> {
         });
         let keys: Vec<_> = keys.collect();
         check_length(&keys, &self.limits, self.deadline)?;
-        self.press_all(expect, &keys, known).await
+        self.press_sequence(expect, &keys, known, continuity).await
     }
 
     /// Which keyboard is up. The one on the screen hides while ours is connected, so
@@ -499,6 +507,7 @@ impl<C: Connect> Worker<C> {
         field: &FocusedField,
         steps: &[String],
         sent: usize,
+        continuity: &mut Option<typing::Continuity>,
     ) -> Result<bool, Reason> {
         let [wrong, .., right] = steps else {
             return Ok(true);
@@ -513,7 +522,8 @@ impl<C: Connect> Worker<C> {
                 break;
             }
             self.text_deleted = true;
-            self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
+            self.press_sequence(expect, &[Stroke::BACKSPACE], None, continuity)
+                .await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
             let Some(value) = self.wait_until(field, is_done, |_, _| false).await? else {
