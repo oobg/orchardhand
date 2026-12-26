@@ -1450,10 +1450,10 @@ async fn a_lost_pairing_file_is_said_and_not_replaced_in_silence() {
 
 #[cfg(unix)]
 mod program {
-    use std::{os::unix::fs::PermissionsExt, process::Output};
+    use std::process::Output;
 
     use super::*;
-    use common::{Fake, keep, ohand, text};
+    use common::{Fake, keep, ohand, program::write_program, text};
     use orchardhand::control::Front;
 
     /// Always prints something. Otherwise the program would ask the Tailscale of this
@@ -1461,8 +1461,7 @@ mod program {
     fn tailscale(folder: &Folder, says: &str) {
         let file = folder.0.join("bin").join("tailscale");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&file, format!("#!/bin/sh\necho '{says}'\n"));
     }
 
     async fn setup(folder: &Folder, args: &[&str]) -> Output {
