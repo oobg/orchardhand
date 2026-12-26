@@ -329,6 +329,10 @@ const REASONS: &[(&str, &str)] = &[
         "보호하는 앱이고, 이 일은 다른 화면을 여는 것으로 끝나지 않습니다.",
     ),
     (
+        "You protect this app, and it may be you who opened it.",
+        "보호하는 앱이고, 직접 여신 것일 수 있습니다.",
+    ),
+    (
         "The iPhone does not say which app is in front.",
         "아이폰이 어떤 앱이 열려 있는지 알려 주지 않습니다.",
     ),

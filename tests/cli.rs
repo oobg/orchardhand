@@ -1029,7 +1029,10 @@ async fn commands_get_nothing_of_settings_that_the_owner_opened() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     folder.guide(SETTINGS);
-    phone.at().tree = Some(settings());
+    let mut tree = settings();
+    // Whether it is on.
+    tree.elements[1].value = Some("0".into());
+    phone.at().tree = Some(tree);
     let by_hand = || phone.at().front = Front::App(SETTINGS.into());
     let glance = || Request::Glance {
         named: Named::only("Airplane Mode".into(), None),
@@ -1040,7 +1043,11 @@ async fn commands_get_nothing_of_settings_that_the_owner_opened() {
         for request in [READ, glance(), named("General", None, None)] {
             answers.push(ask(session, request).await);
         }
-        let is_guided = answers.iter().all(|answer| answer.reason.is_none());
+        let went = |answer: &Answer| matches!(answer.outcome, Ending::Ok | Ending::Sent);
+        let is_guided = went(&answers[0]);
+        for (n, answer) in answers.iter().enumerate() {
+            assert_eq!(went(answer), is_guided, "{n}: {:?}", answer.reason);
+        }
         for answer in answers.iter().filter(|_| !is_guided) {
             let why = answer.reason.as_ref().unwrap();
             assert_eq!(why.code, "protected");
