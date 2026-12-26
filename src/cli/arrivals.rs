@@ -1,5 +1,5 @@
 //! Tells others when another app comes to the front, when the iPhone is locked and when
-//! something on the screen changes.
+//! something on the screen changes or the screen turns.
 //!
 //! It asks the iPhone nothing. The iPhone tells on its own what is in front, but only while
 //! it is ready for input. The rest comes from the answers to questions that were asked for
@@ -11,8 +11,9 @@ use std::{pin::Pin, time::Duration};
 use tokio::time::{Instant, sleep};
 
 use super::{
+    logins::screens,
     rules::{Policy, Rules},
-    screen_state::{Signs, Unknown},
+    screen_state::{Place, ScreenState, Signs, Turned, Unknown},
     switcher::Memory,
 };
 use crate::{
@@ -112,6 +113,33 @@ impl Known {
     }
 }
 
+/// Which way the screen was turned when it was last seen in an app that everybody may hear
+/// about.
+#[derive(Default)]
+struct Last {
+    /// Of the owner's rules. It stays the same while a login runs.
+    stamp: Option<u64>,
+    turned: Option<Turned>,
+}
+
+impl Last {
+    /// What is in front, and which way the screen was turned before and is now. What was so
+    /// in a protected app or in one that somebody logged in to is not even remembered.
+    fn turns(&mut self, state: &ScreenState, rules: &Rules) -> Option<(Side, Turned, Turned)> {
+        let to = state.orientation;
+        if to == Turned::Unknown || self.turned == Some(to) {
+            return None;
+        }
+        let side = match (state.place, state.names()) {
+            (Place::Home, _) => Side::Home,
+            (Place::App, Some(app)) if !screens::is_unnamed(rules, app) => Side::App(app.into()),
+            _ => return None,
+        };
+        let from = self.turned.replace(to)?;
+        Some((side, from, to))
+    }
+}
+
 /// What the iPhone tells on its own, from one connection to it.
 struct Teller {
     fronts: Fronts,
@@ -155,6 +183,7 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
     let shown = screen.shown();
     let mut news = shown.news();
     let mut known = Known::nothing(None);
+    let mut last = Last::default();
     let mut teller: Option<Teller> = None;
     let mut flickered = None;
     let mut moved: Pin<Box<dyn Future<Output = ()> + Send + '_>> =
@@ -166,7 +195,15 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
         teller = Teller::next(teller, signs.fronts.clone());
         let told = teller.as_mut().and_then(Teller::says);
         // Read last, so that nothing is told by rules that are over.
-        let policy = rules.permit().ok().filter(|_| !logins.is_running());
+        let permitted = rules.permit().ok();
+        let now = permitted.as_ref().and_then(Policy::stamp);
+        if now.is_none() || now != last.stamp {
+            last = Last {
+                stamp: now,
+                turned: None,
+            };
+        }
+        let policy = permitted.filter(|_| !logins.is_running());
         let stamp = policy.as_ref().and_then(Policy::stamp);
         if stamp.is_none() || stamp != known.stamp {
             known = Known::nothing(stamp);
@@ -183,6 +220,9 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
             if let Some((kind, seen)) = word.and_then(|w| known.learns(w, policy, signs.sent)) {
                 feed.is_locked(kind == Kind::Locked);
                 feed.tell_seen(kind, seen);
+            }
+            if let Some((side, from, to)) = last.turns(&screen.state(&rules), &rules) {
+                feed.tell_turned(side, from, to);
             }
         }
         feed.is_locked(known.is_locked == Some(true));
@@ -254,7 +294,10 @@ mod tests {
     use super::*;
     use crate::{
         cli::switcher::Watched,
-        control::{Connect, Device, Input, Touch},
+        control::{
+            Connect, Device, Input, Touch,
+            tree::{Orientation, Surface},
+        },
         fake::Fake,
         notices::{Notice, Waited},
         phone::Point,
@@ -352,6 +395,31 @@ mod tests {
         async fn asks(&mut self) -> Vec<String> {
             self.device.ask_front().await.unwrap();
             self.told().await
+        }
+
+        /// Somebody reads the screen, which is turned like this.
+        async fn reads(&mut self, turned: Orientation) -> Vec<String> {
+            let surface = Surface {
+                is_of_an_app: true,
+                keyboard: None,
+            };
+            self.device.ask_front().await.unwrap();
+            let shown = self.screen.shown();
+            shown.was_read(surface, Some(turned), shown.asks());
+            self.device.ask_front().await.unwrap();
+            sleep(WHILE).await;
+            let mut all = Vec::new();
+            while let Ok(notice) = self.heard.try_recv() {
+                let told = serde_json::to_value(&notice).unwrap();
+                if notice.kind == Kind::OrientationChanged {
+                    let mut fields: Vec<_> = told.as_object().unwrap().keys().collect();
+                    fields.sort_unstable();
+                    assert_eq!(fields, ["at", "from", "seq", "to", "type", "v"]);
+                    let way = |name: &str| told[name].as_str().unwrap().to_owned();
+                    all.push(format!("{} {}", way("from"), way("to")));
+                }
+            }
+            all
         }
 
         async fn taps(&mut self) {
@@ -516,6 +584,57 @@ mod tests {
             assert_eq!(desk.told().await, [""; 0]);
             assert_eq!(desk.waits(Kind::ScreenChanged).await, "unknown");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_is_told_once_something_read_the_screen() {
+        use Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut desk = Desk::ready(true).await;
+        // The first is no news.
+        assert_eq!(desk.reads(Portrait).await, [""; 0]);
+        assert_eq!(desk.reads(LandscapeLeft).await, ["portrait landscape_left"]);
+        assert_eq!(desk.reads(LandscapeLeft).await, [""; 0]);
+        assert_eq!(
+            desk.reads(LandscapeRight).await,
+            ["landscape_left landscape_right"]
+        );
+        // The next app says it too.
+        desk.shows(Front::Home).await;
+        assert_eq!(desk.reads(Portrait).await, ["landscape_right portrait"]);
+        assert_eq!(desk.waits(Kind::OrientationChanged).await, "unknown");
+
+        // What the owner did meanwhile is no news.
+        desk.store.update(|state| state.take()).unwrap();
+        assert_eq!(desk.reads(LandscapeLeft).await, [""; 0]);
+        desk.store.update(|state| state.give()).unwrap();
+        assert_eq!(desk.reads(LandscapeRight).await, [""; 0]);
+
+        // A login tells nothing, and what was told before it still counts after it.
+        let login = desk.logins.begin(&desk.screen);
+        assert_eq!(desk.reads(Portrait).await, [""; 0]);
+        drop(login);
+        assert_eq!(desk.reads(Portrait).await, ["landscape_right portrait"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn how_the_screen_was_turned_in_a_hidden_app_is_told_to_nobody() {
+        use Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut desk = Desk::ready(true).await;
+        screens::close(desk.store.dir(), SHOP, None).unwrap();
+        desk.reads(Portrait).await;
+        for hidden in [SHOP, BANK] {
+            desk.shows(app(hidden)).await;
+            assert_eq!(desk.reads(LandscapeLeft).await, [""; 0], "{hidden}");
+            desk.shows(app(NOTES)).await;
+            assert_eq!(desk.reads(Portrait).await, [""; 0], "{hidden}");
+        }
+        desk.shows(app(SHOP)).await;
+        assert_eq!(desk.reads(LandscapeLeft).await, [""; 0]);
+        desk.shows(app(NOTES)).await;
+        assert_eq!(
+            desk.reads(LandscapeRight).await,
+            ["portrait landscape_right"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
