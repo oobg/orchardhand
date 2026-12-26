@@ -226,7 +226,12 @@ Never repeat a press because speech failed. Tested with a pretend iPhone and voi
 
 `Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they
 happen. Subscribe before you send an input, because earlier events are not repeated.
-`ohand events --json` prints the same objects.
+When `ohand serve` is off, `ohand events --json` prints the same objects.
+
+Every subscriber to the same `Control` can see the app ID the caller supplied, even before a check or
+when the input is refused. They also receive the reason passed to `hand_over` in `control.taken`.
+Use a short code such as `taken_over`. Leave out app IDs, field contents and other private details.
+MCP waits and hooks receive separate notices without these values.
 
 As JSON, one event looks like this. The values are made up.
 
