@@ -619,7 +619,7 @@ impl Login {
                 warn(words, || {
                     say!(
                         "The invitation for {name:?} was used from {from}. If that was not your \
-                         agent, run `ohand connections` and `ohand disconnect <ID>`."
+                         agent, run `ohand connections` and `ohand disconnect <number>`."
                     );
                 });
             };

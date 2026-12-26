@@ -262,7 +262,7 @@ async fn the_key_is_made_far_away_and_the_helper_never_sees_it() {
             assert_eq!(with_it, [json!({"Event": {"Code": code}}).to_string()]);
         }
     }
-    // The entry is that of the pairing, under ohand's own name.
+    // The entry is that of the pairing, under the name for agents.
     let record = |key: &str| {
         ended
             .entry
@@ -272,7 +272,7 @@ async fn the_key_is_made_far_away_and_the_helper_never_sees_it() {
             .1
             .clone()
     };
-    assert_eq!(record("name"), "orchardhand");
+    assert_eq!(record("name"), super::AGENT_NAME);
     assert_eq!(
         Some(&*record("identifier")),
         saved["identifier"].as_string()
@@ -431,7 +431,10 @@ async fn after_a_code_nobody_says_that_nothing_was_paired() {
             }
         };
         for why in timeout(Duration::from_secs(40), all).await.unwrap() {
-            assert!(why.contains("look for orchardhand in its list"), "{why}");
+            assert!(
+                why.contains("look for orchardhand agent in its list"),
+                "{why}"
+            );
             assert!(!why.contains("Nothing was paired"), "{why}");
         }
     }

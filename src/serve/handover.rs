@@ -407,7 +407,6 @@ fn has_control(dir: &Path) -> Option<bool> {
     has_control_after(dir, || sleep(BETWEEN))
 }
 
-/// The same with what happens between two looks.
 fn has_control_after(dir: &Path, mut pause: impl FnMut()) -> Option<bool> {
     let look = || {
         let is_marked = Marks::read(dir).ok()?.are_there();
@@ -549,15 +548,14 @@ mod tests {
         let state = fs::read(&file).unwrap();
         fs::write(&file, "{").unwrap();
         assert!(is_blocked(store.dir()));
-        // It can be read again after the third pause.
-        let mut pauses = 0;
+        let mut looks = 1;
         let known = has_control_after(store.dir(), || {
-            pauses += 1;
-            if pauses == 3 {
+            looks += 1;
+            if looks == LOOKS {
                 fs::write(&file, &state).unwrap();
             }
         });
-        assert_eq!((known, pauses), (Some(false), 3));
+        assert_eq!((known, looks), (Some(false), LOOKS));
         fs::remove_file(&file).unwrap();
         assert!(!is_blocked(store.dir()));
         assert_eq!(has_control(store.dir()), Some(false));

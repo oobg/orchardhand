@@ -46,11 +46,18 @@ use super::{
     zones,
 };
 use crate::{
-    control::{Connect, Control, Limits, Link, Services, event::Kind as Told, iphone::Tailscale},
+    control::{
+        Connect, Control, Halt, Limits, Link, Services, event::Kind as Told, iphone::Tailscale,
+    },
     ending::asked_to_end,
     hooks,
     phone::{Error, Result},
-    serve::{desk, handover, state::Store},
+    serve::{
+        desk::{self, Login, Logins},
+        handover,
+        state::Store,
+    },
+    vault::{OnePassword, Vault},
 };
 
 /// Hidden from the help, because only `ohand` itself uses it.
@@ -197,10 +204,21 @@ pub async fn keep_with_patience<C: Connect>(
     idle: Duration,
     patience: Duration,
 ) -> io::Result<()> {
+    keep_with(dir, address, connect, idle, Arc::new(OnePassword)).await
+}
+
+/// With passwords from there. Whoever calls this has the right to keep it.
+pub(crate) async fn keep_with<C: Connect>(
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+    vault: Arc<dyn Vault>,
+) -> io::Result<()> {
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
-    let session = Session::start(connect, Limits::default(), rules.clone());
+    let session = Session::start(connect, Limits::default(), rules.clone()).with_vault(vault);
     let off_limits = zones::off_limits(dir.to_owned(), &address);
     session.control().avoiding(off_limits);
     let learning = times::follow(
@@ -219,6 +237,7 @@ pub async fn keep_with_patience<C: Connect>(
         steps: session.steps(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
+        logins: Logins::default(),
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
@@ -317,6 +336,8 @@ struct Keeper {
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
+    /// So that turning the screen off ends them.
+    logins: Logins,
     /// The latest take after which everything stopped.
     stopped_for: StdMutex<Option<u64>>,
     /// For what its inputs may leave down.
@@ -532,8 +553,10 @@ impl Keeper {
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
-            ToKeeper::Follow { .. } => return tell_states(&self.screen, &self.rules, client).await,
-            ToKeeper::Moves { .. } => return tell_moves(&self.screen, client).await,
+            ToKeeper::Follow { .. } => {
+                return tell_states(&self.screen, &self.rules, &self.logins, client).await;
+            }
+            ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -548,6 +571,8 @@ impl Keeper {
                 Err(why) => FromKeeper::Refused(why),
             },
             ToKeeper::LeftOut { name, .. } => FromKeeper::LeftOut(self.steps.kept(&name)),
+            // `Stop` ends everything here.
+            ToKeeper::EndLogin => FromKeeper::LoginEnded(false),
             // Only means something after another message.
             ToKeeper::Enough => return,
             ToKeeper::Watch { .. } => {
@@ -645,6 +670,13 @@ impl Keeper {
                 return;
             }
         };
+        let is_login = matches!(request, Request::Login { .. });
+        if request.only_locks() {
+            // No password goes out while the owner waits for the screen to turn off.
+            self.logins.end();
+        }
+        let login = is_login.then(|| self.logins.comes());
+        let ending = login.as_ref().map(Login::ends).unwrap_or_default();
         let mut turn = std::pin::pin!(async {
             let session = self.session.lock().await;
             let input = match request.only_locks() {
@@ -702,13 +734,21 @@ impl Keeper {
                 let _ = say.send(message.to_owned());
             };
             let telling = Telling::begin(&self.control, request);
+            session.stop_with(Halt::default(), ending.clone());
+            let _running = is_login.then(|| self.logins.begin());
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
+            let mut stopping = std::pin::pin!(async {
+                ending.cancelled().await;
+                desk::stop(&self.control).await
+            });
+            let mut is_stopped = false;
             loop {
                 tokio::select! {
                     biased;
                     Some(message) = said.recv() => {
                         wire::send(&mut to, &FromKeeper::Say(message), &[]).await.ok()?;
                     }
+                    _ = &mut stopping, if !is_stopped => is_stopped = true,
                     answer = &mut working => {
                         telling.end(&answer);
                         // Otherwise the next take or the end of this process tells.
@@ -727,7 +767,7 @@ impl Keeper {
             _ = &mut leaves => None,
             () = self.ending.cancelled() => None,
         };
-        drop(leaves);
+        drop((leaves, login));
         if let Some((mut answer, mut to, _sending)) = finished {
             let attachment = answer.attachment();
             let done = FromKeeper::Done(Box::new(answer));
@@ -831,14 +871,22 @@ pub(crate) async fn pass_on(control: &Control, client: Server) {
 
 /// Tells a client what is known about the screen, and again whenever that is something
 /// else, until it leaves.
-pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) {
+///
+/// While a login runs, it tells nothing. Otherwise others could count what happens there.
+pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, logins: &Logins, client: Server) {
     let (mut from, mut to) = tokio::io::split(client);
     let telling = async {
         let mut state = screen.state(rules);
         loop {
             let message = FromKeeper::State(Box::new(state.clone()));
             wire::send(&mut to, &message, &[]).await?;
-            state = screen.other_than(&state, rules).await;
+            state = loop {
+                let other = screen.other_than(&state, rules).await;
+                if !logins.is_running() {
+                    break other;
+                }
+                logins.over().await;
+            };
         }
         #[allow(unreachable_code)]
         io::Result::Ok(())
@@ -849,13 +897,15 @@ pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, client: Server) 
     }
 }
 
-/// Tells a client whenever something on the screen moved, until it leaves.
-pub(crate) async fn tell_moves(screen: &Memory, client: Server) {
+/// Tells a client whenever something on the screen moved, until it leaves. Everything from
+/// while a login runs is told once, when it is over.
+pub(crate) async fn tell_moves(screen: &Memory, logins: &Logins, client: Server) {
     let (mut from, mut to) = tokio::io::split(client);
     let telling = async {
         let mut since = Instant::now();
         loop {
             screen.moved(since).await;
+            logins.over().await;
             since = Instant::now();
             wire::send(&mut to, &FromKeeper::Moved, &[]).await?;
         }
@@ -932,20 +982,23 @@ pub async fn ask(
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    ask_until(&CancellationToken::new(), dir, address, request, say, began).await
+    let stop = CancellationToken::new();
+    ask_until(&stop, dir, address, request, None, say, began).await
 }
 
 /// The same, until the person stops it with `stop`. Then the answer says that nothing was
-/// sent only if the background process says that the request had not begun.
+/// sent only if the background process says that the request had not begun. `since`: what
+/// [`Rules::arrive`] said when the command began that this request belongs to.
 pub async fn ask_until(
     stop: &CancellationToken,
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
-    let asked = ask_and_wait(stop, dir, address, request, say, began);
+    let asked = ask_and_wait(stop, dir, address, request, since, say, began);
     let given_up = async {
         stop.cancelled().await;
         sleep(STOPPED).await;
@@ -970,6 +1023,7 @@ async fn ask_and_wait(
     dir: &Path,
     address: &Address,
     request: &Request,
+    asked: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -1005,7 +1059,7 @@ async fn ask_and_wait(
     };
     tokio::select! {
         biased;
-        answer = pass(stop, dir, address, request, &hears, &begins) => answer,
+        answer = pass(stop, dir, address, request, asked, &hears, &begins) => answer,
         () = slow => unreachable!("never ends"),
     }
 }
@@ -1015,6 +1069,7 @@ async fn pass(
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     say: &(dyn Fn(&str) + Sync),
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
@@ -1026,7 +1081,7 @@ async fn pass(
     };
     // Whoever answers may only be there after the owner took control and returned it.
     let mut asked = match Rules::in_folder(dir.to_owned()).arrive() {
-        Ok(asked) => Some(asked),
+        Ok(asked) => since.or(Some(asked)),
         Err(_) if request.only_locks() => None,
         Err(why) => return Ok(Answer::refused(request, why)),
     };
@@ -1458,6 +1513,20 @@ pub async fn stop(dir: &Path) -> Result<bool> {
         Stopped::Ended => Ok(true),
         Stopped::Refused(why) => Err(Error::Invalid(why)),
     }
+}
+
+/// Ends an `ohand login` that the server is running, and nothing else. `false` when there
+/// was none.
+pub async fn end_login(dir: &Path) -> bool {
+    let answer = async {
+        let mut server = wire::connect(dir).await.ok()?;
+        wire::send(&mut server, &ToKeeper::EndLogin, &[])
+            .await
+            .ok()?;
+        wire::receive(&mut server).await.ok()
+    };
+    let answer = timeout(HEARING, answer).await;
+    matches!(answer, Ok(Some((FromKeeper::LoginEnded(true), _))))
 }
 
 pub async fn stop_unless_served(dir: &Path) -> Result<Stopped> {
