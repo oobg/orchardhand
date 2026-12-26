@@ -313,11 +313,11 @@ While it is on:
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
   [wait until you turn on](reference/events.md#one-element) one of these switches.
-- They can also scroll there, with `ohand swipe up --screen` or `iphone_scroll` with `screen`. The finger only goes down
-  on a row that `ohand` knows, that is all on the screen and that is no switch, with nothing else in the same place but text. Without such a row where a
-  swipe begins, nothing is sent, and never on a screen with a slider. So the screens of Wi-Fi and of Display & Brightness
-  do not scroll. When something on the screen changed since it was read, nothing is sent either, and the agent learns
-  only that it changed, or over MCP the rows that are there now. This was only tried with a pretend iPhone.
+- Agents can scroll with `ohand swipe up --screen` or `iphone_scroll` with `screen`. A swipe can only start on a
+  known, fully visible row without a switch. Only text may overlap the starting point. If there is no such row
+  or the screen has a slider, nothing is sent. So the screens of Wi-Fi and Display & Brightness do not scroll.
+  If the screen has changed since the agent read it, nothing is sent either. The command reports the change.
+  Over MCP, the agent can also see the known rows on the new screen. This was only tried with a pretend iPhone.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap and scroll nothing, not even the way back.

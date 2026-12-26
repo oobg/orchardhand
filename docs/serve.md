@@ -145,9 +145,10 @@ One of the two is always needed, and never both.
 
 ### Scroll without a picture
 
-`iphone_scroll` with `{ "direction": "down", "screen": "7f3a9c21-13", "answer": "text" }` scrolls on a screen that the agent
-has read, and the answer has what is there afterwards, with its number. It works like
-[`ohand swipe --screen`](cli.md#look-then-act), and `down` is toward the end of the content.
+Give `iphone_scroll` the `screen` number from `iphone_read_screen`. For example,
+`{ "direction": "down", "screen": "7f3a9c21-13", "answer": "text" }` shows more of the content below,
+like [`ohand swipe up --screen`](cli.md#look-then-act). The answer lists what is on the screen afterwards
+and gives its new number.
 
 `screen` has the same limits as for a tap by name, and the agent needs both permissions. Each number is good for one scroll.
 If the screen says something else by then, nothing is scrolled, and the answer has the new screen with its number.
@@ -370,7 +371,7 @@ the person who has the iPhone to tap it.
 
 | Step | What it does |
 | --- | --- |
-| `tap`, `scroll` | the same as the single tools. A point and a scroll need `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
+| `tap`, `scroll` | In a batch, a tap at a point and a scroll need `capture`. Only the single `iphone_scroll` tool accepts `screen` for a scroll. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
