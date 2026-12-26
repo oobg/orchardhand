@@ -56,9 +56,12 @@ touches to other apps. We found no public entitlement to add that ability.
 
 Local capture and recognition need no listener, VPN, Wi-Fi or cellular
 connection. An existing VPN can stay configured. We did not test coexistence.
-Wi-Fi may reach a paired host on the same LAN. Cellular alone provides no
-such LAN path. A reachable private network can carry traffic to a host on
-either connection, but the host and trust are still required. Network
+Our [computer setup](start/connect.md) pairs over the same Wi-Fi or by
+cable. On Wi-Fi the paired computer can then request a connection. We have
+seen iOS refuse new connections on cellular even with a working VPN.
+Approval in Settings or VPN access alone proves no connection. The host
+checks the responding phone against its pairing record. Disconnecting
+that computer leaves no host for this path. Network
 Extensions and Personal VPN require separate capabilities unavailable to
 a free team. Neither is required here.
 
