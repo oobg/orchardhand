@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use super::{
     choose,
     saved::{self, Address, write_new},
+    update,
 };
 use crate::{
     ending::asked_to_end,
@@ -42,7 +43,7 @@ async fn run(
         }
     };
     let mut paired = far::through(invitation, proxy, &tell).await?;
-    if let Err(e) = write_new(file, &paired.pairing.to_bytes()) {
+    if let Err(e) = keep(dir, file, &paired.pairing.to_bytes()) {
         paired.tell(Tried::NotSaved).await;
         return Err(Error::Invalid(format!(
             "cannot write {}: {e}. The iPhone now lists a pairing that this computer lost. Ask \
@@ -93,6 +94,19 @@ async fn run(
     choose(dir, &address).await?;
     println!("Saved. Commands without options now use this iPhone.");
     println!("Now run `ohand help` once to see how to use it.");
+    Ok(())
+}
+
+/// Whatever comes after it, `ohand update` then knows whose computer this is. The iPhone has
+/// the pairing already, so only the file itself has to work.
+fn keep(dir: &Path, file: &Path, pairing: &[u8]) -> io::Result<()> {
+    write_new(file, pairing)?;
+    if let Err(e) = update::note_agents(dir) {
+        println!(
+            "`ohand update` could not note that this is the computer of an agent: {e}. Do not \
+             install a new version yourself. Only your user decides that."
+        );
+    }
     Ok(())
 }
 
@@ -241,6 +255,23 @@ mod tests {
         assert!(why("no-such-folder/a.plist").contains("no folder no-such-folder."));
         assert!(why("~/a.plist").ends_with("instead of ~"));
         assert!(check_new("no-such-file.plist".into()).is_ok());
+    }
+
+    #[test]
+    fn the_new_pairing_is_kept_even_when_nothing_else_can_be() {
+        let folder = std::env::temp_dir().join(format!("ohand-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let (dir, file) = (folder.join("state"), folder.join("a.plist"));
+        keep(&dir, &file, b"key").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"key");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Never over another one. And where a file is in the way, there is no such folder.
+        assert!(keep(&dir, &file, b"new").is_err());
+        let other = folder.join("b.plist");
+        keep(&file, &other, b"new").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"new");
+        assert_eq!(std::fs::read(&file).unwrap(), b"key");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

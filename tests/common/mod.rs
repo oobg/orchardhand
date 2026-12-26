@@ -659,7 +659,14 @@ pub async fn keep_claimed(
 ) -> JoinHandle<std::io::Result<()>> {
     let (dir, address, phone) = (folder.0.clone(), save(folder), phone.clone());
     let keeping = async move { keeper::keep_claimed(claim, &dir, address, phone, idle).await };
-    let keeping = tokio::spawn(keeping);
+    has_begun(folder, tokio::spawn(keeping)).await
+}
+
+/// Until it answers commands.
+pub async fn has_begun(
+    folder: &Folder,
+    keeping: JoinHandle<std::io::Result<()>>,
+) -> JoinHandle<std::io::Result<()>> {
     wait_while!({
         assert!(!keeping.is_finished());
         keeper::describe(&folder.0).await.is_none()

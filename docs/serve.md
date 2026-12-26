@@ -87,14 +87,14 @@ not supported.
 | `iphone_next_request`, `iphone_answer_request` | get what the user [asked for by voice](guides/ask-by-voice.md#for-agents), and answer. Only for agents that the user chose with `ohand ask allow` |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
-A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
+A tap at a point and a scroll name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `"answer": "nothing"` skips it, which is faster when the agent does not need to look.
 
 `iphone_open_app`, `iphone_tap`, `iphone_scroll`, `iphone_enter_text` and `iphone_batch` answer with what `answer` says: `"picture"` (the default), `"text"`,
 `"choices"` (a [short list](#short-lists)) or `"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
-[tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
+[tap by name](#tap-by-name) or [a text](#type-without-a-picture) can follow without another request. It is read when the screen is still, or after a second.
 When a tap, scroll or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
@@ -125,6 +125,23 @@ For a field without a name, `{ "type": "search_field", "screen": "7f3a9c21-12" }
 The agent needs both permissions, because the answer says what is on the screen. The activity log and the owner's page
 do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
 with `iphone_read_screen` is enough before the next tap by name.
+
+### Type without a picture
+
+1. `iphone_tap` with `{ "name": "Message", "screen": "7f3a9c21-12", "answer": "text" }` puts the cursor into the field.
+2. `iphone_enter_text` with `{ "text": "Hello", "screen": "7f3a9c21-13", "answer": "text" }` types on the screen from that
+   answer. It works like [`ohand type --screen`](cli.md#look-then-act), so `keyboard` is not needed.
+
+`screen` has the same limits as for a tap by name, and the agent needs both permissions. Text only goes into the field that has the cursor on that
+screen, and never into one for a password or one that may be. If the screen says something else by then, nothing is
+typed, and the answer has the new screen with its number.
+
+The field is read again afterwards. `detail` says whether all of the text is there, or what is different. It never
+repeats the text. When nobody could check it, `detail` says that too.
+This was only tried with a pretend iPhone.
+
+Instead of `screen`, an agent can still give the `capture` of a picture that shows the cursor, and the `keyboard` in it.
+One of the two is always needed, and never both.
 
 ### Short lists
 
@@ -277,8 +294,8 @@ the person who has the iPhone to tap it.
 
 | Step | What it does |
 | --- | --- |
-| `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
-| `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
+| `tap`, `scroll` | the same as the single tools. A point and a scroll need `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
+| `type` | types into the field that the step before it tapped, or into the one with this `name` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
 | `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
@@ -286,6 +303,19 @@ the person who has the iPhone to tap it.
 | `repeat_until_name` | does its `steps` again and again, such as a scroll, until something with this `name`, `type` or both is on the screen |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
+
+A batch needs no `capture` when it has no point and no scroll, and its first step, apart from waiting, taps by name or
+goes to an app or the Home Screen. It can then type too, as `ohand run` does:
+
+```json
+{
+  "steps": [
+    { "action": "tap", "name": "Message" },
+    { "action": "type", "text": "Hello" }
+  ],
+  "answer": "text"
+}
+```
 
 ```json
 { "action": "if_name", "name": "Not now", "then": [{ "action": "tap", "name": "Not now" }] }
