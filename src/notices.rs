@@ -49,11 +49,11 @@ pub enum Kind {
     #[serde(rename = "app.changed")]
     #[value(name = "app.changed")]
     AppChanged,
-    /// Something on the screen changed, in an app that is not protected
+    /// Something changed on the screen of an unprotected app
     #[serde(rename = "screen.changed")]
     #[value(name = "screen.changed")]
     ScreenChanged,
-    /// The screen turned. Noticed only when something reads the screen
+    /// The screen turned, once it is read
     #[serde(rename = "orientation.changed")]
     #[value(name = "orientation.changed")]
     OrientationChanged,
@@ -61,7 +61,7 @@ pub enum Kind {
     #[serde(rename = "phone.locked")]
     #[value(name = "phone.locked")]
     Locked,
-    /// Something else is known about the screen. `ohand state` says what
+    /// Something else is known about the screen, see `ohand state`
     #[serde(rename = "screen.state")]
     #[value(name = "screen.state")]
     ScreenState,

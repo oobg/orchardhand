@@ -2060,7 +2060,10 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
     assert_eq!(hear(LandscapeLeft, 30).await, [told, told]);
     assert_eq!(state(&other).await, "landscape_left");
 
-    agent_logs_in(&both).await;
+    // In landscape no password is typed.
+    reads(Portrait).await;
+    let login = agent_logs_in(&both).await;
+    assert_eq!(login["structuredContent"]["outcome"], "sent", "{login}");
     assert_eq!(hear(LandscapeRight, 3).await, ["- -", "- -"]);
     assert_eq!(state(mine).await, "landscape_right");
     assert_eq!(state(&other).await, "unknown");
@@ -2068,7 +2071,7 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
     // Nothing in the next app says how it was in that one.
     let mut heard = both.server.feed.listen();
     both.server.phone.shows(RawTree {
-        orientation: Some(Portrait),
+        orientation: Some(LandscapeLeft),
         ..sign_in()
     });
     goes_to(&both, MAPS_APP).await;
@@ -2080,5 +2083,5 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
             turns.push((told["from"].clone(), told["to"].clone()));
         }
     }
-    assert_eq!(turns, [(json!("landscape_left"), json!("portrait"))]);
+    assert_eq!(turns, [(json!("portrait"), json!("landscape_left"))]);
 }
