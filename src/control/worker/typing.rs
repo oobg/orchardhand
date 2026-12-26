@@ -203,6 +203,16 @@ impl<C: Connect> Worker<C> {
         strokes: &[Stroke],
         known: Option<Instant>,
     ) -> Result<(), Reason> {
+        self.press_sequence(expect, strokes, known, &mut None).await
+    }
+
+    pub(super) async fn press_sequence(
+        &mut self,
+        expect: &Expect,
+        strokes: &[Stroke],
+        known: Option<Instant>,
+        continuity: &mut Option<Continuity>,
+    ) -> Result<(), Reason> {
         // Return or a shortcut can do more harm than a letter.
         let is_text = keys::is_text(strokes);
         let fresh = if is_text {
@@ -225,7 +235,14 @@ impl<C: Connect> Worker<C> {
         let mut down = Zeroizing::new(Vec::with_capacity(16));
         let mut behind = Duration::ZERO;
         let mut result = self
-            .send_keys(expect, &plan.frames, is_text, known, &mut down, &mut behind)
+            .send_keys(
+                expect,
+                &plan.frames,
+                (is_text, continuity),
+                known,
+                &mut down,
+                &mut behind,
+            )
             .await;
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
@@ -256,7 +273,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         frames: &[Frame],
-        is_text: bool,
+        (is_text, continuity): (bool, &mut Option<Continuity>),
         known: Instant,
         down: &mut Vec<u8>,
         behind: &mut Duration,
@@ -286,10 +303,22 @@ impl<C: Connect> Worker<C> {
             if proof.is_answered() {
                 self.take_answer(&mut proof, expect).await?;
             }
-            if frame.starts > 0 && self.has_doubt(&proof, frame.starts) {
-                // A key that stays down would repeat.
+            // A modifier and its letter start together for accounting, but
+            // the second report adds a key too. Never obstruct a release.
+            let adds = frame.down.iter().any(|k| !down.contains(k));
+            loop {
+                if adds && let Some(state) = continuity {
+                    self.check_continuity(state, &mut proof, expect, down, frame.starts == 0)
+                        .await?;
+                }
+                if frame.starts == 0 || !self.has_doubt(&proof, frame.starts) {
+                    break;
+                }
                 self.set_keys(&[], down).await?;
                 self.make_sure(&mut proof, expect, frame.starts).await?;
+            }
+            if adds && let Some(state) = continuity {
+                state.started = true;
             }
             proof.sent += frame.starts;
             if std::ptr::eq(frame, &frames[0]) {
@@ -316,6 +345,169 @@ impl<C: Connect> Worker<C> {
             }
         }
         Ok(())
+    }
+
+    // Capture both kinds of source before reading the field. A legacy
+    // receiver obtained later might belong to the very first listener.
+    pub(super) fn text_start(&mut self) -> Continuity {
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        let legacy = if revision.is_none() {
+            self.device.as_mut().and_then(Device::fronts)
+        } else {
+            None
+        };
+        let mut pending = revision.as_ref().is_some_and(|r| r.unclear);
+        let since = legacy.as_ref().and_then(|rx| {
+            rx.borrow().as_ref().map(|h| {
+                pending |= matches!(h.front, Front::Unclear(_));
+                h.since
+            })
+        });
+        Continuity {
+            connection: self.connection.load(Ordering::Acquire),
+            pending,
+            revision,
+            legacy,
+            since,
+            started: false,
+            closed: false,
+        }
+    }
+
+    pub(super) fn text_continuity(
+        &mut self,
+        strokes: &[Stroke],
+        mut initial: Continuity,
+    ) -> Option<Continuity> {
+        // Bind the first listener before arming, but count all its news
+        // from the start. A replacement during arming is a different source.
+        let absent = initial.revision.is_none() && initial.legacy.is_none();
+        if absent {
+            let mut first = self.text_start();
+            if let Some(revision) = &mut first.revision {
+                revision.observed = 0;
+                revision.doubts = 0;
+            }
+            first.connection = initial.connection;
+            initial = first;
+        }
+        let count: usize = strokes
+            .iter()
+            .map(|s| 1 + usize::from(s.modifier.is_some()))
+            .sum();
+        // A layout change can become Control-Space after the field check.
+        // Keep one history even for a short text that crosses that boundary.
+        let waiting_for_first =
+            absent || initial.revision.as_ref().is_some_and(|r| r.observed == 0);
+        if !initial.pending
+            && !waiting_for_first
+            && count <= self.limits.unproven_keys
+            && !strokes
+                .iter()
+                .any(|s| matches!(*s, Stroke::SWITCH | Stroke::SLOW_SWITCH))
+        {
+            return None;
+        }
+        Some(initial)
+    }
+
+    /// Only local state is read in the ordinary case. An unclear interval
+    /// requires an answer to a request made after observing that interval.
+    async fn check_continuity(
+        &mut self,
+        state: &mut Continuity,
+        proof: &mut Proof,
+        expect: &Expect,
+        down: &mut Vec<u8>,
+        chord: bool,
+    ) -> Result<(), Reason> {
+        loop {
+            self.still_wanted()?;
+            if state.connection != self.connection.load(Ordering::Acquire) {
+                return Err(Reason::Interrupted);
+            }
+            let current = self.device.as_ref().and_then(Device::front_revision);
+            match (&state.revision, &current) {
+                (Some(old), Some(now)) => {
+                    if old.source != now.source
+                        || now.different > old.observed
+                        || (now.observed > old.observed
+                            && now
+                                .last
+                                .as_deref()
+                                .is_some_and(|front| !is_expected(front, expect)))
+                    {
+                        return Err(Reason::Interrupted);
+                    }
+                    state.pending |= old.doubts != now.doubts;
+                }
+                // Arming may start the first listener. Everything in its
+                // history then belongs to this request.
+                (None, Some(now)) if !state.started && state.legacy.is_none() => {
+                    if now.different > 0
+                        || now
+                            .last
+                            .as_deref()
+                            .is_some_and(|front| !is_expected(front, expect))
+                    {
+                        return Err(Reason::Interrupted);
+                    }
+                    state.pending |= now.doubts > 0;
+                }
+                // Losing the entire history can hide a change and return.
+                // A closed listener retaining its final revision instead
+                // takes the doubts path above.
+                (None, Some(_)) | (Some(_), None) => return Err(Reason::Interrupted),
+                (None, None) => {
+                    if let Some(fronts) = &state.legacy {
+                        let current = self.device.as_mut().and_then(Device::fronts);
+                        if current.as_ref().is_some_and(|rx| !rx.same_channel(fronts)) {
+                            return Err(Reason::Interrupted);
+                        }
+                        if !state.closed && current.is_none() {
+                            state.closed = true;
+                            state.pending = true;
+                        }
+                        if let Some(h) = fronts.borrow().as_ref() {
+                            match state.since.replace(h.since) {
+                                None if is_expected(&h.front, expect) => {}
+                                None if matches!(h.front, Front::Unclear(_)) => {
+                                    state.pending = true
+                                }
+                                Some(since) if since == h.since => {}
+                                _ => return Err(Reason::Interrupted),
+                            }
+                        }
+                    }
+                }
+            }
+            state.revision = current;
+            if !state.pending {
+                return Ok(());
+            }
+            if chord {
+                // Releasing and pressing the modifier again would repeat input.
+                return Err(Reason::Interrupted);
+            }
+            if !down.is_empty() {
+                self.set_keys(&[], down).await?;
+            }
+            // Drain an earlier question but never let it clear this doubt.
+            let fresh = proof.question.is_none();
+            if fresh {
+                self.ask_about(proof)?;
+            }
+            while !proof.is_answered() {
+                self.hold(NOTICE).await?;
+            }
+            self.take_answer(proof, expect).await?;
+            if fresh {
+                if proof.asked.elapsed() > self.limits.fresh {
+                    return Err(Reason::TooSlow);
+                }
+                state.pending = false;
+            }
+        }
     }
 
     /// Whether news alone is enough, because it comes sooner than an answer would.
@@ -426,6 +618,16 @@ impl<C: Connect> Worker<C> {
         down.retain(|k| keys.contains(k));
         Ok(())
     }
+}
+
+pub(super) struct Continuity {
+    connection: u64,
+    revision: Option<crate::control::FrontRevision>,
+    legacy: Option<crate::control::Fronts>,
+    since: Option<Instant>,
+    started: bool,
+    closed: bool,
+    pending: bool,
 }
 
 /// Which keys certainly went to the right app.

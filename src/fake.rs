@@ -141,6 +141,7 @@ struct State {
     screen: watch::Sender<Scene>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
+    log: crate::control::FrontLog,
     /// Its video does not say when a picture was made.
     is_undated: bool,
     /// Happen once.
@@ -219,6 +220,7 @@ impl Default for Fake {
                 ..Scene::default()
             }),
             heard: None,
+            log: Default::default(),
             is_undated: false,
             before_input: None,
             during_input: None,
@@ -393,7 +395,11 @@ impl Fake {
 
     /// From now on it tells on its own what is in front, like a real one.
     pub fn tells(&self) {
-        self.state().heard = Some(watch::Sender::new(None));
+        {
+            let mut s = self.state();
+            s.log = Default::default();
+            s.heard = Some(watch::Sender::new(None));
+        }
         let phone = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             while let Some(phone) = phone.upgrade().map(Self) {
@@ -411,12 +417,15 @@ impl Fake {
         };
         let (now, front) = (tokio::time::Instant::now(), state.front.clone());
         let last = heard.borrow().clone().filter(|last| last.front == front);
-        heard.send_replace(Some(Heard {
-            front,
-            since: last.map_or(now, |last| last.since),
-            asked: now,
-            moving_since: None,
-        }));
+        heard.send_modify(|slot| {
+            state.log.record(&front);
+            *slot = Some(Heard {
+                front,
+                since: last.map_or(now, |last| last.since),
+                asked: now,
+                moving_since: None,
+            });
+        });
     }
 
     /// Does this once while the iPhone gets ready for the next touch or key. By then
@@ -840,6 +849,11 @@ impl Device for Fake {
 
     fn is_flickering(&mut self) -> bool {
         false
+    }
+
+    fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        let s = self.state();
+        s.heard.as_ref().map(|_| s.log.revision())
     }
 
     fn fronts(&mut self) -> Option<Fronts> {

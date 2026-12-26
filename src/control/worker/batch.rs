@@ -870,6 +870,7 @@ impl<C: Connect> Worker<C> {
                 let tapped = run.tapped.take();
                 (run.typed, self.written) = (None, None);
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
+                let initial = self.text_start();
                 let result = async {
                     if run.sent && field == Field::Read {
                         self.wait_for_keyboard(&expect).await?;
@@ -883,7 +884,8 @@ impl<C: Connect> Worker<C> {
                         }),
                         _ => None,
                     };
-                    self.type_text(request, run.after(), found).await
+                    self.type_text(request, run.after(), found, Some(initial))
+                        .await
                 }
                 .await;
                 let result = self.explain(result).await;

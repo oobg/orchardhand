@@ -18,7 +18,7 @@ use super::{
     archive::{Archive, Item},
     dtx::{self, Inbox, Received},
 };
-use crate::control::{Front, Fronts, Heard};
+use crate::control::{Front, FrontLog, Fronts, Heard};
 
 pub const SERVICE: &str = "com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote";
 const SWITCH: &str = "deviceSetAppMonitoringEnabled:";
@@ -81,6 +81,7 @@ pub trait Ask: Send + 'static {
 }
 
 pub struct Listener {
+    pub(super) log: FrontLog,
     heard: Fronts,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -95,6 +96,8 @@ impl Listener {
         O: Future<Output = io::Result<S>> + Send + 'static,
     {
         let (tx, heard) = watch::channel(None);
+        let log = FrontLog::default();
+        let writing = log.clone();
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let opened = async {
@@ -113,6 +116,7 @@ impl Listener {
             let mut session = Session {
                 ask: &ask,
                 heard: tx,
+                log: writing,
                 shown: None,
                 locked: false,
                 asked: Instant::now(),
@@ -129,11 +133,28 @@ impl Listener {
             // is gone fails at once.
             let _ = timeout(END, switch_off(&mut stream, &mut inbox, id)).await;
         });
-        Self { heard, stop, task }
+        Self {
+            heard,
+            stop,
+            task,
+            log,
+        }
     }
 
     pub fn is_live(&self) -> bool {
         !self.task.is_finished()
+    }
+
+    /// Keep the last changes visible even when the stream ends before the next key.
+    pub(super) fn revision(&self) -> crate::control::FrontRevision {
+        // The sender closes before the service finishes switching off.
+        let ended = self.heard.has_changed().is_err();
+        let mut revision = self.log.revision();
+        if ended {
+            revision.doubts += 1;
+            revision.unclear = true;
+        }
+        revision
     }
 
     /// `None` once it has ended.
@@ -170,6 +191,7 @@ impl Listener {
 struct Session<'a, A> {
     ask: &'a A,
     heard: watch::Sender<Option<Heard>>,
+    log: FrontLog,
     /// Not known before the first list, and after a message nobody could read.
     shown: Option<HashMap<i64, Shown>>,
     locked: bool,
@@ -361,6 +383,7 @@ impl<A: Ask> Session<'_, A> {
             if heard.is_none() && self.shown.is_none() {
                 return false;
             }
+            self.log.record(&front);
             let last = heard.take();
             let is_same = last.as_ref().is_some_and(|last| last.front == front);
             let since = last.filter(|_| is_same).map(|last| last.since);
@@ -732,15 +755,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn silence_ends_it_instead_of_looking_like_no_change() {
         let s = setup().await;
+        let before = s.listener.revision();
         s.orders.send(Do::Hush).ok().unwrap();
         let heard = s.listener.heard().unwrap();
         let last = heard.borrow().as_ref().unwrap().asked;
         assert_eq!(s.listener.front().await, None);
         assert!(last.elapsed() <= SILENT + BEAT * 2);
         assert!(s.listener.heard().is_none() && heard.has_changed().is_err());
+        let closed = s.listener.revision();
+        assert!(closed.unclear && closed.doubts > before.doubts);
+        assert!(s.listener.is_live());
         // It still tries to switch the notifications off, but not for long.
         sleep(END + Duration::from_millis(1)).await;
         assert!(!s.listener.is_live());
+        let after = s.listener.revision();
+        assert_eq!(before.source, after.source);
+        assert_eq!(after.doubts, closed.doubts);
     }
 
     #[tokio::test(start_paused = true)]

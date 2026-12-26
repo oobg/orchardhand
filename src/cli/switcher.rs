@@ -685,6 +685,10 @@ impl<D: Device> Device for Watched<D> {
         result
     }
 
+    fn front_revision(&self) -> Option<crate::control::FrontRevision> {
+        self.inner.front_revision()
+    }
+
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
     }

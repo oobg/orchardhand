@@ -56,6 +56,7 @@ impl<C: Connect> Worker<C> {
             submit: false,
         };
         check_text(&request)?;
+        let initial = self.text_start();
         let text = Some(&*request.text);
         let (expect, shown, found) = match self.read_again(typed.how, &typed.seen, text).await? {
             Again::Same(expect, shown, found) => (expect, shown, found),
@@ -73,7 +74,7 @@ impl<C: Connect> Worker<C> {
             expect: Some(expect),
             ..request
         };
-        self.type_text(request, after_keys(typed.wait), Some(found))
+        self.type_text(request, after_keys(typed.wait), Some(found), Some(initial))
             .await
     }
 
