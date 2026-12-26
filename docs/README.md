@@ -35,7 +35,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
 4. [Events](reference/events.md), and how to [wait for one or run a program](reference/events.md#wait-and-hooks)
 5. [`ohand status`](reference/status.md): why the iPhone cannot be controlled, and what to do
 6. [`ohand state`](reference/state.md): what `ohand` last knew about the screen
-7. [Learned times](reference/learned-times.md): what `ohand stats` stores, and how it will be used
+7. [Learned times](reference/learned-times.md): what `ohand stats` stores
 
 ## Safety
 
@@ -73,5 +73,4 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#107](https://github.com/oobg/orchardhand/issues/107) |
 | Set up with one command | [#111](https://github.com/oobg/orchardhand/issues/111) |

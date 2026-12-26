@@ -781,7 +781,7 @@ impl Keeper {
             };
             let telling = Telling::begin(&self.control, request);
             session.stop_with(Halt::default(), ending.clone());
-            let _running = is_login.then(|| self.logins.begin());
+            let _running = is_login.then(|| self.logins.begin(&self.screen));
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             let mut stopping = std::pin::pin!(async {
                 ending.cancelled().await;
@@ -952,11 +952,7 @@ pub(crate) async fn tell_event(
     client: Server,
 ) {
     let (mut from, mut to) = tokio::io::split(client);
-    let hides = |app: &str| {
-        // The owner may have protected it just now.
-        let is_protected = rules.read().map_or(true, |policy| policy.protects(app));
-        is_protected || screens::is_closed(rules.folder(), app)
-    };
+    let hides = |app: &str| screens::is_unnamed(rules, app);
     let telling = async {
         let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
         let told = FromKeeper::Told(waited.await.into());

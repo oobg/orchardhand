@@ -229,8 +229,9 @@ The page is in Korean when that is the language of the computer that runs `ohand
 reasons why one of your own commands was not sent are only in English.
 
 Screen readers hear when control changes, when the iPhone is out of reach for 10 seconds or back, and why there is no
-picture if that stays so for 3 seconds. They do not hear every pause of an agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
-control back. This was not tried with a real screen reader yet.
+picture if that stays so for 3 seconds. When it is back, they hear that once. They do not hear every pause of an agent. If
+something may still be held down on the iPhone, the page says so and how to clear it, also when you did not take control,
+and after you gave it back. This was not tried with a real screen reader yet.
 
 Nothing is shown only by a color or by something that moves:
 
@@ -253,12 +254,20 @@ same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothin
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
-- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- **The video of a real iPhone was only tried in Chrome**, with one iPhone, and not in Safari. `--fake` shows a pretend one.
+- When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
+  address.
+- The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
+- While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
+- A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
+  still picture every few seconds.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
   app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
+- **Run `ohand take` before you type a password by hand.** Otherwise the page can show it, with the keyboard and the keys
+  that you press.
+- Notifications of a protected app can be on the page, as banners over other apps and on the lock screen.
 - **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards. From then on
   it leaves out pictures that do not say when they were made, and says so.
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
@@ -294,9 +303,10 @@ While it is on:
   everything works for 5 minutes, but nothing is tapped or scrolled while you type. It also ends when you run `ohand take`.
 - All of it ends as soon as `ohand` sees another app or the Home Screen in front, or the iPhone tells that you went there.
   Agents then have to open Settings again.
-- **The iPhone only tells that until about 30 seconds after the last request of an agent.** If you go away later than that
-  and open Settings again before `ohand` looks, the agent can still read, tap and scroll there until the 5 minutes are over.
-  Run `ohand take` first.
+- **The iPhone does not always tell that.** It only does while it is ready for input: for about 30 seconds after an agent
+  opened Settings, tapped or scrolled there. It does not when an agent only reads after a longer break, or after
+  `ohand give` until the first tap or scroll. If you go away then and open Settings again before `ohand` looks, the agent
+  can still read, tap and scroll there until the 5 minutes are over. To be sure, run `ohand take` first.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
@@ -309,8 +319,8 @@ While it is on:
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap and scroll nothing, not even the way back.
-- `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
-  can land on that one. `ohand take` prevents that.
+- `ohand` reads the screen right before it taps or scrolls. If you go to another screen in the very moment between the
+  two, the finger can land on that one, also on a switch. `ohand take` prevents that.
 - When an agent over MCP may not leave Settings any more, you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the

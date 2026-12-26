@@ -47,6 +47,7 @@ use tokio_util::{
 use super::{
     desk::{Desk, Hidden, Shows},
     handover,
+    health::Why,
     live::{Event, Working},
     only,
     state::{Store, hash, same, secret},
@@ -54,10 +55,15 @@ use super::{
 use crate::{
     aloud::{warn, warn_once},
     cli::{
+        rules::Rules,
+        screen_state::{Age, ScreenState, Unknown},
         setup::words::{Language, Line, Words},
         why,
     },
-    control::{Fronts, Heard},
+    control::{
+        Fronts, Heard,
+        watching::{Film, VideoFrame, Viewer},
+    },
     phone::{Error, Result},
 };
 
@@ -91,29 +97,51 @@ const STILL: Duration = Duration::from_secs(5);
 /// From one request for a key frame to the next.
 const ASK_KEY: Duration = Duration::from_secs(1);
 
-/// One picture of the video, HEVC with start codes (Annex B).
-#[derive(Clone)]
-pub struct Frame {
-    /// It can be shown without the frames before it, and brings its own
-    /// parameter sets.
-    pub is_key: bool,
-    pub data: Arc<[u8]>,
-    /// The iPhone made it before this, see [`crate::control::watching::VideoFrame`].
-    pub made: Option<Instant>,
-    pub came: Instant,
-}
-
 /// The screen of one iPhone. Looking at it must not disturb the agents.
 pub trait Screen: Send + Sync + 'static {
     /// Everything until the first key frame is skipped, so one has to come soon.
     /// Browsers show a frame only once the next one or two are there.
-    fn watch(&self) -> broadcast::Receiver<Frame>;
+    fn watch(&self) -> Viewer;
     /// Another key frame is needed, because the last ones could not be shown.
     fn wants_key(&self);
     /// What the iPhone tells on its own about the app in front. `None` while it does not.
     fn fronts(&self) -> Option<Fronts>;
+    /// There is no picture while the owner uses the iPhone.
+    fn is_paused(&self) -> bool {
+        false
+    }
     /// A PNG, for browsers that cannot show the video.
     fn still(&self) -> Option<Vec<u8>>;
+    fn has_stills(&self) -> bool {
+        true
+    }
+}
+
+/// A real iPhone. It has no still pictures yet.
+impl Screen for Film {
+    fn watch(&self) -> Viewer {
+        Film::watch(self)
+    }
+
+    fn wants_key(&self) {
+        Film::wants_key(self);
+    }
+
+    fn fronts(&self) -> Option<Fronts> {
+        Film::fronts(self)
+    }
+
+    fn is_paused(&self) -> bool {
+        Film::is_paused(self)
+    }
+
+    fn still(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn has_stills(&self) -> bool {
+        false
+    }
 }
 
 /// How `ohand view` and the server find each other.
@@ -239,7 +267,10 @@ impl Curtain {
                 continue;
             }
             let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
-            let result = desk.may_show(heard.as_ref().map(|heard| &heard.front));
+            let result = match screen.is_paused() {
+                true => Err(Hidden::Taken),
+                false => desk.may_show(heard.as_ref().map(|heard| &heard.front)),
+            };
             if result == Err(Hidden::Switcher) {
                 forbidden = Some(now);
             }
@@ -559,12 +590,18 @@ struct Now {
     working: Option<Working>,
     waiting: usize,
     connected: Option<bool>,
+    /// What agents and commands last saw. Nobody asks the iPhone for the page.
+    screen: ScreenState,
+    /// Why the iPhone cannot be reached and what to do, without an address.
+    cause: Option<Why>,
     has_picture: bool,
+    /// Also for a browser that cannot play the video.
+    has_stills: bool,
     /// The picture waits for news of another app.
     is_late: bool,
     /// Why the picture is not shown right now.
     hidden: Option<Hidden>,
-    /// Names of the apps in the events, by bundle ID.
+    /// Names of the apps in the events and on the screen, by bundle ID.
     names: BTreeMap<String, String>,
     events: Vec<Event>,
 }
@@ -602,7 +639,8 @@ impl Page {
         let is_typed = || !self.desk.logins().may_show(Some(made), made);
         let is_known = |seen: &Seen| allows(seen).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
-        (allows(&seen) == Some(true) && !is_typed()).then_some(png)
+        let is_fine = allows(&seen) == Some(true) && !is_typed();
+        (is_fine && !screen.is_paused()).then_some(png)
     }
 
     fn now(&self) -> Now {
@@ -620,20 +658,31 @@ impl Page {
         let released = state
             .as_ref()
             .and_then(|s| handover::released(&self.store, s.takes()));
+        let rules = Rules::in_folder(self.store.dir().to_owned());
+        let screen = self.desk.screen(&rules);
+        // During an input it is there as well, and that is no doubt. So it only counts
+        // when nothing was going on before and after the look at it.
+        let is_idle = || live.working().is_none();
+        let was_idle = is_idle();
+        let may_be_held = handover::may_be_held(self.store.dir());
+        let is_doubt = released == Some(false) || was_idle && is_idle();
         Now {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
-            // Also once the owner has returned control.
-            held: released == Some(false) && handover::may_be_held(self.store.dir()),
+            // Whoever has control, and also when the owner never took it.
+            held: may_be_held && is_doubt,
             released: released.filter(|_| state.is_some_and(|s| s.is_taken())),
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
+            cause: live.cause().map(|cause| words::cause(cause, self.language)),
             has_picture: self.screen.is_some(),
+            has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
             is_late: matches!(seen.fine, Fine::Between(..)),
             hidden: seen.hidden.or(is_undated.then_some(Hidden::Undated)),
-            names: live.names(&events),
+            names: live.names(&events, screen.names()),
+            screen,
             events,
         }
     }
@@ -673,11 +722,14 @@ async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> R
         let mut last = Vec::new();
         let mut sent = Instant::now();
         loop {
-            let mut line = serde_json::to_vec(&shown.now())?;
-            line.push(b'\n');
-            if line != last {
+            let mut now = shown.now();
+            let line = [serde_json::to_vec(&now)?, b"\n".into()].concat();
+            // The page counts the seconds itself.
+            now.screen.age_ms = Age::Unknown(Unknown::Unknown);
+            let news = serde_json::to_vec(&now)?;
+            if news != last {
                 send(&mut to, &line).await?;
-                (last, sent) = (line, Instant::now());
+                (last, sent) = (news, Instant::now());
             } else if sent.elapsed() > SIGN_OF_LIFE {
                 send(&mut to, b"\n").await?;
                 sent = Instant::now();
@@ -695,19 +747,19 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
     };
     let logins = page.desk.logins().clone();
     let is_undated = page.is_undated.clone();
-    let mut frames = screen.watch();
+    let mut viewer = screen.watch();
     let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
     page.stream(token, |mut to| async move {
         let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
-        let mut held = VecDeque::<Frame>::new();
+        let mut held = VecDeque::<VideoFrame>::new();
         let mut asked: Option<Instant> = None;
         let mut sent = Instant::now();
         loop {
             tokio::select! {
-                next = frames.recv() => match next {
+                next = viewer.frames.recv() => match next {
                     Ok(_) if held.len() == HELD_BACK => {
                         held.clear();
                         needs_key = true;
@@ -728,18 +780,24 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
             }
             let fine = seen.borrow().fine;
             while let Some(next) = held.front()
-                && let Some(is_fine) = fine.allows(next.made, next.came)
+                && let made = next.made.map(tokio::time::Instant::into_std)
+                && let came = next.came.into_std()
+                && let Some(is_fine) = fine.allows(made, came)
                 && let Some(frame) = held.pop_front()
             {
                 // Asked right before it goes out, because the curtain can be a moment late.
-                let is_fine = is_fine && logins.may_show(frame.made, frame.came);
-                is_undated.store(
-                    frame.made.is_none() && logins.needs_times(),
-                    Ordering::SeqCst,
-                );
+                let is_fine = is_fine && logins.may_show(made, came);
+                is_undated.store(made.is_none() && logins.needs_times(), Ordering::SeqCst);
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
                     continue;
+                }
+                // The look may be from before the owner took the iPhone back. Nothing may
+                // wait between this and the first byte.
+                if screen.is_paused() {
+                    held.clear();
+                    needs_key = true;
+                    break;
                 }
                 needs_key = false;
                 let length = u32::try_from(frame.data.len()).map_err(io::Error::other)?;

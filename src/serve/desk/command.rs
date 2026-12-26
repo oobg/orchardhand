@@ -8,6 +8,7 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
+    checks,
     keeper::{TELLS, interrupted, waits_for},
     logins,
     reason::Code,
@@ -21,6 +22,8 @@ const ID: &str = "-";
 const NAME: &str = "commands";
 /// The tool of the agents.
 const LOGIN: &str = "iphone_login";
+const TOO_MANY_LOGIN_CHECKS: &str = "logins were checked too often in the last 10 minutes, so nothing was checked. \
+                               The login itself checks everything";
 /// Turning the screen off has places of its own.
 const LOCKING: &str = "-lock";
 /// Telling a command that it has its turn takes no time, unless it is suspended.
@@ -51,7 +54,7 @@ pub(in crate::serve) struct Coming {
     pub news: mpsc::UnboundedSender<News>,
     /// Cancelled when the command has ended.
     pub left: CancellationToken,
-    /// It is a login for this agent, and no command.
+    /// It is a login for this agent or a check of one, and no command.
     pub agent: Option<Asker>,
 }
 
@@ -85,11 +88,7 @@ impl Coming {
     fn record(&self, access: &dyn Access, result: &str) {
         match &self.agent {
             // In the words of the other tools.
-            Some(agent) => access.record(
-                &agent.caller,
-                LOGIN,
-                &result.replace("not sent", "not_sent"),
-            ),
+            Some(agent) => access.record(&agent.caller, LOGIN, &for_agents(result)),
             None => access.record(&caller(), &name(&self.request), result),
         }
     }
@@ -117,12 +116,23 @@ fn name(request: &Request) -> String {
         // Not the text only to learn that it is one.
         Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        // Not the steps only to learn what it is.
+        Request::CheckRun { .. } => return "check_run".into(),
         Request::Keys { .. } => return "keys".into(),
         Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };
     let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));
     kind.unwrap_or_else(|| "command".into())
+}
+
+/// A result in the words of the tools. Only a check is ever "ok".
+fn for_agents(result: &str) -> String {
+    let result = result.replace("not sent", "not_sent");
+    match &*result {
+        "ok" => "checked".into(),
+        _ => result,
+    }
 }
 
 fn result_of(answer: &Told) -> String {
@@ -245,7 +255,7 @@ impl Desk {
         if let Err(why) = request.check_size() {
             return refused(why);
         }
-        if let Request::Batch { steps, .. } = request {
+        if let Request::Batch { steps, .. } | Request::CheckRun { steps, .. } = request {
             let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
                 return refused(Why::new(
@@ -363,21 +373,30 @@ impl Desk {
 }
 
 impl Desk {
-    /// Types the password of an entry that the owner allowed this agent. Cancel `left` when
-    /// nobody waits for the answer any more, and let this run to its end.
+    /// Types the password of an entry that the owner allowed this agent. With `check` it only
+    /// says whether that could begin now. Cancel `left` when nobody waits for the answer any
+    /// more, and let this run to its end.
     ///
     /// Whether there is such an entry is known before anything else is looked at.
     pub(in crate::serve) async fn log_in(
         &self,
         caller: Caller,
         entry: String,
-        submit: bool,
+        (submit, check): (bool, bool),
         left: CancellationToken,
     ) -> Told {
-        let request = Request::Login { entry, submit };
+        let request = match check {
+            true => Request::CheckLogin {
+                entry: entry.clone(),
+            },
+            false => Request::Login {
+                entry: entry.clone(),
+                submit,
+            },
+        };
         let refused = |why: Why| {
             let answer = Told::refused(&request, why);
-            let result = result_of(&answer).replace("not sent", "not_sent");
+            let result = for_agents(&result_of(&answer));
             self.access.record(&caller, LOGIN, &result);
             answer
         };
@@ -397,14 +416,23 @@ impl Desk {
         if let Err(why) = may_go_on() {
             return refused(Why::new(Code::Refused, why));
         }
-        let Request::Login { entry, .. } = &request else {
-            unreachable!("it was made here")
-        };
+        // Before anything is looked up, so that every try counts.
+        if check {
+            // One without any entry has nothing to check, so it takes nothing from the others.
+            // This is asked for everybody, whatever entry was named.
+            let has_any = agent.as_ref().zip(self.folder.as_ref());
+            let has_any = has_any.is_some_and(|(agent, dir)| logins::has_any(dir, agent));
+            let mut checks = self.login_checks.lock();
+            let checks = checks.as_mut().unwrap_or_else(|e| e.get_mut());
+            if !checks.count(&caller.connection, checks::LOGINS, has_any) {
+                return refused(Why::new(Code::TooManyChecks, TOO_MANY_LOGIN_CHECKS));
+            }
+        }
         let not_allowed = || Why::new(Code::NotAllowed, "");
         let (Some(agent), Some(folder)) = (agent, &self.folder) else {
             return refused(logins::for_agent(not_allowed()));
         };
-        if let Err(why) = logins::find(folder, entry, Some(&agent)) {
+        if let Err(why) = logins::find(folder, &entry, Some(&agent)) {
             tell_the_owner(&why);
             return refused(logins::for_agent(why));
         }
@@ -515,7 +543,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         session.stop_with(self.halting.begin(&self.locks), ending.clone());
         session.log_in_for(coming.agent.as_ref().map(|agent| agent.by.clone()));
         // Before anything is asked, and until the last key is up.
-        let login = ask.ends.as_ref().map(|_| self.logins.begin());
+        let login = ask
+            .ends
+            .as_ref()
+            .map(|_| self.logins.begin(&self.switcher.memory));
         self.live.work(Some(Working {
             agent: coming.who().app,
             is_command: coming.agent.is_none(),
@@ -524,7 +555,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let is_marked = request.is_input() && access.input_begins();
         let not_allowed = async {
             loop {
-                self.live.connected(Some(is_connected(&control)));
+                self.live.linked(Some(&control.link()));
                 if let Err(why) = ask.permit() {
                     break why;
                 }
@@ -631,7 +662,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             // The connection began after the take, so it was not handed over yet.
             self.stopped_for = None;
         }
-        if let Some(agent) = &coming.agent {
+        if let Some(agent) = &coming.agent
+            && request.is_input()
+        {
             self.agent_logged_in(&agent.caller, answer.outcome, coming.left.is_cancelled());
         }
         self.live.work(None);

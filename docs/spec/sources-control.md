@@ -80,6 +80,20 @@ On 2026-12-25, the same iPhone was used to find a faster change of keyboard. Not
 | Whether the iPhone tells if Caps Lock is on | The keyboard that `idevice` describes to it has no lights, so there is no way to hear it. Not tried |
 | After the keyboard is removed | The keyboard on the screen is the one that Caps Lock changed to |
 
+On 2026-12-26, the same iPhone was used to find why `Hello 안녕 ok` became `HELLO 안녕 OK`. The field was on a web page in Safari
+and empty, or the cursor was at the start of a line, and the keyboard was Korean. The page noted each key.
+
+| Test | Result |
+|---|---|
+| Caps Lock, and Shift with a letter about 10 ms later | The capitals were locked 4 of 15 times. One more time, a letter went in with the Korean keyboard |
+| The same, 50 ms later | The capitals were locked (2 of 2) |
+| The same, 100 ms later | A letter went in with the Korean keyboard (2 of 2) |
+| The same, 200 ms later | No mistake (2 of 2) |
+| The same, 300 ms later | No mistake (10 of 10). Used since then |
+| Caps Lock, and a letter without Shift about 10 ms later | No mistake (10 of 10) |
+| `ohand type`, with Shift about 20 ms after Caps Lock | The capitals were locked (4 of 4). One was a program from before the changes of that day |
+| The next text, after the keyboard was removed and connected again | The capitals were not locked any more (3 of 3) |
+
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.

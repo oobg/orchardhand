@@ -17,7 +17,9 @@ const BACK: &str = "BackButton";
 const BACK_NAME: &str = "Back";
 /// Devices nearby can find the iPhone while its screen is open.
 const BLUETOOTH: &str = "com.apple.settings.bluetooth";
-/// Each of them opens another screen and does nothing else. Not [`BLUETOOTH`].
+const HOTSPOT: &str = "com.apple.settings.personalHotspot";
+/// Each of them opens another screen and does nothing else. Not [`BLUETOOTH`] or
+/// [`HOTSPOT`].
 const OPENS: &[&str] = &[
     "com.apple.settings.wifi",
     "com.apple.settings.general",
@@ -38,7 +40,7 @@ const SCREENS: &[&[Row]] = &[
         ("com.apple.settings.wifi", "Wi-Fi"),
         (BLUETOOTH, "Bluetooth"),
         ("com.apple.settings.cellular", "Cellular"),
-        ("com.apple.settings.personalHotspot", "Personal Hotspot"),
+        (HOTSPOT, "Personal Hotspot"),
         ("com.apple.settings.battery", "Battery"),
         ("com.apple.settings.vpn", "VPN"),
         ("com.apple.settings.general", "General"),
@@ -255,7 +257,7 @@ pub(crate) fn may_swipe_from(tree: &Tree, point: Point) -> bool {
     let rows = rows(tree);
     let is_row = |e: &Element| {
         let is_known = rows.iter().any(|(id, _)| *id == identifier(e));
-        let is_harmless = e.kind == Kind::Button && identifier(e) != BLUETOOTH;
+        let is_harmless = e.kind == Kind::Button && ![BLUETOOTH, HOTSPOT].contains(&identifier(e));
         is_harmless && is_known && is_single(tree, e) && is_whole(tree, e)
     };
     let there: Vec<_> = tree.at(point).collect();
@@ -498,6 +500,7 @@ pub(crate) mod tests {
             (general, true),
             ((BUTTON, "com.apple.settings.passcodeAndBiometrics"), false),
             ((BUTTON, BLUETOOTH), false),
+            ((BUTTON, HOTSPOT), false),
             ((SWITCH, "com.apple.settings.general"), false),
             ((SLIDER, "com.apple.settings.general"), false),
             ((FIELDS[1], "com.apple.settings.search"), false),

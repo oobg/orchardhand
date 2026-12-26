@@ -235,8 +235,10 @@ pub(crate) struct Sight {
 pub struct Notice {
     /// Changes when a field changes its meaning.
     pub v: u32,
-    /// Grows by one, so a gap shows that some were missed.
-    pub seq: u64,
+    /// Grows by one, so a gap shows that some were missed. Only for who listens all the time,
+    /// see [`Told`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub at: String,
     #[serde(rename = "type")]
     pub kind: Kind,
@@ -327,7 +329,8 @@ pub enum Outcome {
     Unknown,
 }
 
-/// The same for programs and agents.
+/// The same for programs and agents. The event has no number here, which is only for who
+/// listens all the time.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Told {
     pub outcome: Outcome,
@@ -341,7 +344,13 @@ pub struct Told {
 impl From<Waited> for Told {
     fn from(waited: Waited) -> Self {
         let (outcome, event, reason) = match waited {
-            Waited::Came(notice) => (Outcome::Came, notice, None),
+            Waited::Came(notice) => {
+                let unnumbered = notice.map(|notice| Notice {
+                    seq: None,
+                    ..notice
+                });
+                (Outcome::Came, unnumbered, None)
+            }
             Waited::Already => (Outcome::Already, None, None),
             Waited::TimedOut => (Outcome::TimedOut, None, None),
             Waited::Unknown(why) => (Outcome::Unknown, None, Some(why.into())),
@@ -468,7 +477,7 @@ impl Feed {
         *last += 1;
         let mut notice = Notice {
             v: 1,
-            seq: *last,
+            seq: Some(*last),
             at: OffsetDateTime::now_utc()
                 .format(&Rfc3339)
                 .unwrap_or_default(),
@@ -711,7 +720,7 @@ mod tests {
         let Waited::Came(Some(notice)) = taken else {
             panic!("{taken:?}")
         };
-        assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
+        assert_eq!((notice.kind, notice.seq), (Kind::Taken, Some(1)));
         assert_eq!(feed.wait(Kind::Taken, LONG).await, Waited::Already);
         assert_eq!(feed.wait(Kind::Returned, SHORT).await, Waited::TimedOut);
     }
@@ -769,7 +778,7 @@ mod tests {
         let Waited::Came(Some(notice)) = taken else {
             panic!("{taken:?}")
         };
-        assert_eq!((notice.kind, notice.seq), (Kind::Taken, 1));
+        assert_eq!((notice.kind, notice.seq), (Kind::Taken, Some(1)));
     }
 
     /// It ends before anyone told, or control goes back meanwhile.
@@ -828,7 +837,7 @@ mod tests {
         ] {
             let notice = Notice {
                 v: 1,
-                seq: 1,
+                seq: Some(1),
                 at: String::new(),
                 kind,
                 place: None,

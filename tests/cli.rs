@@ -16,7 +16,7 @@ use orchardhand::{
         session::Session,
     },
     control::{
-        Button, Front, Limits, Touch,
+        Asks, Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, Language, List, NOTE, Named, Part},
@@ -2419,6 +2419,166 @@ fn batch(steps: Vec<Move>) -> Request {
     }
 }
 
+fn check_of(steps: Vec<Move>) -> Request {
+    Request::CheckRun {
+        steps,
+        capture: None,
+    }
+}
+
+/// The step and the code of each problem.
+fn problems(answer: &Answer) -> Vec<(usize, &str)> {
+    let check = answer.check.as_ref().expect("it was checked");
+    let problems = check.problems.iter();
+    problems.map(|p| (p.step, p.why.code.as_str())).collect()
+}
+
+fn assert_nothing_went_out(phone: &Fake) {
+    let p = phone.at();
+    assert!(p.touches.is_empty() && p.launched.is_empty() && p.buttons.is_empty());
+    assert_eq!((p.keys, p.captures), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_names_every_problem_and_sends_nothing() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let steps = vec![
+        name_step("Save", None),
+        open_step("Bank"),
+        open_step("No such app"),
+        Move::Wait { seconds: 1.0 },
+        open_step(BANK),
+        name_step("Save", None),
+    ];
+    let answer = ask(&mut session, check_of(steps.clone())).await;
+    assert_eq!(answer.outcome, Ending::Failed);
+    assert_eq!(
+        problems(&answer),
+        [(2, "protected"), (3, "app_not_found"), (5, "protected")]
+    );
+    let not_checked: Vec<_> = answer.check.as_ref().unwrap().not_checked.iter().collect();
+    let numbers: Vec<_> = not_checked.iter().filter_map(|n| n.step).collect();
+    assert_eq!(numbers, [1, 6]);
+    assert_nothing_went_out(&phone);
+    assert_eq!(phone.at().trees, 0);
+    // The run ends at one of them, with the same words.
+    let run = ask(&mut session, batch(steps)).await;
+    assert_eq!(run.outcome, Ending::NotSent);
+    let why = run.reason.unwrap().message;
+    let problems = answer.check.unwrap().problems;
+    assert!(problems.iter().any(|p| p.why.message == why), "{why}");
+    assert_nothing_went_out(&phone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_looks_at_the_screen_as_the_run_does() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let answer = ask(
+        &mut session,
+        check_of(vec![name_step("Save", None), name_step("7", None)]),
+    )
+    .await;
+    assert_eq!((answer.outcome, &answer.reason), (Ending::Ok, &None));
+    assert_eq!(problems(&answer), []);
+    // The second one comes after a tap that changes the screen.
+    let not_checked = &answer.check.as_ref().unwrap().not_checked;
+    assert_eq!(not_checked.len(), 1);
+    assert_eq!(not_checked[0].step, Some(2));
+    assert_eq!(answer.text, None);
+
+    for (name, code) in [("7", "ambiguous"), ("Off", "not_tappable")] {
+        let checked = ask(&mut session, check_of(vec![name_step(name, None)])).await;
+        assert_eq!(problems(&checked), [(1, code)]);
+        let run = ask(&mut session, batch(vec![name_step(name, None)])).await;
+        let why = &checked.check.as_ref().unwrap().problems[0].why;
+        assert_eq!(run.reason.unwrap().message, why.message);
+    }
+    assert_nothing_went_out(&phone);
+}
+
+/// Neither before nor after the step that is in the way.
+#[tokio::test(start_paused = true)]
+async fn a_check_is_no_permission_and_uses_up_no_picture() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let steps = || vec![tap_step(), tap_step()];
+    let unseen = ask(&mut session, check_of(steps())).await;
+    assert_eq!(problems(&unseen), [(1, "no_capture")]);
+    ask(&mut session, Request::Screen).await;
+    let good = ask(&mut session, check_of(steps())).await;
+    assert_eq!(good.outcome, Ending::Ok, "{:?}", good.check);
+    assert_eq!(phone.at().captures, 1);
+    // Another app is in front by now.
+    phone.at().front = Front::App(BANK.into());
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_eq!(answer.outcome, Ending::NotSent);
+    assert_eq!(phone.taps(), 0);
+    phone.at().front = Front::App(APP.into());
+    ask(&mut session, Request::Screen).await;
+    ask(&mut session, check_of(steps())).await;
+    let answer = ask(&mut session, batch(steps())).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(phone.taps(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_says_no_more_of_a_protected_app_than_the_run() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().front = Front::App(BANK.into());
+    for steps in [
+        vec![name_step("Save", None)],
+        vec![name_step("Nothing", None)],
+    ] {
+        let checked = ask(&mut session, check_of(steps.clone())).await;
+        let run = ask(&mut session, batch(steps)).await;
+        assert_eq!(run.outcome, Ending::NotSent);
+        let said = serde_json::to_string(&checked).unwrap();
+        for secret in ["Save", "Nothing", BANK] {
+            assert!(!said.contains(secret), "{said}");
+        }
+        let why = match &checked.check {
+            Some(check) => check.problems[0].why.clone(),
+            None => checked.reason.clone().unwrap(),
+        };
+        assert_eq!(run.reason.unwrap(), why);
+    }
+    folder.rules(true);
+    let taken = ask(&mut session, check_of(vec![open_step(APP)])).await;
+    assert_eq!((taken.outcome, taken.check), (Ending::Failed, None));
+    assert_eq!(taken.reason.unwrap().code, "taken_over");
+    assert_nothing_went_out(&phone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn steps_can_only_be_checked_so_often() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let guess = |i: usize| check_of(vec![name_step(&format!("guess {i}"), None)]);
+    for i in 0..20 {
+        let answer = ask(&mut session, guess(i)).await;
+        assert_eq!(problems(&answer), [(1, "not_found")]);
+    }
+    let reads = phone.at().trees;
+    // Also in a new process.
+    let mut other = start(&phone, &folder);
+    for session in [&mut session, &mut other] {
+        let answer = ask(session, guess(20)).await;
+        assert_eq!((answer.outcome, answer.check), (Ending::Failed, None));
+        assert_eq!(answer.reason.unwrap().code, "too_many_checks");
+    }
+    assert_eq!(phone.at().trees, reads);
+    assert_nothing_went_out(&phone);
+    // What was asked for is written down nowhere.
+    let file = std::fs::read_to_string(folder.0.join("checks.json")).unwrap();
+    assert!(!file.contains("guess"), "{file}");
+    // A run needs no check.
+    let answer = ask(&mut session, batch(vec![name_step("Save", None)])).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+}
+
 #[tokio::test(start_paused = true)]
 async fn one_request_goes_from_app_to_app() {
     const OTHER: &str = "com.example.other";
@@ -2709,6 +2869,37 @@ async fn a_link_is_sent_only_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_preset_stops_when_ios_asks_for_the_location() {
+    // What `ohand do weather` and `ohand do maps coffee` ask for.
+    let weather = Request::Open {
+        app: "com.apple.weather".into(),
+        show: true,
+    };
+    let maps = Request::Link {
+        app: "com.apple.Maps".into(),
+        url: "https://maps.apple.com/?q=coffee".into(),
+        show: true,
+    };
+    for (name, request) in [("weather", weather), ("maps", maps)] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        // The question is over the app that was opened.
+        phone.at().front = Front::Unclear(Asks::Location.as_str().into());
+        phone.at().stuck = true;
+        let answer = ask(&mut session, request).await;
+        assert_ne!(answer.outcome, Ending::Sent, "{name}");
+        assert!(answer.png.is_none(), "{name}");
+        let why = answer.reason.unwrap();
+        assert_eq!(why.code, "ios_asks", "{name}");
+        assert!(why.message.contains("location"), "{}", why.message);
+        // Neither a button nor another try.
+        let phone = phone.at();
+        assert_eq!((phone.launched.len(), phone.buttons.len()), (1, 0));
+        assert_eq!(phone.touches.len(), 0, "{name}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_app_switcher_stays_hidden_until_something_else_is_in_front() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -2882,6 +3073,46 @@ fn no_command_goes_around_tailscale() {
         }
     }
     run(&folder, &["stop"]);
+}
+
+#[test]
+fn a_check_of_a_file_names_every_line_and_waits_for_nothing() {
+    let folder = Folder::new();
+    let steps = folder.0.join("steps.txt");
+    let check = |text: &str, options: &[&str]| {
+        std::fs::write(&steps, text).unwrap();
+        let command = ["run", steps.to_str().unwrap(), "--check"];
+        run(&folder, &[&command[..], options].concat())
+    };
+    let out = check("home\ntap 0.5\n\nswipe sideways", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("line 2:") && said.contains("line 4:"),
+        "{said}"
+    );
+
+    let began = std::time::Instant::now();
+    let out = check("wait 50", &[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(text(&out.stdout).starts_with("ok"), "{out:?}");
+    assert!(began.elapsed() < Duration::from_secs(20));
+    let out = check("wait 80\nwait 80", &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["check"]["problems"][0]["step"], 1, "{answer}");
+    assert_eq!(answer["check"]["problems"][0]["line"], 1, "{answer}");
+
+    for options in [
+        &["--name", "morning"][..],
+        &["--image", "a.png"],
+        &["--name", "morning", "--once-per", "1h"],
+    ] {
+        let out = check("home", options);
+        assert!(text(&out.stderr).contains("--check"), "{out:?}");
+    }
+    let out = run(&folder, &["login", "Shop", "--check", "--return"]);
+    assert!(text(&out.stderr).contains("--check"), "{out:?}");
 }
 
 #[test]

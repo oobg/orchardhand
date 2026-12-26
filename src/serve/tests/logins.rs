@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     cli::{
-        answer::{Answer as Told, Ending, Go, Move as Step, Request},
+        answer::{Answer as Told, Ending, Go, Move as Step, Press, Request},
         keeper, logins,
         rules::Rules,
         session::Session,
@@ -109,6 +109,7 @@ fn sign_in() -> RawTree {
     }
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(crate::control::tree::Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements,
         has_ids: true,
@@ -200,6 +201,34 @@ async fn a_password_is_typed_while_the_server_runs() {
 }
 
 #[tokio::test]
+async fn a_check_of_a_login_asks_no_vault_and_leaves_no_entry_in_the_log() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = ready(vault.clone()).await;
+    let phone = &both.server.phone;
+    let armed = phone.preparations();
+    for (entry, ending) in [("Shop", Ending::Ok), ("Bank", Ending::Failed)] {
+        let check = Request::CheckLogin {
+            entry: entry.into(),
+        };
+        let answer = both.ask(check).await;
+        assert_eq!(answer.outcome, ending, "{answer:?}");
+        let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+        assert!(!events.contains(entry), "{events}");
+    }
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(phone.actions().is_empty());
+    assert_eq!(phone.preparations(), armed);
+    let logged = both.logged();
+    let names: Vec<_> = logged
+        .iter()
+        .map(|(_, action, _)| action.as_str())
+        .collect();
+    assert_eq!(names, ["check_login"; 2]);
+    // The check did not use up the one try.
+    assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+}
+
+#[tokio::test]
 async fn an_entry_that_is_not_allowed_is_refused_by_the_server_too() {
     let vault = Pretend::new(Duration::ZERO);
     let both = ready(vault.clone()).await;
@@ -250,6 +279,82 @@ async fn the_page_shows_nothing_from_while_a_password_is_typed() {
     // Afterwards the page goes on as before.
     window.until(|now| now["hidden"].is_null()).await;
     assert_eq!(window.get("/still").send().await.unwrap().status(), 200);
+}
+
+/// The same with what a real iPhone sends, which says itself when it was made.
+#[tokio::test]
+async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
+    let vault = Pretend::asking();
+    let both = ready(vault.clone()).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    store.update(|s| s.protected.clear()).unwrap();
+    slow_keys(&phone, Duration::from_millis(100));
+    let film = Film::default();
+    let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    both.ask(Request::Screen).await;
+
+    // What a frame shows: before the login, during it with the moment after it, or later.
+    let logins = both.desk.logins().clone();
+    let films = async {
+        loop {
+            let is_soon_after =
+                |ended: std::time::Instant| ended.elapsed() < Duration::from_secs(2);
+            let shows = match logins.ended() {
+                _ if logins.is_running() => 2,
+                None => 1,
+                Some(ended) if is_soon_after(ended) => 2,
+                Some(_) => 3,
+            };
+            let now = tokio::time::Instant::now();
+            film.show(VideoFrame {
+                is_key: true,
+                data: [shows].into(),
+                came: now,
+                made: Some(now),
+            });
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let mut video = window.get("/video").send().await.unwrap();
+    let watches = async {
+        // Each has a head of five bytes.
+        let (mut data, mut before) = (Vec::new(), false);
+        loop {
+            data.extend(video.chunk().await.unwrap().unwrap());
+            while data.len() >= 5 {
+                let length = data[4] as usize;
+                if data.len() < 5 + length {
+                    break;
+                }
+                match data[5..5 + length] {
+                    [] => {}
+                    [1] => before = true,
+                    [3] => {
+                        assert!(before, "it showed nothing before the login");
+                        return;
+                    }
+                    ref other => panic!("{other:?} is from the login"),
+                }
+                data.drain(..5 + length);
+            }
+        }
+    };
+    let logs_in = async {
+        window.until(|now| now["hidden"].is_null()).await;
+        sleep(Duration::from_millis(500)).await;
+        let agrees = async {
+            window.until(|now| now["hidden"] == "password").await;
+            vault.agree();
+        };
+        let (answer, ()) = tokio::join!(both.ask(login()), agrees);
+        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    };
+    let done = async { tokio::join!(watches, logs_in) };
+    tokio::select! {
+        () = films => unreachable!(),
+        done = timeout(EVER, done) => assert!(done.is_ok(), "it never goes on"),
+    }
 }
 
 #[tokio::test]
@@ -675,6 +780,198 @@ async fn an_agent_logs_in_with_the_entry_that_the_owner_allowed_it() {
     assert!(!event.is_command);
 }
 
+/// The other test of this has no entry, so its agent does not get this tool.
+#[tokio::test]
+async fn an_agent_with_an_entry_does_not_have_to_read_much_either() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let mine = Some(&*both.server.tokens.access);
+    let list = result(both.server.modern(mine, "tools/list", json!({}))).await;
+    assert!(names(&list).contains(&"iphone_login"));
+    let tools = list["tools"].as_array().unwrap();
+    let size = |tool: &Value| tool.to_string().chars().count();
+    let all: usize = tools.iter().map(size).sum();
+    assert!(all <= TOOLS_AT_MOST, "{all} characters");
+}
+
+async fn agent_checks(both: &Both, who: &Tokens) -> Value {
+    let order = json!({ "entry": "Shop", "check": true });
+    call(both, who, "iphone_login", order).await
+}
+
+#[tokio::test]
+async fn an_agent_can_check_a_login_first_and_nothing_happens() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    protect_nothing(&both);
+    let (mine, phone) = (&both.server.tokens, &both.server.phone);
+    let entries = std::fs::read(both.dir.join("vault.json")).unwrap();
+    let armed = phone.preparations();
+    let good = agent_checks(&both, mine).await;
+    assert_ne!(good["isError"], true, "{good}");
+    let said = &good["structuredContent"];
+    let only: Vec<_> = said.as_object().unwrap().keys().collect();
+    assert_eq!(only, ["detail", "not_checked", "outcome"], "{good}");
+    assert!(detail(&good).contains("no promise"), "{good}");
+    let left = said["not_checked"].as_array().unwrap();
+    assert!(
+        left.len() == 1 && left[0].as_str().unwrap().contains("vault"),
+        "{good}"
+    );
+    assert_eq!(good["content"].as_array().unwrap().len(), 1);
+    let logged = |result: &str| ("Test".into(), "iphone_login".into(), result.into());
+    assert_eq!(both.logged(), [logged("checked")]);
+
+    // What stops a login is said in the same words.
+    let mut full = sign_in();
+    full.elements[0].value = Some("•••".into());
+    let mut without = sign_in();
+    without.elements.remove(0);
+    for (app, screen) in [(APP, full), (APP, without), (MAPS_APP, sign_in())] {
+        phone.show(app_in_front(app));
+        phone.shows(screen);
+        let check = agent_checks(&both, mine).await;
+        assert_eq!(check["isError"], true, "{check}");
+        assert_eq!(check, agent_logs_in(&both).await);
+        assert!(!check.to_string().contains("Shop"), "{check}");
+    }
+    assert!(both.logged().contains(&logged("failed")));
+    assert!(!format!("{:?}", both.logged()).contains("Shop"));
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(phone.actions().is_empty());
+    assert_eq!(phone.preparations(), armed);
+    assert_eq!(std::fs::read(both.dir.join("vault.json")).unwrap(), entries);
+    assert!(logins::screens::all(&both.dir).unwrap().is_empty());
+    assert_open(&both, &another(&both), "Password").await;
+
+    // The one try is still there, and afterwards a check says that it is gone.
+    phone.show(app_in_front(APP));
+    phone.shows(sign_in());
+    assert_eq!(
+        agent_logs_in(&both).await["structuredContent"],
+        json!({ "outcome": "sent" })
+    );
+    let used = agent_checks(&both, mine).await;
+    assert!(detail(&used).contains("cannot be used now"), "{used}");
+    assert_eq!(used, agent_logs_in(&both).await);
+}
+
+#[tokio::test]
+async fn a_check_does_not_tell_an_agent_whether_an_entry_is_there() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    // Somebody else's.
+    let first = agent_checks(&both, &other).await;
+    assert!(detail(&first).contains("did not allow you"), "{first}");
+    let real = call(&both, &other, "iphone_login", shop()).await;
+    assert_eq!(real, first);
+    both.server.phone.show(app_in_front(MAPS_APP));
+    assert_eq!(agent_checks(&both, &other).await, first);
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert_eq!(agent_checks(&both, &other).await, first);
+    std::fs::write(both.dir.join("vault.json"), "{}").unwrap();
+    assert_eq!(agent_checks(&both, &other).await, first);
+    // The fifth, and from then on it hears nothing at all.
+    assert_eq!(agent_checks(&both, &other).await, first);
+    let often = agent_checks(&both, &other).await;
+    assert!(detail(&often).contains("too often"), "{often}");
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    both.server.assert_untouched();
+}
+
+/// Gives this agent an entry of its own for the same login.
+fn has_entry(both: &Both, id: &str) {
+    let file = both.dir.join("vault.json");
+    let mut list: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut one = list["allowed"][0].clone();
+    let since = both.server.store.read().unwrap().connections[id].created;
+    one["entry"] = id.into();
+    one["agent"] = json!({ "id": id, "since": since });
+    list["allowed"].as_array_mut().unwrap().push(one);
+    std::fs::write(&file, list.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn agents_can_only_check_a_login_so_often() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let resource = both.server.site.resource();
+    let more = || connect(&both.server.store, Rights::ALL, &resource);
+    let is_too_many = |answer: &Value| detail(answer).contains("too often");
+    let uses_up = async |who: &Tokens| {
+        for _ in 0..5 {
+            assert!(!is_too_many(&agent_checks(&both, who).await));
+        }
+        let often = agent_checks(&both, who).await;
+        assert!(is_too_many(&often), "{often}");
+        often
+    };
+    // Those without an entry take nothing from the others, and hear the same.
+    let without = [more().1, more().1, more().1];
+    let mut often = Vec::new();
+    for who in &without {
+        often.push(uses_up(who).await);
+    }
+    let others = [more(), more(), more()];
+    others.iter().for_each(|(id, _)| has_entry(&both, id));
+    let mine = &both.server.tokens;
+    for who in [mine, &others[0].1, &others[1].1] {
+        often.push(uses_up(who).await);
+    }
+    often.push(agent_checks(&both, &others[2].1).await);
+    assert!(is_too_many(&often[0]) && often.iter().all(|said| *said == often[0]));
+    assert!(!is_too_many(&agent_checks(&both, &more().1).await));
+    // Those of the commands are counted apart, and a login needs no check.
+    let entry = "Shop".into();
+    let command = both.ask(Request::CheckLogin { entry }).await;
+    assert_eq!(code(&command), "not_allowed");
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+}
+
+#[tokio::test]
+async fn a_check_of_a_login_says_that_the_user_took_control_meanwhile() {
+    let mut heard = Vec::new();
+    for has_field in [true, false] {
+        let both = with_agent(Pretend::new(Duration::ZERO)).await;
+        let phone = &both.server.phone;
+        if !has_field {
+            let mut without = sign_in();
+            without.elements.remove(0);
+            phone.shows(without);
+        }
+        let store = both.server.store.clone();
+        phone.after_reading(move || {
+            store.update(|s| s.take()).unwrap();
+        });
+        let answer = agent_checks(&both, &both.server.tokens).await;
+        assert_eq!(answer["isError"], true, "{answer}");
+        let (_, _, result) = both.logged().pop().unwrap();
+        assert_eq!(result, "failed (taken over)", "{answer}");
+        heard.push(answer);
+    }
+    assert_eq!(heard[0], heard[1]);
+}
+
+/// Also with an entry of its own, a check says no more than a login.
+#[tokio::test]
+async fn a_check_of_a_login_says_nothing_of_an_app_that_is_closed_to_the_agent() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    logins::screens::close(&both.dir, APP, None).unwrap();
+    let mine = &both.server.tokens;
+    let first = agent_checks(&both, mine).await;
+    assert!(detail(&first).contains("ohand vault share"), "{first}");
+    assert_eq!(first, agent_logs_in(&both).await);
+    let mut without = sign_in();
+    without.elements.remove(0);
+    both.server.phone.shows(without);
+    assert_eq!(agent_checks(&both, mine).await, first);
+    goes_to(&both, MAPS_APP).await;
+    assert_eq!(agent_checks(&both, mine).await, first);
+    both.server.assert_untouched();
+}
+
 #[tokio::test]
 async fn only_who_has_an_entry_sees_the_tool() {
     let both = ready(Pretend::new(Duration::ZERO)).await;
@@ -964,6 +1261,156 @@ async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
     assert!(during == 0 && after <= 2, "{during} {after}");
 }
 
+/// What `ohand state` and a new `ohand state --watch` say again and again: before `login`,
+/// while keys go out, and for a second after it.
+async fn states_around(
+    dir: &Path,
+    address: &Address,
+    phone: &Fake,
+    login: impl Future<Output = Told>,
+) -> [Vec<Value>; 3] {
+    let (version, address) = (wire::VERSION.to_owned(), address.clone());
+    let one = async |message: &ToKeeper| {
+        let mut client = wire::connect(dir).await.unwrap();
+        wire::send(&mut client, message, &[]).await.unwrap();
+        let heard = wire::receive::<FromKeeper>(&mut client).await.unwrap().0;
+        let FromKeeper::State(state) = heard else {
+            panic!("no state");
+        };
+        serde_json::to_value(state).unwrap()
+    };
+    let state = ToKeeper::State {
+        version: version.clone(),
+        address: address.clone(),
+    };
+    let follow = ToKeeper::Follow { version, address };
+    let (before, during, after) = (vec![one(&state).await], Mutex::new(Vec::new()), async {
+        let mut after = Vec::new();
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < until {
+            after.push(one(&state).await);
+            after.push(one(&follow).await);
+        }
+        after
+    });
+    let polling = async {
+        loop {
+            for message in [&state, &follow] {
+                let said = one(message).await;
+                // From the first key until before the last one.
+                if (1..PASSWORD.len()).contains(&phone.actions().len()) {
+                    during.lock().unwrap().push(said);
+                }
+            }
+        }
+    };
+    let answer = tokio::select! {
+        answer = login => answer,
+        () = polling => unreachable!("never ends"),
+    };
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    let after = after.await;
+    [before, during.into_inner().unwrap(), after]
+}
+
+fn assert_stands_still([before, during, after]: [Vec<Value>; 3]) {
+    // How old it is grew until the login began.
+    let but_age = |state: &Value| {
+        let mut state = state.clone();
+        state["age_ms"].take();
+        state
+    };
+    assert_eq!(before[0]["app"], APP);
+    assert!(during.len() > 10, "{}", during.len());
+    assert!(during.iter().all(|state| *state == during[0]));
+    assert_eq!(but_age(&during[0]), but_age(&before[0]));
+    // Then it says one more thing, and that is all.
+    let one = but_age(&after[0]);
+    assert!(after.iter().all(|state| but_age(state) == one), "{after:?}");
+    assert_eq!(one["app"], APP);
+    assert_ne!(one["at"], before[0]["at"]);
+}
+
+#[tokio::test]
+async fn the_state_stands_still_while_a_login_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let phone = &both.server.phone;
+    slow_keys(phone, Duration::from_millis(100));
+    both.ask(Request::Screen).await;
+    let states = states_around(&both.dir, &both.address, phone, both.ask(login())).await;
+    assert_stands_still(states);
+}
+
+#[tokio::test]
+async fn the_state_stands_still_while_a_login_runs_without_the_server() {
+    let (dir, phone) = (folder(), Fake::default());
+    phone.shows(sign_in());
+    allow(&dir).await;
+    slow_keys(&phone, Duration::from_millis(100));
+    let address = address(&dir);
+    let idle = Duration::from_secs(60);
+    let vault = Pretend::new(Duration::ZERO);
+    let keeping = keeper::keep_with(&dir, address.clone(), phone.clone(), idle, vault);
+    let ask = async |request: Request| {
+        let answer = keeper::ask(&dir, &address, &request, &|_| {}, &|| {});
+        answer.await.unwrap()
+    };
+    let asking = async {
+        wait_while!(keeper::describe(&dir).await.is_none());
+        ask(Request::Screen).await;
+        states_around(&dir, &address, &phone, ask(login())).await
+    };
+    let states = tokio::select! {
+        ended = keeping => panic!("{ended:?}"),
+        states = asking => states,
+    };
+    assert_stands_still(states);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// It says what was known only as long as the owner's rules are the same.
+#[tokio::test]
+async fn a_state_that_stands_still_keeps_to_the_rules() {
+    type Change = fn(&mut state::State);
+    let ways: [(Change, Option<&str>); 3] = [
+        (
+            |s| {
+                s.take();
+            },
+            Some("taken_over"),
+        ),
+        (
+            |s| {
+                s.take();
+                s.give();
+            },
+            None,
+        ),
+        (
+            |s| {
+                s.protected.insert(APP.into());
+            },
+            None,
+        ),
+    ];
+    for (change, reason) in ways {
+        let both = ready(Pretend::new(Duration::ZERO)).await;
+        both.ask(Request::Screen).await;
+        let (memory, rules) = (
+            both.desk.screen_memory(),
+            Rules::in_folder(both.dir.clone()),
+        );
+        let running = both.desk.logins().begin(&memory);
+        assert_eq!(memory.state(&rules).app.as_deref(), Some(APP));
+        both.server.store.update(change).unwrap();
+        let state = memory.state(&rules);
+        assert_eq!(state.app.as_deref(), Some("unknown"), "{state:?}");
+        let code = state.reason.as_ref().map(|why| &*why.code);
+        assert_eq!(code, reason, "{state:?}");
+        drop(running);
+    }
+}
+
 /// Three keys next to each other.
 fn calculator() -> RawTree {
     let key = |(n, name): (u8, &str)| RawElement {
@@ -1218,6 +1665,10 @@ fn ways() -> Vec<(&'static str, Value)> {
         ("iphone_open_app", json!({ "app": APP })),
         ("iphone_open_app", json!({ "app": MAPS_APP })),
         ("iphone_batch", batch(json!([{ "action": "home" }]))),
+        (
+            "iphone_batch",
+            json!({ "steps": [{ "action": "tap", "name": "Password" }], "check": true }),
+        ),
         (
             "iphone_batch",
             batch(
@@ -1487,6 +1938,123 @@ async fn a_batch_that_the_app_interrupts_shows_nothing_of_it() {
     assert!(!said.contains("Password") && !said.contains(APP), "{said}");
 }
 
+/// A check says as little as a run, also when the app comes to the front meanwhile.
+#[tokio::test]
+async fn a_check_tells_another_agent_nothing_of_the_app() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    let phone = &both.server.phone;
+    let typed = phone.actions();
+    let ask = async |who: &Tokens, steps: &Value, check: bool| {
+        let order = json!({ "steps": steps, "check": check });
+        call(&both, who, "iphone_batch", order).await["structuredContent"].clone()
+    };
+    let named = |name: &str| json!([{ "action": "tap", "name": name }]);
+    let steps = |name: &str| {
+        let tap = named(name)[0].clone();
+        let wait = json!({ "action": "wait_for_name", "name": name, "seconds": 0 });
+        let write = json!({ "action": "type", "name": name, "text": "a" });
+        [
+            json!([tap]),
+            json!([wait, { "action": "home" }]),
+            json!([tap, write]),
+        ]
+    };
+    for (there, not) in steps("Password").iter().zip(&steps("Nowhere")) {
+        let checked = ask(&other, there, true).await;
+        let problems = &checked["problems"];
+        let why = &problems[0]["reason"];
+        assert!(
+            why.as_str().unwrap().contains("ohand vault share"),
+            "{checked}"
+        );
+        assert_eq!(&ask(&other, there, false).await["stopped"]["reason"], why);
+        let same = ask(&other, not, true).await;
+        assert_eq!(&same["problems"], problems);
+        assert_eq!(same["not_checked"], checked["not_checked"]);
+        assert!(!checked.to_string().contains(APP), "{checked}");
+    }
+    // The agent that logged in hears what is there.
+    let mine = &both.server.tokens;
+    let checked = ask(mine, &named("Password"), true).await;
+    assert_eq!(checked["problems"], json!([]), "{checked}");
+
+    // It was not there when the check began.
+    let mut heard = Vec::new();
+    for name in ["Password", "Nowhere"] {
+        goes_to(&both, MAPS_APP).await;
+        phone.shows(RawTree {
+            app_name: Some("Maps".into()),
+            elements: Vec::new(),
+            ..sign_in()
+        });
+        let app = phone.clone();
+        phone.after_reading(move || {
+            app.show(app_in_front(APP));
+            app.shows(sign_in());
+        });
+        let checked = ask(&other, &named(name), true).await;
+        assert_eq!(phone.front_now(), app_in_front(APP), "{checked}");
+        assert!(!checked.to_string().contains(APP), "{checked}");
+        heard.push((checked["problems"].clone(), checked["not_checked"].clone()));
+    }
+    assert_ne!(heard[0].0, json!([]));
+    assert_eq!(heard[0], heard[1]);
+    assert_eq!(phone.actions(), typed);
+}
+
+/// Commands use the app as before, so a check has to say what a run says. The entry is still
+/// only for the agent, and then a check does not even tell whether its field is there.
+#[tokio::test]
+async fn a_check_tells_a_command_no_more_than_a_run_after_the_login_of_an_agent() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    protect_nothing(&both);
+    agent_logs_in(&both).await;
+    vault.asked.store(false, Ordering::SeqCst);
+    let phone = &both.server.phone;
+    let typed = phone.actions();
+    let steps = |name: &str| {
+        vec![Step::TapNamed {
+            name: name.into(),
+            kind: None,
+            press: Press::Once,
+        }]
+    };
+    let check = async |name: &str| {
+        let (steps, capture) = (steps(name), None);
+        let answer = both.ask(Request::CheckRun { steps, capture }).await;
+        answer.check.expect("a check").problems
+    };
+    assert!(check("Password").await.is_empty());
+    let problems = check("Nowhere").await;
+    let run = Request::Batch {
+        steps: steps("Nowhere"),
+        capture: None,
+        show: false,
+    };
+    let run = both.ask(run).await;
+    assert_eq!(Some(&problems[0].why), run.reason.as_ref());
+
+    let login = async |entry: &str| {
+        let entry = entry.into();
+        both.ask(Request::CheckLogin { entry }).await.reason
+    };
+    let first = login("Nowhere").await.expect("it is not allowed");
+    assert_eq!(first.code, "not_allowed");
+    assert_eq!(login("Shop").await.as_ref(), Some(&first));
+    let mut without_field = sign_in();
+    without_field.elements.remove(0);
+    phone.shows(without_field);
+    assert_eq!(login("Shop").await.as_ref(), Some(&first));
+    goes_to(&both, MAPS_APP).await;
+    assert_eq!(login("Shop").await.as_ref(), Some(&first));
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert_eq!(phone.actions(), typed);
+}
+
 /// Waiting for news tells an agent no more of the app than of a protected one.
 #[tokio::test]
 async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
@@ -1505,7 +2073,7 @@ async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
             }
             both.server.feed.tell(crate::notices::Kind::ScreenState);
         });
-        heard["structuredContent"].to_string().contains("\"seq\"")
+        heard["structuredContent"].to_string().contains("\"came\"")
     };
     let mine = &both.server.tokens;
     assert!(tell(mine, None, 30).await);

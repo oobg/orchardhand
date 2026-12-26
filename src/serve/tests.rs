@@ -27,6 +27,7 @@ use crate::{
         App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
         tree::{Orientation, RawElement, RawTree},
+        watching::{Film, VideoFrame},
     },
     elements::{Named, Part},
     fake::{Fake, SLOW, Trouble},
@@ -38,6 +39,7 @@ mod commands;
 mod gates;
 pub(crate) mod invite;
 mod logins;
+mod presets;
 mod speed;
 mod times;
 mod typing;
@@ -271,11 +273,12 @@ fn names(list: &Value) -> Vec<&str> {
     names
 }
 
+/// In characters. There is a little room for one or two more tools.
+const TOOLS_AT_MOST: usize = 22_500;
+
 /// Every agent reads all of this before it does anything, in each new chat.
 #[tokio::test]
 async fn an_agent_does_not_have_to_read_much_before_it_begins() {
-    /// In characters. There is a little room for one or two more tools.
-    const TOOLS_AT_MOST: usize = 22_500;
     const INSTRUCTIONS_AT_MOST: usize = 2_200;
     let server = start(Fake::default()).await;
     let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));
@@ -4347,8 +4350,19 @@ async fn window_of(phone: Fake, store: Store, desk: Desk) -> Window {
 }
 
 async fn window_of_in(language: Language, phone: Fake, store: Store, desk: Desk) -> Window {
-    let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
+    window_showing(screen, language, phone, store, desk).await
+}
+
+/// The same with another screen on the page than that of the pretend iPhone.
+async fn window_showing(
+    screen: Arc<dyn view::Screen>,
+    language: Language,
+    phone: Fake,
+    store: Store,
+    desk: Desk,
+) -> Window {
+    let serving = handover::serve(&store).unwrap();
     let view = view::open_in(language, store.clone(), desk.clone(), Some(screen));
     let view = view.await.unwrap();
     let address = view::address(&store).unwrap();
@@ -4740,7 +4754,7 @@ async fn frame(window: &Window, longest: Duration) -> Option<u8> {
 /// What comes after the signs of life, which have a length of zero.
 async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
     let mut data = Vec::new();
-    while data.len() < 5 || data.starts_with(&[0; 5]) {
+    while data.len() < 6 || data.starts_with(&[0; 5]) {
         if data.starts_with(&[0; 5]) {
             data.drain(..5);
         } else {
@@ -4748,6 +4762,50 @@ async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
         }
     }
     data
+}
+
+#[tokio::test]
+async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
+    let film = Film::default();
+    let (phone, store) = (Fake::default(), temporary());
+    let desk = desk_for(&phone, store.clone());
+    let screen = Arc::new(film.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    window.store.update(|s| s.protected = [].into()).unwrap();
+    let show = |number: u8| {
+        film.show(VideoFrame {
+            is_key: true,
+            data: [number].into(),
+            made: None,
+            came: tokio::time::Instant::now(),
+        });
+    };
+    let mut video = window.get("/video").send().await.unwrap();
+    let begins = async {
+        loop {
+            show(1);
+            if let Ok(first) = timeout(Duration::from_millis(100), first_frame(&mut video)).await {
+                break first;
+            }
+        }
+    };
+    assert_eq!(timeout(EVER, begins).await.unwrap()[5], 1);
+    // What was sent already may still come.
+    let rest = async { while video.chunk().await.unwrap().is_some() {} };
+    let _ = timeout(Duration::from_millis(300), rest).await;
+
+    // Before the page can look, one that came and one that comes.
+    show(2);
+    film.pause(true);
+    show(3);
+    let none = timeout(Duration::from_secs(1), first_frame(&mut video)).await;
+    assert!(none.is_err(), "{none:?}");
+    window.until(|now| now["hidden"] == "taken").await;
+    film.pause(false);
+    window.until(|now| now["hidden"].is_null()).await;
+    show(4);
+    let next = timeout(EVER, first_frame(&mut video)).await.unwrap();
+    assert_eq!(next[5..], [4]);
 }
 
 #[tokio::test]
@@ -4763,9 +4821,11 @@ async fn protected_apps_are_not_on_the_page() {
         (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
     );
-    for front in [Front::App(bank()), Front::Hidden] {
+    let asks = Front::asked(Asks::Location);
+    for front in [Front::App(bank()), Front::Hidden, asks] {
         let why = match front {
             Front::Hidden => "unclear",
+            Front::Unclear(_) => "ios_asks",
             _ => "protected",
         };
         window.phone.show(front);
@@ -4899,13 +4959,13 @@ async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
     uses("com.example.new");
     assert!(asks(&live));
     assert_eq!(
-        live.names(&live.events()).len(),
+        live.names(&live.events(), None).len(),
         1,
         "the old names stay meanwhile"
     );
     let both = vec![app("Old", "com.example.old"), app("New", "com.example.new")];
     live.name_apps(Some(both.clone()));
-    assert_eq!(live.names(&live.events())["com.example.new"], "New");
+    assert_eq!(live.names(&live.events(), None)["com.example.new"], "New");
 
     // Some apps of iOS are in no list.
     uses("com.example.nameless");
@@ -4964,6 +5024,46 @@ async fn the_page_says_when_something_may_still_be_held_down() {
         (&now["held"], &now["released"]),
         (&json!(true), &Value::Null)
     );
+    handover::checked(window.store.dir()).unwrap();
+    window.until(|now| now["held"] == false).await;
+}
+
+#[tokio::test]
+async fn the_page_says_so_too_when_the_owner_never_took_control() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let tap = async || {
+        let look = window.desk.submit(caller.clone(), Order::Screenshot).await;
+        let Answer::View(seen) = look else {
+            panic!("no picture");
+        };
+        let tap = Order::Tap {
+            at: Point::new(0.25, 0.5).unwrap(),
+            press: Press::Once,
+            capture: seen.capture,
+            then: crate::serve::desk::Then::Nothing,
+        };
+        outcome(&window.desk.submit(caller.clone(), tap).await)
+    };
+    // A finger that is down because an agent taps is no doubt.
+    window.phone.trouble(Trouble::Slow);
+    let (tapped, now) = tokio::join!(tap(), async {
+        in_use(&window.phone).await;
+        assert!(handover::may_be_held(window.store.dir()));
+        window.until(|now| !now["working"].is_null()).await
+    });
+    assert_eq!((tapped, &now["held"]), (Outcome::Sent, &json!(false)));
+    let now = window.until(|now| now["working"].is_null()).await;
+    assert_eq!(now["held"], false);
+
+    window.phone.trouble(Trouble::Lift);
+    assert_eq!(tap().await, Outcome::Unknown);
+    let now = window.until(|now| now["held"] == true).await;
+    assert_eq!(now["control"], "agent");
     handover::checked(window.store.dir()).unwrap();
     window.until(|now| now["held"] == false).await;
 }
@@ -5855,7 +5955,7 @@ async fn waiting_holds_up_no_input_and_what_nobody_saw_has_no_more_fields() {
         .keys()
         .collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["at", "seq", "type", "v"]);
+    assert_eq!(fields, ["at", "type", "v"]);
     let nothing = server.wait_event("control.lost", 1).await;
     assert_eq!(
         nothing["structuredContent"],

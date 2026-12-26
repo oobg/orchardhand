@@ -2,7 +2,10 @@
 //! these are whole sentences where something happens. Names that apps chose stand where no
 //! Korean particle has to follow them.
 
-use crate::cli::setup::words::Language;
+use crate::{
+    cli::{cause::Cause, setup::words::Language},
+    serve::health::Why,
+};
 
 /// Its name in the page or its script, English and Korean. `{name}` in a text is filled in
 /// by the script.
@@ -121,6 +124,30 @@ const WORDS: &[(&str, &str, &str)] = &[
         "ohand reaches the iPhone again.",
         "아이폰이 다시 연결됐습니다.",
     ),
+    // What was last seen on the screen.
+    ("front_home", "Home Screen", "홈 화면"),
+    ("front_switcher", "App switcher", "앱 전환 화면"),
+    ("front_locked", "Locked", "잠김"),
+    (
+        "front_hidden",
+        "An app that is not shown here",
+        "여기에 보여 주지 않는 앱",
+    ),
+    (
+        "covered",
+        "{name}, covered by something of iOS",
+        "{name}, 아이폰이 띄운 것에 가려짐",
+    ),
+    ("korean_keys", "Korean keyboard", "한국어 키보드"),
+    ("english_keys", "English keyboard", "영어 키보드"),
+    ("other_keys", "Another keyboard", "다른 키보드"),
+    (
+        "no_change",
+        "nothing has changed since",
+        "그 뒤로 바뀐 것 없음",
+    ),
+    ("seconds_ago", "{count} s ago", "{count}초 전"),
+    ("minutes_ago", "{count} min ago", "{count}분 전"),
     // A question.
     (
         "question",
@@ -205,11 +232,16 @@ const WORDS: &[(&str, &str, &str)] = &[
         "Picture of the iPhone's screen. What is on it is not read out.",
         "아이폰 화면을 보여 주는 그림입니다. 그림 안의 글은 읽어 드리지 못합니다.",
     ),
+    (
+        "picture_back",
+        "The picture of the screen is back.",
+        "화면 그림이 다시 나옵니다.",
+    ),
     ("closed", "The page is closed.", "페이지가 닫혔습니다."),
     (
         "no_picture",
-        "ohand cannot show the screen of a real iPhone yet. Everything else here works.",
-        "아직 실제 아이폰의 화면은 보여 주지 못합니다. 나머지는 모두 쓸 수 있습니다.",
+        "This browser cannot play the iPhone's video. Chrome and Safari play it. Everything else here works.",
+        "이 브라우저는 아이폰의 영상을 재생하지 못합니다. Chrome과 Safari에서는 나옵니다. 나머지는 모두 쓸 수 있습니다.",
     ),
     (
         "password",
@@ -235,6 +267,16 @@ const WORDS: &[(&str, &str, &str)] = &[
         "unclear",
         "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
         "어떤 앱이 열려 있는지 알 수 없습니다. 보호하는 앱일 수 있어서 화면을 보여 주지 않습니다.",
+    ),
+    (
+        "ios_asks",
+        "iOS asks something. Answer it on the iPhone, because ohand never does. Until then there is no picture, and agents can do nothing.",
+        "아이폰이 무언가를 묻고 있습니다. ohand는 대신 답하지 않으니 아이폰에서 직접 답해 주세요. 그때까지는 화면을 보여 주지 않고, 에이전트도 아무것도 할 수 없습니다.",
+    ),
+    (
+        "taken",
+        "While you have control, the iPhone sends no picture.",
+        "아이폰을 되찾은 동안에는 아이폰이 화면을 보내지 않습니다.",
     ),
     (
         "not_connected",
@@ -429,6 +471,23 @@ pub fn reason(why: String, language: Language) -> String {
     }
 }
 
+/// Why the iPhone cannot be reached and what to do. Never the message itself, because that
+/// can hold an address.
+pub fn cause(cause: Cause, language: Language) -> Why {
+    let why = Why::from(cause);
+    match language {
+        Language::English => why,
+        Language::Korean => {
+            let (message, next) = cause.without_message_in_korean();
+            Why {
+                message: message.into(),
+                next: next.into(),
+                ..why
+            }
+        }
+    }
+}
+
 /// Something about the finger may follow the first sentence.
 fn in_korean(why: &str) -> Option<String> {
     let (mut said, mut rest) = (Vec::new(), why);
@@ -502,6 +561,19 @@ mod tests {
         let words: serde_json::Value =
             serde_json::from_str(json.trim_end().trim_end_matches(';')).unwrap();
         words[name].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn why_the_iphone_is_out_of_reach_is_korean_too() {
+        let hangul = Regex::new("[가-힣]").unwrap();
+        for known in Cause::ALL {
+            let english = cause(*known, Language::English);
+            assert_eq!(english, Why::from(*known));
+            let korean = cause(*known, Language::Korean);
+            assert_eq!(korean.code, english.code);
+            assert!(hangul.is_match(&korean.message), "{korean:?}");
+            assert!(hangul.is_match(&korean.next), "{korean:?}");
+        }
     }
 
     #[test]

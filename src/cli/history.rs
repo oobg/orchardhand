@@ -18,7 +18,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::{
     answer::{Answer, Ending, Go, Request},
     reason::Code,
-    saved, uses,
+    saved, times, uses,
 };
 use crate::{
     phone::{Error, Result},
@@ -122,14 +122,14 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } | Request::TypeRead { .. } => "type",
-        Request::Login { .. } => LOGIN,
+        Request::Login { .. } | Request::CheckLogin { .. } => LOGIN,
         Request::Open { .. } | Request::Link { .. } | Request::Follow { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",
         Request::Go {
             to: Go::Recents, ..
         } => "recents",
-        Request::Batch { .. } | Request::Keys { .. } => "run",
+        Request::Batch { .. } | Request::CheckRun { .. } | Request::Keys { .. } => "run",
     }
 }
 
@@ -272,6 +272,7 @@ fn list_at(dir: &Path, limit: usize, now: OffsetDateTime) -> Result<Vec<Entry>> 
 pub fn clear(dir: &Path) -> Result<()> {
     let _lock = saved::lock(dir, FILE)?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
+    times::tasks::clear(dir)?;
     uses::clear(dir)
 }
 
@@ -287,6 +288,7 @@ pub fn switch(dir: &Path, on: bool) -> Result<()> {
     saved::write_private(&dir.join(OFF), b"")
         .map_err(|e| Error::Invalid(format!("cannot turn it off: {e}")))?;
     remove(&[dir.join(FILE), dir.join(NEW)])?;
+    times::tasks::clear(dir)?;
     uses::clear(dir)
 }
 

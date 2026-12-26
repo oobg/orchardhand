@@ -59,6 +59,8 @@ What nobody knows is `unknown`. `null` means that there is none.
   nothing is known.
 - `sure` is mostly `false`, because the screen is only watched while `ohand` is ready for input. A small change can be
   missed.
+- **While an `ohand login` runs, it stands still.** It says what was known before, with the same `at` and `age_ms`.
+  This does not reach an `ohand` with another folder that has its own connection to the same iPhone.
 - It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
 ## For agents
@@ -67,6 +69,12 @@ What nobody knows is `unknown`. `null` means that there is none.
 can be controlled, it asks for the app in front anyway. So `app` is new then, and the rest can be older.
 
 It does not count as a look. A tap, a scroll or a text still needs a new picture or a new reading.
+
+## On your page
+
+`ohand view` shows it in one line, such as `Calculator, Korean keyboard, 4 s ago`. The page asks the iPhone nothing for that,
+so the line can be old. It is empty while you have control. A screen reader only reads it when the app changes or something
+covers it and that stays so for 3 seconds, not every second.
 
 **How it was tested:** `ohand state` and `--watch` only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
 `system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.

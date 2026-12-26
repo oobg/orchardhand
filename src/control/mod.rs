@@ -273,7 +273,12 @@ pub trait Device: Send + 'static {
     fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Get ready for touches or keys without sending any.
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
-    /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
+    /// Open the screen stream for people who watch, or leave it open, and stop being
+    /// ready for input. A device around another one has to pass this on.
+    fn show(&mut self) -> impl Future<Output = Result<(), Fault>> + Send {
+        async { Err(Fault::Unsupported) }
+    }
+    /// Undo [`Device::arm`] and [`Device::show`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
     /// Undo only [`Input::Keys`], so that the keyboard on the screen comes back while the
     /// phone stays ready. No key is down any more. A device around another one has to pass
@@ -298,6 +303,10 @@ pub trait Device: Send + 'static {
     fn fronts(&mut self) -> Option<Fronts> {
         None
     }
+    /// Somebody asked for something, or it is done. Meanwhile, nothing that is only for
+    /// a viewer may get in its way. A device around another one has to pass this on, or
+    /// input is slower.
+    fn works(&mut self, _is_busy: bool) {}
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
@@ -463,6 +472,9 @@ pub struct Limits {
     /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
     /// ignores it for almost 200 ms after another key.
     pub caps_gap: Duration,
+    /// From Caps Lock to the next Shift. Within about 100 ms, an iPhone often locks the
+    /// capitals. Other keys can follow at once.
+    pub caps_to_shift: Duration,
     /// Around Control-Space, for an iPhone where Caps Lock does not change the
     /// keyboard.
     pub switch_gap: Duration,
@@ -526,6 +538,7 @@ impl Default for Limits {
             last_letter: ms(2000),
             space_gap: ms(25),
             caps_gap: ms(400),
+            caps_to_shift: ms(300),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),
@@ -1652,6 +1665,58 @@ impl BatchReport {
     }
 }
 
+/// What [`Control::check_batch`] found. All steps are counted from 0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckReport {
+    /// The first problem of each step that has one, in order.
+    pub problems: Vec<(usize, Reason)>,
+    /// What only a run can tell, in order.
+    pub unsure: Vec<(usize, Unsure)>,
+}
+
+/// Why nobody can say yet whether a step works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsure {
+    /// The screen was not looked at, because the batch would end before that.
+    NotLooked,
+    /// A step before it changes the screen first.
+    Later,
+    /// It is not there yet, and a run would wait for it.
+    Waits,
+    /// Which steps come next depends on the screen at that moment.
+    Condition,
+    /// Only opening the app shows whether it opens.
+    Opens,
+    /// Our keyboard has to be connected first, and then the field is checked once more.
+    Field,
+    /// Only scrolling shows whether it comes up.
+    Search,
+    /// Only taking the picture shows whether there is one.
+    Picture,
+    /// The keyboard of the last text is still connected, and hides what is on the screen.
+    Keyboard,
+}
+
+impl Unsure {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotLooked => {
+                "the screen was not looked at, because the steps would end before this one"
+            }
+            Self::Later => "an earlier step changes the screen first",
+            Self::Waits => "it is not there now, and the steps would wait for it",
+            Self::Condition => "it depends on what the screen shows at that moment",
+            Self::Opens => "only opening the app shows whether it opens",
+            Self::Field => "the field is checked once more when the keyboard is connected",
+            Self::Search => "only scrolling shows whether it comes up",
+            Self::Picture => "a check takes no picture",
+            Self::Keyboard => {
+                "the keyboard for the last text is still connected, and hides a part of the screen. Check again in a minute"
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     /// Counted from 0.
@@ -1724,8 +1789,10 @@ enum Ask {
     Key(KeyPress, Wait, oneshot::Sender<Report>),
     Type(Type, Wait, oneshot::Sender<Report>),
     PasswordField(Expect, oneshot::Sender<Result<(), Reason>>),
+    CheckPasswordField(Expect, oneshot::Sender<Result<Option<Unsure>, Reason>>),
     Password(Expect, Secret, bool, oneshot::Sender<Report>),
     Batch(Batch, Tracks, oneshot::Sender<BatchReport>),
+    CheckBatch(Batch, bool, oneshot::Sender<Result<CheckReport, Reason>>),
 }
 
 impl Ask {
@@ -1751,6 +1818,7 @@ impl Ask {
             Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
+            Self::CheckBatch(..) | Self::CheckPasswordField(..) => false,
         }
     }
 }
@@ -1936,8 +2004,8 @@ impl Control {
         }
     }
 
-    /// The video of the screen, for as long as the iPhone is ready for input. It shows
-    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// The video of the screen. The stream is open while somebody has this, except after
+    /// [`Control::hand_over`]. It shows everything, so whoever gets it has to hide what must not be seen. `None` when
     /// this connection has none.
     pub fn watch(&self) -> Option<Viewer> {
         self.film.as_ref().map(Film::watch)
@@ -2010,6 +2078,9 @@ impl Control {
         let why = why.into();
         self.hub.tell(EventKind::Taken, Some(why.clone()));
         self.stops.add(Some(why));
+        if let Some(film) = &self.film {
+            film.pause(true);
+        }
         let (tx, rest) = oneshot::channel();
         // Asked for before waiting, so that no later request comes first.
         let _ = self.rests.send(tx);
@@ -2021,6 +2092,9 @@ impl Control {
     /// Tells `control.returned`, after [`Control::hand_over`].
     pub fn hand_back(&self) {
         self.hub.tell(EventKind::Returned, None);
+        if let Some(film) = &self.film {
+            film.pause(false);
+        }
     }
 
     /// For whoever knows more about a command than its inputs.
@@ -2315,6 +2389,14 @@ impl Control {
             .unwrap_or_else(|(_, e)| Err(e))
     }
 
+    /// The same for a check, which leaves the keyboard alone. When ours hides the one on the
+    /// screen, this says that nobody can tell.
+    pub async fn check_password_field(&self, app: Expect) -> Result<Option<Unsure>, Reason> {
+        self.ask(|tx| Ask::CheckPasswordField(app, tx))
+            .await
+            .unwrap_or_else(|(_, e)| Err(e))
+    }
+
     /// Types it into that field, once, and Return after it with `submit`. No other request
     /// runs until the last key is up, so nobody gets to see the screen meanwhile. The
     /// report never says how many keys there were, or what the field holds.
@@ -2382,6 +2464,15 @@ impl Control {
         self.ask(|tx| Ask::Batch(batch, tracks, tx))
             .await
             .unwrap_or_else(|(begun, reason)| batch_failed(input, failed(begun, reason)))
+    }
+
+    /// Runs the checks of [`Self::batch`] and stops where it would send something. Nothing
+    /// goes out, and nothing gets ready for it. A good report is no permission: the batch
+    /// checks everything again. Without `looks`, the screen is left alone too.
+    pub async fn check_batch(&self, batch: Batch, looks: bool) -> Result<CheckReport, Reason> {
+        self.ask(|tx| Ask::CheckBatch(batch, looks, tx))
+            .await
+            .unwrap_or_else(|(_, reason)| Err(reason))
     }
 
     async fn input(&self, make: impl FnOnce(oneshot::Sender<Report>) -> Ask) -> Report {

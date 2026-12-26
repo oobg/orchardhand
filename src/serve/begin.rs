@@ -7,6 +7,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -141,8 +142,10 @@ async fn with_iphone_until(
     iphone: Address,
     end: impl Future<Output = ()>,
 ) -> Result<()> {
+    let film = Film::default();
     let options = Options {
         commands: Some(iphone.clone()),
+        screen: Some(Arc::new(film.clone())),
         ..options
     };
     // The commands and the server would both send inputs to the iPhone.
@@ -151,7 +154,7 @@ async fn with_iphone_until(
     let file = iphone.pairing_file.clone();
     let phone = move |key| {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
-        let phone = tailscale(iphone);
+        let phone = tailscale(iphone).film(film);
         Same { phone, file, key }
     };
     run_until(options, phone, end).await
@@ -488,12 +491,7 @@ mod tests {
         let (home, bin) = (folder.join("home"), folder.join("home/.cargo/bin"));
         std::fs::create_dir_all(&bin).unwrap();
         let program = bin.join("ohand");
-        std::fs::write(&program, "#!/bin/sh\necho 'ohand 1'\n").unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
+        crate::program::write_program(&program, "#!/bin/sh\necho 'ohand 1'\n");
         let run = async |wanted| {
             let mut command = bash(wanted);
             let path = std::env::var("PATH").unwrap();
