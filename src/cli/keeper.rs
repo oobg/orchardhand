@@ -617,7 +617,7 @@ impl Keeper {
                 self.leaving.cancel();
                 FromKeeper::HandingOver(None)
             }
-            ToKeeper::Net { ask, .. } => return self.net(client, &ask).await,
+            ToKeeper::Net { ask, asked, .. } => return self.net(client, &ask, asked).await,
             ToKeeper::Draft { name, .. } => match self.steps.draft(&name) {
                 Ok(draft) => FromKeeper::Drafted(draft),
                 Err(why) => FromKeeper::Refused(why),
@@ -665,7 +665,10 @@ impl Keeper {
     }
 
     /// Does not wait for its turn, so that inputs work meanwhile.
-    async fn net(&self, client: Server, ask: &Ask) {
+    async fn net(&self, client: Server, ask: &Ask, asked: u64) {
+        // Control that was taken since then, even if it was given back, ends it.
+        let mut rules = self.rules.clone();
+        rules.asked_at(asked);
         let (mut from, mut to) = tokio::io::split(client);
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
         let tell = |message: &str| {
@@ -678,7 +681,7 @@ impl Keeper {
         let services = self.services.as_ref();
         let work = net::answer(
             ask,
-            &self.rules,
+            &rules,
             &self.control,
             services,
             &self.steps,
@@ -1270,13 +1273,27 @@ pub async fn net(
     address: &Address,
     ask: &Ask,
 ) -> Result<std::result::Result<Vec<u8>, Why>> {
+    // Keep the same owner generation through retries and delivery to the CLI.
+    let mut rules = Rules::in_folder(dir.to_owned());
+    let asked = match rules.arrive() {
+        Ok(asked) => asked,
+        Err(why) => return Ok(Err(why)),
+    };
+    rules.asked_at(asked);
     let message = ToKeeper::Net {
         version: wire::VERSION.into(),
         address: address.clone(),
         ask: ask.clone(),
+        asked,
     };
     for _ in 0..TRIES {
+        if let Err(why) = net::allowed(&rules) {
+            return Ok(Err(why));
+        }
         let (mut from, mut to) = tokio::io::split(reach(dir, address).await?);
+        if let Err(why) = net::allowed(&rules) {
+            return Ok(Err(why));
+        }
         let sent = wire::send(&mut to, &message, &[]).await;
         let started = AtomicBool::new(false);
         let mut reading = std::pin::pin!(async {
@@ -1301,7 +1318,7 @@ pub async fn net(
             }
         };
         let gone = match done {
-            Ok((FromKeeper::Net(None), result)) => return Ok(Ok(result)),
+            Ok((FromKeeper::Net(None), result)) => return Ok(net::allowed(&rules).map(|_| result)),
             Ok((FromKeeper::Net(Some(why)), _)) => return Ok(Err(why)),
             Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
             Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
@@ -1312,6 +1329,9 @@ pub async fn net(
                 return Ok(Err(Why::new(Code::Stopped, why)));
             }
         };
+        if let Err(why) = net::allowed(&rules) {
+            return Ok(Err(why));
+        }
         before_next_try(dir, gone).await?;
     }
     Err(keeps_ending())

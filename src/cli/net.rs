@@ -219,7 +219,7 @@ impl Inputs {
 }
 
 /// The owner's rules, unless they forbid this now.
-fn allowed(rules: &Rules) -> std::result::Result<Vec<String>, Why> {
+pub(super) fn allowed(rules: &Rules) -> std::result::Result<Vec<String>, Why> {
     let protected = rules.permit()?.protected();
     network::allows(&protected).map_err(|e| Why::new(Code::Protected, e.to_string()))?;
     Ok(protected)
@@ -235,7 +235,8 @@ async fn refused(rules: &Rules) -> Why {
     }
 }
 
-/// The result as JSON. `left` ends once the person has heard enough or is gone.
+/// The result as JSON. The rules include the owner's count at the time of the request.
+/// `left` ends once the person has heard enough or is gone.
 /// When the owner forbids it halfway, nothing that was heard is handed out.
 pub(super) async fn answer(
     ask: &Ask,
@@ -246,28 +247,37 @@ pub(super) async fn answer(
     say: impl Fn(&str),
     left: impl Future<Output = ()>,
 ) -> std::result::Result<Vec<u8>, Why> {
-    let mut rules = rules.clone();
-    // Control that was taken and given back meanwhile also ends it.
-    rules.asked_at(rules.arrive()?);
-    let protected = allowed(&rules)?;
+    let protected = allowed(rules)?;
     let services = services.ok_or_else(|| failed("this connection cannot read Safari"))?;
     let mut left = std::pin::pin!(left);
     let opening = async {
         connected(control, &say).await?;
-        let connect = || services(network::SERVICE);
+        // The inspector may try a second framing after a silent first connection.
+        let mut denied = None;
+        let connect = || -> crate::control::Opening {
+            if let Err(why) = allowed(rules) {
+                denied = Some(why);
+                return Box::pin(async { Err(Error::Invalid("inspection stopped".into())) });
+            }
+            services(network::SERVICE)
+        };
         let inspector = Inspector::over(connect, protected).await;
+        if let Some(why) = denied {
+            return Err(why);
+        }
         inspector.map_err(|e| failed(&e.to_string()))
     };
     let mut inspector = tokio::select! {
         biased;
-        why = refused(&rules) => return Err(why),
+        why = refused(rules) => return Err(why),
         () = &mut left => return Err(Why::new(Code::Stopped, "stopped before it began")),
-        inspector = opening => inspector?,
+        // The owner may be why it did not open.
+        inspector = opening => allowed(rules).and(inspector)?,
     };
     let done = match ask {
         Ask::Tabs => tokio::select! {
             biased;
-            why = refused(&rules) => return Err(why),
+            why = refused(rules) => return Err(why),
             tabs = inspector.tabs() => tabs.map(|tabs| visible_json(&tabs)),
         },
         Ask::Listen { tab, asked } => {
@@ -280,14 +290,19 @@ pub(super) async fn answer(
                     "Listening for up to {seconds} seconds. Load the page on the iPhone now."
                 ));
             };
+            // A refusal is final even if the rules change again while releasing the tab.
+            let mut denied = None;
             let refused = async {
-                refused(&rules).await;
+                denied = Some(refused(rules).await);
             };
             let report = tokio::select! {
                 biased;
                 report = inspector.watch(*tab, asked, began, &mut left, refused) => report,
                 () = inputs.listen() => unreachable!("it never ends"),
             };
+            if let Some(why) = denied {
+                return Err(why);
+            }
             inputs.read_rest().await;
             report.map(|mut report| {
                 inputs.tie(&mut report, began_at, steps);
@@ -295,7 +310,7 @@ pub(super) async fn answer(
             })
         }
     };
-    allowed(&rules)?;
+    allowed(rules)?;
     done.map(String::into_bytes).map_err(|e| {
         let mut why = e.to_string();
         // They help to find out why something did not work.
@@ -416,7 +431,11 @@ pub(super) async fn run(
         }
         Err(why) => why,
     };
-    if why.code == Code::Protected.as_str() {
+    if why.code == Code::Protected.as_str()
+        || rules
+            .read()
+            .is_ok_and(|policy| policy.protects(network::SAFARI))
+    {
         forget(dir);
     }
     // Nothing was sent, so it only depends on the reason.
@@ -1083,4 +1102,6 @@ mod tests {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+
+    mod recording;
 }
