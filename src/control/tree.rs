@@ -1579,8 +1579,47 @@ impl Tree {
             // What groups the keys of the keyboard, or a part of a list that was scrolled
             // under a bar.
             Kind::Unknown => self.is_keyboard(other, below) || self.is_cut_off(below, above),
+            Kind::Heading => self.is_maps_title(other, below, tapped, above),
             _ => false,
         }
+    }
+
+    /// Maps also shows a card without a search field. Its title spans both buttons.
+    /// Close comes immediately before the heading in the reading, at its right edge.
+    /// Only the plain heading can be discounted. Check everything else at the tap.
+    fn is_maps_title(&self, title: &Element, bar: Frame, close: &Element, button: Frame) -> bool {
+        if self.app.bundle_id.as_deref() != Some(MAPS)
+            || close.kind != Kind::Button
+            || !matches!(close.name.as_deref(), Some("Close" | "닫기"))
+            || close.raw.bits != [0, PLAIN]
+            || title.raw.bits != [16, PLAIN]
+            || title.name.as_deref().is_none_or(str::is_empty)
+            || title.value_status != ValueStatus::Absent
+            || !title.tap.is_some_and(|p| bar.has(p) && !button.has(p))
+        {
+            return false;
+        }
+        let Some(width) = self.screen.width else {
+            return false;
+        };
+        let inset = bar.x + bar.width - (button.x + button.width);
+        // A short, nearly screen-wide row and a square button, in points.
+        if bar.width < 0.8 * width
+            || bar.height > 2.0 * button.height
+            || !(28.0..=56.0).contains(&button.width)
+            || (button.height - button.width).abs() > ROUNDING
+            || !(0.0..=32.0).contains(&inset)
+        {
+            return false;
+        }
+        let adjacent = self
+            .elements
+            .windows(2)
+            .any(|pair| pair[0].id == close.id && pair[1].id == title.id);
+        let in_bar = |e: &&Element| e.kind == Kind::Button && e.frame.is_some_and(|f| bar.holds(f));
+        adjacent
+            && !self.elements.iter().any(|e| e.kind == Kind::SearchField)
+            && self.elements.iter().filter(in_bar).count() == 2
     }
 
     /// The search field of Maps lies over the list of what was found. That list is one
@@ -2984,6 +3023,66 @@ mod tests {
         assert_eq!(taps(MAPS, both), [false, false, false]);
         let second = placed(&[10, 18, 33], None, [23.0, 700.0, 331.0, 42.0]);
         assert_eq!(taps(MAPS, vec![list(LIST), second])[..2], [false; 2]);
+    }
+
+    #[test]
+    fn only_close_in_the_title_of_a_maps_card_is_above_the_heading() {
+        const BAR: [f64; 4] = [10.0, 300.0, 370.0, 60.0];
+        let card = || {
+            vec![
+                placed(&[BUTTON, PLAIN], Some("More"), [240.0, 310.0, 40.0, 40.0]),
+                placed(&[BUTTON, PLAIN], Some("Close"), [320.0, 310.0, 40.0, 40.0]),
+                placed(&[16, PLAIN], Some("Title"), BAR),
+            ]
+        };
+        let tap = |app: &str, elements: Vec<RawElement>, index: usize| {
+            let raw = RawTree {
+                orientation: Some(Orientation::Portrait),
+                ..raw(elements)
+            };
+            let tree = Tree::new(raw, false, Some(&Front::App(app.into())));
+            tree.point_of(&tree.elements[index])
+        };
+        let refused = |app, elements, i| {
+            assert!(matches!(tap(app, elements, i), Err(Reason::Overlapped(_))));
+        };
+        assert!(tap(MAPS, card(), 1).is_ok());
+        let mut localized = card();
+        localized[1].name = Some("닫기".into());
+        assert!(tap(MAPS, localized, 1).is_ok());
+        refused("com.example.maps", card(), 1);
+        refused(MAPS, card(), 0);
+        let mut other = card();
+        other[1].name = Some("Done".into());
+        refused(MAPS, other, 1);
+        let mut moved = card();
+        moved.swap(0, 2);
+        refused(MAPS, moved, 1);
+        let mut alone = card();
+        alone.remove(0);
+        refused(MAPS, alone, 0);
+        let mut pointed = card();
+        pointed[2].point = Some([340.0, 330.0]);
+        refused(MAPS, pointed, 1);
+        for cover in [
+            placed(&[16, PLAIN], Some("Dialog"), [10.0, 300.0, 370.0, 240.0]),
+            placed(&[16, PLAIN], Some("Title"), [220.0, 300.0, 160.0, 60.0]),
+            placed(&[16, PLAIN, 40], Some("Title"), BAR),
+            placed(&[BUTTON, 16, PLAIN], Some("Title"), BAR),
+            placed(&[PLAIN], Some("Other"), BAR),
+        ] {
+            let mut elements = card();
+            elements[2] = cover;
+            refused(MAPS, elements, 1);
+        }
+        // Even when the title matches, an additional element over Close still counts.
+        let mut covered = card();
+        covered.push(placed(
+            &[6, PLAIN],
+            Some("Message"),
+            [315.0, 310.0, 50.0, 40.0],
+        ));
+        refused(MAPS, covered, 1);
     }
 
     #[test]

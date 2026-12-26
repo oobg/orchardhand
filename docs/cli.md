@@ -319,6 +319,8 @@ for people who cannot.
   also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
   bars of Safari over a web page, and the search field of Maps, with the buttons in its row, over the list of results.
+  On a Maps card without a search field, the title can span two buttons. The right-hand Close button
+  (`Close` or `닫기`) can be tapped by name there if only that heading covers it.
   A field for at most a few lines is tapped although a plain text lies in it, such as
   "Message" in a chat, because a text takes no taps. All of the text has to be inside the field.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
