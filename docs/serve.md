@@ -282,9 +282,15 @@ appears on the iPhone when an app opens.
 
 ## Short names and presets
 
-The [short names](cli.md#short-names) from `ohand alias` also work for agents, wherever a tool asks for an app.
-`iphone_names` lists them, with the [presets](cli.md#presets). It does not ask the iPhone, and works from the next request
-on after you change a name.
+`iphone_names` returns built-in and shared [short names](cli.md#short-names) and [presets](cli.md#presets).
+It never asks the iPhone what's installed. Changes to short names appear on the next call.
+
+Search `structuredContent.apps` locally by `name` (short name) or `app` (bundle ID). Several names can point to
+the same ID. If several IDs fit, ask the user which app they mean. Pass the chosen ID to `iphone_open_app`.
+
+An app can be missing from this list and still be installed. If you know its exact name, you can use that too.
+The server checks short names first, then exact names in the installed app list. If neither matches, it tries
+the exact Home Screen name. If several apps match at one step, the server opens none. Ask the user for the bundle ID.
 
 - Agents cannot run a preset yet. You run it with `ohand do`.
 - **They see none of [your own presets](cli.md#your-own-presets) until you choose it** for each one, with
