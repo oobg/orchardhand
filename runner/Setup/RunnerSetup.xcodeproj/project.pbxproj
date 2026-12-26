@@ -1,0 +1,126 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        110000000000000000000001 = {
+            isa = PBXProject;
+            buildConfigurationList = 110000000000000000000002;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = 110000000000000000000003;
+            productRefGroup = 110000000000000000000004;
+            projectDirPath = "";
+            targets = (110000000000000000000005);
+        };
+        110000000000000000000002 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (110000000000000000000006, 110000000000000000000007);
+            defaultConfigurationName = Release;
+        };
+        110000000000000000000003 = {
+            isa = PBXGroup;
+            children = (110000000000000000000008, 110000000000000000000009, 110000000000000000000019, 110000000000000000000020, 110000000000000000000010, 110000000000000000000018, 110000000000000000000004);
+            sourceTree = "<group>";
+        };
+        110000000000000000000004 = {
+            isa = PBXGroup;
+            children = (110000000000000000000011);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        110000000000000000000005 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 110000000000000000000012;
+            buildPhases = (110000000000000000000013);
+            buildRules = ();
+            dependencies = ();
+            name = RunnerSetup;
+            productName = RunnerSetup;
+            productReference = 110000000000000000000011;
+            productType = "com.apple.product-type.application";
+        };
+        110000000000000000000006 = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = { SDKROOT = iphoneos; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+        };
+        110000000000000000000007 = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            buildSettings = { SDKROOT = iphoneos; };
+        };
+        110000000000000000000008 = {
+            isa = PBXFileReference;
+            path = RunnerSetup.swift;
+            lastKnownFileType = sourcecode.swift;
+            sourceTree = "<group>";
+        };
+        110000000000000000000009 = {
+            isa = PBXFileReference;
+            path = LocalRunner.swift;
+            lastKnownFileType = sourcecode.swift;
+            sourceTree = "<group>";
+        };
+        110000000000000000000010 = {
+            isa = PBXFileReference;
+            path = Info.plist;
+            lastKnownFileType = text.plist.xml;
+            sourceTree = "<group>";
+        };
+        110000000000000000000011 = {
+            isa = PBXFileReference;
+            path = RunnerSetup.app;
+            explicitFileType = wrapper.application;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        110000000000000000000012 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (110000000000000000000014, 110000000000000000000015);
+            defaultConfigurationName = Release;
+        };
+        110000000000000000000013 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (110000000000000000000016, 110000000000000000000017, 110000000000000000000021, 110000000000000000000022);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        110000000000000000000014 = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            baseConfigurationReference = 110000000000000000000018;
+            buildSettings = {};
+        };
+        110000000000000000000015 = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            baseConfigurationReference = 110000000000000000000018;
+            buildSettings = {};
+        };
+        110000000000000000000016 = { isa = PBXBuildFile; fileRef = 110000000000000000000008; };
+        110000000000000000000017 = { isa = PBXBuildFile; fileRef = 110000000000000000000009; };
+        110000000000000000000018 = {
+            isa = PBXFileReference;
+            path = Setup.xcconfig;
+            lastKnownFileType = text.xcconfig;
+            sourceTree = "<group>";
+        };
+        110000000000000000000019 = {
+            isa = PBXFileReference;
+            path = LocalControl.swift;
+            lastKnownFileType = sourcecode.swift;
+            sourceTree = "<group>";
+        };
+        110000000000000000000020 = {
+            isa = PBXFileReference;
+            path = CounterView.swift;
+            lastKnownFileType = sourcecode.swift;
+            sourceTree = "<group>";
+        };
+        110000000000000000000021 = { isa = PBXBuildFile; fileRef = 110000000000000000000019; };
+        110000000000000000000022 = { isa = PBXBuildFile; fileRef = 110000000000000000000020; };
+    };
+    rootObject = 110000000000000000000001;
+}
