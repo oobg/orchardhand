@@ -13,7 +13,7 @@ use crate::{
             News,
             agents::{Act, Ended},
         },
-        terminal::{Terminal, letter},
+        terminal::{Terminal, is_yes},
     },
     ending::asked_to_end,
     phone::Result,
@@ -180,12 +180,7 @@ async fn may_stay(home: &impl Home, is_new: bool) -> bool {
         return false;
     }
     home.say(&Line::MayStay.into());
-    is_yes(home.answer().await)
-}
-
-fn is_yes(answer: Option<String>) -> bool {
-    let answer = answer.unwrap_or_default();
-    ["y", "yes", "예", "네"].contains(&letter(&answer).as_str())
+    home.answer().await.is_some_and(|line| is_yes(&line))
 }
 
 /// Whether the server should start by itself from now on.
@@ -202,7 +197,7 @@ async fn talk(home: &impl Home, at_login: bool) -> Result<bool> {
             return Ok(false);
         }
         home.say(&Line::AtLogin.into());
-        if !is_yes(home.answer().await) {
+        if !home.answer().await.is_some_and(|line| is_yes(&line)) {
             return Ok(false);
         }
     }

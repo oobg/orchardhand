@@ -23,8 +23,10 @@ use super::{
     attested::{self, Signer},
     keeper,
     saved::{self, Address},
+    setup::words::{Line, Words},
     terminal::{Terminal, letter},
     versions::{self, Version},
+    why::{self, Why},
 };
 use crate::{
     ending::asked_to_end,
@@ -53,6 +55,7 @@ const ONE_LOOK: Duration = Duration::from_secs(60);
 /// A new program can be checked by the system before it runs the first time.
 const WORKING: Duration = Duration::from_secs(120);
 const PAUSE: Duration = Duration::from_secs(2);
+const REMIND: Duration = Duration::from_secs(30);
 
 /// Where the files for this system are, as in the release workflow.
 fn package() -> Option<&'static str> {
@@ -87,42 +90,46 @@ pub async fn run(dir: &Path, terminal: &Terminal) -> Result<()> {
 async fn ask_owner(here: &Here, is_elsewhere: bool, terminal: &Terminal) -> Result<()> {
     let (dir, this) = (&here.dir, here.this);
     let newest = versions::ask_at(dir, &here.releases.newest).await?;
+    let only_tell = || terminal.show(&versions::answer(newest, this, terminal.language()));
     let Some(new) = newest.filter(|newest| *newest > this) else {
-        terminal.show(&versions::answer(newest, this));
+        only_tell();
         return Ok(());
     };
     let is_far = is_far(Address::load(dir)?.as_ref(), is_elsewhere);
     if !terminal.is_there() || is_far || package().is_none() || !here.is_ours().await {
-        terminal.show(&versions::answer(newest, this));
+        only_tell();
         return Ok(());
     }
-    terminal.show(&format!(
-        "There is a new version of ohand, {new}. This is {this}.\nWhat is new: {}\n\nIt is only \
-         installed when this can prove that it was built from the public code. When it does not \
-         work here, this version comes back.",
-        new.page()
-    ));
+    let version = |line| Words::with(line, new.to_string());
+    terminal.say(&version(Line::UpdateAsks));
     loop {
-        terminal.show(
-            "\ny  install it now\nl  later\ns  skip this version\nn  do not look for new versions \
-             any more\n\nType a letter and press Return:",
-        );
         terminal.forget_lines().await;
         let Some(line) = terminal.line().await else {
             return Ok(());
         };
         match letter(&line).as_str() {
-            "y" => return here.install(new, terminal).await,
-            "l" => terminal.show("Nothing was changed. `ohand update` asks again."),
+            "y" => {
+                let work = here.install(new, terminal);
+                let every = here.remind;
+                return terminal.reminding(every, Line::UpdateGoesOn, work).await;
+            }
+            "l" => terminal.say(&Line::UpdateLater.into()),
             "s" => {
                 versions::skip(dir, new)?;
-                terminal.show(&format!("ohand does not mention {new} any more."));
+                terminal.say(&version(Line::UpdateSkipped));
             }
             "n" => {
                 versions::switch(dir, false)?;
-                terminal.show("ohand does not look any more. `ohand update on` begins again.");
+                terminal.say(&Line::UpdateOff.into());
             }
-            _ => continue,
+            other => {
+                terminal.say(&match other {
+                    "w" => Words::with(Line::UpdateNews, new.page()),
+                    _ => Line::UpdateNotUnderstood.into(),
+                });
+                terminal.say(&Line::UpdateLetters.into());
+                continue;
+            }
         }
         return Ok(());
     }
@@ -152,6 +159,8 @@ struct Here {
     env: Vec<(&'static str, OsString)>,
     task: Duration,
     working: Duration,
+    /// How long it may be quiet.
+    remind: Duration,
 }
 
 /// Whether this file, under this name, has this attestation for this version.
@@ -210,6 +219,7 @@ impl Here {
             env: Vec::new(),
             task: TASK,
             working: WORKING,
+            remind: REMIND,
         })
     }
 
@@ -225,16 +235,15 @@ impl Here {
     async fn install(&self, new: Version, terminal: &Terminal) -> Result<()> {
         // Never an older one, whoever says that it is new.
         if new <= self.this {
-            return Err(Error::Invalid(format!(
-                "nothing was changed, because {new} is not newer than {}",
-                self.this
-            )));
+            return Err(why::NOT_NEWER.error(&[&new.to_string(), &self.this.to_string()]));
         }
         // Two at once would each keep the program of the other as the old one.
         let _one = saved::lock(&self.dir, "update")?;
+        let every = self.remind.as_secs().to_string();
+        terminal.say(&Words::with(Line::UpdateBegins, every));
         self.wait_for_task(terminal).await?;
         let had_iphone = self.works().await.map_err(|why| self.with_old(&why))?;
-        terminal.show("Getting it and checking who built it.");
+        terminal.say(&Line::UpdateGets.into());
         let work = Work::new(&self.dir)?;
         let next = self.releases.fetch(new, &work.0).await?;
         // Something may have begun while that took its time.
@@ -250,24 +259,18 @@ impl Here {
         }
         let why = match self.look().await {
             Some(status) if status["connected"] == true => return Ok(true),
-            Some(status) => status["reason"]["message"].as_str().map(str::to_owned),
+            Some(status) => status["reason"]["message"].as_str().map(by_status),
             None => None,
         };
-        Err(Error::Invalid(format!(
-            "nothing was changed. ohand does not reach the iPhone now, so this could not tell \
-             whether the new version works: {}",
-            why.as_deref().unwrap_or("`ohand status` did not answer")
-        )))
+        let why = why.unwrap_or_else(|| why::NO_STATUS.text(&[]));
+        Err(why::NOT_REACHED.error(&[&why]))
     }
 
     /// What [`Self::has_iphone`] says, when this version works. Only then does nobody need
     /// the old one any more that an update left behind.
     async fn works(&self) -> Result<bool> {
         if !self.says(self.this).await {
-            return Err(Error::Invalid(format!(
-                "nothing was changed, because the installed ohand does not say that it is {}",
-                self.this
-            )));
+            return Err(why::OTHER_VERSION.error(&[&self.this.to_string()]));
         }
         self.has_iphone().await
     }
@@ -278,10 +281,7 @@ impl Here {
         if !old.exists() {
             return Error::Invalid(why.to_string());
         }
-        Error::Invalid(format!(
-            "{why}. An earlier update was cut off. The version before it is in {}",
-            old.display()
-        ))
+        why::OLD_IS_KEPT.error(&[&why.to_string(), &old.display().to_string()])
     }
 
     async fn says(&self, version: Version) -> bool {
@@ -296,13 +296,10 @@ impl Here {
         let mut is_told = false;
         while (self.look().await).is_some_and(|status| is_busy(&status)) {
             if Instant::now() > until {
-                return Err(Error::Invalid(
-                    "nothing was changed, because the iPhone is still in use. Try again later"
-                        .into(),
-                ));
+                return Err(why::STILL_IN_USE.error(&[]));
             }
             if !std::mem::replace(&mut is_told, true) {
-                terminal.show("Something is still running on the iPhone. This waits for it.");
+                terminal.say(&minutes(Line::UpdateWaits, self.task));
             }
             sleep(PAUSE).await;
         }
@@ -339,91 +336,70 @@ impl Here {
         let is_served = handover::is_served(&store);
         if is_served {
             if self.change(Change::IsAtLogin).await.is_err() {
-                return Err(Error::Invalid(
-                    "nothing was changed, because `ohand serve` runs in another terminal. End it \
-                     there with Control-C, run `ohand update` again, and start it afterwards"
-                        .into(),
-                ));
+                return Err(why::SERVED_ELSEWHERE.error(&[]));
             }
             if !begin::can_be_at_login() {
-                return Err(Error::Invalid(
-                    "nothing was changed. The server that starts at login uses the usual settings \
-                     folder, so leave OHAND_STATE_DIR out"
-                        .into(),
-                ));
+                return Err(why::OTHER_FOLDER.error(&[]));
             }
         }
         // It would not connect, so nobody could tell whether the new version works.
         if is_served && store.read()?.is_taken() {
-            return Err(Error::Invalid(
-                "nothing was changed. You have control, and until you return it the server does \
-                 not connect again. Run `ohand give` first"
-                    .into(),
-            ));
+            return Err(why::GIVE_FIRST.error(&[]));
         }
         let old = work.0.join(OLD);
         fs::copy(&self.program, &old).map_err(|e| failed("cannot copy ohand", e))?;
 
+        let say = terminal.voice();
         let _patient = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             loop {
                 asked_to_end().await;
-                say!("Wait a moment. Ending now would leave it halfway.");
+                say(&Line::UpdateHalfway.into());
             }
         }));
         let mut control = Control::default();
         control.take(&store)?;
-        terminal.show(&format!(
-            "Installing {new}. Agents do nothing on the iPhone until it runs."
-        ));
+        let version = |line| Words::with(line, new.to_string());
+        terminal.say(&version(Line::UpdateInstalls));
+        if had_iphone {
+            terminal.say(&minutes(Line::UpdateTries, self.working));
+        }
         let tried = self
             .replace(next, Some(new), had_iphone, is_served, &store, &mut control)
             .await;
         let ended = match tried {
-            Ok(Seen::Works) => Ok(format!("ohand {new} is installed and works.")),
-            Ok(Seen::Nothing) => Ok(format!(
-                "ohand {new} is installed. Nobody knows yet whether it reaches the iPhone, because \
-                 the server does not connect while you have control."
-            )),
-            Err(why) if is_same(&self.program, &old) => Err(Error::Invalid(format!(
-                "{why}. This version is still there"
-            ))),
+            Ok(Seen::Works) => Ok(version(Line::UpdateDone)),
+            Ok(Seen::Nothing) => Ok(version(Line::UpdateDoneUnseen)),
+            Err(why) if is_same(&self.program, &old) => {
+                Err(why::THIS_STAYS.error(&[&why.to_string()]))
+            }
             Err(why) => {
-                terminal.show("The new version does not work here. Putting the old one back.");
+                terminal.say(&Line::UpdateGoesBack.into());
                 // Without it, the old one comes back all the same.
                 if let Some(warning) = control.take_again(&store) {
-                    terminal.show(warning);
+                    terminal.say(&warning.into());
                 }
                 let back = self
                     .replace(&old, None, had_iphone, is_served, &store, &mut control)
                     .await;
+                let (new, this) = (new.to_string(), self.this.to_string());
+                let why = why.to_string();
                 Err(match back {
-                    Ok(_) => Error::Invalid(format!(
-                        "{new} does not work here, so ohand {} is back: {why}",
-                        self.this
-                    )),
-                    Err(e) if is_same(&self.program, &old) => Error::Invalid(format!(
-                        "{new} does not work here: {why}. ohand {} is back, but it does not work \
-                         now either: {e}",
-                        self.this
-                    )),
+                    Ok(_) => why::IS_BACK.error(&[&new, &this, &why]),
+                    Err(e) if is_same(&self.program, &old) => {
+                        why::IS_BACK_AND_BAD.error(&[&new, &why, &this, &e.to_string()])
+                    }
                     Err(e) => {
-                        let old = work.keep(&old);
-                        Error::Invalid(format!(
-                            "{new} does not work here: {why}. The old version could not be put \
-                             back: {e}. It is in {}",
-                            old.display()
-                        ))
+                        let old = work.keep(&old).display().to_string();
+                        why::NOT_BACK.error(&[&new, &why, &e.to_string(), &old])
                     }
                 })
             }
         };
         control.give(&store);
         if control.is_left(&store) {
-            terminal.show(
-                "You still have control. Look at the iPhone, and return control with `ohand give`.",
-            );
+            terminal.say(&Line::UpdateControlStays.into());
         }
-        ended.map(|text| terminal.show(&text))
+        ended.map(|words| terminal.say(&words))
     }
 
     /// Puts it there and sees whether it works. The agents get control back in between: a
@@ -443,12 +419,12 @@ impl Here {
         if let Some(version) = version
             && !self.says(version).await
         {
-            return Err(Error::Invalid("it does not say its version".into()));
+            return Err(why::NO_VERSION_SAID.error(&[]));
         }
         let until = Instant::now() + self.working;
         while server.as_ref().is_some_and(|before| !before.serves_again()) {
             if Instant::now() > until {
-                return Err(Error::Invalid("`ohand serve` did not start again".into()));
+                return Err(why::SERVER_STAYED_OFF.error(&[]));
             }
             sleep(PAUSE).await;
         }
@@ -476,14 +452,14 @@ impl Here {
             // One that does not answer looks as if it were busy, so that is not enough. But
             // an agent may go on with its work already.
             let (why, longest) = match self.look().await {
-                Some(status) if is_busy(&status) => ("it is busy or hangs".into(), self.task),
+                Some(status) if is_busy(&status) => (why::HANGS.text(&[]), self.task),
                 Some(status) if status["connected"] == true => return Ok(()),
                 Some(status) => {
                     let said = status["reason"]["message"].as_str();
-                    let why = said.unwrap_or("it does not reach the iPhone").to_owned();
+                    let why = said.map_or_else(|| why::NOT_CONNECTED.text(&[]), by_status);
                     (why, self.working)
                 }
-                None => ("`ohand status` did not answer".into(), self.working),
+                None => (why::NO_STATUS.text(&[]), self.working),
             };
             if began.elapsed() > longest {
                 return Err(Error::Invalid(why));
@@ -491,6 +467,14 @@ impl Here {
             sleep(PAUSE).await;
         }
     }
+}
+
+fn by_status(why: &str) -> String {
+    why::STATUS_SAID.text(&[why])
+}
+
+fn minutes(line: Line, time: Duration) -> Words {
+    Words::with(line, (time.as_secs() / 60).to_string())
 }
 
 fn is_busy(status: &Value) -> bool {
@@ -552,11 +536,7 @@ impl Control {
             Some(_) => LetGo::Unknown,
         };
         if !matches!(let_go, LetGo::NoServer | LetGo::Released) {
-            return Err(Error::Invalid(
-                "nothing was changed. You have control now, but this cannot tell whether \
-                 everything stopped. Look at the iPhone, and return control with `ohand give`"
-                    .into(),
-            ));
+            return Err(why::MAY_STILL_MOVE.error(&[]));
         }
         self.returns = returns;
         Ok(())
@@ -564,13 +544,12 @@ impl Control {
 
     /// For putting the old version back, which goes on without it. Says what the owner has
     /// to know then.
-    fn take_again(&mut self, store: &Store) -> Option<&'static str> {
+    fn take_again(&mut self, store: &Store) -> Option<Line> {
         self.take(store).err()?;
         Some(if store.read().is_ok_and(|state| state.is_taken()) {
-            "You have control, but this cannot tell whether everything stopped. Something may \
-             still move on the iPhone."
+            Line::UpdateMayMove
         } else {
-            "This could not take control, so agents may use the iPhone meanwhile."
+            Line::UpdateNoControl
         })
     }
 
@@ -633,22 +612,14 @@ impl Releases {
         let client = client.map_err(|e| failed("cannot download", e))?;
         let get = async |name: &str| {
             let got = download(&client, &format!("{from}/v{new}/{name}")).await;
-            got.map_err(|why| {
-                Error::Invalid(format!("nothing was changed. Cannot get {name}: {why}"))
-            })
+            got.map_err(|why| why::CANNOT_GET.error(&[name, &why]))
         };
         let attestations = get(ATTESTATIONS).await?;
         let archive = get(package).await?;
         // Before a byte of it is used. What is checked is also what is unpacked.
         let attestations = String::from_utf8_lossy(&attestations);
         self.check(package, &archive, &attestations, new)
-            .map_err(|why| {
-                Error::Invalid(format!(
-                    "nothing was changed, because this cannot prove who built {package}: {why}. \
-                     If that stays so, look at {} and use the install script",
-                    new.page()
-                ))
-            })?;
+            .map_err(|why| why::NOT_PROVEN.error(&[package, &why, &new.page()]))?;
         let file = work.join(package);
         saved::write_new(&file, &archive).map_err(|e| failed("cannot save it", e))?;
         unpack(&file, work).await
@@ -657,22 +628,18 @@ impl Releases {
 
 async fn download(client: &reqwest::Client, address: &str) -> std::result::Result<Vec<u8>, String> {
     // The error of the library would repeat the address.
-    let because = |e: reqwest::Error, other: &str| match e.status() {
-        Some(status) => format!("GitHub said {status}"),
-        None if e.is_timeout() => "it took too long".into(),
-        None => other.to_owned(),
+    let because = |e: reqwest::Error, other: Why| match e.status() {
+        Some(status) => why::GITHUB_SAID.text(&[status.as_str()]),
+        None if e.is_timeout() => why::TOOK_TOO_LONG.text(&[]),
+        None => other.text(&[]),
     };
-    let why = |e| because(e, "GitHub was not reached");
+    let why = |e| because(e, why::NO_GITHUB);
     let answer = client.get(address).send().await;
     let mut answer = answer.and_then(|a| a.error_for_status()).map_err(why)?;
     let mut data = Vec::new();
-    while let Some(part) = answer
-        .chunk()
-        .await
-        .map_err(|e| because(e, "the download was cut off"))?
-    {
+    while let Some(part) = answer.chunk().await.map_err(|e| because(e, why::CUT_OFF))? {
         if data.len() + part.len() > LARGEST {
-            return Err("it is too large".into());
+            return Err(why::TOO_LARGE.text(&[]));
         }
         data.extend_from_slice(&part);
     }
@@ -697,9 +664,7 @@ async fn unpack(archive: &Path, to: &Path) -> Result<PathBuf> {
         .map_err(|e| failed("cannot unpack it", e))?;
     let program = to.join(PROGRAM);
     if !done.status.success() || !program.is_file() {
-        return Err(Error::Invalid(
-            "nothing was changed. Cannot unpack it".into(),
-        ));
+        return Err(why::CANNOT_UNPACK.error(&[]));
     }
     Ok(program)
 }
@@ -712,7 +677,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::serve::state::temporary;
+    use crate::{cli::setup::words::Language, serve::state::temporary};
 
     fn version(text: &str) -> Version {
         text.parse().unwrap()
@@ -1003,6 +968,8 @@ mod tests {
                     env,
                     task: Duration::from_millis(10),
                     working: Duration::from_millis(10),
+                    // `says_now_and_then_that_it_goes_on` is about that.
+                    remind: Duration::from_secs(60 * 60),
                 };
                 here.env
                     .insert(0, (FOLDER, store.dir().as_os_str().to_owned()));
@@ -1190,11 +1157,11 @@ mod tests {
             // Something was down, and nobody says that it was lifted.
             handover::mark_held(store.dir(), store.holder);
             let said = control.take_again(&store).unwrap();
-            assert!(said.contains("You have control"), "{said}");
+            assert_eq!(said, Line::UpdateMayMove);
             handover::give(&store).unwrap();
             fs::write(store.dir().join("state.json"), "{").unwrap();
             let said = control.take_again(&store).unwrap();
-            assert!(said.contains("agents may use"), "{said}");
+            assert_eq!(said, Line::UpdateNoControl);
         }
 
         #[tokio::test]
@@ -1380,13 +1347,15 @@ mod tests {
                 answer: &'static str,
                 hears: impl Fn(&str) + Send + Sync + 'static,
             ) -> (Result<()>, String) {
-                self.update_at(true, false, answer, hears).await
+                self.update_at(true, false, Language::English, answer, hears)
+                    .await
             }
 
             async fn update_at(
                 &self,
                 is_there: bool,
                 is_elsewhere: bool,
+                language: Language,
                 answer: &'static str,
                 hears: impl Fn(&str) + Send + Sync + 'static,
             ) -> (Result<()>, String) {
@@ -1399,7 +1368,7 @@ mod tests {
                 }));
                 let heard = Arc::new(Mutex::new(String::new()));
                 let log = heard.clone();
-                let terminal = Terminal::pretend(is_there, lines, move |text| {
+                let terminal = Terminal::pretend(is_there, language, lines, move |text| {
                     log.lock().unwrap().extend([text, "\n"]);
                     hears(text);
                 });
@@ -1438,14 +1407,90 @@ mod tests {
             // In the order in which the owner hears it.
             let mut rest = heard.as_str();
             for part in [
-                "a new version of ohand, 2.0.0. This is 1.0.0.",
-                "Type a letter",
-                "checking who built it",
+                "ohand 2.0.0 is out. To install it now, type y",
+                "First I check",
+                "check who built it",
                 "Installing 2.0.0",
                 "ohand 2.0.0 is installed and works.",
             ] {
                 rest = rest.split_once(part).expect(&heard).1;
             }
+        }
+
+        /// Everything from the question to the end is a sentence that can be heard, and an
+        /// address only comes when it is asked for.
+        #[tokio::test]
+        async fn whoever_only_listens_to_korean_can_update() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let release = home.release("2.0.0", &says("2.0.0", CONNECTS));
+            home.offer(release, |_| {}).await;
+            let korean = async |home: &Home, answer| {
+                let update = home.update_at(true, false, Language::Korean, answer, |_| {});
+                update.await
+            };
+            // The keyboard was still on Korean.
+            let (done, heard) = korean(&home, "ㅣ").await;
+            done.unwrap();
+            assert!(heard.contains("바뀐 것은 없습니다."), "{heard}");
+            home.assert_whole(&old).await;
+            let (done, heard) = korean(&home, "ㅛ").await;
+            done.unwrap();
+            let lines: Vec<_> = heard.lines().collect();
+            assert_eq!(lines.len(), 6, "{heard}");
+            for line in &lines {
+                assert!(line.ends_with("다.") || line.ends_with("요."), "{line}");
+                assert!(!line.contains("http"), "{line}");
+            }
+            assert!(lines[0].contains("2.0.0입니다. 지금 설치하려면 y를"));
+            assert!(lines[5].contains("설치를 마쳤고 잘 됩니다."));
+        }
+
+        /// Then the letters are said again, and nothing else happens until one is known.
+        #[tokio::test]
+        async fn another_letter_is_answered_and_asked_again() {
+            if package().is_none() {
+                return;
+            }
+            let old = says("1.0.0", CONNECTS);
+            let mut home = Home::with_iphone(&old).await;
+            let release = home.release("2.0.0", &says("2.0.0", CONNECTS));
+            home.offer(release, |_| {}).await;
+            for (typed, says) in [("x", "알아듣지 못했습니다."), ("ㅈ", "releases/tag/v2.0.0")]
+            {
+                let (types, lines) = mpsc::unbounded_channel();
+                let heard = Arc::new(Mutex::new(Vec::new()));
+                let log = heard.clone();
+                let terminal = Terminal::pretend(true, Language::Korean, lines, move |text| {
+                    log.lock().unwrap().push(text.to_owned());
+                });
+                let count = || heard.lock().unwrap().len();
+                let typing = async {
+                    while count() < 3 {
+                        let _ = types.send(typed.to_owned());
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    let before = "바뀐 것은";
+                    while !heard
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|said| said.contains(before))
+                    {
+                        let _ = types.send("l".to_owned());
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                let (done, ()) = tokio::join!(ask_owner(&home.here, false, &terminal), typing);
+                done.unwrap();
+                let heard = heard.lock().unwrap();
+                assert!(heard[1].contains(says), "{heard:?}");
+                assert!(heard[2].starts_with("설치하려면 y,"), "{heard:?}");
+            }
+            home.assert_whole(&old).await;
         }
 
         #[tokio::test]
@@ -1485,7 +1530,7 @@ mod tests {
             for (answer, says) in [
                 ("l", "Nothing was changed"),
                 ("s", "does not mention 2.0.0"),
-                ("n", "does not look any more"),
+                ("n", "does not look for new versions"),
             ] {
                 let (done, heard) = home.update(answer, |_| {}).await;
                 done.unwrap();
@@ -1496,7 +1541,9 @@ mod tests {
             }
             // Not for a program, and not next to an agent in the cloud.
             for (is_there, is_elsewhere) in [(false, false), (true, true)] {
-                let (done, heard) = home.update_at(is_there, is_elsewhere, YES, |_| {}).await;
+                let (done, heard) = home
+                    .update_at(is_there, is_elsewhere, Language::English, YES, |_| {})
+                    .await;
                 done.unwrap();
                 assert!(heard.contains("Only the owner decides"), "{heard}");
             }

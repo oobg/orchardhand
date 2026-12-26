@@ -1166,21 +1166,22 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             json,
         } => return show_history(&dir, action, limit, json),
         Command::Update { action } => {
-            let said: &str = match action {
+            let terminal = Terminal::of_a_command();
+            let said = match action {
                 Some(UpdateAction::Off) => {
                     versions::switch(&dir, false)?;
-                    "ohand does not look for new versions any more. `ohand update` still does."
+                    Line::UpdateOff
                 }
                 Some(UpdateAction::On) => {
                     versions::switch(&dir, true)?;
-                    "ohand looks for a new version once a day."
+                    Line::UpdateOn
                 }
                 None => {
-                    update::run(&dir, &Terminal::new()).await?;
+                    update::run(&dir, &terminal).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
             };
-            println!("{said}");
+            terminal.say(&said.into());
             return Ok(ExitCode::SUCCESS);
         }
         Command::Keep => {
