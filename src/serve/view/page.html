@@ -11,6 +11,10 @@
 </head>
 <body data-state="lost">
 <header>
+  <div class="view">
+    <p id="view-state" role="status">{off}</p>
+    <button id="stop" type="button" aria-keyshortcuts="Escape" hidden>{stop_view}</button>
+  </div>
   <img src="/logo.png" alt="" width="44" height="44">
   <div class="status">
     <h1 id="title">{connecting}</h1>
@@ -26,7 +30,14 @@
 <p id="held" hidden></p>
 <p id="error" role="alert" hidden></p>
 <main>
-  <section class="phone" aria-label="{screen}">
+  <section id="before" aria-labelledby="before-title">
+    <h2 id="before-title" tabindex="-1">{screen}</h2>
+    <p id="exposure">{exposure}</p>
+    <p id="scope">{scope}</p>
+    <button id="start" type="button" aria-describedby="exposure scope" disabled>{start_view}</button>
+    <p class="note" id="unavailable"></p>
+  </section>
+  <section class="phone" id="phone" aria-label="{screen}" hidden>
     <div class="line" aria-hidden="true"></div>
     <div class="screen">
       <canvas id="video" role="img" aria-label="{picture}" width="590" height="1278"></canvas>

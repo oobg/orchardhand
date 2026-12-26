@@ -10,6 +10,25 @@ use crate::{
 /// Its name in the page or its script, English and Korean. `{name}` in a text is filled in
 /// by the script.
 const WORDS: &[(&str, &str, &str)] = &[
+    (
+        "exposure",
+        "This computer will show your iPhone screen in this tab. Anyone who can see it may see notifications, even from protected apps. No microphone audio is included.",
+        "이 컴퓨터의 이 탭에 아이폰 화면이 나옵니다. 화면을 보는 사람에게 보호하는 앱의 알림도 보일 수 있습니다. 마이크 소리는 보내지 않습니다.",
+    ),
+    (
+        "scope",
+        "Stopping the picture leaves activity and agent permissions unchanged. To stop agents here, choose Take control.",
+        "화면 보기를 중단해도 활동 내역은 계속 보이고 에이전트 권한은 그대로입니다. 에이전트를 멈추려면 아이폰 되찾기를 누르세요.",
+    ),
+    ("start_view", "Start viewing", "화면 보기 시작"),
+    ("stop_view", "Stop viewing", "화면 보기 중단"),
+    ("off", "Screen viewing off", "화면 보기 꺼짐"),
+    ("starting", "Starting screen viewing", "화면 보기 시작 중"),
+    (
+        "viewing",
+        "Screen viewing on. Esc stops viewing.",
+        "화면 보기 켜짐. Esc 키로 중단할 수 있습니다.",
+    ),
     // The buttons.
     ("take", "Take control", "아이폰 되찾기"),
     ("give", "Give control back", "에이전트가 다시 쓰게 하기"),
@@ -38,8 +57,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ),
     (
         "lost_next",
-        "Trying again. The picture is old. To take control now, run ohand take.",
-        "다시 연결하고 있습니다. 화면은 끊기기 전의 것입니다. 지금 아이폰을 되찾으려면 터미널에서 ohand take 명령을 실행하세요.",
+        "Reconnecting for activity only. To take control now, run ohand take.",
+        "활동 내역만 다시 연결하고 있습니다. 지금 아이폰을 되찾으려면 터미널에서 ohand take 명령을 실행하세요.",
     ),
     (
         "blocked",
@@ -553,6 +572,26 @@ mod tests {
         }
         assert!(page(Language::Korean).contains(r#"<html lang="ko">"#));
         assert!(script_of("take").contains("아이폰 되찾기"));
+    }
+
+    #[test]
+    fn the_owner_hears_what_will_be_visible_before_starting() {
+        for (language, details) in [
+            (
+                Language::English,
+                ["this tab", "notifications", "microphone"],
+            ),
+            (Language::Korean, ["이 탭", "알림", "마이크"]),
+        ] {
+            let page = page(language);
+            let (before, start) = page.split_once(r#"id="start""#).unwrap();
+            assert!(
+                start.starts_with(r#" type="button" aria-describedby="exposure scope" disabled"#)
+            );
+            assert!(details.iter().all(|word| before.contains(word)));
+            assert!(before.contains(r#"id="view-state" role="status""#));
+            assert!(before.contains(r#"id="stop" type="button" aria-keyshortcuts="Escape""#));
+        }
     }
 
     fn script_of(name: &str) -> String {
