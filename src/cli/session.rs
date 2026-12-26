@@ -11,7 +11,7 @@ use std::{
 };
 
 use tokio::time::{sleep, timeout};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use super::{
     SWIPE_SECONDS,
@@ -134,6 +134,8 @@ pub struct Session {
     steps: Steps,
     /// Whether commands may use Settings now.
     guiding: Guiding,
+    /// Ends that when the iPhone tells of another app.
+    _hearing: Option<AbortOnDropHandle<()>>,
     /// Where `ohand login` gets passwords.
     vault: Arc<dyn Vault>,
     /// How long the owner may take to agree there.
@@ -231,8 +233,13 @@ impl Session {
         let switcher = Memory::new(Some(rules.folder().to_owned()));
         let connect = Watched::new(connect, switcher.watch.clone());
         let control = Control::start(Measured::new(connect, calls.clone()), limits);
-        Self::over(control, calls, rules, switcher, fresh, Steps::default())
-            .ending_after(last_letter)
+        let guiding = Guiding::default();
+        Self {
+            _hearing: Some(guiding.follow(&switcher)),
+            guiding,
+            ..Self::over(control, calls, rules, switcher, fresh, Steps::default())
+        }
+        .ending_after(last_letter)
     }
 
     /// Takes passwords from there instead.
@@ -289,6 +296,7 @@ impl Session {
             halt: Halt::default(),
             steps,
             guiding: Guiding::default(),
+            _hearing: None,
             vault: Arc::new(OnePassword),
             agreeing: vault::PATIENCE,
             last_letter: Limits::default().last_letter,
@@ -2019,6 +2027,8 @@ impl Session {
         let mut launch = Launch {
             app: bundle_id,
             link: link.map(Into::into),
+            // From then on the iPhone tells when the owner leaves Settings.
+            ready: is_guided,
             ..Launch::default()
         };
         let control = self.asking();
@@ -2037,6 +2047,7 @@ impl Session {
             is_guided = self.may_open(&bundle_id, link.is_some())?;
             was_elsewhere = is_guided && self.is_elsewhere().await;
             launch.app = bundle_id;
+            launch.ready = is_guided;
             report = timer
                 .time("input again", self.watched(control.open(launch.clone())))
                 .await;
