@@ -622,6 +622,9 @@ lines! {
     DraftRefused
         "A draft that an agent made could not be saved. {detail}"
         "에이전트가 만든 초안을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+    AgentLoginRefused
+        "An agent asked for a login that cannot work. {detail}"
+        "에이전트가 로그인하려 했지만 할 수 없었습니다. 이유는 영어로 이렇습니다. {detail}";
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";

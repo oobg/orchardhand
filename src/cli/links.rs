@@ -15,13 +15,15 @@ const MOST: usize = 3 * LONGEST + 100;
 const SEARCH: &str = "https://maps.apple.com/";
 
 type Make = fn(&str) -> Result<Url>;
+/// Whether an address is one that this preset makes.
+type IsOurs = fn(&Url) -> bool;
 
 pub struct Link {
     pub name: &'static str,
     pub about: &'static str,
     app: &'static str,
     /// What it is given, and how that becomes an address.
-    value: Option<(&'static str, Make)>,
+    value: Option<(&'static str, Make, IsOurs)>,
 }
 
 pub const ALL: [Link; 3] = [
@@ -29,13 +31,13 @@ pub const ALL: [Link; 3] = [
         name: "web",
         about: "Open a web page in Safari, such as example.com",
         app: "com.apple.mobilesafari",
-        value: Some(("address", page)),
+        value: Some(("address", page, is_web)),
     },
     Link {
         name: "maps",
         about: "Search in Apple Maps, such as \"coffee\" or a street",
         app: "com.apple.Maps",
-        value: Some(("search", search)),
+        value: Some(("search", search, is_search)),
     },
     Link {
         name: "weather",
@@ -82,11 +84,15 @@ fn checked(url: Url) -> Result<Url> {
     Ok(url)
 }
 
-/// The same rules for an address that comes with a request, whoever wrote that.
-pub fn read(text: &str) -> Result<Url> {
-    match Url::parse(text).ok().filter(is_web) {
+/// The same rules for an app and an address that come with a request, whoever wrote that.
+pub fn read(app: &str, text: &str) -> Result<Url> {
+    let of_app = ALL.iter().filter(|link| link.app.eq_ignore_ascii_case(app));
+    let Some((.., is_ours)) = of_app.filter_map(|link| link.value).next() else {
+        return invalid("no preset gives this app an address");
+    };
+    match Url::parse(text).ok().filter(is_web).filter(is_ours) {
         Some(url) if text.len() <= MOST => checked(url),
-        _ => invalid("this opens only web pages"),
+        _ => invalid("no preset gives this app such an address"),
     }
 }
 
@@ -96,6 +102,11 @@ fn search(text: &str) -> Result<Url> {
         return invalid("give what to search for in Maps, on one line");
     }
     Url::parse_with_params(SEARCH, [("q", text)]).map_err(|e| Error::Invalid(e.to_string()))
+}
+
+fn is_search(url: &Url) -> bool {
+    let wanted = url.query_pairs().next();
+    wanted.is_some_and(|(_, wanted)| search(&wanted).is_ok_and(|made| made == *url))
 }
 
 /// Other kinds of address can start something in an app.
@@ -108,18 +119,18 @@ impl Link {
         let app = self.app.to_owned();
         match (self.value, values) {
             (None, []) => Ok(Request::Open { app, show }),
-            (Some((_, make)), [value]) => Ok(Request::Link {
+            (Some((_, make, _)), [value]) => Ok(Request::Link {
                 app,
                 url: make(value)?.into(),
                 show,
             }),
             (None, _) => invalid("this preset takes no values"),
-            (Some((name, _)), _) => Err(Error::Invalid(format!("this preset needs: {name}"))),
+            (Some((name, ..)), _) => Err(Error::Invalid(format!("this preset needs: {name}"))),
         }
     }
 
     pub fn describe(&self) -> String {
-        let value = self.value.map_or(String::new(), |(name, _)| {
+        let value = self.value.map_or(String::new(), |(name, ..)| {
             format!("value {name}: a text, given to the app as an address\n")
         });
         format!(
@@ -181,6 +192,32 @@ mod tests {
         assert_eq!((odd.path(), odd.fragment()), ("/", None));
         assert!(url("maps", " ").is_err());
         assert!(url("maps", "a\nb").is_err());
+    }
+
+    #[test]
+    fn checks_the_app_of_a_link_on_both_sides() {
+        const SAFARI: &str = "com.apple.mobilesafari";
+        const MAPS: &str = "com.apple.Maps";
+        for (name, app, value) in [
+            ("web", SAFARI, "example.com/a?b=c#d"),
+            ("web", SAFARI, "http://localhost:3000/x"),
+            ("maps", MAPS, "강남역 카페"),
+            ("maps", MAPS, "a&daddr=home#x/../y"),
+        ] {
+            let made = url(name, value).unwrap();
+            assert_eq!(read(app, &made).unwrap().as_str(), made);
+        }
+        let search = url("maps", "coffee").unwrap();
+        for (app, address) in [
+            ("com.example.notes", "https://example.com/"),
+            ("com.apple.weather", "https://example.com/"),
+            (MAPS, "https://example.com/?q=coffee"),
+            (MAPS, "https://maps.apple.com/?daddr=home"),
+            (MAPS, &format!("{search}&daddr=home")),
+            (SAFARI, "tel://123"),
+        ] {
+            assert!(read(app, address).is_err(), "{app} {address}");
+        }
     }
 
     #[test]

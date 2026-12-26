@@ -4714,6 +4714,7 @@ async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
     let app = |name: &str, id: &str| App {
         name: name.into(),
         bundle_id: id.into(),
+        ..App::default()
     };
     let uses = |id: &str| {
         let input = live.queued(&caller(), &open(id));

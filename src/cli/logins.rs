@@ -3,6 +3,7 @@
 //! There is never a password in here, only where the vault keeps it.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -11,15 +12,18 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use super::own::Person;
-use super::{answer::Why, reason::Code, saved, setup::words::Language, terminal::letter};
+use super::{
+    Answer, Ending, answer::Why, reason::Code, saved, setup::words::Language, terminal::letter,
+};
 use crate::{
     check::is_hidden,
     phone::{Error, Result},
-    serve::state::is_bundle_id,
+    serve::state::{Connection, Rights, State, Store, is_bundle_id},
     vault::{self, Entry, Failure, Place, Vault},
 };
 
 mod heard;
+pub mod screens;
 
 const FILE: &str = "vault.json";
 const VERSION: u32 = 1;
@@ -38,6 +42,9 @@ pub struct Allowed {
     item: String,
     /// The program that asks the vault, with its whole path.
     pub program: PathBuf,
+    /// The only one that may use it. Without one, it is for the commands and for no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<Agent>,
     /// The rest is the same for every name of an item, so that another name gives no other try.
     /// When its password was typed last, in seconds since 1970.
     #[serde(default)]
@@ -48,6 +55,28 @@ pub struct Allowed {
     /// When the owner was asked for it, unless the password came.
     #[serde(default)]
     asked: Option<u64>,
+}
+
+/// One connection of an agent, as long as it lasts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub id: String,
+    /// When it was connected, in seconds since 1970, because an ID can come again.
+    pub since: u64,
+}
+
+impl Agent {
+    /// The one that is connected to this iPhone with this ID now.
+    fn connected(state: &State, id: &str) -> Option<(Self, Connection)> {
+        let connection = state.connections.get(id)?;
+        let agent = Self {
+            id: id.to_owned(),
+            since: connection.created,
+        };
+        let is_live = connection.is_live(now());
+        is_live.then(|| (agent, connection.clone()))
+    }
 }
 
 impl Allowed {
@@ -88,6 +117,7 @@ impl Allowed {
     /// The same permission, whatever happened with it since.
     fn is(&self, other: &Self) -> bool {
         (&self.entry, &self.app, &self.program) == (&other.entry, &other.app, &other.program)
+            && self.agent == other.agent
             && self.has_item_of(other)
     }
 
@@ -100,6 +130,10 @@ impl Allowed {
 struct Saved {
     version: u32,
     allowed: Vec<Allowed>,
+    /// Every app that a password went into, in small letters, also after its entry is gone.
+    /// Only for when the list in [`screens`] is missing.
+    #[serde(default)]
+    typed_into: BTreeSet<String>,
 }
 
 fn load(dir: &Path) -> Result<Saved> {
@@ -109,6 +143,7 @@ fn load(dir: &Path) -> Result<Saved> {
             return Ok(Saved {
                 version: VERSION,
                 allowed: Vec::new(),
+                typed_into: BTreeSet::new(),
             });
         }
         Err(e) => return Err(Error::Invalid(format!("cannot read {FILE}: {e}"))),
@@ -134,6 +169,16 @@ impl Saved {
         let same = self.allowed.iter().find(|a| a.is(asked));
         same.ok_or_else(not_allowed)?.ready(now())
     }
+}
+
+/// The apps that a password went into, as far as this list knows.
+fn typed_into(dir: &Path) -> Result<BTreeSet<String>> {
+    let saved = load(dir)?;
+    // Lists from before have only this.
+    let tried = saved.allowed.iter().filter(|a| a.tried.is_some());
+    let mut apps: BTreeSet<_> = tried.map(|a| a.app.to_ascii_lowercase()).collect();
+    apps.extend(saved.typed_into);
+    Ok(apps)
 }
 
 fn change<T>(dir: &Path, change: impl FnOnce(&mut Saved) -> T) -> Result<T> {
@@ -162,16 +207,54 @@ fn not_allowed() -> Why {
     )
 }
 
-/// What the owner allowed under this name, if its password may go out now.
-pub fn find(dir: &Path, entry: &str) -> std::result::Result<Allowed, Why> {
+/// What the owner allowed under this name, if its password may go out now. `agent` is who
+/// asks, and `None` for a command. Whose it is comes first, so that nobody hears anything
+/// about an entry of somebody else.
+pub fn find(dir: &Path, entry: &str, agent: Option<&Agent>) -> std::result::Result<Allowed, Why> {
     let saved = load(dir).map_err(|e| unreadable(&e))?;
-    let found = saved.allowed.into_iter().find(|a| a.entry == entry);
+    let is_theirs = |a: &Allowed| a.entry == entry && a.agent.as_ref() == agent;
+    let found = saved.allowed.into_iter().find(is_theirs);
     let found = found.ok_or_else(not_allowed)?;
     if let Some(why) = vault::refuses_app(&found.app) {
         return Err(Why::new(Code::NeverHere, why));
     }
     found.ready(now())?;
     Ok(found)
+}
+
+/// Whether the owner allowed this agent anything. `false` when nobody can tell.
+pub fn has_any(dir: &Path, agent: &Agent) -> bool {
+    load(dir).is_ok_and(|saved| {
+        saved
+            .allowed
+            .iter()
+            .any(|a| a.agent.as_ref() == Some(agent))
+    })
+}
+
+/// What an agent hears instead. It holds for an entry that does not exist, for one of
+/// somebody else, and when the list cannot be read. And it does not tell how somebody else
+/// fared with the same item, or anything about the password.
+pub fn for_agent(why: Why) -> Why {
+    let is = |code: Code| why.code == code.as_str();
+    if is(Code::NotAllowed) || is(Code::RulesUnreadable) {
+        Why::new(
+            Code::NotAllowed,
+            "the user did not allow you an entry with this name",
+        )
+    } else if is(Code::TriedAlready) {
+        Why::new(
+            Code::TriedAlready,
+            "this entry cannot be used now. Ask the user",
+        )
+    } else if is(Code::VaultFailed) {
+        Why::new(
+            Code::VaultFailed,
+            "the vault gave no password that can be typed. Ask the user",
+        )
+    } else {
+        why
+    }
 }
 
 /// Right before the vault asks the owner. Until [`came`], the owner is not asked again soon,
@@ -202,6 +285,7 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
             a.tried = Some(now());
             a.is_cut = true;
         }
+        saved.typed_into.insert(asked.app.to_ascii_lowercase());
         Ok(())
     });
     begun.map_err(|e| unreadable(&e))?
@@ -246,6 +330,7 @@ pub async fn allow(
     person: Option<&Person>,
     wanted: &str,
     app: &str,
+    agent: Option<&str>,
     language: Language,
 ) -> Result<String> {
     let person = person.ok_or_else(|| {
@@ -261,6 +346,27 @@ pub async fn allow(
     if let Some(why) = vault::refuses_app(app) {
         return Err(Error::Invalid(why.into()));
     }
+    let store = agent.map(|_| Store::open(dir)).transpose()?;
+    let connected = || -> Result<Option<(Agent, Connection)>> {
+        let (Some(store), Some(id)) = (&store, agent) else {
+            return Ok(None);
+        };
+        let state = store.read().map_err(|e| Error::Invalid(e.to_string()))?;
+        let found = Agent::connected(&state, id).ok_or_else(|| {
+            Error::Invalid(
+                "no agent is connected to this iPhone with this ID. --agent needs the ID, and not \
+                 the name or the number; `ohand connections` lists them"
+                    .into(),
+            )
+        })?;
+        if found.1.rights != Rights::ALL {
+            return Err(Error::Invalid(
+                "this agent may not both see and control the iPhone, and a login needs both".into(),
+            ));
+        }
+        Ok(Some(found))
+    };
+    let holder = connected()?;
     let name = plain(wanted);
     let saved = load(dir)?.allowed;
     let before = saved.iter().find(|a| a.entry == name);
@@ -273,7 +379,10 @@ pub async fn allow(
             "`ohand login` never types the password of the Apple account".into(),
         ));
     }
-    let unlocks = unlocked(&saved, &name, &entry.place);
+    let others = |only_waiting| others(&saved, &name, &entry.place, only_waiting);
+    let (unlocks, shares) = (others(true), others(false));
+    let state = Store::open(dir).ok().and_then(|store| store.read().ok());
+    let whose = |agent: &Agent| whose(state.as_ref(), agent);
     let sites: Vec<_> = vault::hosts(&entry.sites)
         .iter()
         .map(|s| plain(s))
@@ -285,8 +394,10 @@ pub async fn allow(
         app,
         program: &plain(&program.to_string_lossy()),
         name: &name,
-        before: before.map(|before| &*before.app),
+        agent: holder.as_ref().map(|(agent, _)| whose(agent)),
+        before: before.map(|before| (&*before.app, before.agent.as_ref().map(whose))),
         unlocks: &unlocks,
+        shares: &shares,
     };
     let question = question.question(language);
     let answer = person.ask(question).await;
@@ -299,11 +410,16 @@ pub async fn allow(
         vault: entry.place.vault.clone(),
         item: entry.place.item.clone(),
         program,
+        agent: holder.map(|(agent, _)| agent),
         tried: None,
         is_cut: false,
         asked: None,
     };
     let is_kept = change(dir, |saved| {
+        // The one in the question may be gone meanwhile.
+        if connected()?.map(|(agent, _)| agent) != new.agent {
+            return Err(Error::Invalid(heard::changed(language).into()));
+        }
         saved.allowed.retain(|a| a.entry != new.entry);
         let has_room = saved.allowed.len() < MOST;
         if has_room {
@@ -313,18 +429,22 @@ pub async fn allow(
             }
             saved.allowed.push(new);
         }
-        has_room
-    })?;
+        Ok(has_room)
+    })??;
     if !is_kept {
         return Err(Error::Invalid(format!("there are {MOST} entries already")));
     }
-    Ok(heard::allowed(&name, app, language))
+    Ok(match agent {
+        None => heard::allowed(&name, app, language),
+        Some(_) => heard::allowed_for_agent(&name, app, language),
+    })
 }
 
-/// The other names of this item that wait until it may be typed again.
-fn unlocked(saved: &[Allowed], name: &str, place: &Place) -> Vec<String> {
-    let waits = |a: &&Allowed| a.entry != name && a.place() == *place && a.ready(now()).is_err();
-    let names = saved.iter().filter(waits);
+/// The other names of this item, or only those that wait until it may be typed again.
+fn others(saved: &[Allowed], name: &str, place: &Place, only_waiting: bool) -> Vec<String> {
+    let is_other = |a: &&Allowed| a.entry != name && a.place() == *place;
+    let waits = |a: &&Allowed| !only_waiting || a.ready(now()).is_err();
+    let names = saved.iter().filter(is_other).filter(waits);
     names.map(|a| plain(&a.entry)).collect()
 }
 
@@ -349,15 +469,88 @@ fn plain(text: &str) -> String {
     text.chars().filter(is_safe).collect()
 }
 
+fn whose(state: Option<&State>, agent: &Agent) -> heard::Whose {
+    let found = state.and_then(|state| Agent::connected(state, &agent.id));
+    let same = found.filter(|(now, _)| now == agent);
+    heard::Whose {
+        id: plain(&agent.id),
+        name: same.map(|(_, connection)| plain(&connection.name)),
+    }
+}
+
 /// For people.
 pub fn describe(dir: &Path, language: Language) -> Result<String> {
     let saved = load(dir)?;
-    let line = |a: &Allowed| heard::listed(&plain(&a.entry), &a.app, language);
-    let lines: Vec<_> = saved.allowed.iter().map(line).collect();
-    Ok(match lines.is_empty() {
-        true => heard::none_listed(language).into(),
-        false => lines.join("\n"),
-    })
+    let state = Store::open(dir).ok().and_then(|store| store.read().ok());
+    let line = |a: &Allowed| {
+        let whose = a.agent.as_ref().map(|agent| whose(state.as_ref(), agent));
+        heard::listed(&plain(&a.entry), &a.app, whose.as_ref(), language)
+    };
+    let mut lines: Vec<_> = saved.allowed.iter().map(line).collect();
+    if lines.is_empty() {
+        lines.push(heard::none_listed(language).into());
+    }
+    lines.extend(screens::all(dir)?.iter().map(|(app, login)| {
+        let whose = login.by.as_ref().map(|agent| whose(state.as_ref(), agent));
+        heard::closed(&plain(app), whose.as_ref(), language)
+    }));
+    Ok(lines.join("\n"))
+}
+
+/// What a command says after its login, if agents cannot use the app now. `answer` is that of
+/// the login. When it was lost, the app can be closed all the same.
+pub fn after(
+    dir: &Path,
+    entry: &str,
+    answer: &Result<Answer>,
+    language: Language,
+) -> Option<String> {
+    if matches!(answer, Ok(answer) if answer.outcome == Ending::NotSent) {
+        return None;
+    }
+    let allowed = load(dir).ok()?.allowed;
+    let app = allowed
+        .into_iter()
+        .find(|a| a.entry == entry && a.agent.is_none())?
+        .app;
+    let is_closed = screens::all(dir)
+        .ok()?
+        .iter()
+        .any(|(closed, login)| login.by.is_none() && closed.eq_ignore_ascii_case(&app));
+    is_closed.then(|| heard::after(&plain(&app), language))
+}
+
+/// Lets every agent see an app again after a login. Only a person at a terminal can.
+pub async fn share(
+    dir: &Path,
+    person: Option<&Person>,
+    app: &str,
+    language: Language,
+) -> Result<&'static str> {
+    let person = person.ok_or_else(|| {
+        Error::Invalid(
+            "only the owner lets every agent see an app again, at a terminal, because this asks a \
+             question"
+                .into(),
+        )
+    })?;
+    let all = screens::all(dir)?;
+    let Some((app, login)) = all.iter().find(|(id, _)| id.eq_ignore_ascii_case(app)) else {
+        return Err(Error::Invalid(heard::not_closed(language).into()));
+    };
+    let state = Store::open(dir).ok().and_then(|store| store.read().ok());
+    let by = login.by.as_ref().map(|agent| whose(state.as_ref(), agent));
+    let answer = person
+        .ask(heard::share(&plain(app), by.as_ref(), language))
+        .await;
+    if answer.as_deref().map(letter).as_deref() != Some("yes") {
+        return Err(Error::Invalid(heard::not_shared(language).into()));
+    }
+    // Only the login in the question.
+    match screens::share(dir, app, login)? {
+        true => Ok(heard::shared(language)),
+        false => Err(Error::Invalid(heard::share_changed(language).into())),
+    }
 }
 
 /// Taking one back needs no question.
