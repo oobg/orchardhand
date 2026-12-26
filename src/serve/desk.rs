@@ -56,6 +56,7 @@ use crate::{
         steps::{Kept, Steps},
         switcher::{Memory, Watched},
         times,
+        uses::Version,
         way::{self, Way},
         zones,
     },
@@ -978,6 +979,15 @@ impl Desk {
     /// The control module, once it is started.
     pub(super) fn control(&self) -> Option<Control> {
         self.started.get().cloned()
+    }
+
+    /// The version of an app in the last list of apps that came. The iPhone is not asked.
+    pub(super) fn version_of(&self, app: &str) -> Option<Version> {
+        let apps = self.control()?.known_apps();
+        let app = apps
+            .iter()
+            .find(|a| a.bundle_id.eq_ignore_ascii_case(app))?;
+        Some(Version(app.version.clone()))
     }
 
     /// What is known about the screen, for a command on this computer.

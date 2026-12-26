@@ -859,6 +859,12 @@ ohand note remove n3f9a
 - You can have 5 notes for one app and 50 in total. When it is full, a new one is not saved, and you decide which one to remove.
 - A note is put away when no agent used its app for 90 days, like [a preset](#your-own-presets). `ohand note list --away` shows
   what was put away, and `ohand note restore NAME` brings one back.
+- **After an update of its app, a note is not trusted until you say so.** Agents still get it, with the line that they have to
+  check it on the screen first. `ohand note list` marks it. `ohand note restore NAME` says that it is still right, and nothing
+  removes it but you. `ohand` compares with the version when an agent first got the note, and keeps only a mark of that
+  version. It does not ask the iPhone for it, so `ohand serve` notices an update only once it gets a new list of apps: when an
+  agent opens an app by a name that is not known yet, or when your page needs the names. If agents only open apps by their
+  bundle ID and nobody opens the page, no update is noticed. With the [history](#history) off, it does not notice any.
 
 #### Notes of an agent
 
@@ -965,7 +971,8 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
 - `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
 - The same goes for [how your presets went](#your-own-presets). That is kept until then, or until you remove the preset: how
   often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
-  whether its app has another version now.
+  whether its app has another version now. For a [note](#notes-about-an-app), it is how often and when agents got it, and such a
+  mark.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
