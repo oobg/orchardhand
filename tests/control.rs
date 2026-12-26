@@ -8225,10 +8225,12 @@ async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
             let first = &mut tree_of(&mut phone).elements[0];
             first.name = Some("암호".into());
             first.value = Some("hunter22".into());
+            // A field for a password.
+            first.traits = Some(1 << 24);
         }
         let control = start(&phone);
         let seen = control.read_tree(Read::default()).await.unwrap();
-        assert!(!format!("{seen:?}").contains("hunter22"));
+        assert_eq!(seen.elements[0].value_status, tree::ValueStatus::Withheld);
         sleep(Duration::from_secs(wait)).await;
         change(&mut at(&phone));
         let before = at(&phone).trees_read;
@@ -8236,25 +8238,30 @@ async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
         assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
         assert_eq!(at(&phone).trees_read - before, readings, "{name}");
         let now = control.read_tree(Read::default()).await.unwrap();
-        assert!(!format!("{now:?}").contains("hunter"), "{name}");
+        let status = now.elements[0].value_status;
+        assert_eq!(status, tree::ValueStatus::Withheld, "{name}");
     }
-    // The new reading is not good enough when the screen moved after it, or when nobody
-    // watched it any more.
+    // The new reading is not good enough when the screen moved after it. A stream that broke
+    // says nothing, so two readings count only when both are recent.
     let breaks_off: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
     let ends: Then = |p| p.stream = None;
-    for (name, then) in [
-        ("moved", flicker as Then),
-        ("new", breaks_off),
-        ("no", ends),
+    for (name, wait, then, readings) in [
+        ("moved", 5, flicker as Then, 2),
+        ("a new stream", 5, breaks_off, 1),
+        ("a new stream", 11, breaks_off, 2),
+        ("no stream", 5, ends, 1),
+        ("no stream", 11, ends, 2),
     ] {
         let phone = watched();
         let control = start(&phone);
         let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        sleep(Duration::from_secs(wait)).await;
         let before = at(&phone).trees_read;
         at(&phone).at_arm = [then].into();
         let report = swiped(&control, &seen).await;
         assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
-        assert_eq!(at(&phone).trees_read - before, 2, "{name}");
+        let read = at(&phone).trees_read - before;
+        assert_eq!(read, readings, "{name} after {wait} s");
     }
     // The stream ended after the caller had read, and the screen is another one.
     let ended = watched();
