@@ -60,6 +60,9 @@ The activity log says when an invitation was made and used, but never contains t
   It cannot restore an expired invitation.
 - Only the iPhone that `ohand serve` uses gets an answer, over Tailscale, at the port after the one for agents.
 - Opening the page uses nothing up. The digits are good for 5 minutes and one invitation, and 5 wrong tries end them.
+- If you correct the digits, wait for any request in progress to finish. If the page asks you to try again,
+  check the six digits and choose **Invite an agent**. If it cannot confirm the invitation, do not paste it.
+  Ask your agent whether it connected.
 - Safari says "Not Secure", because the page uses plain HTTP. Tailscale encrypts the way to the computer.
 - If **Copy** fails, follow the manual copy instructions only while the page shows the invitation.
   If you already sent it, ask your agent whether it connected. Do not paste it again.
