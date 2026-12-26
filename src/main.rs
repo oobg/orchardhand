@@ -1100,7 +1100,10 @@ mod tests {
                     "`ohand approve --help`",
                 ],
             ),
-            ("ohand status --json --verbose", &["함께 쓸 수 없습니다."]),
+            (
+                "ohand tap 0.5 0.5 --double --hold 1",
+                &["함께 쓸 수 없습니다."],
+            ),
             ("ohand take --plain --plain", &["한 번만"]),
             (
                 "ohand tap 1",
@@ -1112,7 +1115,6 @@ mod tests {
                 assert!(told.contains(part), "{line}: {told}");
             }
             assert!(!told.contains("영어로"), "{line}: {told}");
-            println!("{line}\n{told}\n");
         }
     }
 }

@@ -32,7 +32,9 @@ pub fn in_korean(
     let (path, command) = typed(root, words);
     let full = |rest: &str| format!("{ohand} {rest}").trim_end().to_owned();
     let here = full(&path);
-    let mut said = format!("오류: {}", what(error, command, &here));
+    // The name is enough where nothing is to be copied.
+    let named = format!("ohand {path}");
+    let mut said = format!("오류: {}", what(error, command, named.trim_end()));
     if let Some(right) = similar(error, &path) {
         said += &format!("\n비슷한 명령은 `{}`입니다.", full(&right));
     } else if let Some(example) = example(error, &path) {
@@ -174,6 +176,10 @@ fn example(error: &clap::Error, path: &str) -> Option<&'static str> {
         }
         _ => return None,
     };
+    // Said in words of our own, which have an example already.
+    if missing.is_empty() && error.kind() == ErrorKind::MissingRequiredArgument {
+        return None;
+    }
     let options = missing.iter().filter(|arg| arg.starts_with("--"));
     let options: Vec<&str> = options
         .filter_map(|arg| arg.split_whitespace().next())
