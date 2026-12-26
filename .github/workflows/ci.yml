@@ -40,7 +40,7 @@ jobs:
           # Most tests wait, for a time limit or for each other, and the machines have
           # only 3 or 4 processors. Set here, because it would change the key of the
           # cache for the whole job.
-          RUST_TEST_THREADS: 16
+          RUST_TEST_THREADS: 8
 
   # The program that people get, beside the tests, because neither needs the other.
   release:
