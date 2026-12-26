@@ -3520,7 +3520,7 @@ mod tests {
     use super::{
         super::{
             handover::{self, LetGo},
-            state::{Rights, State, Store, temporary},
+            state::{Rights, Store, temporary},
             tests::*,
         },
         *,
@@ -3634,6 +3634,74 @@ mod tests {
         assert_eq!(told(&mut events).await, [Kind::Taken]);
     }
 
+    async fn ask_as(worker: &mut Worker<impl FnOnce() -> Fake>, id: &str, order: Order) -> Answer {
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            caller: Caller {
+                connection: id.into(),
+                ..caller()
+            },
+            order,
+            reply,
+            fate: Fate::default(),
+            takes: 0,
+            came: Instant::now(),
+            input: None,
+            longest: None,
+            run: None,
+            place: SharedPlace::default(),
+        };
+        worker.handle(job, &CancellationToken::new()).await;
+        answer.await.unwrap().0
+    }
+
+    // Use the test runtime for the desk so we can advance its clock between requests.
+    #[tokio::test]
+    async fn scrolling_in_settings_needs_a_reading_from_the_last_thirty_seconds() {
+        let phone = Fake::default();
+        phone.shows(long_settings_tree());
+        let store = temporary();
+        store.update(|s| s.guide(SETTINGS)).unwrap();
+        let (id, _) = connect(&store, Rights::ALL, "test");
+        let switch = Switch::default();
+        let (mut worker, _jobs) = worker(phone.clone(), &switch);
+        worker.access = Arc::new(store);
+        worker.control();
+        worker.notice_take().await;
+        let mut ask = async |order| ask_as(&mut worker, &id, order).await;
+        assert_eq!(ask(open(SETTINGS)).await.outcome(), Some(Outcome::Sent));
+        let read = Order::Read {
+            ids: false,
+            sizes: false,
+            part: Part::All,
+        };
+        let scroll = |answer: Answer| {
+            let Answer::Text(text) = answer else {
+                panic!("{answer:?}")
+            };
+            Order::ScrollRead {
+                direction: Direction::Down,
+                screen: screen_number(&text.text),
+                then: Then::Text,
+            }
+        };
+        let old = scroll(ask(read.clone()).await);
+        let before = phone.actions();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        let refused = ask(old).await;
+        assert_eq!(refused.outcome(), Some(Outcome::NotSent));
+        assert!(
+            matches!(&refused, Answer::Acted(a) if a.detail.as_deref() == Some(READ_AGAIN)),
+            "{refused:?}"
+        );
+        assert!(!refused.shows_anything());
+        assert_eq!(phone.actions(), before);
+        let fresh = scroll(ask(read).await);
+        assert_eq!(ask(fresh).await.outcome(), Some(Outcome::Sent));
+    }
+
     /// A server can run for months, and agents may come with a new connection each time.
     #[tokio::test]
     async fn nothing_is_kept_of_connections_that_ended() {
@@ -3644,35 +3712,13 @@ mod tests {
         worker.access = Arc::new(store.clone());
         worker.control();
         worker.notice_take().await;
-        let connect = || {
-            let (now, name, resource) = (store.now(), "Test".to_owned(), "test".to_owned());
-            let connect =
-                |s: &mut State| s.connect(now, name, "test".into(), Rights::ALL, resource);
-            store.update(connect).unwrap().0
-        };
-        let close = CancellationToken::new();
+        let connect = || connect(&store, Rights::ALL, "test").0;
         let stays = connect();
         for n in 0..5 {
             let goes = connect();
             for (id, leaves) in [(&stays, false), (&goes, n % 2 == 0)] {
-                let (reply, answer) = oneshot::channel();
-                let job = Job {
-                    caller: Caller {
-                        connection: id.clone(),
-                        app: "Test".into(),
-                    },
-                    order: Order::Screenshot,
-                    reply,
-                    fate: Fate::default(),
-                    takes: 0,
-                    came: Instant::now(),
-                    input: None,
-                    longest: None,
-                    run: None,
-                    place: SharedPlace::default(),
-                };
-                worker.handle(job, &close).await;
-                assert!(matches!(answer.await.unwrap().0, Answer::View(_)));
+                let answer = ask_as(&mut worker, id, Order::Screenshot).await;
+                assert!(matches!(answer, Answer::View(_)));
                 if leaves {
                     // As if it had left before it learned what its input did.
                     worker.must_look.insert(id.clone());
