@@ -15,7 +15,7 @@ use super::{choices, written};
 use crate::{
     control::{
         Picker, Unpicked,
-        tree::{self, Element, Tree},
+        tree::{self, Element, Tree, ValueStatus},
     },
     risk,
 };
@@ -500,6 +500,20 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     submits
         || risk::asks_on(name, &texts, &plain)
         || risk::ends_what_is_asked(name, &texts, &plain).is_some()
+}
+
+/// Whether this has to be read again right before the tap, even when the picture stayed
+/// still. A small change, such as another number, does not always show there.
+pub(crate) fn is_read_twice(tree: &Tree, element: &Element) -> bool {
+    let has_number = |text: &str| text.contains(char::is_numeric);
+    let (plain, dangerous) = choices::dangers(tree);
+    let around = [&plain[..], &dangerous].concat();
+    element.withheld.contains(&"name")
+        || element.value_status == ValueStatus::Withheld && !element.kind.is_field()
+        || choices::texts_of(element).any(has_number)
+        || !dangerous.is_empty() && !risk::only_leaves(choices::name_of(element), &around)
+        || choices::labels_of(element)
+            .any(|label| risk::is_vague(label) || is_risky(tree, element, label))
 }
 
 /// The field that a text of a batch is for.

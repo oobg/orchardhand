@@ -22,6 +22,7 @@ use super::{
     *,
 };
 use crate::{
+    cli::setup::words::Language,
     control::{
         App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
@@ -36,6 +37,7 @@ mod batch;
 mod commands;
 mod gates;
 pub(crate) mod invite;
+mod logins;
 mod speed;
 mod times;
 mod welcome;
@@ -553,6 +555,22 @@ async fn says_that_only_apps_get_no_answer() {
     assert_eq!(status["content"][0]["text"], "ready");
 }
 
+/// The first status that does not say that it still connects, which a slow computer can
+/// do for a while.
+async fn status_after_connecting(server: &Server) -> Value {
+    let status = async {
+        loop {
+            let status = result(server.call("iphone_status", json!({}))).await;
+            if status["structuredContent"]["iphone"]["cause"]["code"] != "connecting" {
+                return status;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let status = timeout(Duration::from_secs(30), status).await;
+    status.expect("it still connects after 30 seconds")
+}
+
 #[tokio::test]
 async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
     let server = start(Fake::default()).await;
@@ -560,7 +578,8 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
         let status = result(server.call("iphone_status", json!({}))).await;
         status["structuredContent"]["iphone"].clone()
     };
-    let unknown = iphone().await;
+    let unknown = status_after_connecting(&server).await;
+    let unknown = &unknown["structuredContent"]["iphone"];
     assert_eq!(
         (&unknown["connected"], &unknown["locked"]),
         (&json!(true), &json!(false))
@@ -604,11 +623,7 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
 #[tokio::test]
 async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
     let server = start(Fake::with(Trouble::Unreachable)).await;
-    let status = async || result(server.call("iphone_status", json!({}))).await;
-    while status().await["structuredContent"]["iphone"]["cause"]["code"] == "connecting" {
-        sleep(Duration::from_millis(20)).await;
-    }
-    let status = status().await;
+    let status = status_after_connecting(&server).await;
     let iphone = &status["structuredContent"]["iphone"];
     assert_eq!(iphone["stops"], json!(["unreachable"]));
     assert_eq!(iphone["answered_ms_ago"], "unknown");
@@ -876,6 +891,7 @@ pub(super) async fn in_use(phone: &Fake) {
 pub(super) fn open(app: &str) -> Order {
     Order::Open {
         app: app.into(),
+        link: None,
         then: crate::serve::desk::Then::Picture,
     }
 }
@@ -2418,12 +2434,12 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
     assert_ne!(read["isError"], true, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(crate::elements::NOTE), "{text}");
-    assert!(text.contains("[e1] button \"Pick\" @195,120\n"), "{text}");
+    assert!(text.contains("\nbutton \"Pick\" @195,120\n"), "{text}");
     assert!(text.contains("\"Password\" value=withheld"), "{text}");
     let sizes = result(server.call("iphone_read_screen", json!({ "sizes": true }))).await;
     let sizes = sizes["content"][0]["text"].as_str().unwrap();
     assert!(
-        sizes.contains("[e1] button \"Pick\" @195,120 350x40\n"),
+        sizes.contains("\nbutton \"Pick\" @195,120 350x40\n"),
         "{sizes}"
     );
     assert!(!read.to_string().contains("hunter2"));
@@ -2443,7 +2459,7 @@ async fn the_screen_is_read_as_text_and_that_is_no_look() {
         "{summary}"
     );
     assert!(
-        !summary.contains("[e1]") && !summary.contains("hunter2"),
+        !summary.contains("@195,120") && !summary.contains("hunter2"),
         "{summary}"
     );
     for mixed in [
@@ -2583,6 +2599,7 @@ async fn the_text_after_an_input_belongs_to_who_asked_for_it() {
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
         ("iphone_tap", json!({ "name": "Secret plan" })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2869,6 +2886,7 @@ async fn every_action_can_answer_with_a_short_list() {
     assert_eq!(server.phone.looks(), 0);
     for (tool, mut order) in [
         ("iphone_tap", json!({ "x": 0.5, "y": 0.5 })),
+        ("iphone_scroll", json!({ "direction": "down" })),
         (
             "iphone_enter_text",
             json!({ "text": "ab", "keyboard": "english" }),
@@ -2900,6 +2918,10 @@ async fn a_goal_that_is_too_long_is_refused_at_once() {
         ("iphone_tap", json!({ "pick": 1, "screen": screen })),
         ("iphone_tap", json!({ "name": "Recipes", "screen": screen })),
         ("iphone_open_app", json!({ "app": APP })),
+        (
+            "iphone_scroll",
+            json!({ "direction": "down", "capture": capture }),
+        ),
         (
             "iphone_enter_text",
             json!({ "text": "a", "keyboard": "english", "capture": capture }),
@@ -3612,6 +3634,34 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
 }
 
 #[tokio::test]
+async fn an_agent_chooses_what_it_gets_after_a_scroll() {
+    const SAME: &str = "the same as when you last looked";
+    let server = start(keypad()).await;
+    let scroll = |capture: u64, answer: Option<&str>| {
+        let mut scroll = json!({ "direction": "down", "capture": capture });
+        if let Some(answer) = answer {
+            scroll["answer"] = answer.into();
+        }
+        server.call("iphone_scroll", scroll)
+    };
+    for (answer, pictures) in [(None, 1), (Some("picture"), 1), (Some("nothing"), 0)] {
+        let capture = server.look().await;
+        let done = result(scroll(capture, answer)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert_eq!(images(&done), pictures, "{answer:?}: {done}");
+        assert!(!done.to_string().contains("Secret plan"), "{done}");
+    }
+
+    // A text is compared with the text before.
+    read_now(&server).await;
+    let capture = server.look().await;
+    let same = result(scroll(capture, Some("text"))).await;
+    assert!(same.to_string().contains("Secret plan"), "{same}");
+    assert_eq!(images(&same), 0);
+    assert!(detail(&same).contains(SAME), "{same}");
+}
+
+#[tokio::test]
 async fn an_agent_hears_that_nothing_moved_after_a_tap() {
     let server = start(Fake::at_pace(speed::FAST_LINK)).await;
     let tap = |capture: u64| {
@@ -4049,11 +4099,23 @@ struct Window {
 
 /// The page of a pretend iPhone, opened by its owner.
 async fn window() -> Window {
+    window_in(Language::English).await
+}
+
+async fn window_in(language: Language) -> Window {
     let (phone, store) = (Fake::default(), temporary());
     let desk = desk_for(&phone, store.clone());
+    window_of_in(language, phone, store, desk).await
+}
+
+async fn window_of(phone: Fake, store: Store, desk: Desk) -> Window {
+    window_of_in(Language::English, phone, store, desk).await
+}
+
+async fn window_of_in(language: Language, phone: Fake, store: Store, desk: Desk) -> Window {
     let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
-    let view = view::open(store.clone(), desk.clone(), Some(screen));
+    let view = view::open_in(language, store.clone(), desk.clone(), Some(screen));
     let view = view.await.unwrap();
     let address = view::address(&store).unwrap();
     let (origin, code) = address.split_once("/#").unwrap();
@@ -4244,6 +4306,42 @@ async fn the_page_takes_control_and_returns_it() {
     let owner: Vec<_> = log.iter().filter(|e| e.app == "owner").collect();
     let done: Vec<_> = owner.iter().map(|e| e.action.as_str()).collect();
     assert_eq!(done, ["control.taken", "control.returned"]);
+}
+
+#[tokio::test]
+async fn the_page_its_script_and_the_reasons_are_in_one_language() {
+    for (language, lang, take, why) in [
+        (
+            Language::English,
+            "en",
+            "Take control",
+            "You protect this app.",
+        ),
+        (
+            Language::Korean,
+            "ko",
+            "아이폰 되찾기",
+            "보호하는 앱입니다.",
+        ),
+    ] {
+        let window = window_in(language).await;
+        let get = async |path| window.get(path).send().await.unwrap().text().await.unwrap();
+        let (page, words) = (get("/").await, get("/words.js").await);
+        assert!(page.contains(&format!("<html lang=\"{lang}\">")), "{page}");
+        assert!(page.contains(&format!(">{take}</button>")), "{page}");
+        assert!(words.contains(&format!("\"take\":\"{take}\"")), "{words}");
+        let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+        let caller = Caller {
+            connection: id,
+            app: "Test".into(),
+        };
+        let protected = window.store.read().unwrap().protected;
+        let app = protected.first().unwrap();
+        window.desk.submit(caller, open(app)).await;
+        let ended = |now: &Value| now["events"][0]["state"] == "not_sent";
+        let now = window.until(ended).await;
+        assert_eq!(now["events"][0]["reason"], why);
+    }
 }
 
 #[tokio::test]

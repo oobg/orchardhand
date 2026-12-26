@@ -1,7 +1,82 @@
 # Use a cloud agent with its own Linux computer
 
-Some agents have a Linux computer (VM) of their own in the cloud. `ohand` can run there and reach
-the iPhone over Tailscale. Then no computer has to stay on at home, and nothing is open to the internet.
+Some agents have a Linux computer (VM) of their own in the cloud. There are two ways for them to use your iPhone. Nothing
+is open to the internet in either.
+
+- **Way 1, for most people: a computer at home runs `ohand serve`,** and the agent connects to it over Tailscale. The key
+  to your iPhone stays at home, and `ohand take` there stops the agent. That computer has to stay on. Set
+  the [access rules](#rules-for-way-1), run `ohand setup` there, and paste the invitation that it makes to the agent. You
+  need nothing after the access rules on this page.
+- **Way 2: `ohand` runs in the VM** and reaches the iPhone itself. No computer has to stay on at home, but the VM gets a key
+  to your iPhone. The steps below are for this way.
+
+In both, the VM has to be in your Tailscale network, or have a proxy into it.
+
+## Access rules in Tailscale
+
+Without rules of your own, every device in a Tailscale network can reach every other one
+([Tailscale: allow all](https://tailscale.com/docs/reference/examples/grants)). So limit the VM before you let the agent in.
+You need to be an Owner, Admin or Network admin of the network.
+
+1. Open [Access controls](https://login.tailscale.com/admin/acls) and merge the rules below into what is there. Put in the
+   Tailscale addresses of your own devices.
+2. **Remove the rule that allows everything,** the one with `"src": ["*"]` and `"dst": ["*"]`. Rules only add access, and
+   none takes away what another one gives ([Tailscale: how grants
+   combine](https://tailscale.com/docs/features/access-control/grants/grants-explained)). The first grant below takes its
+   place for your own devices.
+3. Save. Tailscale runs the `tests` and [refuses the file if one
+   fails](https://tailscale.com/docs/reference/syntax/policy-file#tests). They fail while the rule that allows everything is still there.
+4. On the [Machines page](https://login.tailscale.com/admin/machines), [give the VM the
+   tag](https://tailscale.com/docs/features/tags) `tag:agent`. **Until it has the tag, it counts as one of your own devices
+   and can reach all of them.** Do not tag your iPhone or your own computers, because a tag takes away their user.
+
+If you have other devices with tags, or shared ones, they need rules of their own, because the first grant is only for
+devices of users.
+
+### Rules for way 1
+
+`home` is the computer that runs `ohand serve`. If you use another `--port`, change `7717`.
+
+```json
+{
+  "tagOwners": { "tag:agent": [] },
+  "hosts": { "home": "100.64.0.1", "my-iphone": "100.64.0.2" },
+  "grants": [
+    { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["tag:agent"], "dst": ["home"], "ip": ["tcp:7717"] }
+  ],
+  "tests": [
+    { "src": "tag:agent", "accept": ["home:7717"], "deny": ["home:22", "my-iphone:49152"] }
+  ]
+}
+```
+
+### Rules for way 2
+
+`near` is the computer that you pair with in [step 3](#3-owner-decide-then-pair-the-iphone-with-the-vm). The agent needs all TCP ports of
+the iPhone, because the iPhone picks a new second port for each connection. After the pairing, remove the grant for `near`,
+and move `near:7718` from `accept` to `deny`.
+
+```json
+{
+  "tagOwners": { "tag:agent": [] },
+  "hosts": { "near": "100.64.0.1", "my-iphone": "100.64.0.2" },
+  "grants": [
+    { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["tag:agent"], "dst": ["my-iphone"], "ip": ["tcp:*"] },
+    { "src": ["tag:agent"], "dst": ["near"], "ip": ["tcp:7718"] }
+  ],
+  "tests": [
+    { "src": "tag:agent", "accept": ["my-iphone:49152", "near:7718"], "deny": ["near:22"] }
+  ]
+}
+```
+
+The words in these rules are from Tailscale's pages on [grants](https://tailscale.com/docs/reference/syntax/grants) and on the
+[policy file](https://tailscale.com/docs/reference/syntax/policy-file), read in December 2026. **The rules as a whole were not
+tried in a real network yet.**
+
+## How well way 2 works
 
 **No agent has controlled an iPhone this way yet.** In one such VM, an agent built `ohand` and reached the iPhone by
 itself. The second connection, which `ohand` also needs, was opened by the VM's HTTP proxy and then closed. **Behind
@@ -85,11 +160,10 @@ the pairing.
 unlocked. The company that runs the VM could copy it. Go on only if you accept that.
 
 **The rules of `ohand` are then in the VM.** They prevent mistakes, but they cannot stop an agent that wants to get around
-them. What stops it for sure is on your iPhone: [End the access](#end-the-access). [Safety](../safety.md) says more.
+them. What stops it for sure is on your iPhone: [End the access](#end-the-access). **`ohand take` on your own computer does
+not stop this agent,** because it does not go through that computer. [Safety](../safety.md) says more.
 
-1. Limit the VM in Tailscale's access rules, so that it can reach your iPhone and nothing else. It needs all TCP ports
-   of the iPhone, because the iPhone picks a new second port for each connection. For the pairing it also has to reach
-   port `7718` of the computer in the next step.
+1. Set the [access rules for way 2](#rules-for-way-2), so that the VM can reach your iPhone and nothing else.
    If you later use [`ohand serve` instead](#when-the-second-connection-fails), change this rule.
 2. On a computer in your tailnet that is on the same Wi-Fi as the iPhone, run this in a terminal. The VM cannot do it alone,
    because pairing works only nearby. You need the same version of `ohand` there as in the VM.
@@ -103,7 +177,7 @@ them. What stops it for sure is on your iPhone: [End the access](#end-the-access
    to the agent.
 4. The agent tells you a number. Type it at the computer and press Return. A wrong number ends it, and then you start again. If
    the agent tells you none, press Control-C.
-5. On the iPhone, open Settings, Privacy & Security, Developer Mode. Choose **Pair with orchardhand** and confirm. Type the
+5. On the iPhone, open Settings, Privacy & Security, Developer Mode. Choose **Pair with orchardhand agent** and confirm. Type the
    passcode only on the iPhone, and then the 6 digits that the computer says.
 6. Wait until the computer says that your agent is connected. Now you can turn it off. The agent tells you the name and the
    address of the iPhone. Check that they are those of yours.
@@ -135,7 +209,7 @@ owner. Then do what it says:
    it. Later commands need no options, because it saved the address, the proxy and where the file is. If
    another iPhone was saved before, ask the owner which one to use.
 
-If it says that the iPhone may have been paired, ask the owner to look for a new `orchardhand` on the iPhone and to remove it
+If it says that the iPhone may have been paired, ask the owner to look for a new `orchardhand agent` on the iPhone and to remove it
 before you try again. If it says that the iPhone is paired but was not reached, **do not pair again.** Do what it says, then look below.
 
 `--proxy-trusted` says that you trust a proxy that does not run in your VM. It works only together with `--proxy`, not
@@ -201,7 +275,7 @@ not work, and that there is another way:
    the iPhone, and needs no proxy. **It has to serve [HTTPS](../access.md#https), which it does by itself, never
    `--insecure-http`.** Tailscale's encryption begins only behind the proxy. Without a certificate, whoever runs the
    proxy can read your login token and the pictures of the screen.
-2. The owner changes the access rules in Tailscale from [step 3](#3-owner-decide-then-pair-the-iphone-with-the-vm).
+2. The owner changes the access rules in Tailscale to [those for way 1](#rules-for-way-1).
    The VM may now reach only the port of `ohand serve` on that computer, `7717` unless `--port` changed it, and no longer
    the iPhone.
 3. The owner removes the VM's pairing on the iPhone, as in [End the access](#end-the-access). **Deleting the file in the
@@ -289,7 +363,8 @@ ohand type "hello" --keyboard english
 
 1. Open the [Machines page](https://login.tailscale.com/admin/machines) of Tailscale. Open the menu of the VM, choose
    "Remove", then "Remove machine". The VM may have the name of its proxy there.
-2. Remove the VM's pairing on the iPhone. Where iOS lists it is not checked. Until you have removed it, a copy of the
+2. Remove the VM's pairing on the iPhone. It is called `orchardhand agent`, or `orchardhand` if you [moved a
+   file](#with-a-file-instead). Where iOS lists it is not checked. Until you have removed it, a copy of the
    file still works for someone who can reach the iPhone, for example on the same Wi-Fi.
 
 **Agent, when the owner asks:** close the connection first, because the process in the background keeps it open for up

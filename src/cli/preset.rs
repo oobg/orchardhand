@@ -10,6 +10,7 @@ use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 
 use super::{
+    Asker,
     alias::{check_name, plain},
     answer::{self, Answer, Ending, Press, Request, Wait, Why},
     ask, links,
@@ -286,8 +287,7 @@ pub async fn look(
 }
 
 struct Running<'a> {
-    dir: &'a Path,
-    address: &'a Address,
+    asker: Asker<'a>,
     preset: &'a Preset,
     /// How many keys were pressed.
     done: usize,
@@ -305,8 +305,7 @@ pub async fn run(
     // Before anything is sent.
     let presses = preset.presses(values)?;
     let mut running = Running {
-        dir,
-        address,
+        asker: Asker::new(dir, address),
         preset,
         done: 0,
         timing: Vec::new(),
@@ -326,7 +325,7 @@ pub async fn run(
 
 impl Running<'_> {
     async fn ask(&mut self, request: &Request) -> Result<Answer> {
-        let mut answer = ask(self.dir, self.address, request).await?;
+        let mut answer = self.asker.ask(request).await?;
         self.timing.append(&mut answer.timing);
         Ok(answer)
     }

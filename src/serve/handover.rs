@@ -404,6 +404,10 @@ const BETWEEN: Duration = Duration::from_millis(30);
 /// Whether the owner has control. `None` when that cannot be read. When there is no
 /// state, commands go on with the defaults.
 fn has_control(dir: &Path) -> Option<bool> {
+    has_control_after(dir, || sleep(BETWEEN))
+}
+
+fn has_control_after(dir: &Path, mut pause: impl FnMut()) -> Option<bool> {
     let look = || {
         let is_marked = Marks::read(dir).ok()?.are_there();
         let state = match fs::read(dir.join(STATE)) {
@@ -418,7 +422,7 @@ fn has_control(dir: &Path) -> Option<bool> {
         if known.is_some() {
             return known;
         }
-        sleep(BETWEEN);
+        pause();
     }
     look()
 }
@@ -544,13 +548,14 @@ mod tests {
         let state = fs::read(&file).unwrap();
         fs::write(&file, "{").unwrap();
         assert!(is_blocked(store.dir()));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                sleep(BETWEEN * 3);
+        let mut looks = 1;
+        let known = has_control_after(store.dir(), || {
+            looks += 1;
+            if looks == LOOKS {
                 fs::write(&file, &state).unwrap();
-            });
-            assert!(!is_blocked(store.dir()));
+            }
         });
+        assert_eq!((known, looks), (Some(false), LOOKS));
         fs::remove_file(&file).unwrap();
         assert!(!is_blocked(store.dir()));
         assert_eq!(has_control(store.dir()), Some(false));
