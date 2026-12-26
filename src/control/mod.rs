@@ -273,6 +273,16 @@ pub trait Device: Send + 'static {
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
+    /// Undo only [`Input::Keys`], so that the keyboard on the screen comes back while the
+    /// phone stays ready. No key is down any more. A device around another one has to pass
+    /// this on, or what follows is slower. False when it may still be connected. Then
+    /// [`Device::release`] has to follow.
+    fn unplug_keys(&mut self) -> impl Future<Output = bool> + Send {
+        async {
+            self.release().await;
+            true
+        }
+    }
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;

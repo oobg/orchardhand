@@ -3330,7 +3330,7 @@ async fn a_tap_and_text_can_answer_with_what_the_screen_says() {
             assert_eq!(images(&done), pictures, "{tool} {answer}");
             assert_eq!(read_after(&done).is_some(), answer == "text", "{done}");
             assert_eq!(server.phone.looks() - looks, pictures);
-            assert!(!server.phone.is_ready() || tool == "iphone_tap");
+            assert!(!server.phone.has_keys(), "{tool}");
         }
     }
 

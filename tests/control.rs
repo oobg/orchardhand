@@ -150,6 +150,10 @@ struct Phone {
     /// Our keyboard is connected, which hides the one on the screen.
     has_keys: bool,
     times_armed: usize,
+    /// How often only the keyboard was let go.
+    unplugged: usize,
+    /// Letting go of only the keyboard does not work.
+    keeps_keys: bool,
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
@@ -619,7 +623,7 @@ impl Device for Line {
             let mut p = phone.lock().unwrap();
             p.reads += 1;
             // A phone hides its keyboard while a computer sends the keys.
-            let armed = p.armed;
+            let has_keys = p.has_keys;
             if !p.readable {
                 return Err(Fault::Unsupported);
             }
@@ -633,7 +637,7 @@ impl Device for Line {
                 elements: p
                     .elements
                     .iter()
-                    .filter(|e| !(armed && e.kind == Kind::Key))
+                    .filter(|e| !(has_keys && e.kind == Kind::Key))
                     .cloned()
                     .collect(),
                 covered: p.covered,
@@ -810,6 +814,13 @@ impl Device for Line {
         (p.armed, p.has_keys) = (false, false);
     }
 
+    async fn unplug_keys(&mut self) -> bool {
+        let mut p = self.0.lock().unwrap();
+        p.unplugged += 1;
+        p.has_keys = p.keeps_keys;
+        !p.keeps_keys
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         let p = self.0.lock().unwrap();
         p.stream.as_ref().map(|s| s.subscribe())
@@ -969,6 +980,8 @@ fn phone() -> Shared {
         armed: false,
         has_keys: false,
         times_armed: 0,
+        unplugged: 0,
+        keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
@@ -2175,7 +2188,7 @@ async fn typed_text_is_read_back_before_return() {
     assert_eq!(typed.after.as_deref(), Some("안녕 wifi"));
     assert_eq!((typed.verdict, typed.returned), (Verdict::Exact, true));
     assert_eq!(typed.layout, Some(Layout::English));
-    assert!(!at(&phone).armed, "the keyboard is still plugged in");
+    assert!(!at(&phone).has_keys, "the keyboard is still plugged in");
     assert_eq!(
         at(&phone).events.iter().filter(|e| **e == RETURN).count(),
         1
@@ -5787,7 +5800,7 @@ async fn a_key_goes_to_the_right_app_only_and_gives_the_keyboard_back() {
             at(&phone).events,
             [Event::Key(usage, true), Event::Key(usage, false)]
         );
-        assert!(!at(&phone).armed);
+        assert!(!at(&phone).has_keys);
         at(&phone).front = Front::App("com.example.web".into());
         assert_eq!(control.press_key(key(k)).await.outcome, Outcome::NotSent);
         assert_eq!(at(&phone).events.len(), 2);
@@ -6540,6 +6553,56 @@ async fn the_keyboard_goes_at_once_when_typing_without_a_picture_fails() {
     assert!(!at(&phone).armed);
 }
 
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_after_a_text_in_a_batch_that_failed() {
+    // A step before it had the phone ready.
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert!(at(&phone).armed);
+    at(&phone).front_after_keys = Some(Front::Home);
+    let seen = control.capture().await.unwrap().id;
+    let batch = seen_steps(Some(seen), [enter("나", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_ne!(report.stopped.unwrap().report.outcome, Outcome::Sent);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
+
+    // Refused before its first key.
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    at(&phone).page = None;
+    let seen = control.capture().await.unwrap().id;
+    let batch = seen_steps(Some(seen), [enter("나", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped.unwrap().report.outcome, Outcome::NotSent);
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_after_a_key_that_failed() {
+    for wait in [Wait::Checked, Wait::Settled] {
+        let phone = phone();
+        let control = start(&phone);
+        at(&phone).broken = Some((0, Break::Refuse));
+        let report = control.press_key_and(key(Key::Down), wait).await;
+        assert_ne!(report.outcome, Outcome::Sent);
+        assert_eq!(at(&phone).times_armed, 1);
+        assert!(!at(&phone).armed && !at(&phone).has_keys, "{wait:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_is_closed_when_the_keyboard_does_not_go_away_alone() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    at(&phone).keeps_keys = true;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert_eq!(written(&phone), "가");
+    assert!(at(&phone).unplugged > 0);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
+}
+
 /// The one on the screen comes back then, and is in what is read next.
 #[tokio::test(start_paused = true)]
 async fn the_keyboard_goes_when_the_screen_is_read_after_typing() {
@@ -6553,7 +6616,7 @@ async fn the_keyboard_goes_when_the_screen_is_read_after_typing() {
     };
     let report = control.type_text_and(text, Wait::Drawn).await;
     assert_eq!(report.outcome, Outcome::Sent);
-    assert!(report.capture.is_none() && !at(&phone).armed);
+    assert!(report.capture.is_none() && !at(&phone).has_keys);
 }
 
 #[tokio::test(start_paused = true)]
@@ -6586,7 +6649,7 @@ async fn text_that_may_have_gone_to_another_app_is_unknown() {
         sleep(Duration::from_millis(5)).await;
         let mut p = at(&phone);
         // Right after the last key.
-        if p.events.len() > count && !p.armed {
+        if p.events.len() > count && !p.has_keys {
             p.front = Front::Home;
         }
     }
@@ -9671,8 +9734,27 @@ async fn between_a_tap_and_its_text_the_phone_stays_ready_and_one_reading_is_eno
     // Which field is tapped, whether it has the keyboard, where the letters go now, and
     // what it holds.
     assert_eq!(at(&phone).trees_read, 4);
-    // Only when the keyboard goes away.
-    assert_eq!(at(&phone).released_after.len(), released + 1);
+    // Only the keyboard goes away at the end.
+    assert_eq!(at(&phone).released_after.len(), released);
+    assert!(!at(&phone).has_keys && at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_text_the_phone_stays_ready_until_it_is_idle_or_handed_over() {
+    for hands_over in [false, true] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+        let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+        assert_eq!(control.batch(batch).await.stopped, None);
+        assert_eq!(written(&phone), "가");
+        assert!(at(&phone).armed && !at(&phone).has_keys);
+        assert!(at(&phone).unplugged > 0);
+        if hands_over {
+            control.hand_over("test").await;
+        } else {
+            sleep(Duration::from_secs(40)).await;
+        }
+        assert!(!at(&phone).armed, "{hands_over}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -10638,6 +10720,8 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert_eq!(written(&phone), "가");
         // The first was for the caller, and the last saw the text.
         assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+        // Only the keyboard goes away, so the next tap does not have to wait.
+        assert!(at(&phone).armed && !at(&phone).has_keys);
     }
 }
 
@@ -10679,7 +10763,7 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
             let report = control.type_read(typed).await;
             assert_eq!(report.outcome, Outcome::NotSent, "{name}");
             assert_eq!(key_presses(&phone), 0, "{name}");
-            assert!(!at(&phone).has_keys, "{name}");
+            assert!(!at(&phone).armed && !at(&phone).has_keys, "{name}");
         }
     }
 }
@@ -10816,8 +10900,31 @@ async fn the_first_change_of_the_keyboard_needs_no_other_look_at_the_keyboard_be
             assert_eq!(report.outcome, Outcome::Unknown);
             assert_eq!(report.reason, Some(Reason::Moved));
             assert_eq!(written(&phone), "");
+            assert!(!at(&phone).armed && !at(&phone).has_keys);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_when_only_a_part_of_a_text_by_reading_arrived() {
+    let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+    typed.text = "가나다".into();
+    // Two keys for the first letter, each down and up.
+    at(&phone).broken = Some((4, Break::Refuse));
+    let report = control.type_read(typed).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(written(&phone), "가");
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_is_closed_when_the_keyboard_stays_after_a_text_by_reading() {
+    let (phone, control, typed) = before_a_text_by_reading(true).await;
+    at(&phone).keeps_keys = true;
+    let report = control.type_read(typed).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert!(at(&phone).unplugged > 0);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
 }
 
 #[tokio::test(start_paused = true)]
