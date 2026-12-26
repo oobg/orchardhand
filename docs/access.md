@@ -278,26 +278,31 @@ apps. Protect it if agents do not need it: `ohand protected add com.apple.shortc
 **Settings can be opened for you.** Agents can then open it, and read a part of it. You change the setting yourself. No
 other protected app can be opened like this.
 
-- **It is on from the start** when `ohand setup` made your first pairing and said so.
+- **It is on from the start** when `ohand setup` connected your first iPhone and said so.
 - **Otherwise it is off**, and an update does not turn it on. You do that with `ohand protected guide com.apple.Preferences`.
-- `ohand protected add com.apple.Preferences` turns it off. `ohand protected list` shows how it is.
+- `ohand protected add com.apple.Preferences` turns it off. Setup never turns it on again after that. `ohand protected list`
+  shows how it is.
 
 While it is on:
 
-- **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
-  `ohand give`.
+- **Run `ohand take` before you change something yourself**, or type something secret, such as a password. Agents can then
+  do nothing until you run `ohand give`.
+- **When you open Settings yourself, agents get nothing of it.** They can read and tap only after they opened it, or
+  after you ran `ohand give` while it was in front. The commands and MCP follow the same rule.
+- This ends 30 seconds after they opened it. When they read the screen in that time and nobody types there, the 30 seconds
+  begin again, for at most 5 minutes after they opened it. When `ohand` sees that somebody types there, this ends at once.
+  After `ohand give`, it lasts 5 minutes. All of this also ends when you run `ohand take`, and as soon as `ohand` sees another
+  app in front.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
-  and the way back. The commands can also [wait until you turn on](reference/events.md#one-element) one of these switches.
+  and the way back, and only when all of the row is on the screen. The commands can also
+  [wait until you turn on](reference/events.md#one-element) one of these switches.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap nothing, not even the way back.
 - `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
   can land on that one. `ohand take` prevents that.
-- An agent over MCP can leave Settings only within 30 seconds after it opened it. When it reads the screen in that time and
-  nobody types there, the 30 seconds begin again, for at most 5 minutes after it opened Settings. When `ohand` sees
-  that somebody types there, this ends at once. After you ran `ohand give` while Settings was in front, agents can leave it
-  for 5 minutes. All of this ends as soon as `ohand` sees another app in front. Otherwise you leave Settings yourself.
+- An agent over MCP can also leave Settings only in that time. Otherwise you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
   rules while it is on, and refuses everything.

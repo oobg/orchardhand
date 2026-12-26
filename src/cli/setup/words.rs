@@ -191,8 +191,8 @@ lines! {
         "If you did not type digits just now, press Control-C and run `{ohand} setup --pair-again`."
         "방금 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";
     SettingsFromTheStart
-        "Agents can open Settings for you and read a part of it, but they cannot change a setting. To keep them out, run `{ohand} protected add {detail}`."
-        "에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있지만, 설정을 바꿀 수는 없습니다. 막으려면 `{ohand} protected add {detail}` 명령을 실행하세요.";
+        "Agents can open Settings for you and read a part of it. Before you change something there yourself, run `{ohand} take`. To keep them out, run `{ohand} protected add {detail}`."
+        "에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 직접 바꾸기 전에는 `{ohand} take` 명령을 실행하세요. 에이전트를 막으려면 `{ohand} protected add {detail}` 명령을 실행하세요.";
     AlreadyPaired
         "Your iPhone is already paired."
         "아이폰은 이미 페어링되어 있습니다.";
@@ -694,8 +694,8 @@ lines! {
         "Agents can no longer open these links in {detail}."
         "이제 에이전트가 {detail} 앱에서 이 링크를 열 수 없습니다.";
     SettingsGuided
-        "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
-        "이제 에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 바꿀 수는 없습니다.";
+        "Agents may open Settings for you now, and read a part of it. Before you change something there yourself, run `{ohand} take`."
+        "이제 에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 직접 바꾸기 전에는 `{ohand} take` 명령을 실행하세요.";
     GaveIt
         "Agents have control. They have to look at the screen again first. An agent that may not see the screen can open apps right away."
         "이제 에이전트가 아이폰을 쓸 수 있습니다. 에이전트는 먼저 화면을 다시 봐야 합니다. 화면을 볼 수 없는 에이전트는 바로 앱을 열 수 있습니다.";

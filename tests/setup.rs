@@ -477,9 +477,9 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
             Line::NotThere,
             Line::Digits,
             Line::Paired,
-            Line::SettingsFromTheStart,
             Line::NotTyped,
             Line::Connecting,
+            Line::SettingsFromTheStart,
             Line::Locked,
             Line::Connected,
         ]
@@ -505,20 +505,31 @@ async fn only_someone_new_starts_with_settings_that_agents_may_open() {
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
     assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
-    let world = Pretend::ready();
+    let world = Pretend::ready().there();
     assert!(world.run(&folder).await);
     assert_eq!((world.count(said), settings(&folder)), (1, (true, true)));
 
-    // Whoever closes it again is not overruled by the next pairing.
+    // Whoever closes it again is not overruled by the next pairing, not even after
+    // everything else was deleted.
     let store = Store::open(&folder.0).unwrap();
     store.update(|s| s.protect(SETTINGS.into())).unwrap();
     assert!(world.run_with(&folder, true).await);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+    for file in fs::read_dir(&folder.0).unwrap() {
+        let file = file.unwrap().path();
+        if !file.ends_with("settings-decided") {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    let world = Pretend::ready().there();
+    assert!(world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 1);
     assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
 
     // An iPhone was there before, without any rules of the owner.
     let folder = untouched();
     save(&folder, FIRST);
-    let world = Pretend::ready();
+    let world = Pretend::ready().there();
     assert!(world.run_with(&folder, true).await);
     assert_eq!(world.pairs.get(), 1);
     assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
@@ -533,10 +544,36 @@ async fn only_someone_new_starts_with_settings_that_agents_may_open() {
         store
             .update(|s| change(s, "com.example.bank".into()))
             .unwrap();
-        let world = Pretend::ready();
+        let world = Pretend::ready().there();
         assert!(world.run(&folder).await);
         assert_eq!((world.count(said), settings(&folder)), (0, expected));
     }
+
+    // The owner closed it before, which leaves the rules as they are. Or nobody can tell.
+    for is_readable in [true, false] {
+        let folder = untouched();
+        match is_readable {
+            true => assert!(Store::open(&folder.0).unwrap().settings_decided().unwrap()),
+            false => fs::create_dir(folder.0.join("settings-decided")).unwrap(),
+        }
+        let world = Pretend::ready().there();
+        assert!(world.run(&folder).await);
+        assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+    }
+
+    // Nobody would read that.
+    let folder = untouched();
+    let world = Pretend::ready();
+    assert!(world.run(&folder).await);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+
+    // It was paired, but has not proved to be the iPhone.
+    let folder = untouched();
+    let world = Pretend::ready().there();
+    world.newest_is_away.set(true);
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.pairs.get(), 1);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
 }
 
 #[tokio::test(start_paused = true)]

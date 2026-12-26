@@ -98,7 +98,8 @@ meanwhile. For example, the owner turns on a switch by hand, and your script goe
 - The answer never has the name or the value.
 - **In Settings, only the known switches can be waited for**, by the names that `ohand` has for them, once you
   [opened it for agents](../access.md#protected-apps). For everything else there the outcome is `stopped` with `not_found`,
-  whether it is on the screen or not.
+  whether it is on the screen or not. It also ends with `stopped` and `protected` about 5 minutes after your script opened
+  Settings, or you ran `ohand give` there.
 - **It can notice a change late.** An iPhone gets slow when its screen is read often. So it looks again
   after 2 seconds, then after longer pauses. In the first 5 minutes no pause is longer than 10 seconds, so your script
   goes on at most about 10 seconds after you turn on a switch. After that the pauses grow to 2 minutes. There is a last

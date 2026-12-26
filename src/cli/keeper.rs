@@ -54,8 +54,9 @@ use crate::{
     phone::{Error, Result},
     serve::{
         desk::{self, Login, Logins},
+        guiding::Guiding,
         handover,
-        state::Store,
+        state::{SETTINGS, Store},
     },
     vault::{OnePassword, Vault},
 };
@@ -247,6 +248,7 @@ async fn keep_all<C: Connect>(
         services,
         rules,
         steps: session.steps(),
+        guiding: session.guiding(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         logins: Logins::default(),
@@ -345,6 +347,7 @@ struct Keeper {
     rules: Rules,
     session: Mutex<Session>,
     steps: Steps,
+    guiding: Guiding,
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
@@ -461,6 +464,7 @@ impl Keeper {
                 continue;
             };
             if self.stopped_for() != Some(takes) {
+                self.guiding.end();
                 let let_go = self.let_go(!handed_over);
                 handed_over = true;
                 match timeout(LETTING_GO, let_go).await {
@@ -470,6 +474,10 @@ impl Keeper {
             }
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
+                let rules = self.rules.permit();
+                if rules.is_ok_and(|r| r.protects(SETTINGS) && r.may_open(SETTINGS)) {
+                    self.guiding.given(takes, &self.control);
+                }
             }
         }
     }

@@ -1286,7 +1286,7 @@ pub const MORE: &[More] = &[
     More {
         command: "protected guide",
         notes: &[
-            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows, but not change a setting. To undo it, run `ohand protected add com.apple.Preferences`.",
+            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows. Before you change something there yourself, run `ohand take`. To undo it, run `ohand protected add com.apple.Preferences`.",
         ],
         examples: &["ohand protected guide com.apple.Preferences"],
         ..NONE

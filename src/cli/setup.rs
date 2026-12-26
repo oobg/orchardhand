@@ -40,7 +40,7 @@ use crate::{
     phone::{Error, Result},
     serve::{
         handover,
-        state::{SETTINGS, State, Store},
+        state::{SETTINGS, Store},
     },
 };
 use telling::Telling;
@@ -164,6 +164,7 @@ pub async fn run(
         is_damaged,
         again: Cell::new(again),
         is_new: Cell::new(false),
+        is_first: Cell::new(false),
         is_renewed: Cell::new(false),
         now: RefCell::default(),
         told: RefCell::default(),
@@ -198,6 +199,8 @@ struct Flow<'a, W> {
     again: Cell<bool>,
     /// The newest pairing was made just now.
     is_new: Cell<bool>,
+    /// And there was none before.
+    is_first: Cell<bool>,
     /// Setup made a new pairing by itself. It does so only once.
     is_renewed: Cell<bool>,
     /// What the owner should do now. Return says it again.
@@ -523,6 +526,16 @@ impl<W: World> Flow<'_, W> {
             let names = chosen.left_behind.join(", ") + ".";
             self.world.say(&Words::with(Line::ZonesLeftBehind, names));
         }
+        // If that fails, Settings stays closed, as for everyone who was here before.
+        if self.is_first.take()
+            && self.world.is_there()
+            && Store::open(dir)
+                .and_then(|store| store.guide_from_the_start())
+                .unwrap_or(false)
+        {
+            self.world
+                .say(&Words::with(Line::SettingsFromTheStart, SETTINGS));
+        }
         self.look(&address).await
     }
 
@@ -761,15 +774,7 @@ impl<W: World> Flow<'_, W> {
             Stop::End(Words::with(Line::NotSaved, why))
         })?;
         self.world.say(&Line::Paired.into());
-        // If that fails, Settings stays closed, as for everyone who was here before.
-        if !has_pairings
-            && Store::open(self.dir)
-                .and_then(|store| store.update(State::guide_from_the_start))
-                .unwrap_or(false)
-        {
-            self.world
-                .say(&Words::with(Line::SettingsFromTheStart, SETTINGS));
-        }
+        self.is_first.set(!has_pairings);
         // Whoever guessed them cannot do anything with it, but setup would look for
         // their iPhone from now on.
         self.world.say(&Line::NotTyped.into());
