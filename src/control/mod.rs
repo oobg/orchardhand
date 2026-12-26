@@ -328,6 +328,9 @@ type KnownApps = Arc<std::sync::Mutex<Arc<Vec<App>>>>;
 pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
 pub type Listing = Pin<Box<dyn Future<Output = Result<Vec<App>, Fault>> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
+/// So long nothing moves between two changes that have nothing to do with each other.
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// What the screen is doing, without saying what is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Scene {
@@ -337,9 +340,22 @@ pub struct Scene {
     pub changed: Option<Instant>,
     /// When it was last seen to be still again.
     pub settled: Option<Instant>,
+    /// The last two times that it began to change after a pause, the later one last. So a
+    /// movement in several parts counts once.
+    pub began: [Option<Instant>; 2],
 }
 
 impl Scene {
+    /// It begins to change.
+    pub fn changes(&mut self, now: Instant) {
+        let last = self.changed.and(self.last_moved());
+        if last.is_none_or(|last| now >= last + PAUSE) {
+            self.began = [self.began[1], Some(now)];
+        }
+        self.is_still = false;
+        self.changed = Some(now);
+    }
+
     /// The last time it is known to have moved, which can be long after it began to.
     pub fn last_moved(&self) -> Option<Instant> {
         self.changed.max(self.settled)
@@ -605,6 +621,14 @@ pub enum Reason {
     AppHidden,
     #[error("sent, but nobody could check which app was in front")]
     AppNotChecked,
+    /// The tap went out. [`Report::front`] says what is in front.
+    #[error("the tap went out, and another app is in front now")]
+    OtherApp,
+    /// The top of the screen changed, but its text did not.
+    #[error(
+        "something that the text of the screen does not show, such as a notification, may cover the place of the tap"
+    )]
+    Notification,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
     /// Nothing went out, or only the first tap: the outcome says which.

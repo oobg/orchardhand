@@ -73,6 +73,16 @@ const PICTURE_AFTER: Duration = Duration::from_millis(300);
 const TEXT_READINGS: u32 = 3;
 /// How often [`Worker::tap_read`] reads the screen at most, because it changed.
 const TAP_READINGS: u32 = 3;
+/// A notification comes down over this part of the screen, from the top.
+const TOP: f64 = 0.15;
+/// It goes by itself, between so long after it came. Not timed on a phone yet: iOS keeps
+/// one for about 5 seconds.
+const STAYS: std::ops::RangeInclusive<Duration> = Duration::from_secs(3)..=Duration::from_secs(8);
+/// A change up to so long after an input can come from it.
+const EFFECT: Duration = Duration::from_secs(2);
+/// After a tap at the top, whether another app came to the front is asked again this long
+/// after it.
+const LANDED: Duration = Duration::from_millis(700);
 /// What a caller has read counts as the first of two readings before a swipe up or down for
 /// this long. The second one is always new.
 const READ_BEFORE: Duration = Duration::from_secs(10);
@@ -477,6 +487,8 @@ pub(super) struct Worker<C: Connect> {
     last_up: Option<Instant>,
     /// When something last went out that may bring another app to the front.
     last_input: Option<Instant>,
+    /// From the first to the last of several inputs with less than [`EFFECT`] in between.
+    inputs: Option<(Instant, Instant)>,
     /// The screen stream, and since when somebody has looked at it.
     seen_from: Option<(Changes, Instant)>,
     /// When the news about the app in front was first used.
@@ -578,6 +590,7 @@ impl<C: Connect> Worker<C> {
             last_down: watch::Sender::new(None),
             last_up: None,
             last_input: None,
+            inputs: None,
             seen_from: None,
             told_from: None,
             trip: None,
@@ -1165,11 +1178,18 @@ impl<C: Connect> Worker<C> {
         for known in &mut self.screens {
             known.is_used = true;
         }
-        self.last_input = Some(Instant::now());
+        self.has_input();
         if let Some(batch) = &self.tracks.batch {
             // However it ends from here, it is not safe to repeat.
             batch.begin(None, None);
         }
+    }
+
+    fn has_input(&mut self) {
+        let now = Instant::now();
+        self.last_input = Some(now);
+        let before = self.inputs.filter(|(_, last)| now < *last + EFFECT);
+        self.inputs = Some((before.map_or(now, |(first, _)| first), now));
     }
 
     /// If this module ends from here on, nobody can say that nothing went out.
@@ -2471,7 +2491,7 @@ impl<C: Connect> Worker<C> {
         }
         let lifted = self.let_go(|_| Event::Touch(last.lifted()), 1).await;
         self.last_up = Some(Instant::now());
-        self.last_input = self.last_up;
+        self.has_input();
         result.and(lifted)
     }
 
@@ -2538,6 +2558,13 @@ impl<C: Connect> Worker<C> {
         }
         self.uncovered(before.as_ref())?;
         self.get_ready(&expect, tap.press, None).await?;
+        // What came later is not in the picture.
+        let pictured = self.named.map(|(_, asked)| asked);
+        let pictured = pictured.filter(|asked| self.last_input < Some(*asked));
+        if let Some(came) = pictured.and_then(|asked| self.came_over(point, asked)) {
+            self.until_gone(came).await?;
+            self.get_ready(&expect, tap.press, None).await?;
+        }
         self.press_at(&expect, point, tap.press, before.as_ref(), after)
             .await
     }
@@ -2592,6 +2619,9 @@ impl<C: Connect> Worker<C> {
         };
         // The tap could still be on another number than the one that was read.
         let is_read_twice = slide.is_none() && is_read_twice(&shown.tree, &picked);
+        // Since then the text of the screen has been the same.
+        let same_since = self.same_since(&shown);
+        let mut has_waited = false;
         let mut readings = 1;
         loop {
             let point = shown.tree.point_of(&picked)?;
@@ -2601,7 +2631,16 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             self.get_ready(&expect, tap.press, said.as_ref()).await?;
             let is_last = readings == TAP_READINGS;
-            if self.may_go(&shown, readings) && (readings > 1 || !is_read_twice) {
+            let may_go = self.may_go(&shown, readings) && (readings > 1 || !is_read_twice);
+            let came = self.came_over(point, same_since);
+            if let Some(came) = came.filter(|_| slide.is_none() && (may_go || is_last)) {
+                if std::mem::replace(&mut has_waited, true) {
+                    return Err(Reason::Notification);
+                }
+                self.until_gone(came).await?;
+                // What was read until now does not count.
+                readings = 0;
+            } else if may_go {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
@@ -2610,7 +2649,7 @@ impl<C: Connect> Worker<C> {
                 }
                 return self.press_at(&expect, point, tap.press, None, after).await;
             }
-            if is_last {
+            if is_last && readings > 0 {
                 return self.moved(&how, shown).await;
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
@@ -2623,6 +2662,57 @@ impl<C: Connect> Worker<C> {
             // A slider may have moved.
             picked = now;
             readings += 1;
+        }
+    }
+
+    /// When the oldest reading began that said the same as this one.
+    fn same_since(&self, shown: &Shown) -> Instant {
+        let says = shown.tree.says();
+        let same =
+            |known: &&Known| known.front.as_ref() == Some(&shown.front) && known.says == says;
+        let earlier = self.screens.iter().filter(same).map(|known| known.began);
+        earlier.min().unwrap_or(shown.began).min(shown.began)
+    }
+
+    /// When something came over the place of a tap that nobody has seen: the screen began to
+    /// change after `seen`, not because of an input, and it did not go away again.
+    /// The text of the screen never has a notification in it.
+    fn came_over(&mut self, point: Point, seen: Instant) -> Option<Instant> {
+        if point.y() >= TOP {
+            return None;
+        }
+        let inputs = self.inputs;
+        let is_new = |at: &Instant| {
+            *at > seen && inputs.is_none_or(|(first, last)| *at < first || *at >= last + EFFECT)
+        };
+        let [before, last] = self.scene()?.began;
+        let last = last
+            .filter(is_new)
+            .filter(|at| at.elapsed() < *STAYS.end())?;
+        let is_gone = before
+            .filter(is_new)
+            .is_some_and(|came| STAYS.contains(&(last - came)));
+        (!is_gone).then_some(last)
+    }
+
+    /// Wait until what came then has gone, which the screen shows by changing once more.
+    async fn until_gone(&mut self, mut came: Instant) -> Result<(), Reason> {
+        loop {
+            self.hold(NOTICE).await?;
+            let scene = self.scene().unwrap_or_default();
+            if let Some(last) = scene.began[1].filter(|last| *last > came) {
+                if last - came < *STAYS.start() {
+                    // Another one, or more of it.
+                    came = last;
+                } else if scene.is_still {
+                    return Ok(());
+                }
+            }
+            if came.elapsed() >= *STAYS.end() + EFFECT
+                || came.elapsed() >= *STAYS.end() && scene.began[1] <= Some(came)
+            {
+                return Err(Reason::Notification);
+            }
         }
     }
 
@@ -2809,11 +2899,75 @@ impl<C: Connect> Worker<C> {
                     .await?;
             }
         }
-        if matches!(after, After::Nothing | After::Change) {
-            return self.follow_alone(watched, after).await;
+        let down = watched.down;
+        let mut report = if matches!(after, After::Nothing | After::Change) {
+            self.follow_alone(watched, after).await?
+        } else {
+            self.follow(watched, None);
+            self.aftermath(expect, before, after).await?
+        };
+        if report.outcome == Outcome::Sent {
+            self.land(expect, point, down, &mut report).await?;
         }
-        self.follow(watched, None);
-        self.aftermath(expect, before, after).await
+        Ok(report)
+    }
+
+    /// Whether the tap led to another app. At the top a notification may have been there
+    /// instead, so it is asked for. Elsewhere only an answer that is there already counts.
+    async fn land(
+        &mut self,
+        expect: &Expect,
+        point: Point,
+        down: Instant,
+        report: &mut Report,
+    ) -> Result<(), Reason> {
+        let front = if report.front_changed == Some(true) {
+            None
+        } else if point.y() < TOP {
+            let left = LANDED.saturating_sub(down.elapsed());
+            if self.hold(left).await.is_err() {
+                // Nobody waits for the answer any more.
+                return Ok(());
+            }
+            // An answer from after the tap proves that it arrived.
+            let has_answered =
+                |(_, answer): &(Instant, Answered)| matches!(*answer.borrow(), Some(Ok(_)));
+            let has_arrived =
+                report.front.is_some() || self.checking.as_ref().is_some_and(has_answered);
+            match self.confirm().await {
+                Ok(front) => Some(front),
+                Err(_) if has_arrived => {
+                    report.reason.get_or_insert(Reason::AppNotChecked);
+                    (report.front, report.front_changed) = (None, None);
+                    self.last_app = None;
+                    return Ok(());
+                }
+                Err(reason) => return Err(reason),
+            }
+        } else {
+            let answer = self.checking.as_ref().map(|(_, answer)| answer.borrow());
+            let front = answer
+                .as_deref()
+                .and_then(|answer| answer.as_ref()?.as_ref().ok());
+            // The app may still be about to change.
+            front.filter(|front| !is_expected(front, expect)).cloned()
+        };
+        if let Some(front) = front {
+            report.front_changed = match &front {
+                Front::Unclear(_) | Front::Hidden => None,
+                front => Some(!is_expected(front, expect)),
+            };
+            report.front = Some(front);
+        }
+        if report.front_changed == Some(true) {
+            self.last_app = None;
+            // From the Home Screen, that is what a tap is for.
+            let is_app = matches!(report.front, Some(Front::App(_)));
+            if is_app && matches!(expect, Expect::App(_)) && report.reason.is_none() {
+                report.reason = Some(Reason::OtherApp);
+            }
+        }
+        Ok(())
     }
 
     /// Find one element on a screen read just now.

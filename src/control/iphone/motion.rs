@@ -97,11 +97,7 @@ impl Motion {
         // It counts as soon as enough of it is there.
         let usual = self.small.iter().copied().fold(self.size, usize::max);
         if self.scene.is_still && !frame.is_key && frame.bytes > usual + usual / 2 + SAME {
-            self.scene = Scene {
-                is_still: false,
-                changed: Some(now),
-                ..self.scene
-            };
+            self.scene.changes(now);
             self.same = 0;
             self.small_in_a_row = 0;
         }
@@ -117,11 +113,7 @@ impl Motion {
         self.asked = Some(now);
         self.is_unsure = true;
         if self.scene.is_still {
-            self.scene = Scene {
-                is_still: false,
-                changed: Some(now),
-                ..self.scene
-            };
+            self.scene.changes(now);
         }
         (self.scene != before).then_some(self.scene)
     }
@@ -243,6 +235,27 @@ mod tests {
         assert!(motion.scene.changed.unwrap() < start + std::time::Duration::from_secs(1));
         assert!(motion.scene.settled.unwrap() > moves);
         assert_eq!(motion.scene.last_moved(), motion.scene.settled);
+    }
+
+    #[test]
+    fn a_movement_in_several_parts_begins_once() {
+        let mut screen = Screen::still();
+        let mut began = Vec::new();
+        for pause in [0, 12, 120] {
+            for _ in 0..pause / STILL.len() {
+                screen.shows(&PLAIN, &STILL);
+            }
+            let now = screen.now;
+            screen.shows(&PLAIN, &TAP);
+            screen.shows(&PLAIN, &STILL);
+            assert!(screen.motion.scene.is_still);
+            assert!(screen.motion.scene.changed > Some(now));
+            began.push(screen.motion.scene.began);
+        }
+        assert_eq!(began[0][0], None);
+        assert_eq!(began[1], began[0]);
+        assert_eq!(began[2], [began[0][1], screen.motion.scene.changed]);
+        assert!(began[2][1].unwrap() - began[2][0].unwrap() > Duration::from_secs(2));
     }
 
     #[test]
