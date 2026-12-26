@@ -75,7 +75,7 @@ Check from the top and use the first that matches.
 | `text` | bit 6 | Seen on a real iPhone |
 | `unknown` | everything else | |
 
-`image`, `slider` and `tab` are only reserved names. **They are not used and stay `unknown` until we have confirmed how to tell them apart.** A reader treats a kind that is not in the list like `unknown`.
+`image`, `slider` and `tab` are only reserved names. **They are not used and stay `unknown` until we have confirmed how to tell them apart.** A reader treats a kind that is not in the list like `unknown`. On [one Safari page](../observations.md#pictures-in-safari), four pictures had type `unknown` with bit 2 set. The accessibility check uses this bit without changing the tree.
 
 ### Where to press
 
