@@ -599,7 +599,7 @@ struct Job {
     longest: Option<usize>,
     /// A batch with a name keeps others with that name away.
     run: Option<mpsc::UnboundedSender<runs::State>>,
-    _place: SharedPlace,
+    place: SharedPlace,
 }
 
 /// Whoever gives a request up also frees its place, because its caller may try again.
@@ -618,6 +618,8 @@ impl Job {
         }
         let waited = || Clock::default().stop(self.came, Instant::now());
         let times = times.unwrap_or_else(waited);
+        // Before the answer, because its caller may send the next request at once.
+        drop(self.place.lock().unwrap_or_else(|e| e.into_inner()).take());
         self.reply
             .send((answer, times))
             .map_err(|(answer, _)| answer)
@@ -1126,7 +1128,7 @@ impl Desk {
             input,
             longest,
             run,
-            _place: place.clone(),
+            place: place.clone(),
         };
         let (turn, why) = match self.jobs.try_send(Turn::Agent(Box::new(job))) {
             Ok(()) => return Ok((answer, fate, place)),
@@ -3346,7 +3348,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: SharedPlace::default(),
+            place: SharedPlace::default(),
         };
         let close = CancellationToken::new();
         tokio::join!(worker.handle(job, &close), async {
@@ -3392,7 +3394,7 @@ mod tests {
                     input: None,
                     longest: None,
                     run: None,
-                    _place: SharedPlace::default(),
+                    place: SharedPlace::default(),
                 };
                 worker.handle(job, &close).await;
                 assert!(matches!(answer.await.unwrap().0, Answer::View(_)));
@@ -3433,7 +3435,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: SharedPlace::default(),
+            place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(answer.await.unwrap().0, Answer::Failed("taken".into()));
@@ -3458,7 +3460,7 @@ mod tests {
             input: None,
             longest: None,
             run: None,
-            _place: SharedPlace::default(),
+            place: SharedPlace::default(),
         };
         worker.handle(job, &CancellationToken::new()).await;
         assert_eq!(phone.looks(), 1, "it was taken");
