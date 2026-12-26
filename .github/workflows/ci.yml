@@ -34,7 +34,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # Goes on after a failure, so that one run shows all of them.
+      - run: cargo test --locked --no-fail-fast
         env:
           # Most tests wait, for a time limit or for each other, and the machines have
           # only 3 or 4 processors. Set here, because it would change the key of the
