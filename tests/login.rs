@@ -26,6 +26,7 @@ use orchardhand::{
         tree::{RawElement, RawTree},
     },
     elements::Part,
+    phone::Error,
     vault::{Asked, Entry, Failure, Place, Secret, Vault},
 };
 use serde_json::Value;
@@ -138,7 +139,16 @@ async fn allow_as(answer: Option<&str>, dir: &Path, entry: &str, app: &str) -> R
         let answer = answer.clone();
         Box::pin(async move { answer })
     });
-    let done = logins::allow(dir, &Pretend::default(), Some(&person), entry, app, English).await;
+    let done = logins::allow(
+        dir,
+        &Pretend::default(),
+        Some(&person),
+        entry,
+        app,
+        None,
+        English,
+    )
+    .await;
     done.map(drop).map_err(|e| e.to_string())
 }
 
@@ -150,7 +160,16 @@ async fn question(dir: &Path, entry: &str, app: &str) -> String {
         *said.lock().unwrap() = question;
         Box::pin(async { Some("yes".into()) })
     });
-    let done = logins::allow(dir, &Pretend::default(), Some(&person), entry, app, English).await;
+    let done = logins::allow(
+        dir,
+        &Pretend::default(),
+        Some(&person),
+        entry,
+        app,
+        None,
+        English,
+    )
+    .await;
     done.unwrap();
     asked.lock().unwrap().clone()
 }
@@ -264,6 +283,30 @@ async fn a_process_with_a_password_leaves_no_core_dump() {
     #[cfg(target_os = "linux")]
     // SAFETY: it only reads a mark of this process.
     assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+}
+
+/// It names the app of the entry, whatever is in front by then.
+#[tokio::test(start_paused = true)]
+async fn the_command_says_at_its_end_that_agents_cannot_use_the_app() {
+    let mut all = Setting::new().await;
+    let dir = all.folder.0.clone();
+    let says = |answer, language| logins::after(&dir, "Shop", &answer, language);
+    let lost = || Err(Error::Invalid("lost".into()));
+    assert_eq!(says(lost(), English), None);
+
+    let mut answer = all.log_in().await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    answer.app = Some(BANK.into());
+    for language in [English, Korean] {
+        let said = says(Ok(answer.clone()), language).unwrap();
+        let share = format!("`ohand vault share {APP}`");
+        assert!(said.contains(&share) && !said.contains('\n'), "{said}");
+    }
+    // Also when the answer did not arrive.
+    assert!(says(lost(), English).is_some());
+    // This one changed nothing.
+    answer.outcome = Ending::NotSent;
+    assert_eq!(says(Ok(answer), English), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -461,7 +504,7 @@ async fn a_try_that_is_cut_off_is_not_repeated() {
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     saved["allowed"][0]["tried"] = 1.into();
     std::fs::write(&file, saved.to_string()).unwrap();
-    let entry = logins::find(&all.folder.0, "Shop");
+    let entry = logins::find(&all.folder.0, "Shop", None);
     assert_eq!(entry.unwrap_err().code, "tried_already");
 }
 
@@ -502,7 +545,7 @@ async fn it_stops_when_the_field_changes_between_keys() {
             assert_eq!(answer.outcome, Ending::Unknown, "{what}");
             assert_eq!(answer.reason.unwrap().code, "field_changed", "{what}");
             assert_eq!(all.phone.at().keys, 10, "{what}");
-            let entry = logins::find(&all.folder.0, "Shop");
+            let entry = logins::find(&all.folder.0, "Shop", None);
             assert_eq!(entry.unwrap_err().code, "tried_already");
         }
     }
@@ -587,7 +630,7 @@ async fn the_vault_can_refuse() {
     all.assert_refused(&answer, "vault_failed");
     // The owner is not asked again at once, under any name.
     for name in ["Shop", "shop1"] {
-        let why = logins::find(&all.folder.0, name).unwrap_err();
+        let why = logins::find(&all.folder.0, name, None).unwrap_err();
         assert_eq!(why.code, "tried_already");
     }
     let answer = all.log_in().await;
@@ -598,8 +641,10 @@ async fn the_vault_can_refuse() {
     let asked = question(&all.folder.0, "Shop", APP).await;
     assert!(asked.contains(names), "{asked}");
     let asked = question(&all.folder.0, "Shop", APP).await;
-    assert!(!asked.contains("same login"), "nothing waits any more");
-    assert!(logins::find(&all.folder.0, "shop1").is_ok());
+    assert!(!asked.contains("again at once"), "nothing waits any more");
+    // They still share the one try.
+    assert!(asked.contains("also allowed as shop1"), "{asked}");
+    assert!(logins::find(&all.folder.0, "shop1", None).is_ok());
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");
     assert_eq!(all.vault.asked.load(Ordering::SeqCst), 2);
@@ -651,7 +696,7 @@ async fn letters_need_the_english_keyboard() {
             false => "screen_unreadable",
         };
         all.assert_refused(&answer, code);
-        assert!(logins::find(&all.folder.0, "Shop").is_ok());
+        assert!(logins::find(&all.folder.0, "Shop", None).is_ok());
     }
     // Shift changes how the keys look, not where they are.
     let mut all = Setting::new().await;
@@ -671,11 +716,14 @@ async fn the_question_says_what_it_is_about() {
     for (entry, app) in [("Shop", APP), ("Shop", "com.example.other"), ("two1", APP)] {
         questions.push(question(&folder.0, entry, app).await);
     }
-    let replaces = format!("This replaces what you allowed as Shop before, for {APP}.");
+    let replaces = format!(
+        "This replaces what you allowed as Shop before, for {APP} and the commands on this computer."
+    );
     let has = |at: usize, part: &str| questions[at].contains(part);
     assert!(has(0, "It is for shop.example.\n") && has(0, "/opt/pretend/op"));
     assert!(!has(0, "me:") && !has(0, "token"), "no secret of the site");
-    assert!(has(0, "every agent that may see the screen can see it"));
+    assert!(has(0, "Agents of `ohand serve` cannot use this app after"));
+    assert!(has(0, "`ohand vault share`"));
     assert!(!has(0, "This replaces") && has(1, &replaces));
     assert!(has(2, "It has no site.") && !has(2, "This replaces"));
 }
@@ -684,7 +732,7 @@ async fn the_question_says_what_it_is_about() {
 async fn only_the_owner_allows_an_entry() {
     let folder = Folder::new();
     let dir = &folder.0;
-    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP, English).await;
+    let nobody = logins::allow(dir, &Pretend::default(), None, "Shop", APP, None, English).await;
     assert!(nobody.unwrap_err().to_string().contains("only the owner"));
     for (answer, entry, app) in [
         (Some("no"), "Shop", APP),
@@ -735,7 +783,7 @@ async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
             Box::pin(async move { Some(answer.into()) })
         });
         let vault = Pretend::default();
-        let done = logins::allow(dir, &vault, Some(&person), "Shop", APP, Korean).await;
+        let done = logins::allow(dir, &vault, Some(&person), "Shop", APP, None, Korean).await;
         assert_eq!(done.is_ok(), is_allowed, "{answer}");
         let said = done.unwrap_or_else(|e| e.to_string());
         assert_eq!(said.contains("허락했습니다."), is_allowed, "{said}");
@@ -753,6 +801,6 @@ async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
 async fn a_damaged_list_allows_nothing() {
     let folder = Folder::new();
     std::fs::write(folder.0.join("vault.json"), "{}").unwrap();
-    let why = logins::find(&folder.0, "Shop").unwrap_err();
+    let why = logins::find(&folder.0, "Shop", None).unwrap_err();
     assert_eq!(why.code, "rules_unreadable");
 }
