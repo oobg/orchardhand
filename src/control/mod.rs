@@ -452,6 +452,9 @@ pub struct Limits {
     pub unproven_keys: usize,
     /// From the last letter until the keyboard may go away.
     pub key_rest: Duration,
+    /// From the last letter of a password until its login is over. An iPhone may show that
+    /// letter for a moment, before it is a dot too.
+    pub last_letter: Duration,
     /// Around spaces.
     pub space_gap: Duration,
     /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
@@ -517,6 +520,7 @@ impl Default for Limits {
             keys_ahead: 8,
             unproven_keys: 30,
             key_rest: ms(500),
+            last_letter: ms(2000),
             space_gap: ms(25),
             caps_gap: ms(400),
             switch_gap: ms(400),
@@ -1354,7 +1358,8 @@ pub struct Launch {
     pub fresh: bool,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
-    /// A web address for the app. That it was told does not mean that the page is there.
+    /// A link for the app, which [`crate::app_link`] checked. That the app was told does
+    /// not mean that it understood: iOS reports no error for a wrong one.
     pub link: Option<String>,
     /// A look or an input comes next. Gets ready for it while the app opens, which
     /// shows on the phone like an input does.
@@ -1556,6 +1561,12 @@ pub trait Gate: fmt::Debug + Send + Sync {
         &'a self,
         next: Next<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    /// Asked once more about a [`Step::Open`], when there is nothing left to wait for
+    /// before it goes out. It must not wait.
+    fn last(&self, _: &Launch) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Told how each step ended, also a refused one and also when the caller has
     /// left. For taps in quick succession this comes after later ones have begun.

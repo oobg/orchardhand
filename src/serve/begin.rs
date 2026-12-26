@@ -364,6 +364,8 @@ async fn with_powershell(
     command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
+        // Of a newer PowerShell that this runs in. This one could not load those modules.
+        .env_remove("PSModulePath")
         .envs(env.iter().cloned());
     match wanted {
         Change::TryAtLogin(program) => command.args(["-Check", "-Autostart", "-From"]).arg(program),

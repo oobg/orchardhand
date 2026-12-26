@@ -6,7 +6,7 @@
 //! as they arrive.
 
 mod compare;
-mod hide;
+pub(crate) mod hide;
 mod log;
 mod report;
 mod share;

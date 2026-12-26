@@ -11,12 +11,14 @@
 
 pub mod access;
 pub mod begin;
+mod broken;
 pub mod certificate;
 pub(crate) mod clients;
 mod commands;
 mod connections;
 pub mod desk;
 mod gate;
+mod greeting;
 pub mod handover;
 mod health;
 pub mod invite;
@@ -25,6 +27,7 @@ pub mod live;
 pub(crate) mod login;
 mod names;
 mod notes;
+pub mod numbers;
 pub(crate) mod private;
 pub mod shortcut;
 pub mod state;
@@ -184,17 +187,11 @@ pub async fn run_until<C: Connect>(
     // At once, so that nobody is invited to the address of the last server.
     let state::Served { left_out, adopted } = store.update(|s| s.serves(&iphone))?;
     if left_out > 0 {
-        say!(
-            "This is another iPhone than before. The {left_out} connected with the other one need \
-             a new invitation for this one."
-        );
+        say!("{}", greeting::other_iphone(left_out, greeting::language()));
     }
     if adopted > 0 {
         // The setup asked before.
-        say!(
-            "ohand did not note for which iPhone {adopted} connected agents are, so they count for \
-             this one. If they are for another one, run `ohand disconnect --all`."
-        );
+        say!("{}", greeting::adopted(adopted, greeting::language()));
     }
     let page = door.as_ref().map(|d| d.pages()).map_err(Clone::clone);
     let shortcut = match &options.commands {
@@ -222,42 +219,32 @@ pub async fn run_until<C: Connect>(
 
     // Their pages ended with the last server.
     store.update(state::State::forget_asking)?;
-    say!("Serving MCP on Tailscale only: {}", sites[0].resource());
-    if trust == Trust::Own {
-        let public = certificate::public(&store)?;
-        say!("Certificate (SHA-256): {}", public.fingerprint);
-    }
-    say!(
-        "To let an agent in, run `ohand invite` in another terminal. An agent that has the \
-         address and shows a number instead: run `ohand approve <number>`."
-    );
-    match &shortcut {
-        _ if !shortcut::is_on(&store) => {}
-        Ok(address) => say!("The shortcut on the iPhone uses {address}"),
-        Err(why) => warn(Words::because(Line::ShortcutClosed, why), || {
-            complain!("warning: {}", shortcut::closed(why));
-        }),
+    let has_shortcut = shortcut::is_on(&store);
+    if let (true, Err(why)) = (has_shortcut, &shortcut) {
+        let words = Words::because(Line::ShortcutClosed, why);
+        warn(words.clone(), || {
+            greeting::warning(&words, &shortcut::closed(why))
+        });
     }
     // Agents do not need it, so they do not have to wait for it.
-    let _view = match view::open(store.clone(), desk.clone(), options.screen).await {
-        Ok(view) => {
-            say!("To see the iPhone and take control in a browser, run `ohand view`.");
-            Some(view)
-        }
+    let view = match view::open(store.clone(), desk.clone(), options.screen).await {
+        Ok(view) => Some(view),
         Err(e) => {
-            warn_once(Words::because(Line::NoView, &e), || {
-                complain!("warning: `ohand view` does not work: {e}");
+            let words = Words::because(Line::NoView, &e);
+            warn_once(words.clone(), || {
+                greeting::warning(&words, &format!("`ohand view` does not work: {e}"));
             });
             None
         }
     };
     let state = store.read()?;
-    if state.is_taken() {
-        say!(
-            "You have control, so ohand does not connect to the iPhone yet. `ohand give` returns \
-             control to the agents."
-        );
-    }
+    let start = greeting::Start {
+        address: &sites[0].resource(),
+        shortcut: shortcut.as_deref().ok().filter(|_| has_shortcut),
+        has_view: view.is_some(),
+        is_taken: state.is_taken(),
+    };
+    say!("{}", start.text(greeting::language()));
 
     let mut commands = JoinSet::new();
     if let Some(address) = options.commands {
@@ -268,9 +255,13 @@ pub async fn run_until<C: Connect>(
                     commands::serve(listener, desk, &dir, address, stop).await;
                 });
             }
-            Err(e) => warn(Words::because(Line::NoCommands, &e), || {
-                complain!("warning: commands do not work while the server runs: {e}");
-            }),
+            Err(e) => {
+                let words = Words::because(Line::NoCommands, &e);
+                warn(words.clone(), || {
+                    let english = format!("commands do not work while the server runs: {e}");
+                    greeting::warning(&words, &english);
+                });
+            }
         }
     }
     let (feed, runs) = (gate.feed.clone(), gate.runs.clone());

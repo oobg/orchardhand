@@ -10,13 +10,15 @@
 //! The picture goes from the iPhone to the page and is not kept. An agent on this
 //! computer could see the page, so protected apps are not on it either.
 
+mod words;
+
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs, io,
     net::Ipv4Addr,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -53,7 +55,7 @@ use super::{
 use crate::{
     aloud::{warn, warn_once},
     cli::{
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         why,
     },
     control::{
@@ -349,9 +351,13 @@ struct Page {
     desk: Desk,
     screen: Option<Arc<dyn Screen>>,
     curtain: Curtain,
+    /// The last picture was left out because nobody knows when it was made.
+    is_undated: Arc<AtomicBool>,
     /// By the hashes of their tokens.
     tokens: Arc<Mutex<HashMap<String, Opened>>>,
     origin: Arc<str>,
+    /// Of this computer.
+    language: Language,
     stop: CancellationToken,
 }
 
@@ -367,6 +373,15 @@ struct Opened {
 struct Token(String);
 
 pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> io::Result<View> {
+    open_in(Language::of_this_computer(), store, desk, screen).await
+}
+
+pub(super) async fn open_in(
+    language: Language,
+    store: Store,
+    desk: Desk,
+    screen: Option<Arc<dyn Screen>>,
+) -> io::Result<View> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     change_door(&store, |door| {
@@ -382,8 +397,10 @@ pub async fn open(store: Store, desk: Desk, screen: Option<Arc<dyn Screen>>) -> 
         desk,
         screen,
         curtain: Curtain::new(),
+        is_undated: Arc::default(),
         tokens: Arc::default(),
         origin: format!("http://127.0.0.1:{port}").into(),
+        language,
         stop: stop.clone(),
     };
     let closed = stop.clone();
@@ -417,6 +434,9 @@ fn router(page: Page) -> Router {
     let file = |kind: &'static str, data: &'static [u8]| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], data) })
     };
+    let told = |kind: &'static str, text: String| {
+        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
+    };
     Router::new()
         .route("/live", get(live))
         .route("/video", get(video))
@@ -427,7 +447,14 @@ fn router(page: Page) -> Router {
         .route("/open", post(trade))
         .route(
             "/",
-            file("text/html; charset=utf-8", include_bytes!("page.html")),
+            told("text/html; charset=utf-8", words::page(page.language)),
+        )
+        .route(
+            "/words.js",
+            told(
+                "text/javascript; charset=utf-8",
+                words::script(page.language),
+            ),
         )
         .route("/page.css", file("text/css", include_bytes!("page.css")))
         .route(
@@ -605,17 +632,24 @@ impl Page {
         let png = screen.still()?;
         let made = Instant::now();
         let allows = |seen: &Seen| seen.fine.allows(Some(made), made);
+        let is_typed = || !self.desk.logins().may_show(Some(made), made);
         let is_known = |seen: &Seen| allows(seen).is_some();
         let seen = seen.wait_for(is_known).await.ok()?;
-        (allows(&seen) == Some(true) && !screen.is_paused()).then_some(png)
+        let is_fine = allows(&seen) == Some(true) && !is_typed();
+        (is_fine && !screen.is_paused()).then_some(png)
     }
 
     fn now(&self) -> Now {
         let state = self.store.read().ok();
         let live = self.desk.live();
         live.want_names();
-        let events = live.events();
+        let mut events = live.events();
+        for event in &mut events {
+            let why = event.reason.take();
+            event.reason = why.map(|why| words::reason(why, self.language));
+        }
         let seen = *self.curtain.seen.borrow();
+        let is_undated = self.is_undated.load(Ordering::SeqCst);
         // Read once, so that the two below never contradict each other.
         let released = state
             .as_ref()
@@ -630,11 +664,11 @@ impl Page {
             working: live.working(),
             waiting: self.desk.waiting(),
             connected: live.is_connected(),
-            cause: live.cause().map(Into::into),
+            cause: live.cause().map(|cause| words::cause(cause, self.language)),
             has_picture: self.screen.is_some(),
             has_stills: self.screen.as_ref().is_some_and(|s| s.has_stills()),
             is_late: matches!(seen.fine, Fine::Between(..)),
-            hidden: seen.hidden,
+            hidden: seen.hidden.or(is_undated.then_some(Hidden::Undated)),
             names: live.names(&events),
             events,
         }
@@ -695,6 +729,8 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
     let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let logins = page.desk.logins().clone();
+    let is_undated = page.is_undated.clone();
     let mut viewer = screen.watch();
     let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
@@ -728,12 +764,14 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
             }
             let fine = seen.borrow().fine;
             while let Some(next) = held.front()
-                && let Some(is_fine) = fine.allows(
-                    next.made.map(tokio::time::Instant::into_std),
-                    next.came.into_std(),
-                )
+                && let made = next.made.map(tokio::time::Instant::into_std)
+                && let came = next.came.into_std()
+                && let Some(is_fine) = fine.allows(made, came)
                 && let Some(frame) = held.pop_front()
             {
+                // Asked right before it goes out, because the curtain can be a moment late.
+                let is_fine = is_fine && logins.may_show(made, came);
+                is_undated.store(made.is_none() && logins.needs_times(), Ordering::SeqCst);
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
                     continue;
@@ -754,7 +792,9 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
             }
             // Only once a new one can be shown.
             let has_key = !needs_key || held.iter().any(|frame| frame.is_key);
-            if !has_key && fine.allows_new() && asked.is_none_or(|at| at.elapsed() > ASK_KEY) {
+            let now = Instant::now();
+            let is_due = fine.allows_new() && logins.may_show(Some(now), now);
+            if !has_key && is_due && asked.is_none_or(|at| at.elapsed() > ASK_KEY) {
                 screen.wants_key();
                 asked = Some(Instant::now());
             }

@@ -181,6 +181,34 @@ fn lists_and_ends_connections() {
 }
 
 #[test]
+fn ends_a_connection_by_its_short_number_and_says_whose_it_is() {
+    let owner = Owner::new();
+    let ids = ["One", "Two"].map(|name| owner.connect(name));
+    let number_of = |id: &str| {
+        let list = owner.ok("connections");
+        let line = list.lines().find(|line| line.starts_with(id)).unwrap();
+        line.rsplit("  number ").next().unwrap().to_owned()
+    };
+    let numbers = ids.each_ref().map(|id| number_of(id));
+    assert!(numbers.contains(&"1".into()) && numbers.contains(&"2".into()));
+    let output = owner
+        .command(&format!("disconnect {}", numbers[1]))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("Two") && !said.contains("One"), "{said}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.trim(), "Disconnected: 1");
+    owner.refused(&format!("disconnect {}", numbers[1]));
+    // Whoever comes next gets another one.
+    let third = owner.connect("Three");
+    assert_eq!(number_of(&third), "3");
+    assert_eq!(number_of(&ids[0]), numbers[0]);
+    owner.refused("disconnect 2x");
+}
+
+#[test]
 fn changes_the_protected_apps() {
     let owner = Owner::new();
     assert!(owner.ok("protected list").contains("com.apple.Passwords"));
@@ -199,6 +227,44 @@ fn changes_the_protected_apps() {
         owner.ok(&format!("protected remove {app}"));
     }
     assert_eq!(owner.ok("protected list"), "No app is protected.\n");
+}
+
+#[test]
+fn allows_links_of_one_kind_in_one_app() {
+    let owner = Owner::new();
+    assert!(owner.ok("links list").starts_with("You allow no links."));
+    for (line, why) in [
+        // Nobody is there who could answer the question.
+        (
+            "links allow com.example.notes notes-example://",
+            "at a terminal",
+        ),
+        ("links allow notes notes-example", "bundle ID"),
+        ("links allow com.example.notes no/scheme", "colon"),
+        ("links allow com.example.notes tel", "tel cannot be allowed"),
+        ("links allow com.example.notes https", "web addresses"),
+        (
+            "links allow com.google.chrome.ios notes-example",
+            "browsers",
+        ),
+        ("links remove com.example.other notes-example", "links list"),
+    ] {
+        let (ok, text) = owner.run(line);
+        assert!(!ok && text.contains(why), "{text}");
+    }
+    let file = owner.0.join("app-links.json");
+    let one = r#"{"version":1,"allowed":[{"app":"com.example.notes","scheme":"notes-example"}]}"#;
+    std::fs::write(&file, one).unwrap();
+    let list = owner.ok("links list");
+    assert!(list.contains("com.example.notes  notes-example"), "{list}");
+    let said = owner.ok("links remove com.example.Notes notes-example");
+    assert!(said.contains("no longer open these links"), "{said}");
+    assert!(owner.ok("links list").starts_with("You allow no links."));
+    std::fs::write(&file, "{").unwrap();
+    let (ok, text) = owner.run("links list");
+    assert!(!ok && text.contains("damaged"), "{text}");
+    // Nothing else stops because of it.
+    owner.ok("protected list");
 }
 
 #[test]
@@ -410,7 +476,7 @@ fn a_state_that_cannot_be_read_ends_every_command_and_says_what_to_do() {
             let has_why = text.to_lowercase().contains(why);
             assert!(!ok && has_why, "{command}: {text}");
             assert!(text.contains("state.json") && text.contains("delete it"));
-            let is_told = text.contains("You have control") && text.contains("Look at the iPhone");
+            let is_told = text.contains("You have control") && text.contains("restart the iPhone");
             assert_eq!(is_told, command == "take", "{command}: {text}");
         }
         if file.is_dir() {

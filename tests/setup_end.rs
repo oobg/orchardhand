@@ -415,6 +415,21 @@ async fn the_server_goes_on_when_it_cannot_start_at_login() {
     }
 }
 
+/// It opened the Calculator, but nothing says that it pressed 7.
+#[tokio::test(start_paused = true)]
+async fn is_not_all_set_when_only_the_start_worked() {
+    let home = Pretend::there();
+    home.is_cut.set(Some(FirstUse::Began));
+    assert_eq!(home.run(false).await, None);
+    let expected = [
+        Line::TriesIt,
+        Line::WhileOpen,
+        Line::OnlyBegan,
+        Line::AtLogin,
+    ];
+    assert_eq!(home.said.take(), expected);
+}
+
 /// For example because its invitation came a second time, or it never finished its login.
 #[tokio::test(start_paused = true)]
 async fn invites_again_when_the_agent_was_disconnected() {
