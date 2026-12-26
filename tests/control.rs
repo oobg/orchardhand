@@ -10720,6 +10720,8 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert_eq!(written(&phone), "가");
         // The first was for the caller, and the last saw the text.
         assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+        // Only the keyboard goes away, so the next tap does not have to wait.
+        assert!(at(&phone).armed && !at(&phone).has_keys);
     }
 }
 
@@ -10761,7 +10763,7 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
             let report = control.type_read(typed).await;
             assert_eq!(report.outcome, Outcome::NotSent, "{name}");
             assert_eq!(key_presses(&phone), 0, "{name}");
-            assert!(!at(&phone).has_keys, "{name}");
+            assert!(!at(&phone).armed && !at(&phone).has_keys, "{name}");
         }
     }
 }
@@ -10783,8 +10785,31 @@ async fn the_first_change_of_the_keyboard_needs_no_other_look_at_the_keyboard_be
             assert_eq!(report.outcome, Outcome::Unknown);
             assert_eq!(report.reason, Some(Reason::Moved));
             assert_eq!(written(&phone), "");
+            assert!(!at(&phone).armed && !at(&phone).has_keys);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_when_only_a_part_of_a_text_by_reading_arrived() {
+    let (phone, control, mut typed) = before_a_text_by_reading(true).await;
+    typed.text = "가나다".into();
+    // Two keys for the first letter, each down and up.
+    at(&phone).broken = Some((4, Break::Refuse));
+    let report = control.type_read(typed).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(written(&phone), "가");
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_is_closed_when_the_keyboard_stays_after_a_text_by_reading() {
+    let (phone, control, typed) = before_a_text_by_reading(true).await;
+    at(&phone).keeps_keys = true;
+    let report = control.type_read(typed).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert!(at(&phone).unplugged > 0);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
 }
 
 #[tokio::test(start_paused = true)]

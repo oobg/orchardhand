@@ -1078,7 +1078,7 @@ impl<C: Connect> Worker<C> {
             Ask::TypeRead(typed, tx) => {
                 let result = Box::pin(self.type_read(typed)).await;
                 let result = self.explain(result).await;
-                self.release().await;
+                self.after_text(&result, true).await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
