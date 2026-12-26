@@ -20,7 +20,7 @@ use orchardhand::{
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
         Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
         ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading, Type,
-        TypeRead, Unpicked, Wait,
+        TypeRead, Unpicked, Unsure, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -180,6 +180,9 @@ struct Phone {
     front_lost: bool,
     image: Vec<u8>,
     captures: usize,
+    /// Control said that it works, and an input came while it had not.
+    works: bool,
+    unannounced: usize,
     /// What happens right before the next picture is taken.
     before_picture: Option<Then>,
     apps: Vec<App>,
@@ -246,6 +249,7 @@ impl Line {
     async fn take(&self, event: Event) -> Result<(), Fault> {
         let action = {
             let mut p = self.0.lock().unwrap();
+            p.unannounced += usize::from(!p.works);
             let n = p.events.len();
             let action = p.broken.filter(|(at, _)| *at == n).map(|(_, b)| b);
             let action = action.or(p.deaf.then_some(Break::Hang));
@@ -833,6 +837,10 @@ impl Device for Line {
         p.stream.as_ref().map(|s| s.subscribe())
     }
 
+    fn works(&mut self, is_busy: bool) {
+        self.0.lock().unwrap().works = is_busy;
+    }
+
     fn is_flickering(&mut self) -> bool {
         self.0.lock().unwrap().flickers
     }
@@ -1005,6 +1013,8 @@ fn phone() -> Shared {
         front_lost: false,
         image: PNG.to_vec(),
         captures: 0,
+        works: false,
+        unannounced: 0,
         before_picture: None,
         apps: Vec::new(),
         list_delay: Duration::ZERO,
@@ -3388,6 +3398,29 @@ async fn a_batch_sends_every_tap_once_and_looks_only_at_the_end() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_device_knows_when_there_is_work() {
+    let phone = phone();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    assert!(!at(&phone).works);
+    let tapping = tokio::spawn({
+        let control = control.clone();
+        async move { control.tap(Tap { seen, ..middle() }).await }
+    });
+    // Before the tap goes out, and until its result is known.
+    while !at(&phone).works {
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(taps(&phone), 0);
+    assert_eq!(tapping.await.unwrap().outcome, Outcome::Sent);
+    control.batch(steps([point(), point()])).await;
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(taps(&phone), 3);
+    assert!(!at(&phone).works);
+    assert_eq!(at(&phone).unannounced, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_batch_can_bring_its_own_time() {
     let secs = Duration::from_secs;
     let limits = Limits {
@@ -4272,6 +4305,260 @@ async fn typing_stops_once_the_phone_no_longer_says_which_app_is_in_front() {
     let report = typing.await.unwrap();
     let expected = (Outcome::Unknown, Some(Reason::AppHidden));
     assert_eq!((report.outcome, report.reason), expected);
+}
+
+// --- Checks ---
+
+/// Nothing went out, and the phone did not even get ready for it.
+#[track_caller]
+fn assert_quiet(phone: &Shared, what: &str) {
+    let p = at(phone);
+    assert_eq!(p.events, [], "{what}");
+    assert!(p.launched.is_empty(), "{what}");
+    assert_eq!((p.times_armed, p.armed), (0, false), "{what}");
+    assert_eq!((p.captures, p.released_after.len()), (0, 0), "{what}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_sends_nothing_whatever_comes_first() {
+    let secs = Duration::from_secs;
+    let shown = || Condition::Shown(Selector::name("확인"));
+    let open = Launch {
+        app: "com.example.maps".into(),
+        ..Launch::default()
+    };
+    let firsts = [
+        point(),
+        on("확인"),
+        on("없음"),
+        one_swipe(),
+        Step::Scroll {
+            direction: Direction::Down,
+            until: Some(Selector::name("없음")),
+            max_steps: 5,
+        },
+        enter("가", Field::Read),
+        Step::Open(open),
+        Step::Go(Go::Home),
+        Step::Go(Go::Back),
+        Step::Go(Go::Recents),
+        Step::Capture,
+        Step::Check(shown()),
+        Step::Wait(shown(), secs(5)),
+        Step::Wait(Condition::Shown(Selector::name("없음")), secs(5)),
+        Step::Pause(secs(5)),
+    ];
+    for first in firsts {
+        for front in [Front::App(APP.into()), Front::Home, Front::Locked] {
+            for looks in [true, false] {
+                let phone = phone();
+                {
+                    let mut p = at(&phone);
+                    p.elements.extend(field());
+                    p.front = front.clone();
+                }
+                let control = start(&phone);
+                let began = Instant::now();
+                let batch = steps([first.clone(), point(), Step::Go(Go::Home)]);
+                let report = control.check_batch(batch, looks).await;
+                let what = format!("{first:?} {front:?} {looks} {report:?}");
+                assert_quiet(&phone, &what);
+                // It does not wait for anything either.
+                assert!(began.elapsed() < secs(4), "{what}");
+                let report = report.unwrap();
+                // Nobody hears that all of it was checked.
+                assert!(!report.unsure.is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_check_a_batch_works_as_before() {
+    let phone = phone();
+    let control = start(&phone);
+    for _ in 0..3 {
+        let batch = steps([on("확인"), point()]);
+        let report = control.check_batch(batch, true).await.unwrap();
+        assert_eq!(report.problems, []);
+        assert_eq!(report.unsure, [(1, Unsure::Later)]);
+    }
+    assert_quiet(&phone, "");
+    let report = control.batch(steps([on("확인"), point()])).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(taps(&phone), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_gives_the_reason_that_the_batch_would_end_with() {
+    let changes: [Then; 6] = [
+        |p| p.front = Front::App("com.example.web".into()),
+        |p| p.front = Front::Home,
+        |p| p.front = Front::Locked,
+        |p| p.covered = Some(true),
+        |p| p.elements.clear(),
+        |p| p.elements.truncate(2),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        for step in [on("확인"), on("열기"), point(), enter("가", Field::Read)] {
+            let (checked, run) = (phone(), phone());
+            change(&mut at(&checked));
+            change(&mut at(&run));
+            let batch = || steps([step.clone(), Step::Go(Go::Home)]);
+            let check = start(&checked).check_batch(batch(), true).await.unwrap();
+            let report = start(&run).batch(batch()).await;
+            assert_quiet(&checked, &format!("{i} {step:?}"));
+            let problem = check.problems.first().cloned();
+            let stopped = report.stopped.filter(|stopped| stopped.step == 0);
+            let stopped = stopped.filter(|stopped| stopped.report.outcome == Outcome::NotSent);
+            let stopped = stopped.and_then(|stopped| Some((0, stopped.report.reason?)));
+            assert_eq!(problem, stopped, "{i} {step:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_names_every_step_with_a_problem() {
+    let phone = phone();
+    let control = start(&phone);
+    let batch = || {
+        steps([
+            point(),
+            Step::Pause(Duration::from_secs(3600)),
+            enter("🙂", Field::Read),
+            Step::Go(Go::Home),
+        ])
+    };
+    let check = control.check_batch(batch(), true).await.unwrap();
+    let at_steps: Vec<_> = check.problems.iter().map(|(step, _)| *step).collect();
+    assert_eq!(at_steps, [1, 2], "{check:?}");
+    // The others were not looked at, and the check says so.
+    assert_eq!(
+        check.unsure,
+        [(0, Unsure::NotLooked), (3, Unsure::NotLooked)]
+    );
+    assert_eq!(at(&phone).reads, 0);
+    // The batch ends with the first one.
+    let (step, outcome, reason) = {
+        let report = control.batch(batch()).await;
+        let stopped = report.stopped.unwrap();
+        (stopped.step, stopped.report.outcome, stopped.report.reason)
+    };
+    assert_eq!((step, outcome), (1, Outcome::NotSent));
+    assert_eq!(reason.as_ref(), check.problems.first().map(|(_, why)| why));
+    assert_quiet(&phone, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_says_what_only_a_batch_can_tell() {
+    let phone = phone();
+    let control = start(&phone);
+    let ok = || by_name("확인");
+    let gone = || Condition::Read(by_name("없음"));
+    let time = Duration::from_secs(5);
+    for (first, unsure) in [
+        (Step::Wait(gone(), time), Unsure::Waits),
+        (
+            Step::If {
+                pick: ok(),
+                time: Duration::ZERO,
+                then: 1,
+                other: 0,
+            },
+            Unsure::Condition,
+        ),
+        (
+            Step::Until {
+                pick: ok(),
+                time,
+                times: 2,
+                body: 1,
+            },
+            Unsure::Condition,
+        ),
+    ] {
+        let batch = steps([first, Step::Go(Go::Home)]);
+        let check = control.check_batch(batch, true).await.unwrap();
+        assert_eq!(check.problems, [], "{unsure:?}");
+        assert_eq!(check.unsure, [(0, unsure), (1, unsure)]);
+    }
+    let search = Step::Scroll {
+        direction: Direction::Down,
+        until: Some(Selector::name("없음")),
+        max_steps: 5,
+    };
+    at(&phone).elements.extend(field());
+    for (step, unsure) in [
+        (enter("가", Field::Read), Unsure::Field),
+        (search, Unsure::Search),
+    ] {
+        let check = control.check_batch(steps([step]), true).await.unwrap();
+        assert_eq!(check.problems, []);
+        assert_eq!(check.unsure, [(0, unsure)]);
+    }
+    let open = Launch {
+        app: "com.example.maps".into(),
+        ..Launch::default()
+    };
+    let batch = steps([Step::Capture, Step::Open(open), on("확인")]);
+    let check = control.check_batch(batch, true).await.unwrap();
+    assert_eq!(check.problems, []);
+    let unsure = [Unsure::Picture, Unsure::Opens, Unsure::Later];
+    assert_eq!(check.unsure, [0, 1, 2].map(|i| (i, unsure[i])));
+    assert_quiet(&phone, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_leaves_our_keyboard_connected() {
+    let phone = phone();
+    at(&phone).readable = false;
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    let text = vouched("가", Layout::Korean, seen);
+    let typed = control.type_text_and(text, Wait::Checked).await;
+    assert_eq!(typed.outcome, Outcome::Sent, "{:?}", typed.reason);
+    let (events, armed, released) = {
+        let p = at(&phone);
+        assert!(p.has_keys);
+        (p.events.len(), p.times_armed, p.released_after.len())
+    };
+    let check = control
+        .check_batch(steps([on("메모")]), true)
+        .await
+        .unwrap();
+    assert_eq!(check.problems, []);
+    assert_eq!(check.unsure, [(0, Unsure::Keyboard)]);
+    let check = control.check_password_field(here().unwrap()).await;
+    assert_eq!(check, Ok(Some(Unsure::Keyboard)));
+    let p = at(&phone);
+    assert!(p.has_keys);
+    let now = (p.events.len(), p.times_armed, p.released_after.len());
+    assert_eq!(now, (events, armed, released));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_asks_the_gate_about_each_app_and_tells_it_of_no_step() {
+    let phone = phone();
+    let control = start(&phone);
+    let open = |app: &str| {
+        Step::Open(Launch {
+            app: app.into(),
+            ..Launch::default()
+        })
+    };
+    let clerk = Arc::new(Clerk {
+        refuses: Some(2),
+        ..Clerk::default()
+    });
+    let batch = Batch {
+        gate: Some(clerk.clone()),
+        ..steps([point(), open("com.example.maps"), open("com.example.bank")])
+    };
+    let check = control.check_batch(batch, true).await.unwrap();
+    let refused = Reason::Refused("not allowed".into());
+    assert_eq!(check.problems, [(2, refused)]);
+    assert!(clerk.heard.lock().unwrap().is_empty());
+    assert_quiet(&phone, "");
 }
 
 /// Writes down everything, and refuses or holds up one step.

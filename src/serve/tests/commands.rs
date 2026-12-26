@@ -1033,6 +1033,37 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
 }
 
 #[tokio::test]
+async fn a_check_says_that_a_link_needs_the_owner_and_opens_nothing() {
+    const NOTES: &str = "com.example.notes";
+    let both = both(Fake::default()).await;
+    let step =
+        json!({ "action": "open_app", "app": NOTES, "link": "notes-example://private-word" });
+    let order = |check: bool| json!({ "steps": [step], "check": check });
+    let real = result(both.server.call("iphone_batch", order(false))).await;
+    let real = real["structuredContent"]["stopped"]["reason"].clone();
+    let checked = result(both.server.call("iphone_batch", order(true))).await;
+    let problem = &checked["structuredContent"]["problems"][0];
+    assert_eq!(problem["reason"], real, "{checked}");
+    assert!(real.as_str().unwrap().contains("Only the owner"), "{real}");
+    let command = |link: &str| Request::CheckRun {
+        steps: vec![Step::Open {
+            app: NOTES.into(),
+            link: Some(link.into()),
+        }],
+        capture: None,
+    };
+    let told = both.ask(command("notes-example://private-word")).await;
+    let said = format!("{told:?}");
+    assert!(said.contains("Only the owner"), "{said}");
+    assert!(!said.contains("private-word") && !checked.to_string().contains("private-word"));
+    // Once the owner allows it, the check still opens nothing.
+    allow_links(both.server.store.dir(), NOTES).await;
+    let good = result(both.server.call("iphone_batch", order(true))).await;
+    assert_eq!(good["structuredContent"]["problems"], json!([]), "{good}");
+    both.server.assert_untouched();
+}
+
+#[tokio::test]
 async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
     const NOTES: &str = "com.example.notes";
     let link = "notes-example://open?name=private-word";
@@ -2496,4 +2527,34 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     both.server.store.update(protect).unwrap();
     let hidden = status().await;
     assert!(!hidden.to_string().contains("orchard"), "{hidden}");
+}
+
+/// The owner sees the same, and the page asks the iPhone for nothing.
+#[tokio::test]
+async fn the_page_shows_what_was_last_seen() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let store = both.server.store.clone();
+    let window = window_of(phone.clone(), store.clone(), both.desk.clone()).await;
+    let nothing = window.until(|now| now["control"] == "agent").await;
+    assert_eq!(nothing["screen"]["place"], "unknown");
+    result(both.server.call("iphone_read_screen", json!({}))).await;
+    let questions = phone.questions();
+    let app = "com.example.orchard";
+    let seen = window.until(|now| now["screen"]["app"] == app).await;
+    assert_eq!(seen["screen"]["covered_by"], Value::Null);
+    assert!(seen["screen"]["age_ms"].is_u64());
+    assert_eq!(phone.questions(), questions);
+
+    store.update(|s| s.protected.insert(app.into())).unwrap();
+    let now = window.until(|now| now["screen"]["app"] != app).await;
+    assert_eq!(now["screen"]["place"], "unknown");
+    result(both.server.call("iphone_status", json!({}))).await;
+    let hidden = window.until(|now| now["screen"]["app"] == "hidden").await;
+    assert_eq!(hidden["screen"]["at"], "unknown");
+
+    let take = window.post("/take").header("Origin", &window.origin);
+    assert_eq!(take.send().await.unwrap().status(), 204);
+    let taken = window.until(|now| now["control"] == "owner").await;
+    assert_eq!(taken["screen"]["place"], "unknown");
 }

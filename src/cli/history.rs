@@ -122,14 +122,14 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Slide { .. } => "slide",
         Request::Key { .. } => "key",
         Request::Type { .. } | Request::TypeRead { .. } => "type",
-        Request::Login { .. } => LOGIN,
+        Request::Login { .. } | Request::CheckLogin { .. } => LOGIN,
         Request::Open { .. } | Request::Link { .. } | Request::Follow { .. } => "open",
         Request::Go { to: Go::Home, .. } => "home",
         Request::Go { to: Go::Back, .. } => "back",
         Request::Go {
             to: Go::Recents, ..
         } => "recents",
-        Request::Batch { .. } | Request::Keys { .. } => "run",
+        Request::Batch { .. } | Request::CheckRun { .. } | Request::Keys { .. } => "run",
     }
 }
 
