@@ -972,6 +972,7 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
   often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
   whether its app has another version now. For a [note](#notes-about-an-app), it is how often and when agents got it, and such a
   mark.
+- The [times of your presets and named runs](reference/learned-times.md) in `ohand stats` go with it too.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.

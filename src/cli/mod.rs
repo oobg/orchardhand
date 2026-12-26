@@ -405,7 +405,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Show how long the apps of the saved iPhone usually take
+    /// Show how long the apps of the saved iPhone usually take, and your presets and named runs
     Stats {
         #[command(subcommand)]
         action: Option<StatsAction>,
@@ -1607,15 +1607,26 @@ fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<
         }
         None => {
             let apps = times::list(dir)?;
+            let tasks = times::tasks::list(dir, |name| own::steps_of(dir, name));
             if as_json {
-                println!("{}", json(&apps)?);
-            }
-            for app in apps.iter().filter(|_| !as_json) {
-                app.lines().for_each(|line| println!("{line}"));
+                #[derive(serde::Serialize)]
+                #[serde(untagged)]
+                enum Row<'a> {
+                    App(&'a times::App),
+                    Task(&'a times::tasks::Seen),
+                }
+                let apps = apps.iter().map(Row::App);
+                let rows: Vec<_> = apps.chain(tasks.iter().map(Row::Task)).collect();
+                println!("{}", json(&rows)?);
+            } else {
+                apps.iter()
+                    .flat_map(times::App::lines)
+                    .chain(tasks.iter().map(times::tasks::Seen::line))
+                    .for_each(|line| println!("{line}"));
             }
             if !times::is_on(dir) {
                 eprintln!("Measuring is off. `ohand stats on` turns it on.");
-            } else if apps.is_empty() {
+            } else if apps.is_empty() && tasks.is_empty() {
                 eprintln!("Nothing was measured yet.");
             }
         }
@@ -1711,8 +1722,13 @@ async fn run_named(
     name: &str,
     once_per: Option<std::time::Duration>,
 ) -> Result<Answer> {
+    // Without the iPhone, or before one more picture, there is only waiting.
+    let iphone = match by {
+        By::Iphone(address, None) => Some(address.clone()),
+        _ => None,
+    };
     let run = match Run::start(dir, None, name, once_per)? {
-        Ok(run) => Mutex::new(run),
+        Ok(run) => Mutex::new(run.timed_on(iphone)),
         Err(why) => return Ok(Answer::refused(request, why)),
     };
     let held = || run.lock().unwrap_or_else(PoisonError::into_inner);

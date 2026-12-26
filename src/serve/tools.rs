@@ -1555,7 +1555,7 @@ impl Tools {
             Err(Answer::Batch(batch)) => return Err(NoRun::Refused(batch)),
             Err(_) => return Err(UNCHECKED.to_owned().into()),
         }
-        let folder = self.runs.clone();
+        let (folder, iphone) = (self.runs.clone(), self.desk.iphone());
         let starting = tokio::task::spawn_blocking(move || {
             let agent = Agent {
                 connection: &caller.connection,
@@ -1564,7 +1564,7 @@ impl Tools {
             Run::start(&folder, Some(agent), &name, once_per)
         });
         match starting.await {
-            Ok(Ok(Ok(run))) => Ok(Kept::new(run)),
+            Ok(Ok(Ok(run))) => Ok(Kept::new(run.timed_on(iphone))),
             Ok(Ok(Err(why))) => {
                 let (reason, why) = BatchReason::of(why);
                 Err(NoRun::Name(reason, why))

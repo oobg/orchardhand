@@ -265,6 +265,19 @@ async fn a_preset_that_stopped_fitting_needs_a_person_until_it_works_again() {
     assert!(shown.contains("the app was updated"), "{shown}");
     assert_eq!(does(&fits, Some(&*yes)).await.outcome, Ending::Sent);
     assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+
+    // Only the times of what worked are kept, and they go with the preset.
+    let stats = async || text(&run(&on.folder, &["stats"]).await.stdout);
+    let shown = stats().await;
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with("note  preset: "));
+    assert!(
+        line.is_some_and(|line| line.ends_with(" at first, worked 7 times")),
+        "{shown}"
+    );
+    assert!(own::remove(dir, "note", Some(&*yes)).await.unwrap());
+    assert!(!stats().await.contains("note  preset"));
 }
 
 /// What is there now, what the owner says, and what the preset holds after it.
