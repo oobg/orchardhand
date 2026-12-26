@@ -1,8 +1,8 @@
 //! Runs the runner backend against a fake WebDriverAgent.
 
 use orchardhand::{
-    phone::{Error, Phone, Point},
-    runner::Runner,
+    phone::{Error, Phone, Point, Reach},
+    runner::{Runner, RunnerAt},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -15,6 +15,14 @@ use tokio::{
 async fn fake(
     reply: fn(&str) -> (u16, Value),
 ) -> (Runner, mpsc::UnboundedReceiver<(String, Value)>) {
+    let (at, requests) = server(move |path| Some(reply(path))).await;
+    (at.reach().await.unwrap(), requests)
+}
+
+/// None closes the connection after receiving the whole request.
+async fn server(
+    mut reply: impl FnMut(&str) -> Option<(u16, Value)> + Send + 'static,
+) -> (RunnerAt, mpsc::UnboundedReceiver<(String, Value)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let (seen, requests) = mpsc::unbounded_channel();
@@ -38,18 +46,26 @@ async fn fake(
             }
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await.unwrap();
-            let (status, answer) = reply(&path);
+            let response = reply(&path);
             // Recorded before answering, so a finished call is always visible.
             let _ = seen.send((path, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+            let Some((status, answer)) = response else {
+                continue;
+            };
+            let location = if matches!(status, 307 | 308) {
+                "Location: /session/s2/wda/keys\r\n"
+            } else {
+                ""
+            };
             let answer = answer.to_string();
             let response = format!(
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
         }
     });
-    (Runner::new(&url).unwrap(), requests)
+    (RunnerAt(url), requests)
 }
 
 fn healthy(path: &str) -> (u16, Value) {
@@ -195,34 +211,60 @@ async fn an_action_whose_preparation_failed_was_not_sent() {
 
 #[tokio::test]
 async fn an_answer_lost_on_the_way_back_is_uncertain() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let taps = tokio::spawn(async move {
-        let mut taps = 0;
-        // Ends when the client has been silent for a while.
-        while let Ok(accepted) =
-            tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
-        {
-            let mut stream = accepted.unwrap().0;
-            let mut buffer = vec![0; 4096];
-            let n = stream.read(&mut buffer).await.unwrap();
-            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
-            let path = request.split(' ').nth(1).unwrap();
-            if path.ends_with("/tap") {
-                taps += 1;
-                continue; // hang up without an answer
-            }
-            let body = healthy(path).1.to_string();
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
-            stream.write_all((head + &body).as_bytes()).await.unwrap();
-        }
-        taps
-    });
-    let mut phone = Runner::new(&url).unwrap();
+    let (at, mut requests) = server(|path| (!path.ends_with("/tap")).then(|| healthy(path))).await;
+    let mut phone = at.reach().await.unwrap();
     let error = phone.tap(Point::new(0.5, 0.5).unwrap()).await.unwrap_err();
     assert!(matches!(error, Error::Uncertain(_)), "{error}");
-    assert_eq!(taps.await.unwrap(), 1);
+    assert_eq!(requests.try_recv().unwrap().0, "/wda/screen");
+    assert_eq!(requests.try_recv().unwrap().0, "/session");
+    assert_eq!(requests.try_recv().unwrap().0, "/session/s1/wda/tap");
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_new_session_receives_only_the_new_input() {
+    let keys = "/session/s1/wda/keys";
+    for (during, status) in [
+        ("/session", None),
+        (keys, None),
+        (keys, Some(307)),
+        (keys, Some(308)),
+    ] {
+        let mut first = true;
+        let (at, mut requests) = server(move |path| {
+            if first && path == during {
+                first = false;
+                return status.map(|code| (code, Value::Null));
+            }
+            if !first && path == "/session" {
+                return Some((200, json!({"value": {"sessionId": "s2"}})));
+            }
+            Some(healthy(path))
+        })
+        .await;
+        let mut phone = at.reach().await.unwrap();
+        let error = phone.type_text("old").await.unwrap_err();
+        assert_eq!(matches!(error, Error::Uncertain(_)), during == keys);
+        drop(phone);
+        let mut next = at.reach().await.unwrap();
+        next.type_text("new").await.unwrap();
+
+        let session = (
+            "/session".to_owned(),
+            json!({"capabilities": {"alwaysMatch": {}}}),
+        );
+        assert_eq!(requests.try_recv().unwrap(), session);
+        if during == keys {
+            assert_eq!(
+                requests.try_recv().unwrap(),
+                (during.into(), json!({"value": ["old"]}))
+            );
+        }
+        assert_eq!(requests.try_recv().unwrap(), session);
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            ("/session/s2/wda/keys".into(), json!({"value": ["new"]}))
+        );
+        assert!(requests.try_recv().is_err());
+    }
 }
