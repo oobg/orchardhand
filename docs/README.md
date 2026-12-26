@@ -50,6 +50,7 @@ Records of what we saw and measured:
 
 1. [Observations on a real iPhone](observations.md)
 2. [Feasibility](feasibility.md): what was tested, what was only read about, and what is unknown
+   - [One screen frame on the iPhone](phone-local-link.md)
 3. [Control module: sources and measurements](spec/sources-control.md), with a few lines in Korean
 4. [MCP server: sources](spec/sources-server.md)
 5. [Without the developer image](without-ddi.md): what still works, and how the image is restored

@@ -1,0 +1,106 @@
+# One screen frame on the iPhone
+
+An iOS 27 app can ask the owner to share the display. We found no public
+API for the app to pair the iPhone with itself as a developer host or press
+7 in Calculator. Keep automatic input disabled. For an end-to-end test
+within one app, use a button and a value that app owns.
+
+## What the phone can start
+
+Apple documents [display capture on iOS 27](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios)
+through the system picker. The owner chooses what to share. Capturing only
+the calling app cannot show Calculator. To keep full-display capture running
+when the owner changes apps, the app needs the `screen-capture` entry in
+[UIBackgroundModes](https://developer.apple.com/documentation/bundleresources/information-property-list/uibackgroundmodes).
+That is a property list setting. Apple lists [Background modes](https://developer.apple.com/help/account/reference/supported-capabilities-ios)
+for free developer accounts and describes no separate entitlement for this
+picker. [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account)
+allows local development with Xcode. Signing, installing and running this
+particular mode on a free profile remain unverified. Starting on the phone
+assumes an app is already installed.
+
+The [probe](../phone-link/DisplayProbe.swift) is separate from the app.
+On a supported SDK, retain one `DisplayProbe(region:report:)` until the report.
+It requires exclusive use of the system picker. Call `present()` from an
+owner action. A selection starts a screen stream. The first complete frame
+after startup triggers a stop before [Vision](https://developer.apple.com/documentation/vision/vnrecognizetextrequest)
+checks a caller-supplied rectangle. Use normalized coordinates from the lower
+left of an upright frame. The entire shared frame reaches the app even when
+the rectangle is small. No frame or recognized text is saved or sent.
+
+Call `stop()` locally to cancel. The report callback gives the outcome.
+If startup or closure is still pending ten seconds after selection, the
+probe reports `stopUnconfirmed` without waiting for iOS. It requests closure
+even if startup is pending and retries if startup succeeds late. A closure
+error gives `stopFailed`. In either case the owner should check the system
+sharing controls. Ignore late results and require fresh approval to start
+again. The deadline requires the app to be scheduled.
+
+Use a tight rectangle around a single digit. Vision missed a lone 7, so the
+probe lays three copies of that crop side by side in memory. A match means
+Vision read one line as `777` with at least 0.9 confidence. All three copies
+come from one observation. A cropped number or keypad label can also match.
+The probe cannot identify the app,
+verify orientation or occlusion, wait for a manual press or prove a change
+from the previous value. Even a correct reading cannot confirm an input.
+For a manual check, the owner can press 7 and inspect the display.
+
+## Why the computer path stays separate
+
+Apple describes [host pairing](https://support.apple.com/guide/security/physical-pairing-model-security-secadb5b6434/web)
+and [app isolation](https://support.apple.com/guide/security/sec15bfe098e/web).
+The [existing network path](../src/native.rs) reads a pairing file before
+opening developer services. [UI automation](https://developer.apple.com/documentation/xcuiautomation/recording-ui-automation-for-testing)
+uses a test environment. Neither gives an ordinary app permission to send
+touches to other apps. We found no public entitlement to add that ability.
+
+Local capture and recognition need no listener, VPN, Wi-Fi or cellular
+connection. An existing VPN can stay configured. We did not test coexistence.
+Our [computer setup](start/connect.md) pairs over the same Wi-Fi or by
+cable. On Wi-Fi the paired computer can then request a connection. We have
+seen iOS refuse new connections on cellular even with a working VPN.
+Approval in Settings or VPN access alone proves no connection. The host
+checks the responding phone against its pairing record. Disconnecting
+that computer leaves no host for this path. Network
+Extensions and Personal VPN require separate capabilities unavailable to
+a free team. Neither is required here.
+
+## What a different app would need
+
+A target app can expose a specific [App Intent](https://developer.apple.com/documentation/appintents/creating-your-first-app-intent)
+to Shortcuts. An owner-run shortcut would need a harmless action with an
+observable result. Opening a URL only shows that an app accepted a link.
+Our [stop shortcut](../src/serve/shortcut.rs) needs a server, and the
+[link rules](../src/app_link.rs) apply to commands from a host. Neither path
+provides a phone-only action in another app.
+Signing the probe would still leave this part missing.
+
+## What we checked without a phone
+
+Run [the checks](../phone-link/check.sh) on a Mac with Xcode using
+`phone-link/check.sh`. With Xcode 26.6 the iOS 26.5 SDK built the unsigned
+stream state and Vision reader. That SDK lacks ScreenCaptureKit for iOS,
+so the picker and stream adapter compiled only against macOS. No picker
+was presented. An Xcode 27 build and real iOS 27 permissions, frames,
+background operation and stopping remain unverified.
+
+On a synthetic single-digit fixture, Vision revision 2 with repeated crops
+matched 7 at six crop widths and rejected the other nine digits at each
+width. It also rejected a blank area, a 7 outside the region and three
+multi-digit examples. The fixtures use one font at a known position.
+The stream tests hold startup and closure past the deadline, then release
+each callback to check that the result stays unconfirmed. The positive
+stream test injects a match to check reporting and cancellation.
+It provides no evidence that Calculator can be read.
+
+The [separate scheduling model](../phone-link/tests/FrameComparison.swift)
+uses numbered events and invented region versions. With and without each
+optimization, four observations still cost four frame acquisitions. Ignoring
+repeats reduced modeled reads from four to two when only a clock changed
+before the final value changed. Replacing queued work during a slow read
+also reduced four reads to two. Only the latest change was accepted.
+Rotation, occlusion, loss of permission, stop and a gap followed by a late
+event invalidate pending work. These are operation counts, with no timing,
+power or device measurements. The model assumes a trusted context check
+and a sequence covering every event. The stream provides no such guarantee.
+A missing final event cannot be detected from a sequence gap alone.
