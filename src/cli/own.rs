@@ -1320,7 +1320,8 @@ mod tests {
             // Try to remove it between the check and the write. The lock must refuse it.
             assert!(delete(dir, "daily").is_err());
             true
-        }).unwrap();
+        })
+        .unwrap();
         assert!(seen(dir, "daily", &own).counts.contains("worked once"));
         delete(dir, "daily").unwrap();
         assert!(seen(dir, "daily", &own).counts.is_empty());
@@ -1338,7 +1339,8 @@ mod tests {
             assert!(old.is_saved(dir, "daily"));
             assert!(new.save(dir, "daily").is_err());
             true
-        }).unwrap();
+        })
+        .unwrap();
         old.save(dir, "daily").unwrap();
         assert!(seen(dir, "daily", &old).counts.contains("worked once"));
         new.save(dir, "daily").unwrap();
