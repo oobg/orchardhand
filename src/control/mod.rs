@@ -273,7 +273,12 @@ pub trait Device: Send + 'static {
     fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
     /// Get ready for touches or keys without sending any.
     fn arm(&mut self, input: Input) -> impl Future<Output = Result<(), Fault>> + Send;
-    /// Undo [`Device::arm`], so that the phone goes back to how its owner left it.
+    /// Open the screen stream for people who watch, or leave it open, and stop being
+    /// ready for input. A device around another one has to pass this on.
+    fn show(&mut self) -> impl Future<Output = Result<(), Fault>> + Send {
+        async { Err(Fault::Unsupported) }
+    }
+    /// Undo [`Device::arm`] and [`Device::show`], so that the phone goes back to how its owner left it.
     fn release(&mut self) -> impl Future<Output = ()> + Send;
     /// Undo only [`Input::Keys`], so that the keyboard on the screen comes back while the
     /// phone stays ready. No key is down any more. A device around another one has to pass
@@ -298,6 +303,10 @@ pub trait Device: Send + 'static {
     fn fronts(&mut self) -> Option<Fronts> {
         None
     }
+    /// Somebody asked for something, or it is done. Meanwhile, nothing that is only for
+    /// a viewer may get in its way. A device around another one has to pass this on, or
+    /// input is slower.
+    fn works(&mut self, _is_busy: bool) {}
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
@@ -1995,8 +2004,8 @@ impl Control {
         }
     }
 
-    /// The video of the screen, for as long as the iPhone is ready for input. It shows
-    /// everything, so whoever gets it has to hide what must not be seen. `None` when
+    /// The video of the screen. The stream is open while somebody has this, except after
+    /// [`Control::hand_over`]. It shows everything, so whoever gets it has to hide what must not be seen. `None` when
     /// this connection has none.
     pub fn watch(&self) -> Option<Viewer> {
         self.film.as_ref().map(Film::watch)
@@ -2069,6 +2078,9 @@ impl Control {
         let why = why.into();
         self.hub.tell(EventKind::Taken, Some(why.clone()));
         self.stops.add(Some(why));
+        if let Some(film) = &self.film {
+            film.pause(true);
+        }
         let (tx, rest) = oneshot::channel();
         // Asked for before waiting, so that no later request comes first.
         let _ = self.rests.send(tx);
@@ -2080,6 +2092,9 @@ impl Control {
     /// Tells `control.returned`, after [`Control::hand_over`].
     pub fn hand_back(&self) {
         self.hub.tell(EventKind::Returned, None);
+        if let Some(film) = &self.film {
+            film.pause(false);
+        }
     }
 
     /// For whoever knows more about a command than its inputs.

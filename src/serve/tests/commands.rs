@@ -2584,3 +2584,33 @@ async fn commands_open_read_tap_and_scroll_settings_while_the_server_runs() {
     both.server.phone.show(app_in_front(state::SETTINGS));
     assert_eq!(read().await.outcome, Ending::Failed);
 }
+
+/// The owner sees the same, and the page asks the iPhone for nothing.
+#[tokio::test]
+async fn the_page_shows_what_was_last_seen() {
+    let phone = Fake::default();
+    let both = both(phone.clone()).await;
+    let store = both.server.store.clone();
+    let window = window_of(phone.clone(), store.clone(), both.desk.clone()).await;
+    let nothing = window.until(|now| now["control"] == "agent").await;
+    assert_eq!(nothing["screen"]["place"], "unknown");
+    result(both.server.call("iphone_read_screen", json!({}))).await;
+    let questions = phone.questions();
+    let app = "com.example.orchard";
+    let seen = window.until(|now| now["screen"]["app"] == app).await;
+    assert_eq!(seen["screen"]["covered_by"], Value::Null);
+    assert!(seen["screen"]["age_ms"].is_u64());
+    assert_eq!(phone.questions(), questions);
+
+    store.update(|s| s.protected.insert(app.into())).unwrap();
+    let now = window.until(|now| now["screen"]["app"] != app).await;
+    assert_eq!(now["screen"]["place"], "unknown");
+    result(both.server.call("iphone_status", json!({}))).await;
+    let hidden = window.until(|now| now["screen"]["app"] == "hidden").await;
+    assert_eq!(hidden["screen"]["at"], "unknown");
+
+    let take = window.post("/take").header("Origin", &window.origin);
+    assert_eq!(take.send().await.unwrap().status(), 204);
+    let taken = window.until(|now| now["control"] == "owner").await;
+    assert_eq!(taken["screen"]["place"], "unknown");
+}

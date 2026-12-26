@@ -195,6 +195,10 @@ impl<D: Device> Device for Measured<D> {
         launched
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.inner.show().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let _running = self.calls.begin("get ready");
         self.inner.arm(input).await
@@ -214,6 +218,10 @@ impl<D: Device> Device for Measured<D> {
         let changes = self.inner.changes();
         self.calls.observer().changes(changes.as_ref());
         changes
+    }
+
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
     }
 
     fn is_flickering(&mut self) -> bool {

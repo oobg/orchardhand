@@ -1056,6 +1056,7 @@ impl Desk {
                 Err(_) => Err(Hidden::Unclear),
             },
             Front::Home | Front::Locked => Ok(Shows::ThisApp),
+            front if front.asks().is_some() => Err(Hidden::IosAsks),
             Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
         }
     }
@@ -1329,6 +1330,10 @@ pub enum Hidden {
     Switcher,
     /// It is not clear which app is in front.
     Unclear,
+    /// The same, because iOS asks something.
+    IosAsks,
+    /// The owner uses the iPhone, so its screen stream is closed.
+    Taken,
     /// Nobody asked the iPhone anything yet.
     NotConnected,
     /// The iPhone gave no answer now.
@@ -1527,7 +1532,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
 
     /// Stops whatever is left when the owner has taken control, and says so.
     async fn notice_take(&mut self) {
-        self.live.connected(self.control.as_ref().map(is_connected));
+        let link = self.control.as_ref().map(Control::link);
+        self.live.linked(link.as_ref());
         let Ok((takes, taken)) = self.access.takes() else {
             // The count may start over.
             self.stopped_for = None;
@@ -1655,7 +1661,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.clock.start();
         let refused = async {
             loop {
-                self.live.connected(Some(is_connected(&control)));
+                self.live.linked(Some(&control.link()));
                 if let Err(why) = order.check(&*access, caller, takes) {
                     break why;
                 }

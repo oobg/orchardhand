@@ -28,6 +28,7 @@ use super::{
     pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
     tree::{self, Holds, RawTree, Read, Says, Told, Tree, Unread},
+    watching::{Film, Wanted},
 };
 use crate::{elements::is_read_twice, phone::Point};
 
@@ -162,13 +163,27 @@ pub(super) type Rests = mpsc::UnboundedReceiver<oneshot::Sender<bool>>;
 /// open then is closed before the next input.
 async fn rest<D: Device>(
     armed_at: &mut Option<Instant>,
+    shows: &mut bool,
     device: &mut Option<D>,
     limit: Duration,
 ) -> bool {
+    let was_armed = armed_at.take().is_some();
+    let is_open = std::mem::take(shows) || was_armed;
     match device {
-        Some(device) if armed_at.take().is_some() => timeout(limit, device.release()).await.is_ok(),
+        // In a box, because many layers hold this and add its size to their stack.
+        Some(device) if is_open => timeout(limit, Box::pin(device.release())).await.is_ok(),
         _ => true,
     }
+}
+
+/// Ends when somebody begins or stops watching.
+async fn heard_of(wanted: &mut Option<watch::Receiver<Wanted>>) {
+    if let Some(wanted) = wanted
+        && wanted.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
 }
 
 /// Ends when control is closed or every handle is gone.
@@ -217,6 +232,12 @@ impl Drop for Pending {
 /// the open service.
 type Question = JoinHandle<Result<Front, Fault>>;
 
+/// Whoever loads the page again is back by then.
+const SHOWS_ON: Duration = Duration::from_secs(3);
+/// How often to make sure that the stream for people who watch is still open, and how
+/// long to wait after it could not be opened.
+const SHOWN: Duration = Duration::from_secs(5);
+const SHOW_RETRY: Duration = Duration::from_secs(10);
 /// How long a list of apps may take in all before the end of a connection cancels it.
 /// On a phone it took less than a second.
 const LAST_LISTING: Duration = Duration::from_secs(2);
@@ -391,6 +412,12 @@ pub(super) struct Worker<C: Connect> {
     last_call: Instant,
     /// The device is ready for input, since this last request that needed it.
     armed_at: Option<Instant>,
+    /// The video for people who watch. [`Control::watch`] hands it out.
+    film: Option<Film>,
+    /// The screen stream may be open for them, also while this is ready for input.
+    shows: bool,
+    /// When to make sure of that again.
+    show_at: Instant,
     /// A keyboard of ours may be connected, and then the one on screen is hidden.
     has_keyboard: bool,
     /// The phone may be busy with the last keys until then.
@@ -522,8 +549,12 @@ impl<C: Connect> Worker<C> {
         hub: Arc<Hub>,
     ) -> Self {
         let now = Instant::now();
+        let film = connect.film();
         Self {
             hub,
+            film,
+            shows: false,
+            show_at: now,
             connect,
             device: None,
             limits,
@@ -636,6 +667,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn serve(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) {
+        let mut wanted = self.film.as_ref().map(Film::wanted);
         loop {
             if *self.closing.borrow() {
                 return;
@@ -656,7 +688,9 @@ impl<C: Connect> Worker<C> {
                 && let Some(job) = self.waiting.pop_front()
             {
                 if job.turn.start() {
+                    self.device.iter_mut().for_each(|d| d.works(true));
                     Box::pin(self.work(job)).await;
+                    self.device.iter_mut().for_each(|d| d.works(false));
                 }
                 continue;
             }
@@ -672,6 +706,8 @@ impl<C: Connect> Worker<C> {
                     let Some(job) = job else { return };
                     admit(&mut self.waiting, self.limits.queue_length, job);
                 }
+                // Somebody begins or stops watching, which may be due earlier.
+                () = heard_of(&mut wanted) => {}
                 () = sleep_until(wake) => {
                     if !Box::pin(self.maintain(jobs, rests)).await {
                         return;
@@ -703,6 +739,9 @@ impl<C: Connect> Worker<C> {
         }
         if let Some(armed) = self.armed_at {
             ping = ping.min(armed + self.limits.idle);
+        }
+        if let Some(due) = self.show_due() {
+            ping = ping.min(due);
         }
         match self.quiet_since {
             Some(since) => ping.min(self.retry_at.max(since + self.limits.quiet)),
@@ -767,8 +806,13 @@ impl<C: Connect> Worker<C> {
         if self
             .armed_at
             .is_some_and(|armed| now >= armed + self.limits.idle)
+            || self.show_due().is_some_and(|due| now >= due)
         {
-            self.release().await;
+            if self.film.as_ref().is_some_and(Film::is_wanted) {
+                Box::pin(self.show()).await;
+            } else {
+                self.release().await;
+            }
             return true;
         }
         let given_up = self
@@ -820,7 +864,7 @@ impl<C: Connect> Worker<C> {
                         // Nothing is connected any more, and so no keyboard either.
                         (self.has_keyboard, self.shot) = (false, None);
                         let limit = self.limits.call;
-                        let _ = tx.send(rest(&mut self.armed_at, &mut self.device, limit).await);
+                        let _ = tx.send(rest(&mut self.armed_at, &mut self.shows, &mut self.device, limit).await);
                     }
                     // This can take minutes, so keep the queue moving.
                     job = jobs.recv() => {
@@ -837,7 +881,7 @@ impl<C: Connect> Worker<C> {
                 self.unreadable = false;
                 self.caps_switches = None;
                 self.careful = false;
-                self.armed_at = None;
+                (self.armed_at, self.shows) = (None, false);
                 self.unplugged();
                 self.failures = 0;
                 self.last_call = Instant::now();
@@ -875,7 +919,8 @@ impl<C: Connect> Worker<C> {
         }
         self.after_letters().await;
         self.unplugged();
-        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+        let limit = self.limits.call;
+        rest(&mut self.armed_at, &mut self.shows, &mut self.device, limit).await
     }
 
     /// Letters come out apart when the keyboard goes away while the phone is still
@@ -889,6 +934,45 @@ impl<C: Connect> Worker<C> {
                 () = closed(self.closing.clone()) => {}
             }
         }
+    }
+
+    /// When the stream has to be opened, looked after or closed for people who watch.
+    /// While this is ready for input, that comes first.
+    fn show_due(&self) -> Option<Instant> {
+        let film = self.film.as_ref()?;
+        if self.device.is_none() || self.armed_at.is_some() || self.quiet_since.is_some() {
+            return None;
+        }
+        if film.is_wanted() {
+            return Some(self.show_at);
+        }
+        let left = film.wanted().borrow().left;
+        self.shows
+            .then(|| left.map_or(self.show_at, |left| left + SHOWS_ON))
+    }
+
+    /// Not ready for input any more, or not yet, but somebody watches.
+    async fn show(&mut self) {
+        let Some(film) = self.film.clone() else {
+            return;
+        };
+        self.guard = None;
+        self.after_letters().await;
+        self.unplugged();
+        (self.armed_at, self.shows) = (None, true);
+        let limit = self.limits.open;
+        let mut wanted = film.wanted();
+        let result = tokio::select! {
+            biased;
+            // The owner does not wait for it, and whoever is told to rest closes it.
+            _ = wanted.wait_for(|wanted| wanted.is_paused) => return,
+            result = Box::pin(async { call!(self, limit, show()) }) => result,
+        };
+        let pause = match result {
+            Ok(()) => SHOWN,
+            Err(_) => SHOW_RETRY,
+        };
+        self.show_at = Instant::now() + pause;
     }
 
     /// The keyboard on the screen hides while ours is connected. The phone stays ready for
@@ -959,7 +1043,7 @@ impl<C: Connect> Worker<C> {
                     self.tell_lost("the connection to the iPhone was lost");
                 }
                 self.device = None;
-                self.armed_at = None;
+                (self.armed_at, self.shows) = (None, false);
                 self.unplugged();
                 self.quiet_since = None;
                 self.failures = 0;
