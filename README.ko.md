@@ -43,7 +43,7 @@ ohand tap 0.5 0.25               # 화면 왼쪽 위에서부터 잰 비율
   아이폰에서도 확인)
 - 화면의 글자와 버튼을 [텍스트로 읽기](docs/cli.md#read-the-screen). 직접 서명해 설치하는 [러너 앱](docs/guides/runner.md)으로도
   읽을 수 있는데, 이 앱도 실제 아이폰에서는 아직 확인하지 않았어요.
-- 사람이 [아이폰 단축어](docs/access.md#from-the-iphone)로 에이전트를 멈추고 조작 권한 가져오기
+- [단축어로 에이전트를 멈추고 아이폰을 되찾은 뒤 답 듣기](docs/guides/ask-by-voice.ko.md#아이폰을-되찾는-단축어)
 - 사람이 조작 권한을 가져가거나 돌려줄 때 [알아차리고, 정해 둔 프로그램 실행하기](docs/reference/events.md#wait-and-hooks)
 - 정해 둔 작업을 [일정한 간격에 한 번만](docs/cli.md#routines-that-run-by-the-clock) 실행하기
 - Safari 탭이 주고받는 [네트워크 요청 보기](docs/network.md)
