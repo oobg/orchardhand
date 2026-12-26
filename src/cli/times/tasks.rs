@@ -223,7 +223,11 @@ pub fn forget_preset(dir: &Path, name: &str) -> Result<()> {
     }
     let _lock = saved::lock(dir, super::FILE)?;
     let mut tasks = load(dir);
+    let before = tasks.len();
     tasks.retain(|task| task.kind != Kind::Preset || task.name != name);
+    if tasks.len() == before {
+        return Ok(());
+    }
     save(dir, tasks)
 }
 

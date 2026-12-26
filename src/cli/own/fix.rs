@@ -178,11 +178,7 @@ impl Fix {
             return Ok(false);
         }
         // The question may have been there for a while.
-        let is_same = |now: Own| now.app == old.app && now.lines == old.lines;
-        if !Own::load(dir, name).is_ok_and(is_same) {
-            return super::invalid("it was changed or removed in the meantime");
-        }
-        self.own.save(dir, name).map(|()| true)
+        self.own.replace(dir, name, Some(old)).map(|()| true)
     }
 }
 
