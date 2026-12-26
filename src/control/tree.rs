@@ -220,27 +220,42 @@ impl Tapped {
     }
 
     /// A field with a unique name can move. Otherwise a point also needs its left edge.
-    fn matches(&self, now: &FocusedField) -> bool {
-        if self.by_name || self.field.is_only_one {
-            now.may_have_moved_from(&self.field)
-        } else {
-            now.is_tapped(&self.field)
-        }
+    fn matches(&self, name: Option<&str>, left: Option<f64>) -> bool {
+        self.field.name.as_deref() == name
+            && (self.by_name || self.field.is_only_one || self.field.across.map(|[x, _]| x) == left)
     }
 
     /// A reading with gaps cannot confirm that a name is still unique.
     pub(super) fn is(&self, now: &FocusedField) -> bool {
-        self.matches(now) && (!self.field.is_only_one || now.is_only_one)
+        self.field.kind == now.kind
+            && self.matches(now.name.as_deref(), now.across.map(|[x, _]| x))
+            && (!self.field.is_only_one || now.is_only_one)
     }
 
-    /// Two matches make the tap ambiguous. No match may just mean the field is still coming.
-    pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
-        let fields = tree
-            .elements
-            .iter()
-            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
-        let mut same = fields.filter(|e| self.matches(&FocusedField::from((*e).clone())));
-        same.nth(1).is_some()
+    /// Stop at the first ambiguous or protected reading, even before the keyboard appears.
+    /// The password trait can change the kind. Count it only for refusal and only when
+    /// that field has the cursor. Another field may still have it just after the tap.
+    pub(super) fn check(&self, tree: &RawTree) -> Result<(), Reason> {
+        let mut candidates = tree.elements.iter().filter(|e| {
+            let traits = e.traits.unwrap_or_default();
+            let kind = Kind::of(traits);
+            (kind == self.field.kind || kind == Kind::PasswordField && traits & FOCUSED != 0)
+                && self.matches(e.name.as_deref(), e.frame.map(|[x, ..]| x))
+        });
+        let Some(one) = candidates.next() else {
+            return Ok(());
+        };
+        if candidates.next().is_some() {
+            return Err(Reason::FieldUnclear);
+        }
+        let traits = one.traits.unwrap_or_default();
+        if traits & FOCUSED != 0
+            && (Kind::of(traits) == Kind::PasswordField
+                || FocusedField::from(one.clone()).is_for_a_secret() == Some(true))
+        {
+            return Err(Reason::SecureField);
+        }
+        Ok(())
     }
 }
 

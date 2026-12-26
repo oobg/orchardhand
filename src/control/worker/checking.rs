@@ -260,12 +260,11 @@ impl<C: Connect> Worker<C> {
         let lost = || Reason::Phone(Fault::Lost("not connected".into()));
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
         let tree = self.wait_for_tree(reading).await?;
-        // Once two fields fit the tap, waiting for one to go away cannot tell which stayed.
         if let (Some(tapped), Some(tree)) = (tapped, &tree)
-            && tapped.has_twin(tree)
+            && let Err(reason) = tapped.check(tree)
         {
             self.check_front(expect).await?;
-            return Err(Reason::FieldUnclear);
+            return Err(reason);
         }
         Ok(tree)
     }
