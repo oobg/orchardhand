@@ -240,7 +240,8 @@ pub const MORE: &[More] = &[
         fields: &["type", "at", "input", "state", "since_ms", "app", "reason"],
         notes: &[
             "For a second terminal. Skip objects whose type you do not know.",
-            "While `ohand serve` runs, it only shows who has control. With --speak it also says what agents do, without names or texts.",
+            "`question.asked` means that ohand waits for the owner's answer in a terminal. It does not say what is asked or how it ended, and it is no permission.",
+            "While `ohand serve` runs, it only shows who has control and such questions. With --speak it also says what agents do, without names or texts.",
             "In a terminal, --speak speaks Korean on a computer that is set to Korean, and else English. --speak=ko and --speak=en choose. What is printed stays English.",
             "--speak uses the voice of this computer: say on macOS, spd-say or espeak on Linux, and the one of Windows. Commands do not wait for it.",
         ],
