@@ -229,8 +229,9 @@ The page is in Korean when that is the language of the computer that runs `ohand
 reasons why one of your own commands was not sent are only in English.
 
 Screen readers hear when control changes, when the iPhone is out of reach for 10 seconds or back, and why there is no
-picture if that stays so for 3 seconds. They do not hear every pause of an agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
-control back. This was not tried with a real screen reader yet.
+picture if that stays so for 3 seconds. When it is back, they hear that once. They do not hear every pause of an agent. If
+something may still be held down on the iPhone, the page says so and how to clear it, also when you did not take control,
+and after you gave it back. This was not tried with a real screen reader yet.
 
 Nothing is shown only by a color or by something that moves:
 

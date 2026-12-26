@@ -188,8 +188,11 @@ function speak(title, detail) {
   $("held").hidden = !held;
   setText("held", held);
   say("say-held", held);
-  // Nobody asked for the picture while agents only pass through an app.
-  say("say-picture", isAgents && now.has_picture ? HIDDEN[now.hidden] ?? "" : "", SHORT);
+  // Nobody asked for the picture while agents only pass through an app. Its return is only
+  // news for whoever heard that it was gone.
+  const shows = isAgents && now.has_picture;
+  const back = $("say-picture").textContent && !now?.is_late ? T.picture_back : "";
+  say("say-picture", shows ? HIDDEN[now.hidden] ?? back : "", SHORT);
 }
 
 const coming = new Map();

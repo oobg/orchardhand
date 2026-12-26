@@ -660,12 +660,18 @@ impl Page {
             .and_then(|s| handover::released(&self.store, s.takes()));
         let rules = Rules::in_folder(self.store.dir().to_owned());
         let screen = self.desk.screen(&rules);
+        // During an input it is there as well, and that is no doubt. So it only counts
+        // when nothing was going on before and after the look at it.
+        let is_idle = || live.working().is_none();
+        let was_idle = is_idle();
+        let may_be_held = handover::may_be_held(self.store.dir());
+        let is_doubt = released == Some(false) || was_idle && is_idle();
         Now {
             control: state
                 .as_ref()
                 .map(|s| if s.is_taken() { "owner" } else { "agent" }),
-            // Also once the owner has returned control.
-            held: released == Some(false) && handover::may_be_held(self.store.dir()),
+            // Whoever has control, and also when the owner never took it.
+            held: may_be_held && is_doubt,
             released: released.filter(|_| state.is_some_and(|s| s.is_taken())),
             working: live.working(),
             waiting: self.desk.waiting(),

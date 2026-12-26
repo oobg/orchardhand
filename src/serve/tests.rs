@@ -4809,6 +4809,46 @@ async fn the_page_says_when_something_may_still_be_held_down() {
 }
 
 #[tokio::test]
+async fn the_page_says_so_too_when_the_owner_never_took_control() {
+    let window = window().await;
+    let (id, _) = connect(&window.store, Rights::ALL, "http://100.64.0.1/mcp");
+    let caller = Caller {
+        connection: id,
+        app: "Test".into(),
+    };
+    let tap = async || {
+        let look = window.desk.submit(caller.clone(), Order::Screenshot).await;
+        let Answer::View(seen) = look else {
+            panic!("no picture");
+        };
+        let tap = Order::Tap {
+            at: Point::new(0.25, 0.5).unwrap(),
+            press: Press::Once,
+            capture: seen.capture,
+            then: crate::serve::desk::Then::Nothing,
+        };
+        outcome(&window.desk.submit(caller.clone(), tap).await)
+    };
+    // A finger that is down because an agent taps is no doubt.
+    window.phone.trouble(Trouble::Slow);
+    let (tapped, now) = tokio::join!(tap(), async {
+        in_use(&window.phone).await;
+        assert!(handover::may_be_held(window.store.dir()));
+        window.until(|now| !now["working"].is_null()).await
+    });
+    assert_eq!((tapped, &now["held"]), (Outcome::Sent, &json!(false)));
+    let now = window.until(|now| now["working"].is_null()).await;
+    assert_eq!(now["held"], false);
+
+    window.phone.trouble(Trouble::Lift);
+    assert_eq!(tap().await, Outcome::Unknown);
+    let now = window.until(|now| now["held"] == true).await;
+    assert_eq!(now["control"], "agent");
+    handover::checked(window.store.dir()).unwrap();
+    window.until(|now| now["held"] == false).await;
+}
+
+#[tokio::test]
 async fn the_picture_comes_as_video_and_as_an_image() {
     let window = window().await;
     let mut video = window.get("/video").send().await.unwrap();

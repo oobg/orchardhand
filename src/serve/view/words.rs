@@ -232,6 +232,11 @@ const WORDS: &[(&str, &str, &str)] = &[
         "Picture of the iPhone's screen. What is on it is not read out.",
         "아이폰 화면을 보여 주는 그림입니다. 그림 안의 글은 읽어 드리지 못합니다.",
     ),
+    (
+        "picture_back",
+        "The picture of the screen is back.",
+        "화면 그림이 다시 나옵니다.",
+    ),
     ("closed", "The page is closed.", "페이지가 닫혔습니다."),
     (
         "no_picture",
