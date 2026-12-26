@@ -2829,6 +2829,10 @@ impl Session {
             still.map_err(|e| not_allowed(e.to_string()))
         };
         let (report, stopped) = self.watched_with(typing, still_allowed).await;
+        // Right before a key it only says that it was refused.
+        let is_refused = matches!(report.reason, Some(Reason::Refused(_)));
+        let refused = || self.still_permitted().and_then(|_| still_allowed()).err();
+        let stopped = stopped.or_else(|| is_refused.then(refused).flatten());
         let went = match report.outcome {
             Outcome::Sent => Some(Went::Out),
             Outcome::NotSent => Some(Went::Nowhere),

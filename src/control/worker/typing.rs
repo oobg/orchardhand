@@ -321,8 +321,12 @@ impl<C: Connect> Worker<C> {
                 state.started = true;
             }
             proof.sent += frame.starts;
+            // Nothing is waited for between this and the key. What is down is let go of when
+            // it fails.
             if std::ptr::eq(frame, &frames[0]) {
                 self.permitted()?;
+            } else if frame.down.iter().any(|key| !down.contains(key)) {
+                self.has_permit()?;
             }
             // The phone may have caught up during a wait, which only makes this less.
             *behind = frame.behind;

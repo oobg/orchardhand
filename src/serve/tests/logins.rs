@@ -1240,6 +1240,22 @@ async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
     assert!(typed < 5, "{typed}");
 }
 
+#[tokio::test]
+async fn a_login_that_ends_during_a_key_presses_no_other_and_says_why() {
+    for (is_taken, why) in [(true, "taken_over"), (false, "not_allowed")] {
+        let both = ready(Pretend::new(Duration::ZERO)).await;
+        let (store, dir) = (both.server.store.clone(), both.dir.clone());
+        both.server.phone.during_input(move || match is_taken {
+            true => drop(store.update(|s| s.take()).unwrap()),
+            false => drop(logins::remove(&dir, "Shop", Language::English).unwrap()),
+        });
+        let answer = both.ask(login()).await;
+        assert_eq!((answer.outcome, code(&answer)), (Ending::Unknown, why));
+        assert_eq!(both.server.phone.actions().len(), 1);
+        assert!(!both.server.phone.is_held());
+    }
+}
+
 /// Counts the messages while the login runs, and those until a second after its answer.
 async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
     let mut client = wire::connect(&both.dir).await.unwrap();

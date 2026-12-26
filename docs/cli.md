@@ -565,7 +565,10 @@ at its end. `ohand vault share com.example.shop` lets them use it again. [More a
   you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
   2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.
 - **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
-  If you agree there afterwards, nothing is typed.
+  If you agree there afterwards, nothing is typed. `ohand` asks for permission right before each key, and an entry that
+  you allow again is for new logins only. One key that has already passed this check can still go out after
+  `ohand vault remove`, and nothing takes back what the iPhone has already got. The command does not wait for the login
+  to stop.
 - **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
   `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
 - `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than

@@ -382,7 +382,8 @@ About the login itself:
 - The [activity log](access.md#activity-log) says which agent called `iphone_login` and whether it was sent. It has neither
   the entry nor a length. When 1Password gives nothing or the list is damaged, the terminal of the server says why.
 - Taking control, `ohand disconnect`, `ohand vault remove`, `ohand stop` and `ohand key lock` end a login. An agent that
-  leaves ends it too, but only before the first key.
+  leaves ends it too, but only before the first key. One key that has already passed the last check can still go out
+  after `ohand vault remove`, and nothing takes back what the iPhone has already got.
 
 ## Several steps at once
 

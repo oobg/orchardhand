@@ -578,6 +578,36 @@ async fn what_changes_while_the_owner_agrees_counts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_entry_that_is_allowed_anew_is_for_a_new_login() {
+    let mut all = Setting::with(Pretend {
+        takes: Duration::from_secs(5),
+        ..Pretend::default()
+    })
+    .await;
+    let dir = all.folder.0.clone();
+    let anew = async {
+        sleep(Duration::from_secs(3)).await;
+        logins::remove(&dir, "Shop", English).unwrap();
+        allow(&dir).await;
+    };
+    let (answer, ()) = tokio::join!(all.log_in(), anew);
+    all.assert_refused(&answer, "not_allowed");
+    let answer = all.log_in().await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(all.typed(), PASSWORD);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_from_an_earlier_version_still_allows_its_entries() {
+    let mut all = Setting::new().await;
+    let file = all.folder.0.join("vault.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("grants").is_some());
+    std::fs::write(&file, saved.to_string()).unwrap();
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_entry_is_not_tried_again_at_once() {
     let mut all = Setting::new().await;
     assert_eq!(all.log_in().await.outcome, Ending::Sent);
