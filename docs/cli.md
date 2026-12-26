@@ -80,6 +80,9 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - `ohand` finds out itself which keyboard is there.
 - It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
   read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
+- When the text in any field changed since you read the screen, nothing is typed and it ends with `field_text_changed`. So
+  you learn that a hidden text changed, but not which one or what it says. Fields that may be for a password are not
+  compared.
 
 On a real iPhone, a short text into a note took about 8 seconds, and 14 when `type` had to find out how the keyboard changes.
 Other apps were not tried. The swipe was only tried with a pretend iPhone.
@@ -972,13 +975,40 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
+### How the owner is asked
+
+**Only a yes that the owner gives themselves counts. What an agent says is no permission,** also when it says that the
+owner agreed. An agent only passes on that there is a new version.
+
+| Where | You hear of a new version | You can say yes |
+| --- | --- | --- |
+| In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
+| On the page on the iPhone | Not yet | Not yet |
+| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
+
+- The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.
+- For the page and the voice, it is not decided yet how `ohand` makes sure that the owner answers. Until then, both leave
+  the answer to the terminal.
+- `ohand` cannot tell who types in a terminal, so this is a rule for agents and not a lock.
+- On the computer of an agent in the cloud, `ohand update` only tells. How the owner says yes there is not decided yet.
+
 ### Install a new version
 
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, do not look any more, or say what is
 new. It speaks the language of the computer, English or Korean, and takes the letters on a Korean keyboard too. While it
 works, it says about every 30 seconds that it goes on. There is no option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
-otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
-`OHAND_HOST` names another one, because that may be the computer of an agent.
+otherwise says how to do it by hand.
+
+**On the computer of an agent it only tells.** `ohand` takes a computer for one when
+
+- it got its pairing with [`ohand pair --through`](guides/cloud-agent.md#4-agent-connect),
+- the iPhone was saved with `--proxy`, or
+- a variable such as `OHAND_HOST` names another iPhone than the saved one.
+
+It cannot know this when somebody [moved a pairing file](guides/cloud-agent.md#with-a-file-instead) to a computer that needs
+no proxy. There it asks as on your own computer, and says that only the owner may answer. It looks nothing up
+to find out, neither on the internet nor at the company that runs the computer.
 
 1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
    tell otherwise whether the new version works.

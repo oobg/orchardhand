@@ -673,7 +673,7 @@ async fn an_input_does_not_begin_when_nobody_can_tell_who_has_control() {
 }
 
 /// A text field that has the cursor, below the point 0.1 0.5, and the English keyboard.
-fn message_field(text: &str) -> RawTree {
+pub(super) fn message_field(text: &str) -> RawTree {
     let element = |name: &str, value: &str, traits| RawElement {
         name: Some(name.into()),
         value: Some(value.into()),
@@ -693,7 +693,7 @@ fn message_field(text: &str) -> RawTree {
     }
 }
 
-fn type_step(text: &str) -> Value {
+pub(super) fn type_step(text: &str) -> Value {
     json!({ "action": "type", "text": text })
 }
 
@@ -789,7 +789,7 @@ async fn a_text_that_no_key_can_make_is_named_by_its_step_and_not_repeated() {
     assert_eq!(server.phone.actions(), [""; 0]);
 }
 
-fn name_step(name: &str) -> Value {
+pub(super) fn name_step(name: &str) -> Value {
     json!({ "action": "tap", "name": name })
 }
 
@@ -1308,9 +1308,6 @@ async fn a_batch_taps_by_name_and_says_only_what_fits() {
             "{answer}"
         );
     }
-    let without = json!({ "steps": [name_step("12")] });
-    let answer = result(server.call("iphone_batch", without)).await;
-    assert_eq!(answer["structuredContent"]["outcome"], "not_sent");
     assert_eq!(server.phone.actions().len(), before);
 }
 

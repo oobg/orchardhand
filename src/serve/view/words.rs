@@ -296,6 +296,10 @@ const REASONS: &[(&str, &str)] = &[
         "누르기 전에 화면이 바뀌었습니다.",
     ),
     (
+        "The screen changed before the text.",
+        "글을 넣기 전에 화면이 바뀌었습니다.",
+    ),
+    (
         "The agent chose from a screen that it had read too long ago.",
         "에이전트가 너무 오래전에 읽은 화면에서 골랐습니다.",
     ),
