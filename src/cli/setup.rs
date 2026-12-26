@@ -38,7 +38,10 @@ use crate::{
     native::{self, Native, REMOTE_PAIRING_PORT},
     pair::{self, Event},
     phone::{Error, Result},
-    serve::{handover, state::Store},
+    serve::{
+        handover,
+        state::{SETTINGS, State, Store},
+    },
 };
 use telling::Telling;
 use words::{Line, Words};
@@ -758,6 +761,15 @@ impl<W: World> Flow<'_, W> {
             Stop::End(Words::with(Line::NotSaved, why))
         })?;
         self.world.say(&Line::Paired.into());
+        // If that fails, Settings stays closed, as for everyone who was here before.
+        if !has_pairings
+            && Store::open(self.dir)
+                .and_then(|store| store.update(State::guide_from_the_start))
+                .unwrap_or(false)
+        {
+            self.world
+                .say(&Words::with(Line::SettingsFromTheStart, SETTINGS));
+        }
         // Whoever guessed them cannot do anything with it, but setup would look for
         // their iPhone from now on.
         self.world.say(&Line::NotTyped.into());

@@ -621,6 +621,16 @@ impl State {
         self.guided.insert(bundle_id.to_owned());
     }
 
+    /// For someone new: agents may open Settings from the start. `false` when anything was
+    /// changed before, and then all stays as it is.
+    pub fn guide_from_the_start(&mut self) -> bool {
+        let is_untouched = *self == Self::default();
+        if is_untouched {
+            self.guide(SETTINGS);
+        }
+        is_untouched
+    }
+
     /// `false` when it was not protected.
     pub fn unprotect(&mut self, bundle_id: &str) -> bool {
         remove(&mut self.guided, bundle_id);

@@ -27,6 +27,7 @@ use orchardhand::{
     },
     pair::{Event, NOBODY, TOO_MANY},
     phone::{Error, Result},
+    serve::state::{SETTINGS, State, Store},
 };
 use tokio::{
     sync::Notify,
@@ -469,6 +470,7 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
             Line::NotThere,
             Line::Digits,
             Line::Paired,
+            Line::SettingsFromTheStart,
             Line::NotTyped,
             Line::Connecting,
             Line::Locked,
@@ -480,6 +482,54 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
     assert!(world.run(&folder).await);
     let lines = [Line::AlreadyPaired, Line::Connecting, Line::Connected];
     assert_eq!(world.lines(), lines);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_someone_new_starts_with_settings_that_agents_may_open() {
+    let settings = |folder: &Folder| {
+        let state = Store::open(&folder.0).unwrap().read().unwrap();
+        (state.is_protected(SETTINGS), state.may_open(SETTINGS))
+    };
+    let said = Line::SettingsFromTheStart;
+
+    // Also when a first try ended before the pairing.
+    let folder = Folder::new();
+    let world = Pretend::ready().there();
+    world.pairing_fails.set(true);
+    assert!(!world.run(&folder).await);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+    let world = Pretend::ready();
+    assert!(world.run(&folder).await);
+    assert_eq!((world.count(said), settings(&folder)), (1, (true, true)));
+
+    // Whoever closes it again is not overruled by the next pairing.
+    let store = Store::open(&folder.0).unwrap();
+    store.update(|s| s.protect(SETTINGS.into())).unwrap();
+    assert!(world.run_with(&folder, true).await);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+
+    // An iPhone was there before, without any rules of the owner.
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend::ready();
+    assert!(world.run_with(&folder, true).await);
+    assert_eq!(world.pairs.get(), 1);
+    assert_eq!((world.count(said), settings(&folder)), (0, (true, false)));
+
+    // The owner changed the rules before the first iPhone.
+    for (change, expected) in [
+        (State::protect as fn(&mut State, String), (true, false)),
+        (|s, _| assert!(s.unprotect(SETTINGS)), (false, true)),
+    ] {
+        let folder = Folder::new();
+        let store = Store::open(&folder.0).unwrap();
+        store
+            .update(|s| change(s, "com.example.bank".into()))
+            .unwrap();
+        let world = Pretend::ready();
+        assert!(world.run(&folder).await);
+        assert_eq!((world.count(said), settings(&folder)), (0, expected));
+    }
 }
 
 #[tokio::test(start_paused = true)]

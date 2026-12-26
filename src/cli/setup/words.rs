@@ -190,6 +190,9 @@ lines! {
     NotTyped
         "If you did not type digits just now, press Control-C and run `{ohand} setup --pair-again`."
         "방금 숫자를 넣은 적이 없으면 Control-C를 누르고 `{ohand} setup --pair-again` 명령을 실행하세요.";
+    SettingsFromTheStart
+        "Agents can open Settings for you and read a part of it, but they cannot change a setting. To keep them out, run `{ohand} protected add {detail}`."
+        "에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있지만, 설정을 바꿀 수는 없습니다. 막으려면 `{ohand} protected add {detail}` 명령을 실행하세요.";
     AlreadyPaired
         "Your iPhone is already paired."
         "아이폰은 이미 페어링되어 있습니다.";

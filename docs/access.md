@@ -275,8 +275,14 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it.
-You change the setting yourself. No other protected app can be opened like this.
+**Settings can be opened for you.** Agents can then open it, and read a part of it. You change the setting yourself. No
+other protected app can be opened like this.
+
+- **It is on from the start** when `ohand setup` made your first pairing and said so.
+- **Otherwise it is off**, and an update does not turn it on. You do that with `ohand protected guide com.apple.Preferences`.
+- `ohand protected add com.apple.Preferences` turns it off. `ohand protected list` shows how it is.
+
+While it is on:
 
 - **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
   `ohand give`.
@@ -293,8 +299,8 @@ You change the setting yourself. No other protected app can be opened like this.
   that somebody types there, this ends at once. After you ran `ohand give` while Settings was in front, agents can leave it
   for 5 minutes. All of this ends as soon as `ohand` sees another app in front. Otherwise you leave Settings yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
-- `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
-  read the rules while this is on, and refuses everything.
+- Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
+  rules while it is on, and refuses everything.
 
 ### Links
 

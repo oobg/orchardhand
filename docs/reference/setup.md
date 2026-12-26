@@ -15,6 +15,8 @@ It goes through these steps:
 2. Your iPhone is in Tailscale and online.
 3. The iPhone is paired. If not, you choose **Pair with orchardhand** on the iPhone, type its passcode there, and then the
    6 digits from the computer. Both have to be on the same Wi-Fi for this.
+   With the first pairing on this computer, agents may [open Settings for you](../access.md#protected-apps) from then on. Setup
+   says so, and how to keep them out. If you used `ohand` before, or changed its rules, Settings stays as it was.
 4. The iPhone that was paired is found in Tailscale and saved, as with `ohand use`. If several of your iPhones or iPads
    are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
    when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
