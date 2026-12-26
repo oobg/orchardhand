@@ -4532,6 +4532,39 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
     }
 }
 
+/// A stop asks the phone nothing more. So a tap is certain only when the phone has already
+/// said what was in front after it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_leaves_a_quick_tap_certain_only_after_its_answer() {
+    for (name, events, front_delay, outcome, done) in [
+        ("while the finger is down", 3, 0, Outcome::Unknown, 1),
+        ("before the answer", 4, 100, Outcome::Unknown, 1),
+        ("after the answer", 4, 0, Outcome::NotSent, 2),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        let batch = many_points(&phone, &control, 6).await;
+        let before = at(&phone).events.len();
+        let task = tokio::spawn({
+            let control = control.clone();
+            async move { control.batch(batch).await }
+        });
+        let sent = || at(&phone).events.len() - before;
+        wait_while!(sent() < 3, Duration::from_millis(1));
+        at(&phone).front_delay = Duration::from_millis(front_delay);
+        wait_while!(sent() < events, Duration::from_millis(1));
+        // Less than a finger stays down, and less than the time between two taps.
+        sleep(Duration::from_millis(20)).await;
+        assert!(control.stop().await);
+        let report = task.await.unwrap();
+        let stopped = report.stopped.unwrap();
+        assert_eq!(stopped.report.reason, Some(Reason::Interrupted), "{name}");
+        assert_eq!(stopped.report.outcome, outcome, "{name}");
+        assert_eq!(report.done.len(), done, "{name}");
+        assert_eq!(sent(), 4, "{name}");
+    }
+}
+
 // --- Handing over ---
 
 const DONE: HandOver = HandOver {
