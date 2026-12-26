@@ -16,7 +16,7 @@ use super::{
     preset, revealed, saved,
     setup::words::{Line, Words},
     steps::{Draft, Kept, MOST, blank, quoted},
-    terminal::letter,
+    terminal::is_yes,
     why,
 };
 use crate::{
@@ -171,8 +171,7 @@ impl Asking<'_> {
     }
 
     async fn agrees(&mut self, line: Line, detail: &str) -> Option<bool> {
-        let answer = letter(&self.ask(line, detail).await?);
-        Some(matches!(answer.as_str(), "y" | "yes"))
+        Some(is_yes(&self.ask(line, detail).await?))
     }
 }
 

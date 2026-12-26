@@ -14,9 +14,13 @@ use std::{
 use serde::Deserialize;
 
 use super::{answer::Why, reason::Code};
-use crate::serve::state::{Marks, State, has, is_guided};
+use crate::{
+    app_link::{self, Checked, Refused},
+    serve::state::{Marks, State, has, is_guided},
+};
 
 const VERSION: u32 = 1;
+pub const NO_LINK: &str = "the owner protects this app, and it may only be opened without a link";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Policy {
@@ -121,6 +125,23 @@ impl Rules {
     /// on again.
     pub fn asked_at(&mut self, pauses: u64) {
         self.asked = Some(pauses);
+    }
+
+    /// Checks a link from an agent. `app` has to be the bundle ID.
+    pub fn check_link(&self, app: &str, link: &str) -> Result<Checked, Why> {
+        if !self.permit()?.may_follow_links(app) {
+            return Err(Why::new(Code::Protected, NO_LINK));
+        }
+        let allowed = app_link::saved::read(self.folder());
+        allowed
+            .and_then(|allowed| app_link::check(app, link, &allowed))
+            .map_err(|refused| {
+                let code = match refused {
+                    Refused::App | Refused::Link | Refused::Scheme => Code::Invalid,
+                    _ => Code::LinkNotAllowed,
+                };
+                Why::new(code, refused.to_string())
+            })
     }
 
     /// The folder that the rules are in.

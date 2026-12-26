@@ -1,5 +1,5 @@
-//! Every sentence of `ohand setup`, `ohand invite` and `ohand pair --for-agent`, in each
-//! language, side by side.
+//! Every sentence of `ohand setup`, `ohand invite`, `ohand update` and
+//! `ohand pair --for-agent`, in each language, side by side.
 //!
 //! They are meant to be heard: whole sentences, one or two at a time, and never a key
 //! or the text of an invitation. Only a few name a device, where
@@ -431,8 +431,8 @@ lines! {
         "Agents have control again. It is not known whether the one that used the iPhone stopped before. To stop everything, run `{ohand} take`."
         "에이전트가 다시 아이폰을 쓸 수 있습니다. 전에 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 모두 멈추려면 `{ohand} take` 명령을 실행하세요.";
     AgentStays
-        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
-        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the number from there."
+        "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     InviteStopped
         "Stopped. The invitation is worth nothing now."
         "멈췄습니다. 이 초대는 이제 쓸 수 없습니다.";
@@ -572,8 +572,8 @@ lines! {
         "The invitation for {detail} came a second time, so its agent was disconnected. If the agent did not do that itself, someone else has the text."
         "{detail}에게 준 초대가 두 번 들어와서 그 에이전트의 연결을 끊었습니다. 에이전트가 직접 한 일이 아니라면 다른 사람이 초대 글을 가지고 있습니다.";
     InvitationUsed
-        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
-        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the number from there."
+        "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     MayBeHeld
         "A finger or key may still be down on the iPhone, because the iPhone did not confirm that it was lifted. If you cannot see the screen, restart the iPhone. Otherwise look at it."
         "아이폰에 손가락이나 키가 눌린 채로 남았을 수 있습니다. 화면을 볼 수 없으면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인하세요.";
@@ -684,6 +684,12 @@ lines! {
     NothingProtected
         "No app is protected."
         "보호하는 앱이 없습니다.";
+    NoLinks
+        "You allow no links. Agents can still open a search in Maps."
+        "허락한 링크가 없습니다. 지도 검색 링크는 에이전트가 그래도 열 수 있습니다.";
+    LinkTakenBack
+        "Agents can no longer open these links in {detail}."
+        "이제 에이전트가 {detail} 앱에서 이 링크를 열 수 없습니다.";
     SettingsGuided
         "Agents may open Settings for you now, and read a part of it. They cannot change a setting."
         "이제 에이전트가 설정 앱을 대신 열고 그 일부를 읽을 수 있습니다. 설정을 바꿀 수는 없습니다.";
@@ -697,14 +703,17 @@ lines! {
         "You have control. To return it to the agents, run `{ohand} give`."
         "지금은 에이전트가 아이폰을 쓸 수 없습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
     OneAgent
-        "This agent is called {detail}."
-        "에이전트의 이름은 {detail}입니다.";
+        "This is {detail}."
+        "에이전트 {detail}입니다.";
     NoAgent
         "No agent is connected to this iPhone."
         "이 아이폰에 연결된 에이전트가 없습니다.";
     ToDisconnect
-        "To disconnect one, run `{ohand} disconnect` with its ID."
-        "연결을 끊으려면 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+        "To disconnect one, run `{ohand} disconnect` with its number."
+        "연결을 끊으려면 번호를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
+    Disconnecting
+        "Disconnecting {detail}."
+        "{detail}의 연결을 끊습니다.";
     AgentsGone
         "Number of agents disconnected: {detail}."
         "연결을 끊은 에이전트는 {detail}개입니다.";
@@ -776,6 +785,71 @@ lines! {
     InviteLater
         "To let an agent use it, run `{ohand} invite` in a terminal."
         "에이전트가 쓰게 하려면 터미널에서 `{ohand} invite` 명령을 실행하세요.";
+
+    // A new version.
+    UpdateAsks
+        "ohand {detail} is out. To install it now, type y and press Return. In the same way, l means later, s skips this version, n stops looking for new versions, and w tells you what is new."
+        "ohand의 새 버전은 {detail}입니다. 지금 설치하려면 y를 넣고 Return을 누르세요. 나중에 하려면 l, 이 버전을 건너뛰려면 s, 새 버전을 더 찾지 않으려면 n, 무엇이 바뀌었는지 알려면 w를 넣고 Return을 누르세요.";
+    UpdateNotUnderstood
+        "I did not understand that."
+        "알아듣지 못했습니다.";
+    UpdateLetters
+        "Type y to install it, l for later, s to skip it, n to stop looking, or w for what is new. Then press Return."
+        "설치하려면 y, 나중에 하려면 l, 건너뛰려면 s, 더 찾지 않으려면 n, 바뀐 점을 알려면 w를 넣고 Return을 누르세요.";
+    UpdateNews
+        "It is only installed when it is proven that it was built from the public code. When it does not work here, the version that you have comes back. What is new is on this page. {detail}"
+        "공개된 코드로 만든 것이 확인될 때만 설치합니다. 여기서 되지 않으면 지금 버전으로 되돌립니다. 바뀐 점은 이 주소에 있습니다. {detail}";
+    UpdateLater
+        "Nothing was changed. To be asked again, run `{ohand} update`."
+        "바뀐 것은 없습니다. 다시 하려면 `{ohand} update` 명령을 실행하세요.";
+    UpdateSkipped
+        "ohand does not mention {detail} any more."
+        "이 버전은 이제 알리지 않습니다. 건너뛴 버전은 {detail}입니다.";
+    UpdateOff
+        "ohand does not look for new versions any more. To look yourself, run `{ohand} update`. To begin again, run `{ohand} update on`."
+        "이제 새 버전을 찾지 않습니다. 직접 찾아보려면 `{ohand} update` 명령을 실행하세요. 다시 저절로 찾게 하려면 `{ohand} update on` 명령을 실행하세요.";
+    UpdateOn
+        "ohand looks for a new version once a day."
+        "하루에 한 번 새 버전을 찾습니다.";
+    UpdateBegins
+        "First I check that the version that you have works. When something takes long, I say every {detail} seconds that I am still at it."
+        "먼저 지금 버전이 잘 되는지 확인합니다. 오래 걸리면 {detail}초마다 아직 하고 있다고 말하겠습니다.";
+    UpdateWaits
+        "Something is still running on the iPhone. I wait for it, at most {detail} minutes."
+        "아이폰에서 아직 하고 있는 일이 있습니다. 끝날 때까지 최대 {detail}분 기다리겠습니다.";
+    UpdateGets
+        "Now I get the new version and check who built it. How long that takes depends on your connection."
+        "이제 새 버전을 내려받아 누가 만들었는지 확인합니다. 걸리는 시간은 인터넷 속도에 따라 다릅니다.";
+    UpdateInstalls
+        "Installing {detail}. Until it runs, agents cannot use the iPhone."
+        "이제 설치합니다. 새 버전이 켜질 때까지 에이전트는 아이폰을 쓸 수 없습니다. 설치하는 버전은 {detail}입니다.";
+    UpdateTries
+        "Then it has to reach the iPhone. If it cannot do that within {detail} minutes, the version that you have comes back."
+        "설치한 다음 아이폰에 연결해 봅니다. {detail}분 안에 연결되지 않으면 지금 버전으로 되돌립니다.";
+    UpdateGoesOn
+        "I am still at it."
+        "아직 하고 있습니다.";
+    UpdateHalfway
+        "Wait a moment. Ending now would leave it halfway."
+        "잠시 기다리세요. 지금 멈추면 설치가 중간에 끊깁니다.";
+    UpdateDone
+        "ohand {detail} is installed and works."
+        "설치를 마쳤고 잘 됩니다. 이제 버전은 {detail}입니다.";
+    UpdateDoneUnseen
+        "ohand {detail} is installed. Nobody knows yet whether it reaches the iPhone, because the server does not connect while you have control."
+        "설치를 마쳤습니다. 이제 버전은 {detail}입니다. 아이폰을 되찾은 동안에는 서버가 연결하지 않아서, 아이폰에 연결되는지는 아직 모릅니다.";
+    UpdateGoesBack
+        "The new version does not work here. Putting the old one back."
+        "새 버전이 여기서 되지 않습니다. 전 버전으로 되돌리고 있습니다.";
+    UpdateControlStays
+        "You still have control. Look at the iPhone, and then run `{ohand} give` to return it."
+        "아직 에이전트는 아이폰을 쓸 수 없습니다. 아이폰을 확인한 다음, 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+    UpdateMayMove
+        "You have control, but I cannot tell whether everything stopped. Something may still move on the iPhone."
+        "아이폰을 되찾았지만 모두 멈췄는지는 알 수 없습니다. 아이폰에서 무언가 아직 움직일 수 있습니다.";
+    UpdateNoControl
+        "I could not take control, so agents may use the iPhone meanwhile."
+        "아이폰을 되찾지 못했습니다. 그동안 에이전트가 아이폰을 쓸 수 있습니다.";
 }
 
 /// One line, ready to be said in any language.

@@ -241,6 +241,10 @@ pub enum Command {
         /// printed. Swipes only if the screen still says the same, and once for each number
         #[arg(long, value_name = "SCREEN", conflicts_with_all = ["time", "hold", "zone", "capture"])]
         screen: Option<String>,
+        /// With --screen: also print what the screen says afterwards, with its number for the
+        /// next swipe
+        #[arg(long, requires = "screen", conflicts_with = "image")]
+        read: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -342,6 +346,9 @@ pub enum Command {
     Open {
         /// A bundle ID like com.apple.calculator, or the app's name. It may be written as it sounds in Korean: 노션
         app: String,
+        /// A link for this app to open, such as https://maps.apple.com/?q=coffee for com.apple.Maps. It needs the bundle ID
+        #[arg(long)]
+        link: Option<String>,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
@@ -1118,10 +1125,13 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             }
         }
         Command::Stop => {
-            let text = if keeper::stop(&dir).await? {
-                "Closed the connection."
-            } else {
-                "No connection was open."
+            let text = match keeper::stop_unless_served(&dir).await? {
+                keeper::Stopped::Ended => "Closed the connection.",
+                keeper::Stopped::None => "No connection was open.",
+                keeper::Stopped::Refused(_) if keeper::end_login(&dir).await => {
+                    "Ended the login. The password may be typed already, so look at the iPhone. `ohand serve` goes on and keeps the connection."
+                }
+                keeper::Stopped::Refused(why) => return Err(Error::Invalid(why)),
             };
             println!("{text}");
             return Ok(ExitCode::SUCCESS);
@@ -1160,21 +1170,22 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             json,
         } => return show_history(&dir, action, limit, json),
         Command::Update { action } => {
-            let said: &str = match action {
+            let terminal = Terminal::of_a_command();
+            let said = match action {
                 Some(UpdateAction::Off) => {
                     versions::switch(&dir, false)?;
-                    "ohand does not look for new versions any more. `ohand update` still does."
+                    Line::UpdateOff
                 }
                 Some(UpdateAction::On) => {
                     versions::switch(&dir, true)?;
-                    "ohand looks for a new version once a day."
+                    Line::UpdateOn
                 }
                 None => {
-                    update::run(&dir, &Terminal::new()).await?;
+                    update::run(&dir, &terminal).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
             };
-            println!("{said}");
+            terminal.say(&said.into());
             return Ok(ExitCode::SUCCESS);
         }
         Command::Keep => {
@@ -1645,7 +1656,7 @@ impl By {
     ) -> Result<Answer> {
         match self {
             Self::Itself(waits) => Ok(waits.wait(began).await),
-            Self::Iphone(address, None) => ask_and(dir, address, request, began).await,
+            Self::Iphone(address, None) => ask_since(dir, address, request, None, began).await,
             Self::Iphone(address, Some(waits)) => {
                 let waited = waits.wait(began).await;
                 if waited.outcome != Ending::Ok {
@@ -1682,18 +1693,48 @@ async fn run_named(
 }
 
 async fn ask(dir: &Path, address: &Address, request: &Request) -> Result<Answer> {
-    ask_and(dir, address, request, &|| {}).await
+    ask_since(dir, address, request, None, &|| {}).await
 }
 
-async fn ask_and(
+/// For a command that asks several times. Once the owner took control, none of the later
+/// requests is carried out, even if control was returned before it.
+struct Asker<'a> {
+    dir: &'a Path,
+    address: &'a Address,
+    /// How often the owner had taken control when the first request came.
+    since: Option<u64>,
+}
+
+impl<'a> Asker<'a> {
+    fn new(dir: &'a Path, address: &'a Address) -> Self {
+        Self {
+            dir,
+            address,
+            since: None,
+        }
+    }
+
+    async fn ask(&mut self, request: &Request) -> Result<Answer> {
+        if self.since.is_none() {
+            match Rules::in_folder(self.dir.to_owned()).arrive() {
+                Ok(since) => self.since = Some(since),
+                Err(why) => return Ok(Answer::refused(request, why)),
+            }
+        }
+        ask_since(self.dir, self.address, request, self.since, &|| {}).await
+    }
+}
+
+async fn ask_since(
     dir: &Path,
     address: &Address,
     request: &Request,
+    since: Option<u64>,
     began: &(dyn Fn() + Sync),
 ) -> Result<Answer> {
     let say = |message: &str| eprintln!("{message}");
     let stop = CancellationToken::new();
-    let asked = keeper::ask_until(&stop, dir, address, request, &say, began);
+    let asked = keeper::ask_until(&stop, dir, address, request, since, &say, began);
     let stops = async {
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
@@ -1730,10 +1771,10 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
 /// IDs have a dot, and names never do.
 fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     let mut apps: Vec<&mut String> = match request {
-        Request::Open { app, .. } => vec![app],
+        Request::Open { app, .. } | Request::Follow { app, .. } => vec![app],
         Request::Batch { steps, .. } => {
             let each = steps.iter_mut().filter_map(|step| match step {
-                answer::Move::Open { app } => Some(app),
+                answer::Move::Open { app, .. } => Some(app),
                 _ => None,
             });
             each.collect()
@@ -2659,6 +2700,7 @@ fn request(command: Command) -> Result<Asked> {
             time,
             hold,
             screen,
+            read,
             zone: _,
             look,
             out,
@@ -2666,7 +2708,12 @@ fn request(command: Command) -> Result<Asked> {
             let path = swipe_path(&path, time, hold)?;
             let show = look.image.is_some();
             let request = match (screen, path) {
-                (Some(screen), answer::Path::Way(way)) => Request::SwipeRead { way, screen, show },
+                (Some(screen), answer::Path::Way(way)) => Request::SwipeRead {
+                    way,
+                    screen,
+                    show,
+                    read,
+                },
                 (Some(_), _) => {
                     return Err(Error::Invalid(
                         "--screen is only for a swipe up or down. Between two points, a swipe \
@@ -2759,9 +2806,18 @@ fn request(command: Command) -> Result<Asked> {
             };
             (Request::Login { entry, submit }, None, out)
         }
-        Command::Open { app, image, out } => {
+        Command::Open {
+            app,
+            link,
+            image,
+            out,
+        } => {
             let show = image.is_some();
-            (Request::Open { app, show }, image, out)
+            let request = match link {
+                Some(link) => Request::Follow { app, link, show },
+                None => Request::Open { app, show },
+            };
+            (request, image, out)
         }
         Command::Home { image, out } => {
             let request = Request::Go {
@@ -3020,7 +3076,7 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
-    if answer.screen.is_some() {
+    if answer.screen.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::CHOOSE_AGAIN.into());
     }
     if answer.list.is_some() && answer.outcome == Ending::NotSent {

@@ -161,7 +161,7 @@ pub const MORE: &[More] = &[
         group: "Connect",
         notes: &[
             "The next command connects again. Without it, the connection closes 30 minutes after the last command.",
-            "It does not end `ohand serve`. While that runs, the commands use its connection.",
+            "It does not end `ohand serve`. While that runs, the commands use its connection, and this only ends an `ohand login` that is running.",
         ],
         examples: &["ohand stop"],
         ..NONE
@@ -468,7 +468,7 @@ pub const MORE: &[More] = &[
         fields: INPUT,
         notes: &[
             "`up` moves the finger up, so it shows what is further down.",
-            "Without a picture, give up or down the number from `ohand screen` with --screen. It swipes only if the screen still says the same. Afterwards read the screen again, because each number is good for one swipe.",
+            "Without a picture, give up or down the number from `ohand screen` with --screen. It swipes only if the screen still says the same. Each number is good for one swipe. Add --read to get what the screen says afterwards, with the next number.",
             "To drag sideways, give two points: X1 Y1 X2 Y2.",
             "While apps are protected, begin between 0.08 and 0.95 of the height. A swipe from the top or bottom edge opens something of iOS over the app, and ohand cannot tell what that shows.",
             "--in swipes inside of a zone, so it scrolls that part and not the page around it. Name one with `ohand zone set`.",
@@ -476,7 +476,7 @@ pub const MORE: &[More] = &[
         ],
         examples: &[
             "ohand swipe up --image now.png",
-            "ohand swipe up --screen 7f3a9c21-12",
+            "ohand swipe up --screen 7f3a9c21-12 --read",
             "ohand swipe up --in feed",
             "ohand swipe 0.9 0.5 0.1 0.5 --image now.png",
             "ohand swipe 0.5 0.7 0.5 0.4 --time 1",
@@ -617,7 +617,8 @@ pub const MORE: &[More] = &[
             "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
             "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
-            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account. Not while `ohand serve` runs.",
+            "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
+            "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
         examples: &["ohand login Shop", "ohand login Shop --return"],
         ..NONE
@@ -657,9 +658,11 @@ pub const MORE: &[More] = &[
         notes: &[
             "Works from any app. The app continues where it was left, for a messenger in the last chat.",
             "sent without a reason means that the app is in front.",
+            "--link has the app open a link, and needs the app's bundle ID or an alias. A search in Maps works. Other links work when the owner allowed them for this app. The iPhone does not say when an app ignores a link, so look at the screen.",
         ],
         examples: &[
             "ohand open calculator --image now.png",
+            "ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.png",
             "ohand open com.apple.Preferences --image now.png",
         ],
         ..NONE
@@ -1223,7 +1226,7 @@ pub const MORE: &[More] = &[
     More {
         command: "disconnect",
         group: "For the owner: agents that use the MCP server",
-        examples: &["ohand disconnect --all"],
+        examples: &["ohand disconnect 1", "ohand disconnect --all"],
         ..NONE
     },
     More {
@@ -1292,6 +1295,35 @@ pub const MORE: &[More] = &[
         command: "protected remove",
         notes: &["Only the owner runs this."],
         examples: &["ohand protected remove com.example.bank"],
+        ..NONE
+    },
+    More {
+        command: "links",
+        group: "For the owner: agents that use the MCP server",
+        notes: &["Also counts for the commands here. Only the owner changes the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links list",
+        notes: &["A search in Maps is always allowed and not on the list."],
+        examples: &["ohand links list"],
+        ..NONE
+    },
+    More {
+        command: "links allow",
+        notes: &[
+            "Only the owner runs this. It asks a question at a terminal, and only a typed yes counts.",
+            "It allows every link of this kind in this app, for all agents, and an app can do something at once with a link.",
+            "Known links that call, write, pay, install, sign in, run a shortcut or change a setting are refused. So are web addresses and links to browsers.",
+        ],
+        examples: &["ohand links allow com.example.notes notes-example"],
+        ..NONE
+    },
+    More {
+        command: "links remove",
+        notes: &["Only the owner runs this."],
+        examples: &["ohand links remove com.example.notes notes-example"],
         ..NONE
     },
     More {
