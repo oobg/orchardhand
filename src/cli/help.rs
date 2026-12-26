@@ -135,10 +135,13 @@ pub const MORE: &[More] = &[
         notes: &[
             "Asks the connection that is open already, or else connects for a moment: to the saved iPhone, or over the cable when none is saved. --verbose shows where connecting stops.",
             "Says how the iPhone is reached, whether it is locked, the battery, and why it cannot be reached with one next step. What nobody could tell is `unknown`, or null in JSON. It never shows an address.",
+            "If the developer image needs mounting, connecting can download missing files from a public mirror and ask Apple for a signature using the iPhone's chip ID. This can happen before the tap question.",
+            "--read checks an app screen without showing it. --try-seven also asks before tapping 7 once in an empty Calculator. Only in a terminal, on the saved iPhone. Neither check works over a cable or through a runner.",
             "`connected` in JSON says whether there is a connection. `reason` can still be there, for example when the iPhone is locked.",
         ],
         fields: &[
             "connected",
+            "checks",
             "way",
             "online",
             "locked",

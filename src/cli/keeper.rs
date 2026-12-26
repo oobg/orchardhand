@@ -1173,6 +1173,12 @@ async fn pass(
         let heard = converse(stop, &mut keeper, &message(asked), request, say, began).await?;
         match heard {
             Heard::Answer(answer) => return Ok(*answer),
+            // One agreement covers one request, even if the process never
+            // acknowledged it or was handing the connection to another one.
+            Heard::HandingOver(_) | Heard::Nothing(_) if matches!(request, Request::TrySeven) => {
+                let why = Why::new(Code::Stopped, "the check ended without an answer");
+                return Ok(interrupted(request, why));
+            }
             // It must not begin at the next one.
             Heard::HandingOver(_) if stop.is_cancelled() => {
                 return Ok(Answer::refused(request, before_its_turn()));

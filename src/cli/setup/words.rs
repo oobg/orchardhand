@@ -265,11 +265,14 @@ lines! {
         "The way to your iPhone goes through a Tailscale relay, so this can be slow. It may be faster with the iPhone on the same Wi-Fi as this computer."
         "아이폰과 이 컴퓨터가 Tailscale의 중계 서버를 거쳐 이어져 있어서 느릴 수 있습니다. 둘을 같은 와이파이에 두면 빨라질 수 있습니다.";
     Connected
-        "Connected to your iPhone."
-        "아이폰에 연결했습니다.";
+        "Connected to your iPhone. I got a picture, but did not check screen reading or input."
+        "아이폰에 연결했습니다. 화면 사진은 받았지만 화면 읽기와 실제 조작은 확인하지 않았습니다.";
+    TrySeven
+        "Press 7 once if Calculator is open at zero with no calculation in progress? Type y and press Return to agree."
+        "계산기가 열려 있고 진행 중인 계산 없이 0이 표시되면 7을 한 번 누를까요? 동의하면 y를 넣고 Return을 누르세요.";
     ConnectedUnseen
-        "Connected to your iPhone. An app that you protect may be open, so I did not look at the screen."
-        "아이폰에 연결했습니다. 보호한 앱이 열려 있을 수 있어 화면은 보지 않았습니다.";
+        "Connected to your iPhone. I did not look at the screen or test input. Open an unprotected app to check screen reading."
+        "아이폰에 연결했습니다. 화면 읽기와 실제 조작은 확인하지 않았습니다. 화면 읽기를 확인하려면 보호하지 않은 앱을 여세요.";
     Locked
         "The iPhone is locked. Unlock it."
         "아이폰이 잠겨 있습니다. 잠금을 푸세요.";
@@ -549,8 +552,8 @@ lines! {
         "Your agent can use the iPhone while this window is open."
         "이 창이 열려 있는 동안 에이전트가 아이폰을 쓸 수 있습니다.";
     AllSet
-        "Your agent just used your iPhone, so you are all set. To take the iPhone back at any time, run `{ohand} take`."
-        "에이전트가 방금 아이폰을 썼습니다. 준비가 끝났습니다. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+        "Your agent sent input. Ask it what changed on the screen. To take the iPhone back at any time, run `{ohand} take`."
+        "에이전트가 입력을 보냈습니다. 화면에서 무엇이 바뀌었는지 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     OnlyBegan
         "Your agent used your iPhone, but I did not see that it pressed 7. Ask it what happened. To take the iPhone back at any time, run `{ohand} take`."
         "에이전트가 아이폰을 썼지만, 7을 눌렀는지는 확인하지 못했습니다. 어떻게 됐는지 에이전트에게 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";

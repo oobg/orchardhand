@@ -39,7 +39,7 @@ Only you can unlock it again.
 
 ## When something does not work
 
-`ohand status` says whether the iPhone can be controlled, and if not, [why and what to do](../reference/status.md).
+`ohand status` checks the connection. [Check screen reading or one tap](../reference/status.md#before-inviting-an-agent) separately.
 `ohand help results` explains every reason that a command can give.
 
 ## What to expect

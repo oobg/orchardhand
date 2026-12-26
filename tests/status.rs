@@ -558,3 +558,194 @@ fn hears_the_owner_after_a_letter_that_was_half_erased() {
     let _ = setup.kill();
     setup.wait().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_is_optional_and_leaves_the_screen_out() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    #[cfg(unix)]
+    tailscale(&folder, "echo '{}'");
+    let plain = text(&status(&folder, &[]).await.stdout);
+    assert!(plain.contains("Input not checked."), "{plain}");
+    assert_eq!(phone.at().trees, 0);
+    let read = async || {
+        let out = status(&folder, &["--read", "--json"]).await;
+        let said = text(&out.stdout);
+        for private in ["Notes", "Password", "Save", common::APP, "hunter2"] {
+            assert!(!said.contains(private), "{said}");
+        }
+        let report: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(report["checks"]["input"], "unchecked");
+        report["checks"]["screen"].clone()
+    };
+    assert_eq!(read().await, "read");
+    let said = text(&status(&folder, &["--try-seven"]).await.stdout);
+    assert!(said.contains("Run this in a terminal"), "{said}");
+    folder.protect(false, &[common::APP]);
+    assert_eq!(read().await, "blocked");
+    folder.rules(true);
+    assert_eq!(read().await, "blocked");
+    folder.rules(false);
+    phone.at().front = orchardhand::control::Front::Locked;
+    assert_eq!(read().await, "unchecked");
+    let p = phone.at();
+    assert_eq!((p.trees, p.captures, p.keys), (2, 0, 0));
+    assert!(p.touches.is_empty() && p.buttons.is_empty() && p.launched.is_empty());
+}
+
+/// The entire conversation with the local process. No login, invitation, audio,
+/// picture or screen contents go either way. A delivery receipt alone is not proof.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
+    use orchardhand::cli::{
+        answer::{Answer, Ending, Request},
+        devices::Found,
+        wire::{self, FromKeeper, ToKeeper},
+    };
+    use std::io::{BufRead, Write};
+
+    for (reply, result, wanted) in [
+        ("n", "declined", "Input not checked."),
+        ("", "declined", "Input not checked."),
+        ("y", "sent", "Tap unconfirmed."),
+        ("y", "lost", "Tap unconfirmed."),
+        ("y", "handover", "Tap unconfirmed."),
+        ("y", "refused", "No tap sent."),
+        ("y", "changed", "Calculator changed from zero to seven."),
+    ] {
+        let folder = Folder::new();
+        common::save(&folder);
+        tailscale(&folder, "echo '{}'");
+        let file = folder.0.join("state.json");
+        let before = std::fs::read(&file).unwrap();
+        let mut listener = wire::Listener::open(&folder.0).unwrap();
+        let mut command = for_tailscale(&folder, &["status", "--try-seven"]);
+        let terminal = tokio::task::spawn_blocking(move || {
+            let (ours, theirs) = common::terminal();
+            let mut child = command
+                .env("LC_ALL", "en_US.UTF-8")
+                .stdin(theirs.try_clone().unwrap())
+                .stdout(theirs)
+                .spawn()
+                .unwrap();
+            drop(command);
+            let mut reader = std::io::BufReader::new(ours);
+            let mut said = String::new();
+            while let Ok(1..) = reader.read_line(&mut said) {
+                if said.trim_end().ends_with("press Return to agree.") {
+                    writeln!(reader.get_mut(), "{reply}").unwrap();
+                }
+            }
+            assert!(child.wait().unwrap().success());
+            said
+        });
+        let mut calls = Vec::new();
+        let serve = async {
+            loop {
+                let mut client = listener.accept().await.unwrap();
+                let Ok((request, data)) = wire::receive::<ToKeeper>(&mut client).await else {
+                    continue;
+                };
+                assert!(data.is_empty());
+                let response = match request {
+                    ToKeeper::Check { .. } => {
+                        calls.push("connection");
+                        let mut found = Found::new("saved", "tailscale");
+                        found.connected = true;
+                        FromKeeper::Described(found)
+                    }
+                    ToKeeper::Work {
+                        request: Request::CheckScreen,
+                        ..
+                    } => {
+                        calls.push("read");
+                        FromKeeper::Done(Box::new(Answer::new(Ending::Ok, None)))
+                    }
+                    ToKeeper::Work {
+                        request: Request::TrySeven,
+                        ..
+                    } => {
+                        calls.push("tap");
+                        assert_eq!(calls.len(), 3, "a second request after {result}");
+                        match result {
+                            "lost" => continue,
+                            "handover" => {
+                                wire::send(&mut client, &FromKeeper::HandingOver(None), &[])
+                                    .await
+                                    .unwrap();
+                                continue;
+                            }
+                            "declined" => panic!("a tap was requested without agreement"),
+                            _ => {}
+                        }
+                        let outcome = if result == "refused" {
+                            Ending::NotSent
+                        } else {
+                            Ending::Sent
+                        };
+                        let mut answer = Answer::new(outcome, None);
+                        answer.done = Some(usize::from(outcome == Ending::Sent));
+                        answer.calculator_changed = (result == "changed").then_some(true);
+                        FromKeeper::Done(Box::new(answer))
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                wire::send(&mut client, &response, &[]).await.unwrap();
+            }
+        };
+        let said = tokio::select! {
+            result = terminal => result.unwrap(),
+            _ = serve => unreachable!(),
+        };
+        assert!(said.contains(wanted), "{said}");
+        assert_eq!(std::fs::read(file).unwrap(), before);
+        let mut expected = vec!["connection", "read"];
+        if reply == "y" {
+            expected.push("tap");
+        }
+        assert_eq!(calls, expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_only_gets_the_connection_question() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut requests = Vec::new();
+    let replies = async {
+        loop {
+            let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            requests.push(line.trim().to_owned());
+            while !line.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            }
+            let body = r#"{"value":{"ready":true}}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    };
+    let args = ["--runner", url.as_str(), "--try-seven"];
+    let out = tokio::select! {
+        out = status(&folder, &args) => out,
+        _ = replies => unreachable!(),
+    };
+    let said = text(&out.stdout);
+    assert!(said.contains("Screen reading not checked."), "{said}");
+    assert!(said.contains("Input not checked."), "{said}");
+    assert_eq!(requests, ["GET /status HTTP/1.1"]);
+    assert_eq!(phone.at().trees, 0);
+    assert_eq!(phone.taps(), 0);
+}

@@ -1,5 +1,8 @@
-//! `ohand status`: whether the iPhone can be controlled, how it is reached and, if
+//! `ohand status`: whether the iPhone answers, how it is reached and, if
 //! it cannot be, why. It never says an address or which app is in front.
+
+mod checks;
+pub use checks::Checks;
 
 use std::{path::Path, time::Duration};
 
@@ -37,6 +40,8 @@ const LOOK: Duration = Duration::from_secs(10);
 #[derive(Debug, Default, Serialize)]
 pub struct Status {
     pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
     pub way: Option<Kind>,
     /// What Tailscale on this computer says about the iPhone.
     pub online: Option<bool>,
@@ -253,7 +258,7 @@ impl Status {
     pub fn headline(&self) -> Result<String, String> {
         let message = self.reason.as_ref().map(|why| why.message.as_str());
         match message {
-            None if self.connected => Ok("ready (native)".into()),
+            None if self.connected => Ok("Connected from this computer.".into()),
             Some(why) if self.connected => Ok(format!("connected, {why}")),
             why => Err(why.unwrap_or("not connected").into()),
         }
@@ -267,6 +272,14 @@ impl Status {
             None => "unknown".to_owned(),
         };
         let mut lines = Vec::new();
+        if self.connected || self.checks.is_some() {
+            lines.extend(
+                self.checks
+                    .as_ref()
+                    .unwrap_or(&Checks::default())
+                    .lines(Language::English),
+            );
+        }
         if self.connected {
             let way = match self.way {
                 Some(Kind::Direct) => "over Tailscale, direct",
@@ -333,7 +346,7 @@ impl Status {
         });
         let detail = |why: &str| format!("자세한 이유는 영어로 이렇습니다. {why}");
         match known {
-            None if self.connected => lines.push("아이폰을 조작할 준비가 됐습니다.".into()),
+            None if self.connected => lines.push("이 컴퓨터에서 아이폰에 연결했습니다.".into()),
             None => lines.push("아이폰에 연결돼 있지 않습니다.".into()),
             Some((cause, message)) => {
                 lines.push(match self.connected {
@@ -345,6 +358,14 @@ impl Status {
                     lines.push(detail(message));
                 }
             }
+        }
+        if self.connected || self.checks.is_some() {
+            lines.extend(
+                self.checks
+                    .as_ref()
+                    .unwrap_or(&Checks::default())
+                    .lines(Language::Korean),
+            );
         }
         if self.connected {
             let way = match self.way {
@@ -548,7 +569,9 @@ mod tests {
         assert_eq!(
             ready.in_korean(),
             [
-                "아이폰을 조작할 준비가 됐습니다.",
+                "이 컴퓨터에서 아이폰에 연결했습니다.",
+                "화면 읽기는 확인하지 않았습니다.",
+                "실제 조작은 확인하지 않았습니다.",
                 "Tailscale로 직접 연결돼 있습니다.",
                 "아이폰의 잠금이 풀려 있습니다.",
                 "배터리는 80퍼센트이고, 충전 중이 아닙니다.",

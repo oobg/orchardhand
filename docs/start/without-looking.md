@@ -140,8 +140,9 @@ to allow it. Not checked.
    ohand status
    ```
 
-4. Read the first line. **"ready (native)"** means that the computer can reach and control the iPhone. Worked without
-   VoiceOver. **"connected, The iPhone is locked."** means that it can be reached, and you only have to unlock it.
+4. **"Connected from this computer."** means that the iPhone answered. To check screen reading without hearing
+   private text, open an unprotected app and run [`ohand status --read`](../reference/status.md#before-inviting-an-agent).
+   **"connected, The iPhone is locked."** means that it can be reached, and you only have to unlock it.
    Not checked on a real iPhone. The lines after it say one fact each, such as "Battery: 83%, charging".
 
 The first time after a restart it takes longer. You read "Mounting Apple's developer disk image, needed after every

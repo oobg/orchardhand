@@ -29,7 +29,8 @@ It goes through these steps:
    changed the rules, or when it was decided before with `ohand protected` or by setup. Deleting the pairings does not
    change that.
 5. Developer Mode is on and Apple's developer image is there.
-6. It looks at the screen once. The picture is not kept.
+6. It asks for a picture once and discards it. You can [check screen reading and one tap](status.md#before-inviting-an-agent)
+   separately before inviting anyone.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
    It first says that the computer of your agent has to reach this one over Tailscale. For an agent in the cloud, see
    [Use a cloud agent](../guides/cloud-agent.md).
@@ -37,7 +38,7 @@ It goes through these steps:
    The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
    on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An
    invitation from `ohand invite` never does that.
-8. When the first tap or other input of your agent arrived, not only the opening of an app, setup says that you are all set. If none
+8. When the first tap or other input of your agent arrived, not only the opening of an app, setup asks you to check the result with the agent. If none
    comes within 90 seconds after the first action, it says that too. Then it asks whether the server should start by itself when you log in.
    The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 

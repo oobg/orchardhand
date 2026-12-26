@@ -8,10 +8,14 @@ Before you begin, you need:
 - An iPhone with iOS 27 or later, but not of the iPhone 18 family yet, and a computer with macOS, Windows or Linux.
 - [Tailscale](https://tailscale.com) on both, with the same account.
 - The same Wi-Fi for both, once.
-- An AI agent that can run commands. Let it run on another computer, or as another user of this one.
+- Only for step 3 and later, an AI agent that can run commands. Let it run on another computer, or as another user of this one.
   [Why](../safety.md)
 - If the agent runs on another computer, that computer in the same Tailscale network. For one in the cloud, follow way 1 of [Use a
   cloud agent](../guides/cloud-agent.md) first.
+
+You can [check the iPhone from this computer](../reference/status.md#before-inviting-an-agent) before signing in to
+an AI service or sharing anything with an agent. Connecting can [download developer files and ask Apple for a
+signature](../reference/status.md#what-the-computer-requests) before you agree to a tap.
 
 ## 1. Install `ohand`
 
@@ -48,6 +52,9 @@ these:
 
 If you stop halfway, run `ohand setup` again. It goes on from there.
 
+**Optional, before you invite anyone.** In another terminal, [check screen reading or one tap](../reference/status.md#before-inviting-an-agent).
+The tap leaves 7 on the display. The first invitation below asks for a separate tap.
+
 ## 3. Invite your agent
 
 The setup goes on with this. **As soon as you paste the invitation, your agent opens the Calculator and presses 7.**
@@ -66,8 +73,8 @@ Until it is used, the text is a secret. It works once, for 10 minutes. If the pa
 
 ## 4. See that it works
 
-When your agent has pressed 7 in the Calculator, the setup says that you are all set. If nothing happens,
-ask your agent to do it.
+Setup tells you when your agent sends input. Ask the agent what changed on the screen.
+If the result is uncertain, check Calculator before asking for another tap.
 
 The setup then asks whether `ohand` should start by itself when you log in to the computer. Type `y` for yes. Otherwise
 your agent can use the iPhone as long as the window is open.

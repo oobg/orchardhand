@@ -108,12 +108,13 @@ const ROUGHLY: u64 = 10;
 pub fn kind(request: &Request) -> &'static str {
     match request {
         Request::Apps => "apps",
-        Request::Screen | Request::Read { .. } => "screen",
+        Request::CheckScreen | Request::Screen | Request::Read { .. } => "screen",
         Request::Choices { .. } => "choices",
         Request::Pick { .. } => "pick",
         Request::Spot { .. } => "point",
         Request::Glance { .. } => "wait",
-        Request::Tap { .. }
+        Request::TrySeven
+        | Request::Tap { .. }
         | Request::TapNamed { .. }
         | Request::TapSpot { .. }
         | Request::TapInside { .. }

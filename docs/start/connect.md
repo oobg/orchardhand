@@ -25,7 +25,7 @@ Connect one iPhone, unlock it and run:
 ohand status
 ```
 
-`ready (native)` means that it can be controlled.
+`Connected from this computer.` means the iPhone answered. No input was sent.
 
 The first command after a restart takes longer. It mounts Apple's developer disk image, which iOS removes at every
 restart. If the computer has no copy, `ohand` downloads it from
