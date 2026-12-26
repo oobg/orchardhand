@@ -161,7 +161,8 @@ async fn rest<D: Device>(
     let was_armed = armed_at.take().is_some();
     let is_open = std::mem::take(shows) || was_armed;
     match device {
-        Some(device) if is_open => timeout(limit, device.release()).await.is_ok(),
+        // In a box, because many layers hold this and add its size to their stack.
+        Some(device) if is_open => timeout(limit, Box::pin(device.release())).await.is_ok(),
         _ => true,
     }
 }
@@ -795,7 +796,7 @@ impl<C: Connect> Worker<C> {
             || self.show_due().is_some_and(|due| now >= due)
         {
             if self.film.as_ref().is_some_and(Film::is_wanted) {
-                self.show().await;
+                Box::pin(self.show()).await;
             } else {
                 self.release().await;
             }
@@ -949,7 +950,7 @@ impl<C: Connect> Worker<C> {
             biased;
             // The owner does not wait for it, and whoever is told to rest closes it.
             _ = wanted.wait_for(|wanted| wanted.is_paused) => return,
-            result = async { call!(self, limit, show()) } => result,
+            result = Box::pin(async { call!(self, limit, show()) }) => result,
         };
         let pause = match result {
             Ok(()) => SHOWN,

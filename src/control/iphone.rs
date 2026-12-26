@@ -889,7 +889,7 @@ impl IPhone {
             // Input services have to be opened after the stream they rely on.
             self.release().await;
             self.listen();
-            match media::start(&mut self.adapter, &self.rsd).await {
+            match Box::pin(media::start(&mut self.adapter, &self.rsd)).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
                     self.stream = Some(LiveStream::keep(
@@ -1043,11 +1043,11 @@ impl Device for IPhone {
         self.touches = None;
         self.buttons = None;
         self.unplug().await;
-        self.open_stream().await
+        Box::pin(self.open_stream()).await
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
-        self.open_stream().await?;
+        Box::pin(self.open_stream()).await?;
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
             Err(e) => Err(fault(&self.adapter, e).await),
