@@ -54,8 +54,9 @@ use crate::{
     phone::{Error, Result},
     serve::{
         desk::{self, Login, Logins},
+        guiding::Guiding,
         handover,
-        state::Store,
+        state::{SETTINGS, Store},
     },
     vault::{OnePassword, Vault},
 };
@@ -247,6 +248,7 @@ async fn keep_all<C: Connect>(
         services,
         rules,
         steps: session.steps(),
+        guiding: session.guiding(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         logins: Logins::default(),
@@ -345,6 +347,7 @@ struct Keeper {
     rules: Rules,
     session: Mutex<Session>,
     steps: Steps,
+    guiding: Guiding,
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
@@ -461,6 +464,7 @@ impl Keeper {
                 continue;
             };
             if self.stopped_for() != Some(takes) {
+                self.guiding.end();
                 let let_go = self.let_go(!handed_over);
                 handed_over = true;
                 match timeout(LETTING_GO, let_go).await {
@@ -470,6 +474,10 @@ impl Keeper {
             }
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
+                let rules = self.rules.permit();
+                if rules.is_ok_and(|r| r.protects(SETTINGS) && r.may_open(SETTINGS)) {
+                    self.guiding.given(takes, &self.control);
+                }
             }
         }
     }
@@ -849,7 +857,7 @@ impl<'a> Telling<'a> {
             Ending::Partial => Told::CommandPartial,
             Ending::Unknown => Told::CommandUnclear,
         };
-        self.control.tell(kind, code);
+        self.control.tell_end(kind, code, answer.labs.clone());
     }
 }
 
@@ -1740,6 +1748,55 @@ fn detach(command: &mut Command) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::{
+        cli::{answer::Go, labs},
+        fake::Fake,
+        serve::state::temporary,
+    };
+
+    /// There is no lab yet, so the test brings one, and a place in [`Session`] where it asks.
+    #[tokio::test]
+    async fn the_result_and_the_event_name_a_lab_that_was_used() {
+        const LAB: labs::Lab = labs::Lab {
+            name: "one",
+            about: "Does something.",
+            problems: "It is slow.",
+            issue: 1,
+        };
+        let store = temporary();
+        let dir = store.dir();
+        let rules = Rules::in_folder(dir.to_owned());
+        let mut session = Session::start(Fake::default(), Limits::default(), rules);
+        let control = session.control();
+        let request = Request::Go {
+            to: Go::Home,
+            show: false,
+        };
+        for (is_tried, is_on) in [(true, false), (true, true), (false, true)] {
+            session.tried = is_tried.then_some(&LAB);
+            labs::switch(dir, &[LAB], LAB.name, is_on).unwrap();
+            let mut events = control.events();
+            let telling = Telling::begin(&control, &request);
+            let answer = session.handle(&request, &|_| {}).await;
+            telling.end(&answer);
+            let ended = loop {
+                let event = serde_json::to_value(events.next().await.unwrap()).unwrap();
+                if event["type"] == "command.done" {
+                    break event;
+                }
+            };
+            let result = serde_json::to_value(&answer).unwrap();
+            for said in [ended, result] {
+                match is_tried && is_on {
+                    true => assert_eq!(said["labs"], serde_json::json!(["one"])),
+                    false => assert!(said.get("labs").is_none(), "{said}"),
+                }
+            }
+            let text = crate::cli::describe(&answer);
+            assert_eq!(text.contains("labs: one"), is_tried && is_on, "{text}");
+        }
+        session.close().await;
+    }
 
     /// The test that waits for it has a shorter one.
     #[test]

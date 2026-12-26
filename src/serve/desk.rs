@@ -32,9 +32,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, Theirs, check_kept_out},
+    guiding::Guiding,
     health::{Health, Why},
     live::{Live, Working},
-    state::is_bundle_id,
+    state::{SETTINGS, is_bundle_id},
     timing::{Clock, Timed, Times},
 };
 use crate::{
@@ -73,14 +74,12 @@ use crate::{
 
 mod batch;
 mod command;
-mod guiding;
 mod learn;
 mod logins;
 
 use batch::Progress;
 pub use batch::{Batched, Move, Stopped};
 pub(super) use command::{Coming, News};
-use guiding::Guiding;
 use learn::Tasks;
 pub(crate) use logins::Login;
 pub use logins::Logins;
@@ -1342,11 +1341,13 @@ const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
 the rows that are known, and iphone_tap with `name` opens some of them. There is no picture. Ask the user to do the \
-rest and then to leave the app. You can leave it yourself only within 30 seconds after you opened or last read it, for \
+rest and then to leave the app. You can read, tap and leave it only within 30 seconds after you opened or last read it, for \
 at most 5 minutes after you opened it, or within 5 minutes after the user gave control back in it with `ohand take` \
 and `ohand give`";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, and nothing \
-while the user types. Ask the user to do the rest";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, when all of it \
+is on the screen, and nothing while the user types. Ask the user to do the rest";
+const NOT_OPENED: &str = "the user may be busy in Settings, so nothing of it is told or tapped. Ask the user to leave \
+                          it, and then open it yourself to begin";
 pub(super) const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -1494,7 +1495,9 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             && let Some(control) = &self.control
         {
             control.hand_back();
-            self.guiding.given(&*self.access, control);
+            if is_guiding(&*self.access) {
+                self.guiding.given(takes, control);
+            }
         }
         // It began while the owner had control. From now on it is like any other server.
         if !taken && self.control.is_none() {
@@ -1817,6 +1820,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     self.steps.clone(),
                 )
                 .with_vault(self.vault.clone())
+                .guiding_with(self.guiding.clone())
                 .agreeing_within(AGREEING)
                 .ending_after(self.limits.last_letter)
             });
@@ -1899,6 +1903,11 @@ impl Run<'_> {
         self.marked.set(access.input_begins());
         self.given.set(true);
     }
+}
+
+/// Whether agents may open Settings and only show the way in it.
+fn is_guiding(access: &dyn Access) -> bool {
+    access.is_protected(SETTINGS) == Ok(true) && access.may_open(SETTINGS) == Ok(true)
 }
 
 /// Carries out one request.
@@ -2084,11 +2093,31 @@ impl Hands<'_> {
         }
     }
 
+    /// The same, for a reading or a tap. The owner may have opened that app, and then it is
+    /// not for this agent, see [`Guiding`].
+    async fn front_to_guide(&mut self, run: &Run<'_>) -> Result<(Front, Option<String>), String> {
+        let (front, guided) = self.front_there(run).await?;
+        if guided.is_some()
+            && !self
+                .guiding
+                .may_act(&run.caller.connection, run.takes)
+                .await
+        {
+            return Err(NOT_OPENED.into());
+        }
+        Ok((front, guided))
+    }
+
     /// For an input that only leaves what is in front. Also says whether that is the app
     /// that agents may only open, see [`Guiding`].
     async fn front_to_leave(&mut self, run: &Run<'_>) -> Result<(Front, bool), String> {
         let (front, guided) = self.front_there(run).await?;
-        if guided.is_some() && !self.guiding.may_leave(&run.caller.connection).await {
+        if guided.is_some()
+            && !self
+                .guiding
+                .may_act(&run.caller.connection, run.takes)
+                .await
+        {
             return Err(GUIDED.into());
         }
         Ok((front, guided.is_some()))
@@ -2234,11 +2263,12 @@ impl Hands<'_> {
             Err(why) if why == GUIDED => {}
             read => return read,
         }
-        let (_, guided) = self.front_there(run).await?;
+        let (_, guided) = self.front_to_guide(run).await?;
         let guided = guided.ok_or(CHANGED_WHILE_READING)?;
         let asked = Instant::now();
         let (front, tree) = self.tree_of(run, true, true, Some(&guided)).await?;
-        self.guiding.read(&run.caller.connection, asked, &tree);
+        self.guiding
+            .read(&run.caller.connection, run.takes, asked, &tree);
         Ok((front, guide::told(&tree)))
     }
 
@@ -2566,7 +2596,7 @@ impl Hands<'_> {
         let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
             None if chosen.is_some() => {
-                let (front, app) = self.front_there(run).await?;
+                let (front, app) = self.front_to_guide(run).await?;
                 guided = app;
                 (front, false)
             }
@@ -2858,7 +2888,7 @@ impl Hands<'_> {
         match (report.outcome, grants) {
             (Outcome::NotSent, Some(grants)) => self.guiding.go_on(grants),
             (Outcome::Sent, None) if is_opened && !in_guided => {
-                self.guiding.opened(&run.caller.connection)
+                self.guiding.opened(&run.caller.connection, run.takes)
             }
             _ => {}
         }
@@ -3137,7 +3167,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 33] = [
+const FOR_OWNER: [(&str, &str); 34] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -3191,6 +3221,10 @@ const FOR_OWNER: [(&str, &str); 33] = [
     (
         ONLY_ROWS,
         "You protect this app, and this would do more than open another screen.",
+    ),
+    (
+        NOT_OPENED,
+        "You protect this app, and it may be you who opened it.",
     ),
     (HIDDEN, "The iPhone does not say which app is in front."),
     (UNCLEAR, "It is not clear which app is in front."),

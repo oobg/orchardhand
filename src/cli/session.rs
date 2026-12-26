@@ -21,6 +21,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
+    labs::Used,
     links,
     logins::{self, Went, screens},
     names, picture,
@@ -46,7 +47,10 @@ use crate::{
     elements::{self, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot},
     guide,
     phone::Point,
-    serve::state::is_bundle_id,
+    serve::{
+        guiding::{self, Guiding},
+        state::is_bundle_id,
+    },
     vault::{self, Failure, OnePassword, Vault},
 };
 
@@ -72,6 +76,8 @@ const OPENING: Duration = Duration::from_secs(1);
 
 /// All commands together. No connection of an agent has this ID.
 const READER: &str = "-";
+const NOT_OPENED: &str = "the owner may be busy in Settings, so nothing of it is told or tapped. Ask the owner to leave \
+                          it, and then open it yourself to begin";
 
 /// How long the steps of a command may take, also while `ohand serve` runs. Its own
 /// limit is for agents, which give up sooner.
@@ -124,6 +130,8 @@ pub struct Session {
     /// The last lists of what can be tapped.
     lists: Lists,
     steps: Steps,
+    /// Whether commands may use Settings now.
+    guiding: Guiding,
     /// Where `ohand login` gets passwords.
     vault: Arc<dyn Vault>,
     /// How long the owner may take to agree there.
@@ -133,6 +141,11 @@ pub struct Session {
     /// which only ends what the iPhone does at that moment. From then on, a login asks the
     /// vault nothing and types nothing.
     ending: CancellationToken,
+    /// What the current request used.
+    labs: Used,
+    /// Stands for the place where a lab asks, because there is none yet.
+    #[cfg(test)]
+    pub(crate) tried: Option<&'static super::labs::Lab>,
     login_for: Option<For>,
 }
 
@@ -226,6 +239,15 @@ impl Session {
         Self { vault, ..self }
     }
 
+    /// Knows from there who opened Settings.
+    pub(crate) fn guiding_with(self, guiding: Guiding) -> Self {
+        Self { guiding, ..self }
+    }
+
+    pub(super) fn guiding(&self) -> Guiding {
+        self.guiding.clone()
+    }
+
     /// See [`Limits::last_letter`].
     pub(crate) fn ending_after(self, last_letter: Duration) -> Self {
         Self {
@@ -264,10 +286,14 @@ impl Session {
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
+            guiding: Guiding::default(),
             vault: Arc::new(OnePassword),
             agreeing: vault::PATIENCE,
             last_letter: Limits::default().last_letter,
             ending: CancellationToken::new(),
+            labs: Used::default(),
+            #[cfg(test)]
+            tried: None,
             login_for: None,
         }
     }
@@ -363,13 +389,27 @@ impl Session {
         let mut timer = Timer::default();
         let start = tokio::time::Instant::now();
         self.calls.clear();
+        // The one before may have been cut off.
+        self.labs.take();
         if request.is_input() {
             self.steps.note(Trail::begins);
         }
+        // These look at what is in front themselves.
+        let leaves = request.is_input()
+            && !matches!(
+                request,
+                Request::Open { .. } | Request::TapNamed { .. } | Request::SwipeRead { .. }
+            );
+        let leaving = leaves.then(|| self.guiding.leaving());
         let mut answer = match self.work(request, say, &mut timer).await {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
         };
+        if let Some(leaving) = leaving
+            && matches!(answer.outcome, Ending::NotSent | Ending::Failed)
+        {
+            leaving.stayed();
+        }
         // The control module only knows that something stopped or refused it.
         let is_told = |r: &Why| r.code == "stopped" || r.code == "refused";
         if answer.reason.as_ref().is_some_and(is_told)
@@ -378,6 +418,7 @@ impl Session {
             answer.reason = Some(why);
         }
         self.steps.note(|trail| trail.command(request, &answer));
+        answer.labs = self.labs.take();
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
         if let Request::Login { .. } = request {
@@ -400,6 +441,10 @@ impl Session {
             self.policy = Some(self.rules.permit()?);
         }
         timer.time("connect", self.connected(always, say)).await?;
+        #[cfg(test)]
+        if let Some(lab) = self.tried {
+            self.labs.tries(self.rules.folder(), lab);
+        }
         match request {
             Request::Key {
                 key: Key::Lock,
@@ -547,6 +592,7 @@ impl Session {
     /// What is in front, unless the owner protects it or it could be protected.
     async fn front(&self) -> Result<Front, Why> {
         let front = self.control.front().await.map_err(|r| Why::from(&r))?;
+        self.guiding.saw(&front);
         self.allowed(&front)?;
         Ok(front)
     }
@@ -720,6 +766,7 @@ impl Session {
             .map(|a| Installed {
                 name: shown(&a.name),
                 bundle_id: a.bundle_id,
+                version: a.version.as_deref().map(shown),
             })
             .collect();
         apps.sort_by_cached_key(|a| a.name.to_lowercase());
@@ -781,17 +828,43 @@ impl Session {
             && matches!(self.control.front().await, Ok(front) if is_guided(&policy, &front))
     }
 
+    /// Before a protected app that agents may open is read or used. The owner may have opened
+    /// it, and then it is not for agents, see [`Guiding`]. Also what it is read with.
+    async fn guided_front(&mut self, timer: &mut Timer) -> Result<(Front, Read), Why> {
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let policy = self.still_permitted()?;
+        let front = timer.time("front", self.control.front()).await;
+        let front = front.map_err(|r| Why::from(&r))?;
+        self.guiding.saw(&front);
+        if !is_guided(&policy, &front) {
+            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
+        }
+        if !self.guiding.may_act(READER, self.takes()).await {
+            return Err(Why::new(Code::Protected, NOT_OPENED));
+        }
+        let how = Read {
+            keep_out: policy.closed(),
+            reader: READER.into(),
+            ..Read::default()
+        };
+        Ok((front, how))
+    }
+
+    /// How often the owner had taken control when this request came.
+    fn takes(&self) -> u64 {
+        self.pauses.unwrap_or_default()
+    }
+
     /// Reads a protected app that agents may open. Comes back with only what [`guide`]
     /// knows of it, and what marks the reading as told.
     async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
-        self.recheck_switcher(timer).await;
-        self.allowed(&Front::Home)?;
+        let (_, how) = self.guided_front(timer).await?;
         let how = Read {
-            keep_out: self.still_permitted()?.closed(),
-            reader: READER.into(),
             is_part: true,
-            ..Read::default()
+            ..how
         };
+        let asked = tokio::time::Instant::now();
         let control = self.control.clone();
         let reading = self.watched(control.read_tree(how));
         let (tree, stopped) = timer.time("read", reading).await;
@@ -805,7 +878,9 @@ impl Session {
         })?;
         let policy = self.still_permitted()?;
         let front = tree.front.clone();
+        front.iter().for_each(|front| self.guiding.saw(front));
         let front = front.filter(|front| is_guided(&policy, front));
+        self.guiding.read(READER, self.takes(), asked, &tree);
         Ok((front.ok_or_else(changed)?, guide::told(&tree)))
     }
 
@@ -844,7 +919,7 @@ impl Session {
         if press != Press::Once {
             return Err(Why::new(Code::Protected, ONLY_ROWS));
         }
-        let (front, how) = self.before_guided(timer).await?;
+        let (front, how) = self.guided_front(timer).await?;
         let tap = TapRead {
             how,
             seen: named.screen.clone(),
@@ -854,7 +929,12 @@ impl Session {
             wait: wait_of(wait, false),
         };
         let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
+        self.guiding.tapped(READER);
+        let guiding = self.guiding.clone();
         let pick = move |tree: &Tree| {
+            if guide::is_typing(tree) {
+                guiding.typing();
+            }
             let picked = pick(&guide::told(tree))?;
             guide::to_press(tree, &picked).ok_or_else(|| ONLY_ROWS.into())
         };
@@ -863,6 +943,9 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
+        if done.0.tree.as_ref().is_some_and(guide::is_typing) {
+            self.guiding.typing();
+        }
         hide(&mut done.0);
         if matches!(done.0.reason, Some(Reason::Overlapped(_))) {
             done.0.reason = Some(Reason::Covered);
@@ -877,25 +960,6 @@ impl Session {
         Ok(self.conclude(done, false, timer).await)
     }
 
-    /// The app in front, and how to read it, for an input into a protected app that agents
-    /// may open.
-    async fn before_guided(&mut self, timer: &mut Timer) -> Result<(Front, Read), Why> {
-        self.recheck_switcher(timer).await;
-        self.allowed(&Front::Home)?;
-        let policy = self.still_permitted()?;
-        let front = timer.time("front", self.control.front()).await;
-        let front = front.map_err(|r| Why::from(&r))?;
-        if !is_guided(&policy, &front) {
-            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
-        }
-        let how = Read {
-            keep_out: policy.closed(),
-            reader: READER.into(),
-            ..Read::default()
-        };
-        Ok((front, how))
-    }
-
     /// Swipes only where that cannot change a setting, see [`guide`].
     async fn swipe_guided(
         &mut self,
@@ -904,7 +968,7 @@ impl Session {
         read: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (_, how) = self.before_guided(timer).await?;
+        let (_, how) = self.guided_front(timer).await?;
         let swipe = SwipeRead {
             how,
             seen: screen.into(),
@@ -912,10 +976,21 @@ impl Session {
             // Never a picture.
             wait: control::Wait::Drawn,
         };
+        self.guiding.tapped(READER);
+        let guiding = self.guiding.clone();
+        let may_start = move |tree: &Tree, point| {
+            if guide::is_typing(tree) {
+                guiding.typing();
+            }
+            guide::may_swipe_from(tree, point)
+        };
         self.seen = None;
         let control = self.asking();
-        let swiping = control.swipe_read_from(swipe, guide::may_swipe_from);
+        let swiping = control.swipe_read_from(swipe, may_start);
         let mut done = timer.time("input", self.watched(swiping)).await;
+        if done.0.tree.as_ref().is_some_and(guide::is_typing) {
+            self.guiding.typing();
+        }
         hide(&mut done.0);
         if let (None, Some(Reason::NotPicked(_))) = (&done.1, &done.0.reason) {
             self.still_permitted()?;
@@ -998,6 +1073,7 @@ impl Session {
         };
         self.still_permitted()?;
         let front = tree.front.clone().ok_or_else(changed)?;
+        self.guiding.saw(&front);
         self.allowed(&front)?;
         self.switcher.was_told(&tree, asked);
         Ok((front, tree))
@@ -1937,6 +2013,12 @@ impl Session {
         Ok(answer)
     }
 
+    /// Whether something else than Settings is in front, for sure.
+    async fn is_elsewhere(&self) -> bool {
+        let front = self.control.front().await;
+        matches!(front, Ok(front @ (Front::App(_) | Front::Home)) if !guiding::is_settings(&front))
+    }
+
     /// Whether the owner protects this app, which may then only be opened.
     fn may_open(&self, bundle_id: &str, has_link: bool) -> Result<bool, Why> {
         let policy = self.rules.permit()?;
@@ -1970,6 +2052,8 @@ impl Session {
         let control = self.asking();
         self.seen = None;
         self.under_switcher().await;
+        let mut was_elsewhere = is_guided && self.is_elsewhere().await;
+        let leaving = self.guiding.leaving();
         let mut report = timer
             .time("input", self.watched(control.open(launch.clone())))
             .await;
@@ -1979,6 +2063,7 @@ impl Session {
         };
         if let Some(bundle_id) = meant {
             is_guided = self.may_open(&bundle_id, link.is_some())?;
+            was_elsewhere = is_guided && self.is_elsewhere().await;
             launch.app = bundle_id;
             report = timer
                 .time("input again", self.watched(control.open(launch.clone())))
@@ -2011,6 +2096,16 @@ impl Session {
             if report.0.outcome == Outcome::Sent && report.0.reason.is_none() {
                 self.leave_switcher(report.0.front.as_ref(), timer).await;
             }
+        }
+        match report.0.outcome {
+            Outcome::NotSent => leaving.stayed(),
+            Outcome::Sent if was_elsewhere => {
+                leaving.stayed();
+                self.guiding.opened(READER, self.takes());
+            }
+            // It was there already.
+            Outcome::Sent if is_guided => leaving.stayed(),
+            _ => drop(leaving),
         }
         let is_behind = is_behind(&report);
         let mut answer = self.conclude(report, show, timer).await;
@@ -2274,6 +2369,12 @@ impl Session {
             _ => None,
         };
         let was_named = report.front.is_some();
+        let fronts = [
+            report.reason.as_ref().and_then(Reason::front),
+            report.front.as_ref(),
+        ];
+        let fronts = fronts.into_iter().flatten();
+        fronts.for_each(|front| self.guiding.saw(front));
         let front = report.front.filter(|front| self.allowed(front).is_ok());
         answer.app = front.as_ref().and_then(name_of);
         if report.outcome == Outcome::NotSent || !show {
@@ -2740,12 +2841,14 @@ fn is_guided(policy: &Policy, front: &Front) -> bool {
 
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
                       reads the rows that ohand knows, `ohand tap --name` opens some of them, and `ohand swipe up \
-                      --screen` shows more. You can also go home or open another app";
-const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
-                         owner types. Ask the owner to do the rest";
+                      --screen` shows more, within 30 seconds after you opened or last read it, for at most 5 minutes \
+                      after you opened it. You can also go home or open another app";
+const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, when all of it is \
+                         on the screen, and nothing while the owner types. Ask the owner to do the rest";
 
-const NO_SWIPE: &str = "in this app, a swipe only begins on a row that ohand knows and that is no switch, and never \
-                        where there is a slider or while the owner types. That is not so here. Ask the owner to scroll";
+const NO_SWIPE: &str = "in this app, a swipe only begins on a row that is all on the screen, that ohand knows and that is no \
+                        switch, and never where there is a slider or while the owner types. That is not so here. Ask \
+                        the owner to scroll";
 
 fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
     elements::part(tree, part, false).map_err(|none| match none {

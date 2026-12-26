@@ -213,10 +213,25 @@ fn reference(tree: &Tree, id: &str) -> Option<String> {
     Some(element.id)
 }
 
+/// Whether all of it is on the screen. Something of iOS can lie over the edges.
+pub(crate) fn is_whole(tree: &Tree, element: &Element) -> bool {
+    /// Points are rounded.
+    const ROUGH: f64 = 0.5;
+    let inside = |from: f64, long: f64, most: Option<f64>| {
+        from >= -ROUGH && most.is_some_and(|most| from + long <= most + ROUGH)
+    };
+    element.frame.is_some_and(|f| {
+        inside(f.x, f.width, tree.screen.width) && inside(f.y, f.height, tree.screen.height)
+    })
+}
+
 /// Whether pressing this one only leads to another screen. `tree` is the whole screen.
 fn may_press(tree: &Tree, id: &str) -> bool {
     let rows = rows(tree);
     tree.elements.iter().find(|e| e.id == id).is_some_and(|e| {
+        if !is_whole(tree, e) {
+            return false;
+        }
         let is_row = e.kind == Kind::Button
             && OPENS.contains(&identifier(e))
             && name(tree, rows, e).is_some()
@@ -227,7 +242,7 @@ fn may_press(tree: &Tree, id: &str) -> bool {
 
 /// Whether a swipe up or down may begin here. `tree` is the whole screen. When it breaks off
 /// right after the finger went down, it is a tap. So it only begins on a known row that is
-/// no switch, with nothing else there but text. Never with a slider anywhere, which could
+/// no switch and all on the screen, with nothing else there but text. Never with a slider anywhere, which could
 /// have moved along.
 pub(crate) fn may_swipe_from(tree: &Tree, point: Point) -> bool {
     let is_text = |e: &Element| matches!(e.kind, Kind::Heading | Kind::Text);
@@ -241,7 +256,7 @@ pub(crate) fn may_swipe_from(tree: &Tree, point: Point) -> bool {
     let is_row = |e: &Element| {
         let is_known = rows.iter().any(|(id, _)| *id == identifier(e));
         let is_harmless = e.kind == Kind::Button && identifier(e) != BLUETOOTH;
-        is_harmless && is_known && is_single(tree, e)
+        is_harmless && is_known && is_single(tree, e) && is_whole(tree, e)
     };
     let there: Vec<_> = tree.at(point).collect();
     there.iter().any(|e| is_row(e)) && there.iter().all(|e| is_row(e) || is_text(e))
@@ -274,6 +289,7 @@ pub(crate) mod tests {
             ..RawElement::default()
         });
         RawTree {
+            size: Some((390.0, 844.0)),
             elements: elements.collect(),
             has_ended: true,
             ..RawTree::default()
@@ -330,6 +346,29 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains(SOME_ROWS), "{text}");
+    }
+
+    #[tokio::test]
+    async fn only_what_is_wholly_on_the_screen_is_pressed() {
+        let rows = [(BUTTON, "com.apple.settings.general")];
+        let is_pressed = async |frame, size| {
+            let mut raw = raw(&rows);
+            (raw.elements[0].frame, raw.size) = (frame, size);
+            let tree = read(raw).await;
+            !pressed(&tree, &rows).is_empty()
+        };
+        let screen = Some((390.0, 844.0));
+        assert!(is_pressed(Some([0.0, 804.0, 390.0, 40.0]), screen).await);
+        for frame in [
+            [0.0, 805.0, 390.0, 40.0],
+            [0.0, -1.0, 390.0, 40.0],
+            [-1.0, 100.0, 300.0, 40.0],
+            [91.0, 100.0, 300.0, 40.0],
+        ] {
+            assert!(!is_pressed(Some(frame), screen).await, "{frame:?}");
+        }
+        assert!(!is_pressed(None, screen).await);
+        assert!(!is_pressed(Some([0.0, 100.0, 390.0, 40.0]), None).await);
     }
 
     #[tokio::test]
@@ -488,6 +527,10 @@ pub(crate) mod tests {
             let is = may_swipe_from(&tree, place(110.0));
             assert_eq!(is, may, "{traits} {frame:?}");
         }
+        // A part of the row is not on the screen.
+        let mut raw_cut = raw(&[(BUTTON, "com.apple.settings.wifi"), general]);
+        raw_cut.elements[1].frame = Some([150.0, 90.0, 300.0, 40.0]);
+        assert!(!may_swipe_from(&read(raw_cut).await, place(110.0)));
         // On a screen that is not known, twice there, or while somebody types.
         let about = (BUTTON, "com.apple.settings.general.about");
         for rows in [
