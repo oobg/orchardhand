@@ -67,7 +67,7 @@ pub const MORE: &[More] = &[
         time: "a few seconds when nothing is missing, or as long as the owner needs",
         notes: &[
             "For the owner. Looks for Tailscale, the iPhone, the pairing and Developer Mode, and looks at the screen once. It says one thing to do at a time.",
-            "In a terminal it notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
+            "In a terminal it first asks once whether you listen to the screen, see `ohand listening`. It notices what you did and goes on. Otherwise it ends with exit code 1 when the owner has to do something, and goes on when it is run again. Only for the pairing it waits up to 5 minutes then.",
             "Never writes over a pairing file, and changes no settings of the iPhone or of Tailscale.",
             "In a terminal it then runs the server in that window and lets the first agent in. After that agent used the iPhone, it asks whether the server should start when you log in. It never does that unasked, only with --at-login. --not-at-login turns it off.",
         ],
@@ -1156,6 +1156,29 @@ pub const MORE: &[More] = &[
     More {
         command: "update on",
         examples: &["ohand update on"],
+        ..NONE
+    },
+    More {
+        command: "listening",
+        group: "Help",
+        notes: &[
+            "For somebody who uses a screen reader, for example. `ohand setup` asks it once at the start.",
+            "With on, every command in a terminal works as with --plain, and `ohand events` and `ohand screen --summary` speak as with --speak. No other command begins to speak.",
+            "Options and OHAND_PLAIN count more: OHAND_PLAIN=0 brings the columns back, and --no-speak keeps a command quiet.",
+            "Nothing changes with --json, or when the input or the output is not a terminal.",
+            "It is saved only on this computer. No event, no history and no answer to an agent has it.",
+        ],
+        examples: &["ohand listening", "ohand listening on"],
+        ..NONE
+    },
+    More {
+        command: "listening on",
+        examples: &["ohand listening on"],
+        ..NONE
+    },
+    More {
+        command: "listening off",
+        examples: &["ohand listening off"],
         ..NONE
     },
     More {

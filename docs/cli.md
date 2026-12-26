@@ -1160,6 +1160,19 @@ output, and the result goes to standard error.
 `ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
 things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
 
+`ohand setup` asks once at the start whether you listen to the screen. The answer is no unless you type `y`.
+`ohand listening` shows it, and `ohand listening on` and `off` change it. With `on`, in a terminal:
+
+- Every command works as with `--plain`.
+- `ohand events` and `ohand screen --summary` speak as with `--speak`. No other command begins to speak.
+- What you give yourself counts more: `OHAND_PLAIN=0` brings the columns back, and `--no-speak` keeps a command quiet.
+- **Programs and agents get the same as before**, because nothing changes with `--json`, or when the input or the output
+  is not a terminal. An agent that runs commands in a terminal of its own gets lines without columns too.
+- It is saved in a file that only your user can read. It is in no event, no history and no answer to an agent, and
+  `ohand listening` tells it only in a terminal. A program that runs as your user can still read the file.
+
+About the output:
+
 - Nothing is left out. `--json` stays the same.
 - No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the
   address as a text instead. A picture of the screen only goes into the file of `--image`.

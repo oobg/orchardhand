@@ -6,13 +6,15 @@ mod common;
 
 use std::{
     fs,
+    future::pending,
     path::Path,
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
-use common::{BANK, Fake, Folder, keep, ohand, program::write_program, run, text};
+use common::{BANK, Fake, Folder, keep, ohand, program::write_program, run, terminal, text};
 use orchardhand::{
+    cli::{listening, question},
     control::{
         Front,
         tree::{RawElement, RawTree},
@@ -160,18 +162,6 @@ async fn says_what_agents_do_through_the_server() {
     }
 }
 
-/// Both ends of a terminal.
-fn terminal() -> (fs::File, fs::File) {
-    use std::{os::fd::FromRawFd, ptr::null_mut};
-    let (mut ours, mut theirs) = (0, 0);
-    // SAFETY: Both numbers live longer than the call, and nobody else closes the files.
-    unsafe {
-        let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-        (fs::File::from_raw_fd(ours), fs::File::from_raw_fd(theirs))
-    }
-}
-
 /// With the background process and while `ohand serve` runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn says_that_there_is_a_question_and_not_which() {
@@ -222,6 +212,67 @@ async fn says_that_there_is_a_question_and_not_which() {
             }
         }
     }
+}
+
+/// They said it once, so they need no `--speak`. Nothing else begins to speak.
+#[tokio::test(flavor = "multi_thread")]
+async fn speaks_by_itself_only_for_who_listens_and_only_in_a_terminal() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    drop(listen(&folder, ""));
+    fs::remove_file(folder.0.join("said")).ok();
+    let events = |args: &[&str]| {
+        let mut command = ohand(&folder);
+        command
+            .env("PATH", folder.0.join("bin"))
+            .arg("events")
+            .args(args);
+        command
+    };
+    let at_terminal = |args: &[&str]| {
+        let (ours, theirs) = terminal();
+        let mut command = events(args);
+        command
+            .stdin(theirs.try_clone().unwrap())
+            .stdout(theirs.try_clone().unwrap())
+            .stderr(theirs);
+        (Listener(command.spawn().unwrap()), ours)
+    };
+    // The first one said nothing about it yet.
+    let before = at_terminal(&[]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    listening::save(&folder.0, true).unwrap();
+    let quiet = [at_terminal(&["--no-speak"]), at_terminal(&["--json"])];
+    let printed = folder.0.join("printed");
+    let mut piped = events(&[]);
+    piped
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&printed).unwrap())
+        .stderr(Stdio::null());
+    let piped = Listener(piped.spawn().unwrap());
+    // Something to tell for all of them.
+    let dir = folder.0.clone();
+    let asking = tokio::spawn(async move { question::waiting(&dir, pending::<()>()).await });
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&printed)
+        .unwrap()
+        .contains("question.asked")
+    {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(said(&folder), "");
+    drop((before, quiet, piped));
+
+    let _listener = at_terminal(&[]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while said(&folder).is_empty() {
+        assert!(Instant::now() < until, "it is silent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    asking.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -16,6 +16,7 @@ use common::{Folder, pair};
 use orchardhand::{
     cli::{
         answer::{Answer, Ending, Why},
+        listening,
         saved::Address,
         setup::{
             self, News, World,
@@ -96,6 +97,8 @@ struct Pretend {
     /// What they type before that.
     types: RefCell<VecDeque<&'static str>>,
     said: RefCell<Vec<Words>>,
+    /// The answer to whether they listen to the screen. `None` when they left.
+    listens: Cell<Option<&'static str>>,
 }
 
 impl Pretend {
@@ -123,6 +126,7 @@ impl Pretend {
             presses: RefCell::default(),
             types: RefCell::default(),
             said: RefCell::default(),
+            listens: Cell::new(Some("")),
         }
     }
 
@@ -225,6 +229,11 @@ impl World for Pretend {
         self.presses.borrow_mut().pop_front();
         let typed = self.types.borrow_mut().pop_front();
         Some(typed.unwrap_or_default().into())
+    }
+
+    async fn answer(&self, question: &Words) -> Option<String> {
+        self.say(question);
+        self.listens.get().map(str::to_owned)
     }
 
     async fn tailnet(&self) -> Tailnet {
@@ -456,6 +465,7 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
         world.lines(),
         [
             Line::Hello,
+            Line::AsksWhoListens,
             Line::LooksForNew,
             Line::TailscaleMissing,
             Line::Noticing,
@@ -483,6 +493,37 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn asks_once_who_listens_and_only_a_yes_is_one() {
+    for (typed, saved) in [
+        (Some("y"), Some(true)),
+        (Some("ㅛ"), Some(true)),
+        (Some(""), Some(false)),
+        (Some("n"), Some(false)),
+        (Some("what"), Some(false)),
+        (None, None),
+    ] {
+        let folder = Folder::new();
+        let world = Pretend::new(Tailnet::Off).there();
+        world.listens.set(typed);
+        assert!(!world.run(&folder).await);
+        let lines = world.lines();
+        assert_eq!(lines[..2], [Line::Hello, Line::AsksWhoListens]);
+        assert_eq!(lines.contains(&Line::Listens), saved == Some(true));
+        assert_eq!(listening::said(&folder.0), saved, "{typed:?}");
+        // Setup is not done yet, and they said it already.
+        assert!(!world.run(&folder).await);
+        let asks_again = world.lines().contains(&Line::AsksWhoListens);
+        assert_eq!(asks_again, saved.is_none());
+    }
+    // Without a terminal nobody is asked.
+    let folder = Folder::new();
+    let world = Pretend::new(Tailnet::Off);
+    assert!(!world.run(&folder).await);
+    assert!(!world.lines().contains(&Line::AsksWhoListens));
+    assert_eq!(listening::said(&folder.0), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn return_says_the_present_thing_again() {
     let folder = Folder::new();
     let first = Event::Code("111111".into());
@@ -499,7 +540,7 @@ async fn return_says_the_present_thing_again() {
         .replace([5, 10, 5, 15, 10].map(seconds).into());
     assert!(world.run(&folder).await);
     let said = world.said.borrow();
-    let said: Vec<_> = said[2..]
+    let said: Vec<_> = said[3..]
         .iter()
         .map(|w| w.told_in(Language::English, "ohand"))
         .collect();
@@ -698,7 +739,7 @@ async fn gives_hints_while_no_iphone_comes() {
     world.cable.replace([false, true, true].into());
     assert!(world.run(&folder).await);
     let after = [Line::Trust, Line::CableAgain, Line::Shown];
-    assert_eq!(world.lines()[10..13], after, "{:?}", world.lines());
+    assert_eq!(world.lines()[11..14], after, "{:?}", world.lines());
     assert_eq!(world.cable.borrow().len(), 1, "it is asked no more");
 }
 
@@ -725,7 +766,7 @@ async fn return_says_at_once_what_helps_before_there_are_digits() {
     expected.push(Line::DeveloperModeMissing);
     expected.extend(steps);
     let lines = world.lines();
-    assert_eq!(lines[2..2 + expected.len()], expected);
+    assert_eq!(lines[3..3 + expected.len()], expected);
     for line in [
         Line::DeveloperModeFirst,
         Line::DeveloperModeMissing,
@@ -743,7 +784,7 @@ async fn waits_for_a_pairing_until_it_is_stopped() {
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
     assert_eq!(world.pairs.get(), 1);
-    assert_eq!(world.lines().len(), 10, "{:?}", world.lines());
+    assert_eq!(world.lines().len(), 11, "{:?}", world.lines());
 }
 
 #[tokio::test(start_paused = true)]
@@ -833,6 +874,7 @@ async fn reminds_once_and_then_stays_quiet() {
     assert!(!world.run(&folder).await);
     let lines = [
         Line::Hello,
+        Line::AsksWhoListens,
         Line::LooksForNew,
         Line::Offline,
         Line::Noticing,

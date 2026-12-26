@@ -9,6 +9,10 @@ ohand setup
 
 This page has every detail. [First start](../start/first-start.md) has only what you do. After the first [installation](../start/install.md#install) in a terminal it begins by itself.
 
+The first time in a terminal, it asks one thing: whether you listen to the screen, for example with a screen reader. The
+answer is no unless you type `y`. Setup asks that only once, and `ohand listening on` or `off`
+[changes it later](../cli.md#output-for-screen-readers).
+
 It goes through these steps:
 
 1. Tailscale is on, on this computer.
