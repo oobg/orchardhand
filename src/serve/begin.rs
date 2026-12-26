@@ -7,6 +7,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -141,8 +142,10 @@ async fn with_iphone_until(
     iphone: Address,
     end: impl Future<Output = ()>,
 ) -> Result<()> {
+    let film = Film::default();
     let options = Options {
         commands: Some(iphone.clone()),
+        screen: Some(Arc::new(film.clone())),
         ..options
     };
     // The commands and the server would both send inputs to the iPhone.
@@ -151,7 +154,7 @@ async fn with_iphone_until(
     let file = iphone.pairing_file.clone();
     let phone = move |key| {
         say!("Connecting to the iPhone now. If its developer image is missing, it is restored.");
-        let phone = tailscale(iphone);
+        let phone = tailscale(iphone).film(film);
         Same { phone, file, key }
     };
     run_until(options, phone, end).await

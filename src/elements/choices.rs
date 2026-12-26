@@ -38,6 +38,10 @@ pub struct List {
     /// How many more there are.
     #[serde(skip_serializing_if = "is_zero", default)]
     pub more_questions: usize,
+    /// How many share the best fit for the goal, if several do. They come first, and those
+    /// that are not in `items` any more count too.
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub equal_fits: usize,
     pub items: Vec<Item>,
     /// How many elements of the screen are not in `items`.
     pub more: usize,
@@ -138,7 +142,11 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         .filter(|e| tree.point_of(e).is_ok())
         .collect();
     let goal = words(goal);
-    found.sort_by_cached_key(|e| Reverse(fit(name_of(e), &goal)));
+    let fit = |e: &&Element| fit(name_of(e), &goal);
+    found.sort_by_cached_key(|e| Reverse(fit(e)));
+    let best = found.first().map_or(0, fit);
+    let equal_fits = found.iter().take_while(|e| best > 0 && fit(e) == best);
+    let equal_fits = Some(equal_fits.count()).filter(|count| *count > 1);
     let mut looks: HashMap<String, usize> = HashMap::new();
     for element in &found {
         *looks.entry(short(name_of(element))).or_default() += 1;
@@ -162,6 +170,7 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
         screen: tree.screen_id.clone(),
         questions,
         more_questions,
+        equal_fits: equal_fits.unwrap_or_default(),
         items: items.collect(),
         more: tree.elements.len() - found.len(),
     };
@@ -255,6 +264,16 @@ impl List {
             out.push('\n');
         }
         out += "0 none of these\n";
+        let listed = self.items.len();
+        match self.equal_fits {
+            0 => {}
+            all if all > listed => {
+                let more = all - listed;
+                out += &format!("(1 to {listed} and {more} more fit the goal equally well)\n");
+            }
+            2 => out += "(1 and 2 fit the goal equally well)\n",
+            last => out += &format!("(1 to {last} fit the goal equally well)\n"),
+        }
         if self.more > 0 {
             out += &format!(
                 "({} elements are not in this list, such as texts and buttons without a name: see {read})\n",

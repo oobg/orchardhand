@@ -251,8 +251,9 @@ The page is in Korean when that is the language of the computer that runs `ohand
 reasons why one of your own commands was not sent are only in English.
 
 Screen readers hear when control changes, when the iPhone is out of reach for 10 seconds or back, and why there is no
-picture if that stays so for 3 seconds. They do not hear every pause of an agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
-control back. This was not tried with a real screen reader yet.
+picture if that stays so for 3 seconds. When it is back, they hear that once. They do not hear every pause of an agent. If
+something may still be held down on the iPhone, the page says so and how to clear it, also when you did not take control,
+and after you gave it back. This was not tried with a real screen reader yet.
 
 Nothing is shown only by a color or by something that moves:
 
@@ -275,12 +276,20 @@ same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothin
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **A real iPhone has no picture on the page yet.** The actions and the buttons work. `--fake` shows a pretend one.
-- A browser that cannot decode HEVC, such as Firefox, gets a new still picture every few seconds instead of video.
+- **The video of a real iPhone was only tried in Chrome**, with one iPhone, and not in Safari. `--fake` shows a pretend one.
+- When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
+  address.
+- The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
+- While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
+- A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
+  still picture every few seconds.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
   app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
+- **Run `ohand take` before you type a password by hand.** Otherwise the page can show it, with the keyboard and the keys
+  that you press.
+- Notifications of a protected app can be on the page, as banners over other apps and on the lock screen.
 - **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards. From then on
   it leaves out pictures that do not say when they were made, and says so.
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that

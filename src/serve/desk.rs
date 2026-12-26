@@ -31,7 +31,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, Theirs, check_kept_out},
+    access::{
+        Access, Caller, DISCONNECTED, NO_PERMISSION, Need, PROTECTED_ANOTHER, TAKEN, Theirs,
+        check_kept_out,
+    },
     health::{Health, Why},
     live::{Live, Working},
     state::is_bundle_id,
@@ -1076,6 +1079,7 @@ impl Desk {
                 Err(_) => Err(Hidden::Unclear),
             },
             Front::Home | Front::Locked => Ok(Shows::ThisApp),
+            front if front.asks().is_some() => Err(Hidden::IosAsks),
             Front::Hidden | Front::Unclear(_) => Err(Hidden::Unclear),
         }
     }
@@ -1347,6 +1351,10 @@ pub enum Hidden {
     Switcher,
     /// It is not clear which app is in front.
     Unclear,
+    /// The same, because iOS asks something.
+    IosAsks,
+    /// The owner uses the iPhone, so its screen stream is closed.
+    Taken,
     /// Nobody asked the iPhone anything yet.
     NotConnected,
     /// The iPhone gave no answer now.
@@ -1541,7 +1549,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
 
     /// Stops whatever is left when the owner has taken control, and says so.
     async fn notice_take(&mut self) {
-        self.live.connected(self.control.as_ref().map(is_connected));
+        let link = self.control.as_ref().map(Control::link);
+        self.live.linked(link.as_ref());
         let Ok((takes, taken)) = self.access.takes() else {
             // The count may start over.
             self.stopped_for = None;
@@ -1667,7 +1676,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.clock.start();
         let refused = async {
             loop {
-                self.live.connected(Some(is_connected(&control)));
+                self.live.linked(Some(&control.link()));
                 if let Err(why) = order.check(&*access, caller, takes) {
                     break why;
                 }
@@ -1921,6 +1930,15 @@ fn check_guided(access: &dyn Access, app: Option<&str>) -> Result<(), String> {
     match app {
         Some(app) if !access.may_open(app)? => Err(not_to_open(access, app).into()),
         _ => Ok(()),
+    }
+}
+
+/// Why an input was refused. `apps` are in use, and when the owner protected one of them,
+/// that is no other app.
+pub(super) fn about_the_one_in_use(access: &dyn Access, apps: &[String], why: String) -> String {
+    match check_protected(access, apps) {
+        Err(better) if why == PROTECTED_ANOTHER => better,
+        _ => why,
     }
 }
 
@@ -2439,6 +2457,7 @@ impl Hands<'_> {
             _ => &[Need::Act],
         };
         let kept_out = run.keep_out.borrow().clone();
+        let apps = run.apps.borrow().clone();
         let guided = run.guided.borrow().clone();
         let link = match &run.order {
             Order::Open { app, link, .. } => link.clone().map(|link| (app.clone(), link)),
@@ -2449,7 +2468,8 @@ impl Hands<'_> {
             if let Some((app, link)) = &link {
                 check_link(&*access, app, &link.0)?;
             }
-            access.may_begin(&caller, needs, takes, kept_out.as_deref())
+            let may = access.may_begin(&caller, needs, takes, kept_out.as_deref());
+            may.map_err(|why| about_the_one_in_use(&*access, &apps, why))
         })
     }
 
