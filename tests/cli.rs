@@ -1051,11 +1051,13 @@ async fn settings_are_scrolled_only_from_a_known_row() {
     // Another app came to the front, or the owner closed Settings again.
     phone.at().tree = Some(whole);
     let read = number_in(&ask(&mut session, READ).await.text.unwrap());
-    phone.at().front = Front::App(BANK.into());
-    assert_refused(&ask(&mut session, on(&read, true)).await, "protected");
-    phone.at().front = Front::App(SETTINGS.into());
-    folder.protect(false, &[SETTINGS]);
-    assert_refused(&ask(&mut session, on(&read, true)).await, "protected");
+    phone.at().front = Front::App(APP.into());
+    assert_refused(&ask(&mut session, on(&read, true)).await, "wrong_app");
+    folder.protect(false, &[SETTINGS, BANK]);
+    for app in [SETTINGS, BANK] {
+        phone.at().front = Front::App(app.into());
+        assert_refused(&ask(&mut session, on(&read, true)).await, "protected");
+    }
     assert_eq!(phone.at().touches.len(), count);
 }
 
