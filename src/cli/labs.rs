@@ -43,6 +43,32 @@ pub fn is_on(dir: &Path, lab: &Lab) -> bool {
     load(dir).is_ok_and(|on| on.contains(lab.name))
 }
 
+/// The only current lab. The writer replaces the file or removes it on disable.
+/// Keep the identity and timestamp together with the enabled bit from the same file.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FocusStamp {
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    device: u64,
+}
+
+pub(super) fn focus_stamp(dir: &Path) -> Option<FocusStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let file = fs::File::open(dir.join(FILE)).ok()?;
+    let meta = file.metadata().ok()?;
+    let on: BTreeSet<String> = serde_json::from_reader(file).ok()?;
+    on.contains(FOCUS.name).then_some(FocusStamp {
+        modified: meta.modified().ok()?,
+        #[cfg(unix)]
+        inode: meta.ino(),
+        #[cfg(unix)]
+        device: meta.dev(),
+    })
+}
+
 /// The labs that one command used, for its result, its event and the history. A lab asks here
 /// and not [`is_on`] at the place where it does something else than without it, so that one
 /// that is only turned on is not named.
@@ -92,6 +118,9 @@ pub fn switch(dir: &Path, all: &[Lab], name: &str, on: bool) -> Result<()> {
         return Err(Error::Invalid(
             "there is no such lab; `ohand labs` lists them".into(),
         ));
+    }
+    if on && chosen.contains(name) {
+        return Ok(());
     }
     if on {
         chosen.insert(name.into());

@@ -58,6 +58,15 @@ pub enum Request {
     GuideSwitch {
         name: String,
     },
+    TrackedSwitch {
+        name: String,
+    },
+    /// Focus only while the observed Settings switch still matches.
+    GuideFocus {
+        lease: super::rules::GuideLease,
+        name: String,
+        before: Box<GuideSwitch>,
+    },
     /// Accessibility problems on the screen, without the names on it.
     Check {
         json: bool,
@@ -261,6 +270,7 @@ impl Request {
                 | Self::Spot { .. }
                 | Self::Glance { .. }
                 | Self::GuideSwitch { .. }
+                | Self::TrackedSwitch { .. }
                 | Self::Check { .. }
                 | Self::CheckRun { .. }
                 | Self::CheckLogin { .. }
@@ -754,6 +764,8 @@ pub struct GuideSwitch {
     pub grant: [u8; 16],
     pub row: String,
     pub frame: [u64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_mark: Option<u64>,
     pub on: bool,
 }
 

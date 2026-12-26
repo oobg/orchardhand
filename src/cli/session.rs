@@ -421,6 +421,7 @@ impl Session {
                     | Request::TapNamed { .. }
                     | Request::SwipeRead { .. }
                     | Request::Focus { .. }
+                    | Request::GuideFocus { .. }
             );
         let leaving = leaves.then(|| self.guiding.leaving());
         let mut answer = match self.work(request, say, &mut timer).await {
@@ -475,7 +476,7 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         request.check_size()?;
-        if matches!(request, Request::Focus { .. })
+        if matches!(request, Request::Focus { .. } | Request::GuideFocus { .. })
             && !self.labs.tries(self.rules.folder(), &labs::FOCUS)
         {
             return Err(Why::new(Code::Invalid, FOCUS_IS_OFF));
@@ -601,6 +602,17 @@ impl Session {
                 swiped => swiped,
             },
             Request::TypeRead { show, .. } => self.by_reading(request, *show, timer).await,
+            Request::GuideFocus {
+                name,
+                before,
+                lease,
+            } => {
+                lease.check_focus(&self.rules)?;
+                let (front, how) = self.guided_front(false, timer).await?;
+                let named = Named::only(name.clone(), Some(elements::Kind::Switch));
+                self.focus_on(&named, &front, how, true, Some((before, *lease)), timer)
+                    .await
+            }
             Request::Focus { named } => match self.focus(named, timer).await {
                 // Nothing was sent yet.
                 Err(why) if self.is_guided(&why).await => self.focus_guided(named, timer).await,
@@ -608,7 +620,8 @@ impl Session {
             },
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
-            Request::GuideSwitch { name } => self.guide_switch(name, timer).await,
+            Request::GuideSwitch { name } => self.guide_switch(name, false, timer).await,
+            Request::TrackedSwitch { name } => self.guide_switch(name, true, timer).await,
             Request::Glance { named } => match self.glance(named, timer).await {
                 Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
                 glance => glance,
@@ -975,13 +988,14 @@ impl Session {
     /// Reads a protected app that agents may open. Comes back with only what [`guide`]
     /// knows of it, and what marks the reading as told.
     async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
-        self.read_rows(timer, false).await
+        self.read_rows(timer, false, None).await
     }
 
     async fn read_rows(
         &mut self,
         timer: &mut Timer,
         observing: bool,
+        tracked: Option<(&str, [u8; 16])>,
     ) -> Result<(Front, Tree), Why> {
         let (_, how) = self.guided_front(true, timer).await?;
         let how = Read {
@@ -990,13 +1004,27 @@ impl Session {
         };
         let asked = tokio::time::Instant::now();
         let control = self.control.clone();
-        let reading = self.watched(control.read_tree(how));
+        let check = tracked.map(|(name, grant)| {
+            let name = name.to_owned();
+            let guiding = self.guiding.clone();
+            let same = move |a: &Tree, b: &Tree| {
+                if guide::is_typing(a) || guide::is_typing(b) {
+                    guiding.typing();
+                    return false;
+                }
+                let at = |tree: &Tree| Self::tracked_switch(tree, &name, grant);
+                matches!((at(a),at(b)),(Ok(first),Ok(next)) if first==next)
+            };
+            Box::new(same) as control::CheckPair
+        });
+        let reading = self.watched(control.read_checked(how, check));
         let (tree, stopped) = timer.time("read", reading).await;
         if let Some(why) = stopped {
             return Err(why);
         }
         let changed = || Why::new(Code::AppChanged, CHANGED_WHILE_READING);
         let tree = tree.map_err(|unread| match &unread {
+            Unread::Refused(Reason::KeptChanging) if tracked.is_some() => Why::from(&unread),
             Unread::Refused(_) => changed(),
             unread => Why::from(unread),
         })?;
@@ -1025,6 +1053,9 @@ impl Session {
         } else {
             self.guiding.read(READER, self.takes(), asked, &tree);
         }
+        if let Some((name, grant)) = tracked {
+            Self::tracked_switch(&tree, name, grant)?;
+        }
         Ok((front.ok_or_else(changed)?, guide::told(&tree)))
     }
 
@@ -1045,13 +1076,56 @@ impl Session {
     }
 
     /// Unlike a general glance, never fall back to reading an unprotected app.
-    async fn guide_switch(&mut self, name: &str, timer: &mut Timer) -> Result<Answer, Why> {
-        use control::tree::{Kind, Orientation};
+    async fn guide_switch(
+        &mut self,
+        name: &str,
+        tracked: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         let grant = self.guiding.grant_id();
-        let (_, view) = self.read_rows(timer, true).await?;
+        let (_, view) = self
+            .read_rows(timer, true, tracked.then_some((name, grant)))
+            .await?;
         if grant != self.guiding.grant_id() {
             return Err(Why::new(Code::Protected, NOT_OPENED));
         }
+        let row = Self::switch_at(&view, name, grant)?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.guide_switch = Some(Box::new(row));
+        Ok(answer)
+    }
+
+    fn tracked_switch(
+        tree: &Tree,
+        name: &str,
+        grant: [u8; 16],
+    ) -> Result<answer::GuideSwitch, Why> {
+        if !tree.front.as_ref().is_some_and(guiding::is_settings) || !tree.is_of_an_app() {
+            return Err(Why::from(&Reason::CoveredBySystem));
+        }
+        if !tree.has_ended() {
+            return Err(Why::from(&Unread::CleanupUnconfirmed));
+        }
+        if !tree.complete || !tree.has_everything() {
+            return Err(Why::from(&Reason::Incomplete));
+        }
+        let view = guide::told(tree);
+        let observed = Self::switch_at(&view, name, grant)?;
+        let row = view
+            .elements
+            .iter()
+            .find(|row| row.name.as_deref() == Some(name));
+        if !row.is_some_and(|row| row.enabled != Some(false) && row.unique_focus(tree)) {
+            return Err(Why::new(
+                Code::NotFound,
+                "cannot identify one available switch",
+            ));
+        }
+        Ok(observed)
+    }
+
+    fn switch_at(view: &Tree, name: &str, grant: [u8; 16]) -> Result<answer::GuideSwitch, Why> {
+        use control::tree::{Kind, Orientation};
         match view.screen.orientation {
             Some(Orientation::Portrait) => {}
             None | Some(Orientation::UpsideDown) => {
@@ -1065,18 +1139,17 @@ impl Session {
             .iter()
             .filter(|e| e.name.as_deref() == Some(name));
         let row = rows.next().ok_or_else(missing)?;
-        if rows.next().is_some() || row.kind != Kind::Switch || !guide::is_whole(&view, row) {
+        if rows.next().is_some() || row.kind != Kind::Switch || !guide::is_whole(view, row) {
             return Err(missing());
         }
         let frame = row.frame.ok_or_else(missing)?;
-        let mut answer = Answer::new(Ending::Ok, None);
-        answer.guide_switch = Some(Box::new(answer::GuideSwitch {
+        Ok(answer::GuideSwitch {
             grant,
             row: row.identifier.clone().ok_or_else(missing)?,
             frame: [frame.x, frame.y, frame.width, frame.height].map(f64::to_bits),
+            focus_mark: row.focus_mark(grant),
             on: row.on.ok_or_else(missing)?,
-        }));
-        Ok(answer)
+        })
     }
 
     /// Only the known rows that are on or off. For everything else the answer is the same
@@ -1149,13 +1222,13 @@ impl Session {
             reader: READER.into(),
             ..Read::default()
         };
-        self.focus_on(named, &front, how, false, timer).await
+        self.focus_on(named, &front, how, false, None, timer).await
     }
 
     /// Only a row that agents are told, see [`guide`].
     async fn focus_guided(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
         let (front, how) = self.guided_front(false, timer).await?;
-        self.focus_on(named, &front, how, true, timer).await
+        self.focus_on(named, &front, how, true, None, timer).await
     }
 
     async fn focus_on(
@@ -1164,8 +1237,11 @@ impl Session {
         front: &Front,
         how: Read,
         is_guided: bool,
+        before: Option<(&answer::GuideSwitch, super::rules::GuideLease)>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
+        let expected_switch =
+            before.map(|(row, lease)| (named.name.clone(), row.clone(), lease, self.rules.clone()));
         let tap = TapRead {
             how,
             seen: named.screen.clone(),
@@ -1185,7 +1261,21 @@ impl Session {
             if guide::is_typing(tree) {
                 guiding.typing();
             }
-            let picked = pick(&guide::told(tree))?;
+            let view = guide::told(tree);
+            if let Some((name, before, lease, rules)) = &expected_switch
+                && (lease.check(rules).is_err()
+                    || before.focus_mark.is_none()
+                    || !tree.complete
+                    || !tree.has_everything()
+                    || guide::is_typing(tree)
+                    || Self::tracked_switch(tree, name, guiding.grant_id())
+                        .as_ref()
+                        .ok()
+                        != Some(before))
+            {
+                return Err(NOT_SHOWN.into());
+            }
+            let picked = pick(&view)?;
             guide::to_show(tree, &picked).ok_or_else(|| NOT_SHOWN.into())
         };
         self.seen = None;

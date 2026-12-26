@@ -1149,6 +1149,8 @@ pub enum Unpicked {
     Never,
 }
 
+/// Reject inconsistent samples before ordinary stabilization can discard one.
+pub(crate) type CheckPair = Box<dyn Fn(&Tree, &Tree) -> bool + Send + Sync>;
 type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
 type MayStart = Box<dyn FnMut(&Tree, Point) -> bool + Send>;
 
@@ -1813,7 +1815,11 @@ enum Ask {
         oneshot::Sender<Result<Look, Reason>>,
     ),
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
-    Tree(Read, oneshot::Sender<Result<Tree, Unread>>),
+    Tree(
+        Read,
+        Option<CheckPair>,
+        oneshot::Sender<Result<Tree, Unread>>,
+    ),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
@@ -2254,7 +2260,15 @@ impl Control {
     /// Like a capture, a tree that has all elements allows input again after an
     /// unknown one, because the caller can see what is there.
     pub async fn read_tree(&self, how: Read) -> Result<Tree, Unread> {
-        self.ask(|tx| Ask::Tree(how, tx))
+        self.read_checked(how, None).await
+    }
+
+    pub(crate) async fn read_checked(
+        &self,
+        how: Read,
+        check: Option<CheckPair>,
+    ) -> Result<Tree, Unread> {
+        self.ask(|tx| Ask::Tree(how, check, tx))
             .await
             .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
     }

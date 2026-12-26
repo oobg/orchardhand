@@ -1533,7 +1533,7 @@ impl Tree {
     }
 
     /// The phone confirmed that it stopped reading its screen.
-    pub(super) fn has_ended(&self) -> bool {
+    pub(crate) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
     }
 
@@ -1835,6 +1835,27 @@ impl Element {
     /// Whether a finger can move its value, as with a slider.
     pub(crate) fn is_adjustable(&self) -> bool {
         self.raw.bits.contains(&ADJUSTABLE.trailing_zeros())
+    }
+
+    /// A different handle can rule out continuity, but a match alone cannot prove it.
+    /// Keep the handle itself here and scope the comparison to this grant.
+    pub(crate) fn unique_focus(&self, tree: &Tree) -> bool {
+        self.handle.as_ref().is_some_and(|h| {
+            !h.is_empty()
+                && tree
+                    .elements
+                    .iter()
+                    .filter(|e| e.handle.as_ref() == Some(h))
+                    .count()
+                    == 1
+        })
+    }
+
+    pub(crate) fn focus_mark(&self, grant: [u8; 16]) -> Option<u64> {
+        self.handle
+            .as_ref()
+            .filter(|h| !h.is_empty())
+            .map(|h| KEY.hash_one((grant, h)))
     }
 
     /// Whether this is the same as in an earlier reading, in the same place.

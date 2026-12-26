@@ -257,6 +257,7 @@ impl Live {
             | Request::CheckScreen
             | Request::Screen
             | Request::Focus { .. }
+            | Request::GuideFocus { .. }
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
@@ -264,6 +265,7 @@ impl Live {
             | Request::CheckLogin { .. }
             | Request::Glance { .. }
             | Request::GuideSwitch { .. }
+            | Request::TrackedSwitch { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         Some(self.queue(

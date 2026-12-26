@@ -35,6 +35,9 @@ pub struct Policy {
     /// Those of them that may be opened.
     #[serde(default)]
     guided: BTreeSet<String>,
+    /// Identifies one Settings guide grant. Legacy grants have no identifier.
+    #[serde(default)]
+    guide_epoch: Option<[u8; 16]>,
 }
 
 impl Default for Policy {
@@ -46,11 +49,72 @@ impl Default for Policy {
             counted: BTreeSet::new(),
             protected: State::default().protected,
             guided: BTreeSet::new(),
+            guide_epoch: None,
         }
     }
 }
 
+#[derive(Clone, Copy, serde::Serialize, Deserialize)]
+pub struct GuideLease {
+    epoch: Option<[u8; 16]>,
+    focus: Option<super::labs::FocusStamp>,
+}
+
+impl GuideLease {
+    pub(super) fn check_focus(&self, rules: &Rules) -> Result<(), Why> {
+        if self.focus.is_none() {
+            return Err(Why::new(Code::Protected, "focus access required"));
+        }
+        self.check(rules)
+    }
+
+    pub fn check(&self, rules: &Rules) -> Result<(), Why> {
+        let policy = rules.permit()?;
+        let settings = crate::serve::state::SETTINGS;
+        if self.epoch != policy.guide_epoch
+            || !policy.protects(settings)
+            || !policy.may_open(settings)
+        {
+            return Err(Why::new(Code::Protected, "Settings guide access ended"));
+        }
+        if self.focus.is_some() && self.focus != super::labs::focus_stamp(rules.folder()) {
+            return Err(Why::new(Code::Protected, "focus access ended"));
+        }
+        Ok(())
+    }
+}
+
 impl Policy {
+    pub(super) fn wait_start(
+        &self,
+        dir: &Path,
+        guide: bool,
+        focus: bool,
+    ) -> Result<(u64, GuideLease), Why> {
+        let settings = crate::serve::state::SETTINGS;
+        if guide && !(self.protects(settings) && self.may_open(settings)) {
+            return Err(Why::new(
+                Code::Protected,
+                "Settings guide access is required",
+            ));
+        }
+        let focus = if focus {
+            Some(
+                super::labs::focus_stamp(dir)
+                    .ok_or_else(|| Why::new(Code::Invalid, "the focus experiment is off"))?,
+            )
+        } else {
+            None
+        };
+        Ok((
+            self.pauses,
+            GuideLease {
+                epoch: self.guide_epoch,
+                focus,
+            },
+        ))
+    }
+
     pub fn protected(&self) -> Vec<String> {
         self.protected.iter().cloned().collect()
     }

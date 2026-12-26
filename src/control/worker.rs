@@ -1156,10 +1156,14 @@ impl<C: Connect> Worker<C> {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);
             }
-            Ask::Tree(how, tx) => {
+            Ask::Tree(how, check, tx) => {
                 let read = how.clone();
                 let began = Instant::now();
-                let tree = self.read(how).await.map_err(|unread| match unread {
+                let reading = match check {
+                    Some(check) => self.read_shown(how, None, Some(check)).await,
+                    None => self.read(how).await,
+                };
+                let tree = reading.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
                 });
@@ -1487,7 +1491,7 @@ impl<C: Connect> Worker<C> {
     /// watches as long as [`Self::picture_of_result`], and also reads again only once.
     async fn read(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
         if !how.is_result {
-            return self.read_shown(how, None).await;
+            return self.read_shown(how, None, None).await;
         }
         let begun = Instant::now();
         let first = self.read_watched(&how).await;
@@ -1496,11 +1500,11 @@ impl<C: Connect> Worker<C> {
         let _ = self.hold(left.unwrap_or_default()).await;
         let changed = self.scene().and_then(|scene| scene.changed);
         if changed < Some(begun) {
-            return self.read_shown(how, Some(first?)).await;
+            return self.read_shown(how, Some(first?), None).await;
         }
         let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
         drawn.map_err(Unread::Refused)?;
-        self.read_shown(how, None).await
+        self.read_shown(how, None, None).await
     }
 
     /// What a caller may get. The answers about the app in front are from moments before
@@ -1512,6 +1516,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
         mut first: Option<Glance>,
+        check: Option<super::CheckPair>,
     ) -> Result<(Tree, Option<Front>), Unread> {
         let mut earlier: Option<Glance> = None;
         let mut shared = None;
@@ -1520,10 +1525,18 @@ impl<C: Connect> Worker<C> {
                 Some(first) => first,
                 None => self.read_watched(&how).await?,
             };
+            if let (Some(check), Some(prev)) = (&check, &earlier)
+                && (prev.front != now.front || !check(&prev.tree, &now.tree))
+            {
+                return Err(Unread::Refused(Reason::KeptChanging));
+            }
             if now.is_sure {
                 return Ok((now.tree, now.front));
             }
-            if let Some(earlier) = earlier.filter(|earlier| earlier.front == now.front) {
+            if let Some(earlier) = earlier
+                .as_ref()
+                .filter(|earlier| earlier.front == now.front)
+            {
                 let mut tree = now.tree.clone();
                 let has_all = tree.keep_shared(&earlier.tree);
                 // Of two different screens there may be only a few buttons left.
@@ -1534,6 +1547,9 @@ impl<C: Connect> Worker<C> {
                 }
             } else {
                 shared = None;
+            }
+            if check.is_some() && earlier.is_some() {
+                return Err(Unread::Refused(Reason::KeptChanging));
             }
             earlier = Some(now);
         }
@@ -2867,7 +2883,7 @@ impl<C: Connect> Worker<C> {
             front: Some(shown.front),
             is_sure: self.keep_out.is_empty(),
         };
-        let shown = self.read_shown(how.clone(), Some(first)).await;
+        let shown = self.read_shown(how.clone(), Some(first), None).await;
         let (tree, front) = shown.map_err(unread_to_tap)?;
         self.keep(&tree, front, how, began);
         Ok(Report {

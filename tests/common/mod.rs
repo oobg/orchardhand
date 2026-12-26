@@ -39,7 +39,11 @@ pub const BANK: &str = "com.example.bank";
 pub const ODD: &str = "Odd\nok  app: home\u{1b}[2J\u{202e}";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
+type TreeEdit = Box<dyn Fn(usize, &mut RawTree) + Send>;
+
 pub struct Phone {
+    pub edit_tree: Option<TreeEdit>,
+    pub no_changes: bool,
     pub front: Front,
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
@@ -199,6 +203,8 @@ impl Fake {
             scrolls: false,
             front_after_tree: None,
             after_tree: None,
+            edit_tree: None,
+            no_changes: false,
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
@@ -395,6 +401,9 @@ impl Device for Fake {
                 (Some(unread), _) => Err(unread),
                 (None, tree) => {
                     let mut tree = tree.unwrap_or_else(|| elements(quick));
+                    if let Some(edit) = &phone.edit_tree {
+                        edit(phone.trees, &mut tree);
+                    }
                     if phone.scrolls {
                         phone.changes.send_replace(Scene {
                             is_still: true,
@@ -497,7 +506,8 @@ impl Device for Fake {
     async fn release(&mut self) {}
 
     fn changes(&mut self) -> Option<Changes> {
-        Some(self.at().changes.subscribe())
+        let phone = self.at();
+        (!phone.no_changes).then(|| phone.changes.subscribe())
     }
 
     fn is_flickering(&mut self) -> bool {

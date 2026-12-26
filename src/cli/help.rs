@@ -292,7 +292,8 @@ pub const MORE: &[More] = &[
         notes: &[
             "With --name or --type it waits for one element: `changed` or `already` (exit code 0), `timed_out` (6), `left` when it or its app is not on the screen any more (4), or `stopped` with the reason (1), for example when the owner takes control. There is no `event` then.",
             "With --guide, only a new change of the same Settings switch to --value on or off succeeds. `already` exits with 5. Keep the iPhone upright and the whole switch in place. Readings must arrive before the deadline. This cannot tell who changed it.",
-            "It never sends an input and never says what the element shows. It looks seldom, so it can notice a change up to 10 seconds late, and after 5 minutes of waiting up to 2 minutes.",
+            "The focus lab allows --guide --focus to request focus at most once without touching the switch. In a terminal use --speak, --speak=en or --speak=ko with a supported voice on macOS or Linux. Without speech, use a dedicated writable nonblocking stderr pipe or socket on Unix. Windows does not support this cue. A quick change can exit with 5. Restoring access cannot resume a wait. Speech alone never confirms success. Leave the setting as it is.",
+            "Without --focus it sends no input. It never says what the element shows. It looks seldom, so it can notice a change up to 10 seconds late, and after 5 minutes of waiting up to 2 minutes.",
             "For an event, the outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
@@ -2129,6 +2130,9 @@ fn extra(command: &str) -> String {
             ""
         };
         writeln!(text, "Needs a picture from just before it: `ohand {grid}screen --image now.png`, or --image on the input before.").ok();
+    }
+    if command == "wait" && super::language_of_the_reader() == crate::elements::Language::Korean {
+        text.push_str("설정 안내 실험에서 --guide --focus는 터치 없이 초점을 최대 한 번 요청합니다. macOS나 Linux 터미널에서는 지원되는 낭독기와 --speak 또는 --speak=ko로 준비와 종료 결과를 들을 수 있습니다. 낭독 없이 쓰려면 유닉스의 전용 비차단 표준 오류 파이프나 소켓이 필요합니다. Windows에서는 준비 신호를 지원하지 않습니다. 처음부터 목표 상태이거나 빠르게 변경하면 종료 코드 5입니다. 다시 허용해도 이전 대기는 끝납니다. 낭독만으로 성공을 판단하지 마세요. 설정은 그대로 두세요.\n");
     }
     for note in more.notes {
         writeln!(text, "- {note}").ok();

@@ -382,8 +382,10 @@ While it is on:
   two, the finger can land on that one, also on a switch. `ohand take` prevents that.
 - When an agent over MCP may not leave Settings any more, you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
-- Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
-  rules while it is on, and refuses everything.
+- Before going back to an older version, run `ohand protected add com.apple.Preferences` with the current
+  version and check that it succeeded. Keep the guide off while using the older version. Older readers
+  can reject the rules while it is on. Enabling it again with the current version starts a new grant.
+  An earlier guided wait cannot resume.
 
 ### Links
 
