@@ -163,6 +163,7 @@ As JSON, one event looks like this. The values are made up.
 | `command.unclear` | Nobody knows if it arrived |
 
 `reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+At the end of a command, `labs` lists the [unfinished features](../cli.md#labs) that it used. It is missing when there were none.
 
 ## Spoken
 

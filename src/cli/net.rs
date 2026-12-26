@@ -932,6 +932,7 @@ mod tests {
                     since_ms: None,
                     evidence: None,
                     reason: None,
+                    labs: Vec::new(),
                 });
             }
             inputs.ends();

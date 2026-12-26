@@ -42,6 +42,9 @@ pub struct Event {
     /// What showed the change.
     pub evidence: Option<Evidence>,
     pub reason: Option<String>,
+    /// The names of the unfinished features that a whole command used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -220,15 +223,20 @@ impl Hub {
 
     /// Something that is not about one input.
     pub fn tell(&self, kind: Kind, reason: Option<String>) {
-        self.tell_all(kind, None, reason);
+        self.tell_all(kind, None, reason, Vec::new());
+    }
+
+    /// The end of a whole command.
+    pub fn tell_end(&self, kind: Kind, reason: Option<String>, labs: Vec<String>) {
+        self.tell_all(kind, None, reason, labs);
     }
 
     /// Something that happened to an input, unless that has no events.
     pub fn tell_about(&self, kind: Kind, input: Option<u64>) {
-        self.tell_all(kind, input, None);
+        self.tell_all(kind, input, None, Vec::new());
     }
 
-    fn tell_all(&self, kind: Kind, input: Option<u64>, reason: Option<String>) {
+    fn tell_all(&self, kind: Kind, input: Option<u64>, reason: Option<String>, labs: Vec<String>) {
         self.send(Event {
             v: VERSION,
             seq: 0,
@@ -241,6 +249,7 @@ impl Hub {
             since_ms: None,
             evidence: None,
             reason,
+            labs,
         });
     }
 
@@ -376,6 +385,7 @@ impl Track {
             since_ms: since.as_ref().map(Duration::as_millis).map(|ms| ms as u64),
             evidence,
             reason,
+            labs: Vec::new(),
         });
     }
 }
@@ -436,6 +446,7 @@ mod tests {
             since_ms: Some(180),
             evidence: Some(Evidence::Stream),
             reason: None,
+            labs: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&event).unwrap(),

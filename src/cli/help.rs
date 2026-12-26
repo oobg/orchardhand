@@ -765,7 +765,7 @@ pub const MORE: &[More] = &[
             "`calc` finds each key by its name on the screen. When one is not there, nothing is pressed, and `ohand preset check calc` shows which.",
             "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
-            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
+            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so. It also comes before anything is done when the last runs of a preset did not fit. Then tell the user, and do not try again.",
             "--walk says for each step of your preset whether a screen reader gets what it taps, and where it cannot go on. It taps like without it. It cannot tell where a screen reader is after something opens.",
         ],
         examples: &[
@@ -1432,8 +1432,17 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "number",
         "For `slide`: what the slider says now, in percent. Missing when it is not known",
     ),
+    (
+        "labs",
+        "array",
+        "Names of the unfinished features from `ohand labs` that this used. Missing when it used none",
+    ),
     ("done", "integer", "How many steps were done"),
-    ("apps", "array", "Objects with `name` and `bundle_id`"),
+    (
+        "apps",
+        "array",
+        "Objects with `name`, `bundle_id` and, when the iPhone says it, `version`",
+    ),
     (
         "choices",
         "array",

@@ -679,6 +679,7 @@ impl Device for Fake {
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
+            ..App::default()
         };
         let mut apps = vec![
             app("Orchard", "com.example.orchard"),
