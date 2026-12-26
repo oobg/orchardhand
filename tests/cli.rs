@@ -1818,6 +1818,62 @@ async fn a_number_from_a_short_list_is_tapped() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_list_says_when_several_fit_the_goal_equally_well() {
+    const SAYS: &str = "equally well";
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let shown = ["News", "Old recipes", "Recipes", "New recipes"];
+    let many: Vec<_> = (1..=14).map(|n| format!("Recipe {n}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    for (shown, goal, equal, line) in [
+        (
+            &shown[..],
+            "recipes",
+            3,
+            "(1 to 3 fit the goal equally well)",
+        ),
+        (
+            &shown[..3],
+            "recipes",
+            2,
+            "(1 and 2 fit the goal equally well)",
+        ),
+        (
+            &many,
+            "recipe",
+            14,
+            "(1 to 12 and 2 more fit the goal equally well)",
+        ),
+        // One is better than the others, there is no goal, or nothing fits it.
+        (&shown, "new recipes", 0, ""),
+        (&shown, "", 0, ""),
+        (&shown, "weather", 0, ""),
+    ] {
+        phone.at().tree = Some(menu(shown));
+        // So that what was in front before is forgotten.
+        sleep(Duration::from_secs(5)).await;
+        let list = list(&mut session, goal).await;
+        assert_eq!(list.equal_fits, equal, "{goal}: {list:?}");
+        let text = list.text("`ohand screen`", "a name");
+        assert_eq!(text.contains(SAYS), equal > 0, "{text}");
+        assert!(text.contains(line), "{text}");
+        let json = serde_json::to_value(&list).unwrap();
+        assert_eq!(json.get("equal_fits").is_some(), equal > 0, "{json}");
+    }
+    // The list after a pick says it too.
+    phone.at().tree = Some(menu(&shown));
+    sleep(Duration::from_secs(5)).await;
+    let first = list(&mut session, "recipes").await;
+    assert_eq!(
+        names(&first),
+        ["Old recipes", "Recipes", "New recipes", "News"]
+    );
+    let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.list.unwrap().equal_fits, 3);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_number_does_not_count_on_another_screen() {
     let (phone, folder) = with_keypad();
     phone.at().tree = Some(menu(&["Weather", "Recipes"]));
