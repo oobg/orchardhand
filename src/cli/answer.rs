@@ -714,6 +714,9 @@ pub enum Noticed {
 pub struct Installed {
     pub name: String,
     pub bundle_id: String,
+    /// Any text, as the app says it. `None` when the iPhone names none.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version: Option<String>,
 }
 
 /// One element, and the app that it is in.
@@ -839,6 +842,9 @@ pub struct Answer {
     /// For [`Request::CheckRun`] and [`Request::CheckLogin`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub check: Option<Checked>,
+    /// The names of the labs that it used.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub labs: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// The calls to the iPhone behind these times.
@@ -877,6 +883,7 @@ impl Answer {
             spot: None,
             glance: None,
             check: None,
+            labs: Vec::new(),
             timing: Vec::new(),
             calls: Vec::new(),
             found_by_sound: None,

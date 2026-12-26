@@ -516,6 +516,7 @@ mod tests {
         App {
             name: name.into(),
             bundle_id: format!("com.example.{}", plain(name)),
+            ..App::default()
         }
     }
 
@@ -527,6 +528,7 @@ mod tests {
         apps.push(App {
             name: "Notes".into(),
             bundle_id: "com.apple.mobilenotes".into(),
+            ..App::default()
         });
         let known = |name| known(&apps, name).map(|app| app.name.as_str());
         assert_eq!(known("maps"), Some("Maps"));
@@ -615,6 +617,7 @@ mod tests {
             apps.push(App {
                 name: name.into(),
                 bundle_id: id.into(),
+                ..App::default()
             });
         }
         assert_eq!(find(&apps, "메모"), Found::One(&apps[5]));

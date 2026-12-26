@@ -451,7 +451,13 @@ pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
 /// They were of use, because an agent used their app.
 pub fn note_use(dir: &Path, notes: &[Told]) {
     for Told { id, text, .. } in notes {
-        if let Err(why) = uses::note(dir, &used_as(id), std::slice::from_ref(text), Went::Worked) {
+        if let Err(why) = uses::note(
+            dir,
+            &used_as(id),
+            std::slice::from_ref(text),
+            Went::Worked,
+            None,
+        ) {
             complain!("warning: cannot remember that a note was used: {why}");
         }
     }
