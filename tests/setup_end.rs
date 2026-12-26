@@ -167,6 +167,14 @@ impl Home for Pretend {
         }
     }
 
+    fn invitation_stopped(&self) -> Line {
+        if self.has_agent.get() {
+            Line::AgentStays
+        } else {
+            Line::InviteStopped
+        }
+    }
+
     async fn first_use(&self, invitation: &str, may_skip: bool) -> FirstUse {
         assert_eq!(invitation, "one");
         self.may_skip.set(may_skip);
@@ -257,7 +265,9 @@ async fn makes_another_invitation_when_nobody_used_the_first() {
     let said = home.said.take();
     let expected = [Line::InviteAgain, Line::NotInvited, Line::InviteAgain];
     assert_eq!(said[..3], expected);
-    assert_eq!(said[3..], MET);
+    assert_eq!(home.starts.take(), [true, true, false]);
+    assert_eq!(said[3], Line::AskIt);
+    assert_eq!(said[4..], MET[1..]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -452,7 +462,7 @@ async fn skipping_only_ends_the_wait_for_input() {
     assert_eq!(home.starts.take(), [true]);
 
     // A late skip must not make another invitation.
-    let home = Pretend::there().answering(["k"]);
+    let home = Pretend::there().answering(["k", "y"]);
     home.is_cut.set(Some(FirstUse::Ended));
     assert_eq!(home.run(false).await, None);
     assert_eq!(home.said.take().last(), Some(&Line::InviteAgain));
@@ -463,16 +473,14 @@ async fn skipping_only_ends_the_wait_for_input() {
 #[tokio::test(start_paused = true)]
 async fn invites_again_when_the_agent_was_disconnected() {
     for (cut, why) in [
-        (FirstUse::Ended, None),
-        (FirstUse::NeverCame, Some(Line::NeverCame)),
+        (FirstUse::Ended, Line::AgentAbsent),
+        (FirstUse::NeverCame, Line::NeverCame),
     ] {
         let home = Pretend::there().answering([""]);
         home.is_cut.set(Some(cut));
         home.let_in.borrow_mut().push_back(Ok(Some("one".into())));
         assert_eq!(home.run(false).await, None);
-        let mut expected = vec![Line::TriesIt, Line::WhileOpen];
-        expected.extend(why);
-        expected.push(Line::InviteAgain);
+        let mut expected = vec![Line::TriesIt, Line::WhileOpen, why, Line::InviteAgain];
         // The first one may have done it already.
         expected.push(Line::AskIt);
         expected.extend(&MET[1..]);

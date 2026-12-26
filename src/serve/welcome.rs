@@ -15,7 +15,7 @@
 //! answer without the right `Origin`, do not know the code, and cannot show the page
 //! in a frame. The code is behind a `#`, so it is never sent as part of an address.
 
-use std::{future::Future, io::Write, pin::Pin, process::Stdio, time::Duration};
+use std::{cell::Cell, future::Future, io::Write, pin::Pin, process::Stdio, time::Duration};
 
 use axum::{
     Extension, Json, Router,
@@ -125,7 +125,13 @@ async fn page(
     });
     let (rights, starts) = going_on.unwrap_or((Rights::ALL, false));
     let is_korean = prefers_korean(only(&headers, header::ACCEPT_LANGUAGE).unwrap_or_default());
-    let words = if is_korean { KOREAN } else { ENGLISH };
+    let (words, language) = if is_korean {
+        (KOREAN, Language::Korean)
+    } else {
+        (ENGLISH, Language::English)
+    };
+    let used = Said::from(Line::ConnectionUnconfirmed).told_in(language, "ohand");
+    let others = Said::from(Line::OthersWait).told_in(language, "ohand");
     let may = match rights {
         Rights { control: false, .. } => words.may_see,
         Rights { read: false, .. } => words.may_control,
@@ -139,6 +145,8 @@ async fn page(
     };
     for (name, value) in [
         ("lang", words.lang),
+        ("used", &used),
+        ("others", &others),
         ("rights", may),
         ("starts", &starts),
         ("try_it", try_it),
@@ -195,7 +203,7 @@ const ENGLISH: Words = Words {
     may_both: "It can see this iPhone’s screen and control it.",
     starts: "After you paste the invitation or allow it, your agent is asked to open Calculator \
              and press 7 once only at zero with no calculation in progress.",
-    started: "You can close this page. Your agent now opens Calculator. If it already shows 7, \
+    started: "You can close this page. Ask what Calculator shows. If it already shows 7, \
               your agent should leave it alone.",
     try_it: "You can close this page. Try asking your agent to open the Calculator.",
     by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
@@ -208,7 +216,10 @@ const ENGLISH: Words = Words {
             "wrong",
             "Those digits are not right, or their time is over.",
         ),
-        ("to_copy", "Copy this for your agent"),
+        (
+            "to_copy",
+            "Copy only if you have not shared this invitation",
+        ),
         ("copy", "Copy"),
         ("copy_again", "Copy again"),
         (
@@ -216,21 +227,22 @@ const ENGLISH: Words = Words {
             "Touch and hold the text, then choose Select All and Copy.",
         ),
         ("text", "Text for your agent"),
-        ("to_paste", "Paste it to your agent"),
-        (
-            "then",
-            "This page changes by itself when your agent is connected.",
-        ),
+        ("to_paste", "Paste once if you have not already done so"),
+        ("then", "This page updates when the invitation is used."),
         ("elsewhere", "The invitation is made"),
+        (
+            "unknown",
+            "I cannot confirm this invitation. Do not paste it. Check with your agent.",
+        ),
         ("connected", "Your agent is connected"),
         ("over", "This invitation is over"),
         (
             "again",
-            "To make a new one, do what the computer says, or run “ohand invite” there.",
+            "Check with your agent before making another invitation.",
         ),
         (
             "lost",
-            "The computer does not answer. This page keeps trying.",
+            "I cannot check the invitation. Do not paste it while this page tries again.",
         ),
         (
             "encrypted",
@@ -240,8 +252,7 @@ const ENGLISH: Words = Words {
         ("more", "More"),
         (
             "details",
-            "The invitation lets in one agent, once, within 10 minutes. Until then, no other \
-             agent can use this iPhone.",
+            "The invitation lets in one agent, once, within 10 minutes.",
         ),
         ("no_script", "This page needs JavaScript."),
         ("asks", "An agent on your computer asks"),
@@ -257,11 +268,7 @@ const ENGLISH: Words = Words {
         ("allowed", "Allowed. The agent is getting its invitation."),
         ("refused", "Refused."),
         ("gone", "That agent is not waiting any more."),
-        (
-            "not_connected",
-            "If your agent does not connect, press Control-C on the computer, run the same \
-             command again, and let the agent ask again.",
-        ),
+        ("not_connected", "Ask your agent whether it connected."),
     ],
 };
 
@@ -280,7 +287,7 @@ const KOREAN: Words = Words {
         ("invite", "에이전트 초대하기"),
         ("code", "컴퓨터에 나온 숫자 여섯 개"),
         ("wrong", "숫자가 맞지 않거나 시간이 지났습니다."),
-        ("to_copy", "에이전트에게 줄 글을 복사하세요"),
+        ("to_copy", "아직 초대를 주지 않았다면 복사하세요"),
         ("copy", "복사하기"),
         ("copy_again", "다시 복사하기"),
         (
@@ -288,18 +295,25 @@ const KOREAN: Words = Words {
             "글을 길게 누른 다음 전체 선택과 복사를 차례로 고르세요.",
         ),
         ("text", "에이전트에게 줄 글"),
-        ("to_paste", "에이전트에게 붙여 넣으세요"),
-        ("then", "에이전트가 연결되면 이 페이지가 저절로 바뀝니다."),
+        (
+            "to_paste",
+            "아직 붙여 넣지 않았다면 에이전트에게 한 번만 붙여 넣으세요",
+        ),
+        ("then", "초대가 쓰이면 이 페이지가 저절로 바뀝니다."),
         ("elsewhere", "초대를 만들었습니다"),
+        (
+            "unknown",
+            "초대를 확인하지 못했습니다. 붙여 넣지 말고 에이전트에게 물어보세요.",
+        ),
         ("connected", "에이전트가 연결됐습니다"),
         ("over", "이 초대는 끝났습니다"),
         (
             "again",
-            "새로 초대하려면 컴퓨터에 나온 안내를 따르거나, 컴퓨터에서 ohand invite를 실행하세요.",
+            "다시 초대하기 전에 에이전트에게 연결됐는지 물어보세요.",
         ),
         (
             "lost",
-            "컴퓨터가 답하지 않습니다. 이 페이지가 계속 다시 물어봅니다.",
+            "초대를 확인하지 못했습니다. 다시 확인하는 동안 붙여 넣지 마세요.",
         ),
         (
             "encrypted",
@@ -309,8 +323,7 @@ const KOREAN: Words = Words {
         ("more", "자세히"),
         (
             "details",
-            "초대는 10분 안에 한 번, 에이전트 하나만 쓸 수 있습니다. 그때까지 다른 에이전트는 이 \
-             아이폰을 쓸 수 없습니다.",
+            "초대는 10분 안에 한 번, 에이전트 하나만 쓸 수 있습니다.",
         ),
         ("no_script", "이 페이지에는 JavaScript가 필요합니다."),
         ("asks", "내 컴퓨터의 에이전트가 묻습니다"),
@@ -323,18 +336,14 @@ const KOREAN: Words = Words {
         ("allowed", "허용했습니다. 에이전트가 초대를 받는 중입니다."),
         ("refused", "거절했습니다."),
         ("gone", "그 에이전트는 더 기다리지 않습니다."),
-        (
-            "not_connected",
-            "에이전트가 연결되지 않으면 컴퓨터에서 Control-C를 누르고 같은 명령을 다시 실행한 뒤, \
-             에이전트에게 다시 물어보라고 하세요.",
-        ),
+        ("not_connected", "에이전트에게 연결됐는지 물어보세요."),
     ],
 };
 
 /// The page asks this all the time. It says that the page is there.
 async fn step(State(store): State<Store>, code: String) -> Response {
-    let now = store.now();
     let step = store.update(|s| {
+        let now = store.now();
         let welcome = s.welcomed_with(now, &code)?;
         welcome.is_open = true;
         // Once it is allowed there is nothing left to answer.
@@ -342,7 +351,20 @@ async fn step(State(store): State<Store>, code: String) -> Response {
         let plea = welcome.plea(now).filter(|_| waits);
         let asks =
             plea.map(|plea| json!({ "id": plea.id, "of": plea.computer, "number": plea.number }));
-        Some(json!({ "step": welcome.step, "asks": asks, "answered": welcome.is_answer() }))
+        let mut reply = json!({
+            "round": welcome.take().to_string(),
+            "step": welcome.step,
+            "asks": asks,
+            "answered": welcome.is_answer(),
+        });
+        if welcome.step == Step::Invited {
+            let left = Duration::from_secs(welcome.until).saturating_sub(store.now_exactly());
+            reply["remaining_ms"] = json!(left.as_millis());
+        }
+        if welcome.step == Step::Connected && connection(s, now).is_none() {
+            reply["step"] = json!("used");
+        }
+        Some(reply)
     });
     match step {
         Ok(Some(step)) => Json(step).into_response(),
@@ -375,15 +397,17 @@ async fn answer(State(store): State<Store>, Json(answer): Json<Answer>) -> Respo
 
 /// The button. The text is only in this answer.
 async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: String) -> Response {
-    let now = store.now();
-    let Ok(rights) = store.update(|s| s.welcomed_with(now, &code).map(|w| w.rights)) else {
+    let Ok(take) = store.update(|s| s.welcomed_with(store.now(), &code).map(|w| w.take())) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some(rights) = rights else {
+    let Some(take) = take else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    match write(&store, rights) {
-        Ok(Some(text)) => Json(json!({ "step": Step::Invited, "text": text })).into_response(),
+    match write(&store, take) {
+        Ok(Some(text)) => {
+            Json(json!({ "round": take.to_string(), "step": Step::Invited, "text": text }))
+                .into_response()
+        }
         // Someone else was first, or it is over.
         Ok(None) => step(State(store), code).await,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -391,11 +415,19 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 }
 
 /// The text of the one invitation. `None` when there was one before, or it is over.
-fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
+pub(super) fn write(store: &Store, take: u64) -> Result<Option<String>> {
     let serving = look(store).map_err(Error::Invalid)?;
-    let starts = store.read()?.welcomed().is_some_and(|w| w.starts);
-    let (message, code) = invite::write(store, &serving, rights, starts)?;
-    if !store.update(|s| s.invite_welcomed(store.now(), code))? {
+    let state = store.read()?;
+    let Some(welcome) = state
+        .welcomed()
+        .filter(|w| w.take() == take && w.step == Step::Waiting && w.until > store.now())
+    else {
+        return Ok(None);
+    };
+    let (message, code) = invite::write(store, &serving, welcome.rights, welcome.starts)?;
+    if !store.update(|s| {
+        s.welcomed().is_some_and(|w| w.take() == take) && s.invite_welcomed(store.now(), code)
+    })? {
         return Ok(None);
     }
     handover::owner_did(store, "invitation", "made");
@@ -453,6 +485,7 @@ type Opened = std::result::Result<(), NotOpen>;
 
 /// What this needs from outside. The tests put a pretend owner in its place.
 pub(super) trait Owner {
+    fn began(&self, _take: u64) {}
     fn say(&self, words: &Said);
     /// What nobody wants to hear, as it is.
     fn show(&self, text: &str);
@@ -468,28 +501,67 @@ pub(super) trait Owner {
 /// has to run. Returns the hash of the invitation when an agent used it. Ends the
 /// invitation when it is dropped.
 pub async fn let_in(store: &Store, invite: Invite, terminal: &Terminal) -> Result<Option<String>> {
-    let_in_with(store, invite, &Real { store, terminal }).await
+    Round::default().let_in(store, invite, terminal).await
+}
+
+/// The invitation of this command, even if another one starts while it waits.
+#[derive(Default)]
+pub(crate) struct Round(Cell<Option<u64>>);
+
+impl Round {
+    pub(crate) async fn let_in(
+        &self,
+        store: &Store,
+        invite: Invite,
+        terminal: &Terminal,
+    ) -> Result<Option<String>> {
+        self.0.set(None);
+        let_in_with(
+            store,
+            invite,
+            &Real {
+                store,
+                terminal,
+                round: self,
+            },
+        )
+        .await
+    }
+
+    pub(crate) fn stopped(&self, store: &Store) -> Line {
+        let Ok(state) = store.read() else {
+            return Line::WaitStopped;
+        };
+        let Some(w) = state.welcomed().filter(|w| Some(w.take()) == self.0.get()) else {
+            return Line::WaitStopped;
+        };
+        match w.step {
+            Step::Over => Line::InviteStopped,
+            Step::Connected if connection(&state, store.now()).is_some() => Line::AgentStays,
+            Step::Connected
+                if w.invitation
+                    .as_ref()
+                    .is_some_and(|id| !state.is_invited(id)) =>
+            {
+                Line::ConnectionUnconfirmed
+            }
+            _ => Line::WaitStopped,
+        }
+    }
 }
 
 /// [`let_in`] as a command of its own, until Ctrl-C.
 pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool> {
     let terminal = Terminal::new();
+    let round = Round::default();
     let done = tokio::select! {
-        done = let_in(store, invite, &terminal) => Some(done?.is_some()),
+        done = round.let_in(store, invite, &terminal) => Some(done?.is_some()),
         () = asked_to_end() => None,
     };
     if done.is_none() {
-        // The agent may have come at the last moment.
-        let welcomed = store
-            .read()
-            .ok()
-            .and_then(|state| Some(state.welcomed()?.step));
-        terminal.say(&match welcomed {
-            Some(Step::Connected) => Line::AgentStays.into(),
-            _ => Line::InviteStopped.into(),
-        });
+        terminal.say(&round.stopped(store).into());
     }
-    if done == Some(false) {
+    if done == Some(false) && round.stopped(store) == Line::InviteStopped {
         terminal.say(&Line::InviteLater.into());
     }
     Ok(done.unwrap_or(false))
@@ -542,12 +614,13 @@ pub(super) async fn let_in_with(
         has_stopped: false,
         keeps: false,
     };
+    owner.began(going.inviting.take.count);
     if !stopped(store, &going.inviting.take).await {
         going.keeps = true;
         handover::keep(store, &going.inviting)?;
         return Err(Error::Invalid(
             "nobody was invited, because the agent that used the iPhone did not surely stop. You \
-             have control now. Look at the iPhone, then run `ohand give` and try again"
+             have control now. Check the iPhone and any other invitation before giving control back"
                 .into(),
         ));
     }
@@ -566,13 +639,25 @@ pub(super) async fn let_in_with(
         take: take.count,
         keys,
         page: serving.page,
-        rights: invite.rights,
     };
     let invitation = talk.follow().await?;
-    // This returns control, unless it was the owner's before or is by now.
+    let take = talk.take;
     drop(going);
-    if store.read()?.is_taken() {
-        owner.say(&Line::YouHaveControl.into());
+    // Giving control back here would also end a newer invitation.
+    let state = store.read()?;
+    if state.is_taken()
+        && state.takes() == take
+        && state
+            .welcomed()
+            .is_some_and(|w| w.take() == take && !w.is_going_on())
+    {
+        // Giving control back cannot revive an unused invitation.
+        let line = if invitation.is_some() {
+            Line::YouHaveControl
+        } else {
+            Line::AgentsStillPaused
+        };
+        owner.say(&line.into());
     }
     Ok(invitation)
 }
@@ -615,7 +700,6 @@ struct Talk<'a, O> {
     keys: &'a Keys,
     /// The addresses of the page, the shortest one last.
     page: std::result::Result<Vec<String>, String>,
-    rights: Rights,
 }
 
 impl<O: Owner> Talk<'_, O> {
@@ -649,9 +733,11 @@ impl<O: Owner> Talk<'_, O> {
         let mut listens = true;
         let mut is_locked = false;
         let mut before = (Step::Waiting, false);
+        let mut made_here = false;
         // Which other computer asks, as the page shows it.
         let mut asks: Option<String> = None;
         loop {
+            let mut reply = None;
             let line = tokio::select! {
                 line = self.owner.line(), if listens => {
                     listens = line.is_some();
@@ -659,17 +745,7 @@ impl<O: Owner> Talk<'_, O> {
                 }
                 opened = async { opening.as_mut().expect("there is one").await }, if opening.is_some() => {
                     opening = None;
-                    match opened {
-                        Ok(()) => until = Some(Instant::now() + OPENING),
-                        Err(NotOpen::Locked) => {
-                            if !std::mem::replace(&mut is_locked, true) {
-                                self.say(Line::PageLocked);
-                            }
-                            // It asks everything again, and not after the code ended.
-                            opening = url.as_deref().map(|url| self.open_later(url));
-                        }
-                        Err(NotOpen::Because(why)) => self.say_not_open(&why),
-                    }
+                    reply = Some(opened);
                     None
                 }
                 () = sleep(POLL) => None,
@@ -677,9 +753,14 @@ impl<O: Owner> Talk<'_, O> {
             let state = self.store.read()?;
             // There may be a newer one, which another terminal began.
             let Some(welcome) = state.welcomed().filter(|w| w.take() == self.take) else {
-                self.say(Line::NobodyCameIn);
+                self.say(Line::InviteUnknown);
                 return Ok(None);
             };
+            if welcome.is_going_on() && welcome.until <= self.store.now() {
+                // Do not wait for the server's next cleanup tick.
+                self.store.update(|s| s.lapse(self.store.now()))?;
+                continue;
+            }
             if welcome.is_going_on() && !handover::is_served(self.store) {
                 self.say(Line::ServerEnded);
                 return Ok(None);
@@ -687,14 +768,15 @@ impl<O: Owner> Talk<'_, O> {
             // Whether it is open only matters until the button is pressed.
             let is_open = welcome.is_open && welcome.step == Step::Waiting;
             let now = (welcome.step, is_open);
-            if now != before {
+            let changed = now != before;
+            if changed {
                 until = None;
                 opening = None;
                 match welcome.step {
                     Step::Waiting => self.say(Line::IsOpen),
                     Step::Invited => self.say(invited(welcome)),
                     Step::Connected => {
-                        self.owner.say(&connected(&state, welcome).await);
+                        self.owner.say(&connected(&state, self.store.now()).await);
                         return Ok(Some(welcome.invitation.clone().unwrap_or_default()));
                     }
                     Step::Over => {
@@ -708,6 +790,22 @@ impl<O: Owner> Talk<'_, O> {
                 before = now;
             }
             let waits = welcome.step == Step::Waiting && !welcome.is_answer();
+            if waits
+                && !is_open
+                && let Some(opened) = reply
+            {
+                match opened {
+                    Ok(()) => until = Some(Instant::now() + OPENING),
+                    Err(NotOpen::Locked) => {
+                        if !std::mem::replace(&mut is_locked, true) {
+                            self.say(Line::PageLocked);
+                        }
+                        // It asks everything again, and not after the code ended.
+                        opening = url.as_deref().map(|url| self.open_later(url));
+                    }
+                    Err(NotOpen::Because(why)) => self.say_not_open(&why),
+                }
+            }
             let plea = welcome.plea(self.store.now()).filter(|_| waits);
             if plea.map(|plea| &plea.id) != asks.as_ref() {
                 match plea {
@@ -719,14 +817,25 @@ impl<O: Owner> Talk<'_, O> {
             }
             if until.is_some_and(|until| until < Instant::now()) {
                 until = None;
-                self.say_not_open("the iPhone did not load it");
+                self.say(Line::PageUnconfirmed);
             }
             let Some(line) = line else { continue };
             match (letter(&line).as_str(), &url) {
                 ("c", _) => {
                     if self.copy()? {
+                        until = None;
+                        made_here = true;
                         opening = None;
                         before = (Step::Invited, false);
+                    }
+                }
+                _ if welcome.step == Step::Invited => {
+                    if !changed {
+                        self.say(if made_here {
+                            Line::MadeHere
+                        } else {
+                            invited(welcome)
+                        });
                     }
                 }
                 ("h", Some(_)) => self.say(Line::MoreWays),
@@ -751,7 +860,7 @@ impl<O: Owner> Talk<'_, O> {
                         opening = Some(Box::pin(self.owner.open(url)));
                     }
                 }
-                ("", _) if before.0 == Step::Invited => self.say(invited(welcome)),
+                ("", _) if changed => {} // The new step was just announced.
                 ("", _) if before.1 => match plea {
                     Some(plea) => self.say_who_asks(plea),
                     None => self.say(Line::IsOpen),
@@ -796,11 +905,28 @@ impl<O: Owner> Talk<'_, O> {
 
     /// Whether this made the invitation.
     fn copy(&self) -> Result<bool> {
-        let Some(text) = write(self.store, self.rights)? else {
-            self.say(Line::OnlyOnce);
+        let current = || -> Result<bool> {
+            let state = self.store.read()?;
+            Ok(state.welcomed().is_some_and(|w| {
+                w.take() == self.take && w.step == Step::Invited && w.until > self.store.now()
+            }) && handover::is_served(self.store))
+        };
+        let Some(text) = write(self.store, self.take)? else {
+            if current()? {
+                self.say(Line::OnlyOnce);
+            }
             return Ok(false);
         };
-        if self.owner.copy(&text) {
+        if !current()? {
+            return Ok(false);
+        }
+        let copied = self.owner.copy(&text);
+        if !current()? {
+            // The clipboard can take long enough for the invitation to end.
+            self.say(Line::DoNotPaste);
+            return Ok(true);
+        }
+        if copied {
             self.say(Line::Copied);
         } else {
             self.say(Line::GiveText);
@@ -830,13 +956,20 @@ fn spell(address: &str, language: Language) -> String {
     letters.collect::<Vec<_>>().join(", ")
 }
 
-async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
-    let came = |c: &&super::state::Connection| {
-        c.invitation.is_some() && c.invitation == welcome.invitation
+// An app can use the invitation on a login page before it connects.
+fn connection(state: &super::state::State, now: u64) -> Option<&super::state::Connection> {
+    let invitation = state.welcomed()?.invitation.as_ref()?;
+    state
+        .connections
+        .values()
+        .find(|c| c.invitation.as_ref() == Some(invitation) && c.is_live(now))
+}
+
+async fn connected(state: &super::state::State, now: u64) -> Said {
+    let Some(connection) = connection(state, now) else {
+        return Line::ConnectionUnconfirmed.into();
     };
-    let device = state.connections.values().find(came).and_then(|c| c.device);
-    // An app that opened a login page is still on its way.
-    let Some(ip) = device else {
+    let Some(ip) = connection.device else {
         return Line::AgentConnected.into();
     };
     let device = way::devices(&[ip]).await.into_iter().next();
@@ -854,9 +987,14 @@ async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
 struct Real<'a> {
     store: &'a Store,
     terminal: &'a Terminal,
+    round: &'a Round,
 }
 
 impl Owner for Real<'_> {
+    fn began(&self, take: u64) {
+        self.round.0.set(Some(take));
+    }
+
     fn say(&self, words: &Said) {
         self.terminal.say(words);
     }
@@ -961,6 +1099,73 @@ pub fn copy(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_the_wait_reports_only_this_invitation() {
+        use crate::serve::state::{hash, temporary};
+
+        let store = temporary();
+        let now = store.now();
+        store
+            .update(|s| {
+                s.serves("one");
+                s.connect(
+                    now,
+                    "Other".into(),
+                    "other".into(),
+                    Rights::ALL,
+                    "here".into(),
+                );
+            })
+            .unwrap();
+        let begin = || {
+            store
+                .welcome("one", "App".into(), Rights::ALL, true)
+                .unwrap()
+                .0
+        };
+        let round = Round(Cell::new(Some(begin())));
+        let invitation = store
+            .update(|s| {
+                assert!(s.invite_welcomed(now, hash("text")));
+                s.accept(now, "text", Rights::ALL).unwrap().invitation
+            })
+            .unwrap();
+        assert_eq!(round.stopped(&store), Line::WaitStopped);
+        store
+            .update(|s| {
+                assert!(s.is_invited(&invitation));
+                let (id, _) =
+                    s.connect(now, "App".into(), "test".into(), Rights::ALL, "here".into());
+                s.came(&id, "127.0.0.1".parse().unwrap(), Some(invitation));
+            })
+            .unwrap();
+        assert_eq!(round.stopped(&store), Line::AgentStays);
+        begin();
+        assert_eq!(round.stopped(&store), Line::WaitStopped);
+    }
+
+    #[test]
+    fn stopping_after_login_ended_does_not_suggest_it_might_finish() {
+        use crate::serve::state::{hash, temporary};
+
+        let store = temporary();
+        store.update(|s| s.serves("one")).unwrap();
+        let take = store
+            .welcome("one", "App".into(), Rights::ALL, true)
+            .unwrap()
+            .0;
+        let round = Round(Cell::new(Some(take)));
+        let now = store.now();
+        store
+            .update(|s| {
+                assert!(s.invite_welcomed(now, hash("text")));
+                let accepted = s.accept(now, "text", Rights::ALL).unwrap();
+                assert!(s.give_up(&accepted.invitation));
+            })
+            .unwrap();
+        assert_eq!(round.stopped(&store), Line::ConnectionUnconfirmed);
+    }
 
     #[test]
     fn an_address_can_be_written_down_by_ear() {

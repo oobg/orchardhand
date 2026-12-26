@@ -41,8 +41,8 @@ whys! { ALL:
         "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it starts at login with its own --host or --fake, those arguments were kept. Install the autostart again with the ones you want"
         "`ohand serve`가 저장한 아이폰이 아닌 다른 아이폰으로 실행 중입니다. 멈추고 다시 하세요. 로그인할 때 --host나 --fake로 시작하게 했다면 그 설정이 남아 있습니다. 자동 시작을 원하는 설정으로 다시 설치하세요.";
     NOT_LET_IN
-        "no agent was let in"
-        "들어온 에이전트가 없습니다.";
+        "stopped checking this invitation"
+        "이 초대의 확인을 멈췄습니다.";
     INVITING_LOCKED
         "nobody was invited, because another program keeps {0} locked. End it and try again"
         "다른 프로그램이 {0} 파일을 잠그고 있어서 아무도 초대하지 않았습니다. 그 프로그램을 끝내고 다시 하세요.";

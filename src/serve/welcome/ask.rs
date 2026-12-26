@@ -203,18 +203,20 @@ async fn answer(
     let until = Instant::now() + WAIT;
     loop {
         let now = asks.store.now();
-        let told = asks.store.update(|s| s.told(now, device, key.trim()));
+        let told = asks
+            .store
+            .update(|s| (s.told(now, device, key.trim()), s.takes()));
         match told {
-            Ok(Told::Wait) if Instant::now() < until => sleep(POLL).await,
-            Ok(Told::Wait) => return (StatusCode::ACCEPTED, "wait\n").into_response(),
-            Ok(Told::Allowed(rights)) => {
-                return match write(&asks.store, rights) {
+            Ok((Told::Wait, _)) if Instant::now() < until => sleep(POLL).await,
+            Ok((Told::Wait, _)) => return (StatusCode::ACCEPTED, "wait\n").into_response(),
+            Ok((Told::Allowed(_), take)) => {
+                return match write(&asks.store, take) {
                     Ok(Some(text)) => text.into_response(),
                     Ok(None) => (StatusCode::GONE, "over\n").into_response(),
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }
-            Ok(Told::Over) => return (StatusCode::GONE, "refused or over\n").into_response(),
+            Ok((Told::Over, _)) => return (StatusCode::GONE, "refused or over\n").into_response(),
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }

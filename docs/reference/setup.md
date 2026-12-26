@@ -35,6 +35,9 @@ It goes through these steps:
    It first says that the computer of your agent has to reach this one over Tailscale. For an agent in the cloud, see
    [Use a cloud agent](../guides/cloud-agent.md).
    You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
+   After `c`, Return repeats the instructions without showing the invitation again.
+   If setup cannot tell whether the invitation was used, check with your agent first.
+   Another invitation in the same setup session will then leave out the tap request.
    The first message asks the agent to open Calculator. It asks for one tap on 7 only when the display is zero,
    All Clear is available and no calculation is in progress.
    It asks the agent to leave an existing 7 alone and never clear or retry. This is an instruction to the agent.

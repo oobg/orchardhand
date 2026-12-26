@@ -131,6 +131,10 @@ async fn one_press_on_the_iphone_makes_one_invitation() {
     let (status, made) = home.send("/invite", &code).await;
     assert_eq!((status, &made["step"]), (200, &json!("invited")));
     let text = made["text"].as_str().unwrap().to_owned();
+    let check = home.send("/step", &code).await.1;
+    assert!(check["remaining_ms"].as_u64().unwrap() > 0);
+    assert_eq!(check["round"], made["round"]);
+    assert!(check["text"].is_null());
     let (status, again) = home.send("/invite", &code).await;
     assert_eq!((status, &again["text"]), (200, &Value::Null), "only once");
 
@@ -497,6 +501,46 @@ async fn the_page_speaks_korean_and_english() {
     assert!(korean.contains("<html lang=\"ko\">") && korean.contains("에이전트 초대하기"));
     let english = page("en-US,ko;q=0.5").await;
     assert!(english.contains("<html lang=\"en\">") && english.contains("Invite an agent"));
+    for (page, language, check, until) in [
+        (
+            &english,
+            Language::English,
+            "Ask your agent",
+            "used or ends",
+        ),
+        (
+            &korean,
+            Language::Korean,
+            "물어보세요",
+            "쓰이거나 끝날 때까지",
+        ),
+    ] {
+        let used = Said::from(Line::ConnectionUnconfirmed).told_in(language, "ohand");
+        assert!(page.contains(&used) && used.contains(check));
+        let others = Said::from(Line::OthersWait).told_in(language, "ohand");
+        assert!(page.contains(&others) && others.contains(until));
+        let (ended, held) = match language {
+            Language::English => ("This invitation is over", "already connected"),
+            Language::Korean => ("이 초대는 끝났습니다", "이미 연결된"),
+        };
+        let over = page
+            .split_once("id=\"over\"")
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0;
+        assert!(over.contains(ended) && !over.contains("ohand give"));
+        let paused = Said::from(Line::AgentsStillPaused).told_in(language, "ohand");
+        assert!(paused.contains(held) && !paused.contains("ohand give"));
+        for line in [Line::StillKeptOut, Line::InviteUnknown, Line::NobodyCameIn] {
+            assert!(
+                !Said::from(line)
+                    .told_in(language, "ohand")
+                    .contains("ohand give")
+            );
+        }
+    }
     assert!(page("de-DE").await.contains("<html lang=\"en\">"));
     for page in [korean, english] {
         let (markup, _) = page.split_once("<script>").unwrap();
@@ -780,6 +824,7 @@ struct Someone<'a> {
     is_silent: bool,
     copied: std::sync::Mutex<Option<String>>,
     has_clipboard: bool,
+    during_copy: Option<fn(&Home)>,
     /// As from the setup.
     starts: bool,
 }
@@ -796,6 +841,7 @@ impl<'a> Someone<'a> {
             is_silent: false,
             copied: Default::default(),
             has_clipboard: true,
+            during_copy: None,
             starts: false,
         };
         (someone, types)
@@ -871,6 +917,9 @@ impl Owner for Someone<'_> {
 
     fn copy(&self, text: &str) -> bool {
         *self.copied.lock().unwrap() = Some(text.into());
+        if let Some(change) = self.during_copy {
+            change(self.home);
+        }
         self.has_clipboard
     }
 }
@@ -888,6 +937,14 @@ async fn pressing_return_opens_the_page_and_the_rest_comes_by_itself() {
         someone.hears(Line::IsOpen).await;
         let made = home.send("/invite", &someone.code()).await.1;
         someone.hears(Line::Invited).await;
+        types.send("").unwrap();
+        types.send("k").unwrap();
+        wait_while!(someone.count(Line::Invited) < 3);
+        assert_eq!(someone.count(Line::PressReturn), 1);
+        for language in [Language::English, Language::Korean] {
+            let line = Said::from(Line::Invited).told_in(language, "ohand");
+            assert!(line.contains("wait") || line.contains("기다리세요"));
+        }
         home.log_in(made["text"].as_str().unwrap()).await
     };
     let (done, login) = tokio::join!(someone.is_invited(), on_the_iphone);
@@ -934,13 +991,380 @@ async fn the_text_can_be_copied_when_the_page_does_not_open() {
                 .await;
             let text = someone.copied.lock().unwrap().clone().unwrap();
             assert_eq!(someone.said().contains(&text), !has_clipboard);
+            types.send("").unwrap();
             types.send("c").unwrap();
             someone.hears(Line::OnlyOnce).await;
+            assert_eq!(someone.count(Line::MadeHere), 1);
+            assert_eq!(someone.count(Line::Invited), 0);
+            assert_eq!(
+                someone.said().matches(&text).count(),
+                usize::from(!has_clipboard)
+            );
             home.log_in(&text).await
         };
         let (done, login) = tokio::join!(someone.is_invited(), owner);
         assert_eq!((done.unwrap(), login.0), (true, 200));
     }
+}
+
+#[tokio::test]
+async fn using_the_invitation_on_a_login_page_does_not_confirm_a_connection() {
+    let home = home().await;
+    let (someone, types) = Someone::new(&home);
+    let login = async {
+        types.send("a").unwrap();
+        someone.hears(Line::PageDigits).await;
+        let key = someone.code();
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        let text = someone.copied.lock().unwrap().clone().unwrap();
+        let (_, after) = text.split_once("pre-authorized_code=").unwrap();
+        let code = after.lines().next().unwrap();
+        let store = &home.server.store;
+        let accepted = store
+            .update(|s| s.accept(store.now(), code, Rights::ALL))
+            .unwrap()
+            .unwrap();
+        (key, accepted.invitation)
+    };
+    let (done, (key, invitation)) = tokio::join!(someone.is_invited(), login);
+    let page = home.send("/step", &key).await.1;
+    assert_eq!(page["step"], "used");
+    assert!(page["text"].is_null());
+    let store = &home.server.store;
+    let id = store
+        .update(|s| {
+            let (id, _) = s.connect(
+                store.now(),
+                "App".into(),
+                "test".into(),
+                Rights::ALL,
+                "here".into(),
+            );
+            s.came(&id, home.server.address.ip(), Some(invitation));
+            id
+        })
+        .unwrap();
+    assert_eq!(home.send("/step", &key).await.1["step"], "connected");
+    assert!(store.update(|s| s.disconnect(&id)).unwrap());
+    assert_eq!(home.send("/step", &key).await.1["step"], "used");
+    assert!(done.unwrap());
+    assert_eq!(someone.count(Line::ConnectionUnconfirmed), 1);
+    assert_eq!(someone.count(Line::AgentConnected), 0);
+    assert_eq!(someone.count(Line::AgentConnectedFrom), 0);
+}
+
+#[tokio::test]
+async fn using_an_invitation_ends_only_the_pause_it_started() {
+    for taken in [false, true] {
+        let home = home().await;
+        let store = &home.server.store;
+        if taken {
+            store.update(|s| s.take()).unwrap();
+        }
+        let (someone, types) = Someone::new(&home);
+        let owner = async {
+            types.send("a").unwrap();
+            someone.hears(Line::PageDigits).await;
+            let key = someone.code();
+            let made = home.send("/invite", &key).await.1;
+            someone.hears(Line::Invited).await;
+            assert!(home.is_taken());
+            let text = made["text"].as_str().unwrap();
+            let (_, after) = text.split_once("pre-authorized_code=").unwrap();
+            let code = after.lines().next().unwrap();
+            let accepted = store
+                .update(|s| s.accept(store.now(), code, Rights::ALL))
+                .unwrap()
+                .unwrap();
+            // An existing agent may resume before the new login finishes.
+            assert_eq!(home.is_taken(), taken);
+            assert_eq!(home.send("/step", &key).await.1["step"], "used");
+            assert!(store.update(|s| s.give_up(&accepted.invitation)).unwrap());
+            assert!(!store.read().unwrap().is_invited(&accepted.invitation));
+            let page = home.send("/step", &key).await.1;
+            assert_eq!(page["step"], "used");
+            assert!(page["text"].is_null());
+            assert!(!someone.said().contains(text));
+        };
+        let invite = Invite {
+            name: "First".into(),
+            rights: Rights::ALL,
+            starts: true,
+        };
+        let round = let_in_with(store, invite, &someone);
+        assert!(tokio::join!(round, owner).0.unwrap().is_some());
+        assert_eq!(someone.count(Line::OthersWait), 1);
+        assert_eq!(someone.count(Line::ConnectionUnconfirmed), 1);
+        assert_eq!(someone.count(Line::YouHaveControl), usize::from(taken));
+        assert_eq!(home.is_taken(), taken);
+    }
+}
+
+#[tokio::test]
+async fn an_unused_invitation_expires_without_offering_to_resume_other_agents() {
+    for taken in [false, true] {
+        let home = home().await;
+        let store = &home.server.store;
+        if taken {
+            store.update(|s| s.take()).unwrap();
+        }
+        let (someone, types) = Someone::new(&home);
+        let owner = async {
+            types.send("a").unwrap();
+            someone.hears(Line::PageDigits).await;
+            let key = someone.code();
+            assert_eq!(home.send("/invite", &key).await.0, 200);
+            someone.hears(Line::Invited).await;
+            assert!(home.is_taken());
+            store.wait(INVITATION_LIFE);
+            types.send("").unwrap();
+            key
+        };
+        let invite = Invite {
+            name: "First".into(),
+            rights: Rights::ALL,
+            starts: true,
+        };
+        let (done, key) = tokio::join!(let_in_with(store, invite, &someone), owner);
+        assert!(done.unwrap().is_none());
+        assert_eq!(home.is_taken(), taken);
+        assert_eq!(store.read().unwrap().connections.len(), 1);
+        let page = home.send("/step", &key).await.1;
+        assert_eq!(page["step"], "over");
+        assert!(page["text"].is_null());
+        assert_eq!(someone.count(Line::NobodyCameIn), 1);
+        assert_eq!(someone.count(Line::Invited), 1);
+        assert_eq!(someone.count(Line::AgentsStillPaused), usize::from(taken));
+        assert!(!someone.said().contains("pre-authorized_code="));
+        let screen = result(home.server.call("iphone_screenshot", json!({}))).await;
+        assert_eq!(images(&screen), usize::from(!taken));
+        assert_eq!(someone.count(Line::YouHaveControl), 0);
+        assert!(!someone.said().contains("ohand give"));
+    }
+}
+
+#[tokio::test]
+async fn replacing_an_invitation_keeps_other_agents_paused_until_the_new_one_ends() {
+    for taken in [false, true] {
+        let home = home().await;
+        let store = &home.server.store;
+        if taken {
+            store.update(|s| s.take()).unwrap();
+        }
+        let check = async |blocked: bool| {
+            let read = result(home.server.call("iphone_read_screen", json!({}))).await;
+            assert_eq!(read["isError"] == true, blocked);
+            let text = read["content"][0]["text"].as_str().unwrap();
+            assert_eq!(text.contains("Pick"), !blocked);
+        };
+        check(taken).await;
+        let first = home.begin();
+        let old = store.read().unwrap().takes();
+        assert_eq!(home.send("/invite", &first).await.1["step"], "invited");
+        let next = home.begin();
+        assert!(!store.update(|s| s.end_welcome_of(old)).unwrap());
+        check(true).await;
+        assert_eq!(home.send("/invite", &next).await.1["step"], "invited");
+        check(true).await;
+        store.wait(INVITATION_LIFE);
+        store.update(|s| s.lapse(store.now())).unwrap();
+        assert_eq!(home.step(), Step::Over);
+        assert_eq!(home.is_taken(), taken);
+        check(taken).await;
+    }
+}
+
+#[tokio::test]
+async fn a_forgotten_invitation_cannot_explain_why_agents_are_paused() {
+    let home = home().await;
+    let store = &home.server.store;
+    store.update(|s| s.take()).unwrap();
+    let (someone, types) = Someone::new(&home);
+    let owner = async {
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        store
+            .update(|s| {
+                s.lapse(u64::MAX);
+                s.lapse(u64::MAX);
+                assert!(s.welcomed().is_none());
+            })
+            .unwrap();
+        types.send("").unwrap();
+    };
+    let invite = Invite {
+        name: "First".into(),
+        rights: Rights::ALL,
+        starts: true,
+    };
+    let round = let_in_with(store, invite, &someone);
+    assert!(tokio::join!(round, owner).0.unwrap().is_none());
+    assert!(home.is_taken());
+    assert_eq!(someone.count(Line::InviteUnknown), 1);
+    assert_eq!(someone.count(Line::YouHaveControl), 0);
+    assert_eq!(someone.count(Line::AgentsStillPaused), 0);
+    assert!(!someone.said().contains("ohand give"));
+}
+
+#[tokio::test]
+async fn an_early_skip_after_copy_repeats_only_the_current_instructions() {
+    let home = home().await;
+    let (someone, types) = Someone::new(&home);
+    let owner = async {
+        types.send("ㅊ").unwrap();
+        someone.hears(Line::Copied).await;
+        let before = home.server.store.read().unwrap().takes();
+        types.send("k").unwrap();
+        someone.hears(Line::MadeHere).await;
+        types.send("c").unwrap();
+        someone.hears(Line::OnlyOnce).await;
+        assert_eq!(someone.count(Line::OtherWays), 1);
+        assert_eq!(someone.count(Line::PressReturn), 1);
+        assert_eq!(someone.count(Line::Copied), 1);
+        assert_eq!(home.server.store.read().unwrap().takes(), before);
+        let text = someone.copied.lock().unwrap().clone().unwrap();
+        assert!(!someone.said().contains(&text));
+        assert_eq!(home.log_in(&text).await.0, 200);
+    };
+    assert!(tokio::join!(someone.is_invited(), owner).0.unwrap());
+}
+
+#[tokio::test]
+async fn a_new_take_does_not_prompt_the_old_terminal_to_give_control_back() {
+    let home = home().await;
+    let store = &home.server.store;
+    let (someone, types) = Someone::new(&home);
+    let owner = async {
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        store.update(|s| s.take()).unwrap();
+    };
+    let invite = Invite {
+        name: "First".into(),
+        rights: Rights::ALL,
+        starts: true,
+    };
+    let round = let_in_with(store, invite, &someone);
+    assert!(tokio::join!(round, owner).0.unwrap().is_none());
+    assert!(home.is_taken());
+    assert_eq!(someone.count(Line::YouHaveControl), 0);
+}
+
+#[tokio::test]
+async fn check_the_invitation_after_copy_and_before_repeating_it() {
+    let home = home().await;
+    for has_clipboard in [true, false] {
+        let (mut someone, types) = Someone::new(&home);
+        someone.has_clipboard = has_clipboard;
+        someone.during_copy = Some(|home| home.server.store.wait(INVITATION_LIFE));
+        types.send("c").unwrap();
+        assert!(!someone.is_invited().await.unwrap());
+        assert_eq!(someone.count(Line::DoNotPaste), 1);
+        assert_eq!(
+            someone.count(Line::Copied) + someone.count(Line::GiveText),
+            0
+        );
+        assert!(!someone.said().contains("pre-authorized_code="));
+    }
+
+    let (someone, types) = Someone::new(&home);
+    let owner = async {
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        home.server.store.wait(INVITATION_LIFE);
+        types.send("").unwrap();
+    };
+    assert!(!tokio::join!(someone.is_invited(), owner).0.unwrap());
+    assert_eq!(someone.count(Line::MadeHere), 0);
+    assert_eq!(someone.count(Line::NobodyCameIn), 1);
+}
+
+#[tokio::test]
+async fn a_new_invitation_cannot_tell_us_what_happened_to_the_previous_one() {
+    let home = home().await;
+    let store = &home.server.store;
+    let (someone, types) = Someone::new(&home);
+    let owner = async {
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        let text = someone.copied.lock().unwrap().clone().unwrap();
+        let code = text
+            .split_once("pre-authorized_code=")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        let used = store
+            .update(|s| s.accept(store.now(), code, Rights::ALL))
+            .unwrap()
+            .unwrap();
+        let take = store.read().unwrap().takes();
+        home.begin();
+        assert!(store.read().unwrap().is_invited(&used.invitation));
+        assert!(crate::serve::welcome::write(store, take).unwrap().is_none());
+        assert_eq!(home.step(), Step::Waiting);
+    };
+    let invite = Invite {
+        name: "First".into(),
+        rights: Rights::ALL,
+        starts: true,
+    };
+    let round = let_in_with(store, invite, &someone);
+    assert!(tokio::join!(round, owner).0.unwrap().is_none());
+    assert_eq!(someone.count(Line::NobodyCameIn), 0);
+    assert_eq!(someone.count(Line::InviteUnknown), 1);
+    assert_eq!(someone.count(Line::YouHaveControl), 0);
+    assert_eq!(home.step(), Step::Waiting);
+}
+
+#[tokio::test]
+async fn replacing_an_invitation_while_copying_does_not_offer_to_paste_it() {
+    let home = home().await;
+    let (mut someone, types) = Someone::new(&home);
+    someone.during_copy = Some(|home| {
+        home.begin();
+    });
+    types.send("c").unwrap();
+    let invite = Invite {
+        name: "First".into(),
+        rights: Rights::ALL,
+        starts: true,
+    };
+    let done = let_in_with(&home.server.store, invite, &someone).await;
+    assert!(done.unwrap().is_none());
+    assert_eq!(
+        someone.count(Line::Copied) + someone.count(Line::GiveText),
+        0
+    );
+    assert_eq!(someone.count(Line::DoNotPaste), 1);
+    assert_eq!(someone.count(Line::YouHaveControl), 0);
+    assert_eq!(home.step(), Step::Waiting);
+}
+
+#[tokio::test]
+async fn copying_here_ends_the_wait_for_the_page() {
+    let home = home().await;
+    let (mut someone, types) = Someone::new(&home);
+    someone.is_silent = true;
+    let owner = async {
+        types.send("").unwrap();
+        someone.hears(Line::Opening).await;
+        sleep(Duration::from_millis(250)).await;
+        types.send("c").unwrap();
+        someone.hears(Line::Copied).await;
+        sleep(Duration::from_secs(8)).await;
+        types.send("").unwrap();
+        someone.hears(Line::MadeHere).await;
+        assert_eq!(
+            someone.count(Line::NotOpen) + someone.count(Line::PageUnconfirmed),
+            0
+        );
+        let text = someone.copied.lock().unwrap().clone().unwrap();
+        assert_eq!(home.log_in(&text).await.0, 200);
+    };
+    assert!(tokio::join!(someone.is_invited(), owner).0.unwrap());
 }
 
 /// The owner hears it before there is anything to paste.
@@ -965,7 +1389,7 @@ async fn only_the_setup_lets_the_agent_start_at_once_and_says_so_before() {
                 page.matches("After you paste").count(),
                 if starts { 2 } else { 0 }
             );
-            assert_eq!(page.contains("Your agent now opens"), starts);
+            assert_eq!(page.contains("Ask what Calculator shows"), starts);
             assert_eq!(page.contains("only at zero"), starts);
             let korean = http().get(&home.page).header("Accept-Language", "ko");
             let korean = korean.send().await.unwrap().text().await.unwrap();
@@ -1101,8 +1525,8 @@ async fn says_when_the_iphone_did_not_load_the_page() {
     someone.is_silent = true;
     let owner = async {
         types.send("").unwrap();
-        someone.hears(Line::NotOpen).await;
-        assert!(someone.said().contains("The iPhone did not load it."));
+        someone.hears(Line::PageUnconfirmed).await;
+        assert_eq!(someone.count(Line::NotOpen), 0);
         handover::give(&home.server.store).unwrap();
     };
     let (done, ()) = tokio::join!(someone.is_invited(), owner);
