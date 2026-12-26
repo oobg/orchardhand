@@ -2366,10 +2366,9 @@ impl Control {
     }
 
     /// Requests through this handle ask this right before a finger or button goes down,
-    /// before the first of several keys, and before an app is opened, each time. An error
-    /// means that it does not happen, and becomes [`Reason::Refused`]. Lifting is never
-    /// asked about. Between keys it is not asked again, so those still need
-    /// [`Control::stop`].
+    /// before every key, and before an app is opened, each time. An error means that it does
+    /// not happen, and becomes [`Reason::Refused`]. Lifting is never asked about. While
+    /// nothing goes down it is not asked, so a long input still needs [`Control::stop`].
     ///
     /// It runs on the worker, so it has to be quick.
     #[must_use]

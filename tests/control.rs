@@ -10349,6 +10349,21 @@ async fn permission_is_asked_right_before_the_first_key() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn every_key_of_a_text_needs_its_own_permission() {
+    for allowed in 0..4 {
+        let phone = phone();
+        at(&phone).elements = field();
+        let control = no_more_than(allowed, &start(&phone));
+        let report = control.type_text(typing("hello")).await;
+        assert_eq!(report.reason, Some(Reason::Refused("not now".into())));
+        let is_down = |event: &&Event| matches!(event, Event::Key(_, true));
+        assert_eq!(at(&phone).events.iter().filter(is_down).count(), allowed);
+        assert!(held_keys(&phone).is_empty());
+        assert_eq!(report.outcome == Outcome::NotSent, allowed == 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_input_of_a_request_needs_its_own_permission() {
     for allowed in 0..4 {
         let phone = phone();

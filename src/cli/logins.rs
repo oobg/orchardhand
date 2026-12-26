@@ -3,7 +3,7 @@
 //! There is never a password in here, only where the vault keeps it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -55,6 +55,9 @@ pub struct Allowed {
     /// When the owner was asked for it, unless the password came.
     #[serde(default)]
     asked: Option<u64>,
+    /// Which permission this is, see [`Saved::grants`]. Lists from before have none.
+    #[serde(skip)]
+    grant: Option<[u8; 16]>,
 }
 
 /// One connection of an agent, as long as it lasts.
@@ -118,6 +121,7 @@ impl Allowed {
     fn is(&self, other: &Self) -> bool {
         (&self.entry, &self.app, &self.program) == (&other.entry, &other.app, &other.program)
             && self.agent == other.agent
+            && self.grant == other.grant
             && self.has_item_of(other)
     }
 
@@ -134,6 +138,10 @@ struct Saved {
     /// Only for when the list in [`screens`] is missing.
     #[serde(default)]
     typed_into: BTreeSet<String>,
+    /// By entry. The owner makes a new one each time, so that nothing that was asked for before
+    /// goes on with it. It is not in [`Allowed`], where older versions refuse a new field.
+    #[serde(default)]
+    grants: BTreeMap<String, [u8; 16]>,
 }
 
 fn load(dir: &Path) -> Result<Saved> {
@@ -144,24 +152,37 @@ fn load(dir: &Path) -> Result<Saved> {
                 version: VERSION,
                 allowed: Vec::new(),
                 typed_into: BTreeSet::new(),
+                grants: BTreeMap::new(),
             });
         }
         Err(e) => return Err(Error::Invalid(format!("cannot read {FILE}: {e}"))),
     };
     let saved = serde_json::from_slice(&data).ok();
-    saved
+    let mut saved = saved
         .filter(|saved: &Saved| saved.version == VERSION)
         .ok_or_else(|| {
             Error::Invalid(format!(
                 "{FILE} is damaged or from another version, so no login is allowed; the owner can delete it to start over"
             ))
-        })
+        })?;
+    for a in &mut saved.allowed {
+        a.grant = saved.grants.get(&a.entry).copied();
+    }
+    Ok(saved)
 }
 
 impl Saved {
     /// Every name of the item of this one.
     fn names_of(&mut self, one: &Allowed) -> impl Iterator<Item = &mut Allowed> {
         self.allowed.iter_mut().filter(|a| a.has_item_of(one))
+    }
+
+    /// The same, unless the owner allowed this one anew. What became of an earlier login says
+    /// nothing about the new permission.
+    fn names_since(&mut self, one: &Allowed) -> impl Iterator<Item = &mut Allowed> {
+        let is_new = |a: &Allowed| a.entry == one.entry && a.grant != one.grant;
+        let is_old = !self.allowed.iter().any(is_new);
+        self.names_of(one).filter(move |_| is_old)
     }
 
     /// What is saved for this one now, if its password may go out.
@@ -187,6 +208,9 @@ fn change<T>(dir: &Path, change: impl FnOnce(&mut Saved) -> T) -> Result<T> {
     saved::sweep(&file);
     let mut saved = load(dir)?;
     let result = change(&mut saved);
+    let grants = saved.allowed.iter();
+    let grants = grants.filter_map(|a| Some((a.entry.clone(), a.grant?)));
+    saved.grants = grants.collect();
     saved::replace(&file, &saved)?;
     Ok(result)
 }
@@ -276,7 +300,7 @@ pub fn asking(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
 /// The password came, or the owner was not asked at all.
 pub fn came(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
     let noted = change(dir, |saved| {
-        saved.names_of(asked).for_each(|a| a.asked = None);
+        saved.names_since(asked).for_each(|a| a.asked = None);
     });
     noted.map_err(|e| unreadable(&e))
 }
@@ -296,7 +320,7 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
     begun.map_err(|e| unreadable(&e))?
 }
 
-/// Whether the owner still allows it, while its keys go out.
+/// Whether the owner still allows it, while its keys go out. Not when they allowed it anew.
 pub fn still_allowed(dir: &Path, asked: &Allowed) -> Result<()> {
     match load(dir)?.allowed.iter().any(|a| a.is(asked)) {
         true => Ok(()),
@@ -317,7 +341,7 @@ pub enum Went {
 /// Without this, the next try is refused.
 pub fn ended(dir: &Path, asked: &Allowed, went: Went) -> Result<()> {
     change(dir, |saved| {
-        for a in saved.names_of(asked) {
+        for a in saved.names_since(asked) {
             a.is_cut = false;
             if went == Went::Nowhere {
                 a.tried = asked.tried;
@@ -419,6 +443,7 @@ pub async fn allow(
         tried: None,
         is_cut: false,
         asked: None,
+        grant: Some(*uuid::Uuid::new_v4().as_bytes()),
     };
     let is_kept = change(dir, |saved| {
         // The one in the question may be gone meanwhile.
