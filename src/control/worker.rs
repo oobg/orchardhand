@@ -1121,6 +1121,9 @@ impl<C: Connect> Worker<C> {
                 let app = self.resolve(app).await.map_err(|e| self.why(e));
                 let _ = tx.send(app);
             }
+            Ask::HomeNames(tx) => {
+                let _ = tx.send(self.device.as_mut().map(Device::home_names));
+            }
             Ask::Look(ticket, wait, tx) => {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);

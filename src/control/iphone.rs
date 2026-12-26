@@ -60,8 +60,9 @@ pub(crate) use video::Reel;
 use video::Reel;
 
 use super::{
-    App, Asking, Asks, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input,
-    Launch, Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading,
+    App, Asking, Asks, AtHome, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts,
+    Input, Launch, Listing, Naming, Power, Powering, Reading, Say, Scene, Services, Touch,
+    TreeReading,
     pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
@@ -859,6 +860,58 @@ async fn orientation(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Option<Or
     }
 }
 
+/// The only format in which folders say what is in them.
+const WITH_FOLDERS: &str = "2";
+
+/// Leaves without a word when anything is wrong, also because the text of an error could
+/// have a name in it.
+async fn home_names(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Vec<AtHome> {
+    let asking = async {
+        let mut client: SpringBoardServicesClient =
+            media::open_service(&mut adapter, &rsd).await.ok()?;
+        client.get_icon_state(Some(WITH_FOLDERS)).await.ok()
+    };
+    let mut names = Vec::new();
+    if let Some(icons) = asking.await {
+        add_names(&icons, 0, &mut names);
+    }
+    names
+}
+
+/// Only what has an ID and a name of its own. Not where it is, nor what a folder is
+/// called.
+fn add_names(icons: &Value, depth: usize, names: &mut Vec<AtHome>) {
+    /// Pages, icons, and the same in a folder.
+    const DEEPEST: usize = 8;
+    if depth > DEEPEST {
+        return;
+    }
+    if let Some(all) = icons.as_array() {
+        for one in all {
+            add_names(one, depth + 1, names);
+        }
+    }
+    let Some(icon) = icons.as_dictionary() else {
+        return;
+    };
+    if let Some(inside) = icon.get("iconLists") {
+        add_names(inside, depth + 1, names);
+        return;
+    }
+    let is_widget = ["elementType", "containerBundleIdentifier"];
+    if is_widget.iter().any(|field| icon.contains_key(field)) {
+        return;
+    }
+    let text = |field| icon.get(field).and_then(Value::as_string);
+    let id = text("bundleIdentifier").or_else(|| text("displayIdentifier"));
+    if let (Some(id), Some(name)) = (id, text("displayName")) {
+        names.push(AtHome {
+            bundle_id: id.into(),
+            name: name.into(),
+        });
+    }
+}
+
 impl IPhone {
     /// iOS drops input from a computer unless a screen stream is running.
     async fn open_stream(&mut self) -> Result<(), Fault> {
@@ -924,6 +977,10 @@ impl Device for IPhone {
                 _ => Power::default(),
             }
         })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        Box::pin(home_names(self.adapter.clone(), self.rsd.clone()))
     }
 
     fn is_reading_stuck(&self) -> bool {
@@ -1373,6 +1430,51 @@ mod tests {
         packet = vec![0; length.into()];
         tunnel.read_exact(&mut packet).await.unwrap();
         TcpPacket::parse(&packet).unwrap()
+    }
+
+    #[test]
+    fn only_apps_are_taken_from_the_home_screen() {
+        let dictionary = |fields: Vec<(&str, Value)>| {
+            let fields = fields.into_iter().map(|(k, v)| (k.to_owned(), v));
+            Value::Dictionary(fields.collect())
+        };
+        let app = |field: &str, id: &str, name: &str| {
+            dictionary(vec![(field, id.into()), ("displayName", name.into())])
+        };
+        let folder = dictionary(vec![
+            ("displayName", "Private".into()),
+            ("displayIdentifier", "folder".into()),
+            (
+                "iconLists",
+                Value::Array(vec![Value::Array(vec![app(
+                    "displayIdentifier",
+                    "b",
+                    "둘",
+                )])]),
+            ),
+        ]);
+        let widget = dictionary(vec![
+            ("containerBundleIdentifier", "c".into()),
+            ("bundleIdentifier", "c.widget".into()),
+            ("displayName", "Widget".into()),
+        ]);
+        let nameless = dictionary(vec![("bundleIdentifier", "d".into())]);
+        let mut icons = Value::Array(vec![
+            Value::Array(vec![app("bundleIdentifier", "a", "하나"), widget]),
+            Value::Array(vec![folder, nameless, "text".into()]),
+        ]);
+        let found = |icons: &Value| {
+            let mut names = Vec::new();
+            add_names(icons, 0, &mut names);
+            let pairs = names.into_iter().map(|one| (one.bundle_id, one.name));
+            pairs.collect::<Vec<_>>()
+        };
+        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        assert_eq!(found(&icons), [pair("a", "하나"), pair("b", "둘")]);
+        for _ in 0..20 {
+            icons = Value::Array(vec![icons]);
+        }
+        assert_eq!(found(&icons), []);
     }
 
     #[tokio::test]

@@ -21,7 +21,7 @@ pub(crate) mod links;
 pub mod listening;
 pub mod logins;
 pub mod named;
-mod names;
+pub(crate) mod names;
 pub mod net;
 pub mod notes;
 pub mod own;

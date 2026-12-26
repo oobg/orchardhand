@@ -116,10 +116,10 @@ picture, and none unlocks the iPhone.
 
 Some iPhones list app names in English. Case, spaces and marks in a name do not matter, and a name can be written as it
 sounds in Korean: `ohand open 노션` opens Notion. The answer then says `found by sound: Notion`, because it can be the
-wrong app. If several apps fit, or it is not sure enough, none is opened and the answer lists them. `run` never opens an
-app by its sound. A Korean name of one of Apple's apps, such as 메모, always means that app. Another translated name, such
-as 당근 for Karrot, needs an [alias](#short-names). The bundle ID decides whether an app is protected, whatever name was
-used.
+wrong app. Before it goes by the sound, `ohand` looks for an app with exactly this name on the Home Screen, such as 당근
+for Karrot. It waits at most 2 seconds for that and keeps none of these names. If several apps fit, or it is not sure
+enough, none is opened and the answer lists them. `run` never opens an app by its sound. A Korean name of one of Apple's
+apps, such as 메모, always means that app. The bundle ID decides whether an app is protected, whatever name was used.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
