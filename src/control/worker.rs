@@ -68,6 +68,9 @@ const DRAWN: Duration = Duration::from_millis(300);
 /// because news of a change comes later than the change.
 const PICTURE_TRIES: u32 = 3;
 const PICTURE_CALM: Duration = Duration::from_secs(1);
+/// How long a picture waits for the first news after connecting. The phone has to list its
+/// processes for that.
+const FIRST_NEWS: Duration = Duration::from_secs(6);
 const PICTURE_AFTER: Duration = Duration::from_millis(300);
 /// The same for text: how often to read a screen that does not stay still.
 const TEXT_READINGS: u32 = 3;
@@ -1510,8 +1513,9 @@ impl<C: Connect> Worker<C> {
         }
         self.may_show()?;
         let unseen = self.look_after;
+        let first_news = Instant::now() + FIRST_NEWS;
         for _ in 0..PICTURE_TRIES {
-            match self.still_picture(wait, before.take()).await {
+            match self.still_picture(wait, before.take(), first_news).await {
                 Ok((shot, front)) => return Ok((shot, Some(front))),
                 Err(reason) => {
                     self.unsee(unseen);
@@ -1548,6 +1552,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         wait: Duration,
         before: Option<Front>,
+        first_news: Instant,
     ) -> Result<(Shot, Front), Reason> {
         let began = Instant::now();
         // Getting ready is what starts the screen stream.
@@ -1563,11 +1568,13 @@ impl<C: Connect> Worker<C> {
         // this long before and after the picture there must be no news.
         let news = self.limits.news;
         let mut until = Instant::now() + PICTURE_CALM;
-        if self.news().is_some() {
-            until += news + self.limits.unseen;
-        }
+        let mut has_news = false;
         let (is_still, scene_before, since) = loop {
             let heard = self.news();
+            if heard.is_some() && !has_news {
+                has_news = true;
+                until = Instant::now() + PICTURE_CALM + news + self.limits.unseen;
+            }
             let is_still = match heard {
                 Some(_) => self.seems_proven(),
                 None => scene().is_some_and(|scene| scene.is_still),
@@ -1580,7 +1587,8 @@ impl<C: Connect> Worker<C> {
             if is_still || !is_moving && since.is_some_and(|since| since.elapsed() >= news) {
                 break (is_still, scene(), since);
             }
-            if Instant::now() >= until {
+            let is_first_due = self.awaits_first_news() && Instant::now() < first_news;
+            if Instant::now() >= until && !is_first_due {
                 return Err(Reason::ScreenMoved);
             }
             self.hold(NOTICE).await?;
