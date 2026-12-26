@@ -20,7 +20,7 @@ use orchardhand::{
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
         Method, Moves, Naming, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene,
         Scroll, ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch,
-        TreeReading, Type, TypeRead, Unpicked, Unsure, Wait,
+        TreeReading, Turning, Type, TypeRead, Unpicked, Unsure, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -170,6 +170,8 @@ struct Phone {
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
+    orientation_open: Duration,
+    orientation_delay: Duration,
     /// Getting ready takes this long.
     arm_delay: Duration,
     emoji_keyboard: bool,
@@ -678,6 +680,20 @@ impl Device for Line {
         })
     }
 
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let phone = self.0.clone();
+        Box::pin(async move {
+            let open = at(&phone).orientation_open;
+            sleep(open).await;
+            ready.await.ok()?;
+            // The phone can have answered before the worker reads the reply.
+            let answer = at(&phone).tree.as_ref().ok()?.orientation;
+            let delay = at(&phone).orientation_delay;
+            sleep(delay).await;
+            answer
+        })
+    }
+
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let phone = self.0.clone();
         Box::pin(async move {
@@ -1045,6 +1061,8 @@ fn phone() -> Shared {
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
+        orientation_open: Duration::ZERO,
+        orientation_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
@@ -9058,7 +9076,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
         // The new screen comes along.
         assert_eq!(
             report.tree.is_some(),
-            report.reason == Some(Reason::Moved),
+            matches!(report.reason, Some(Reason::Moved | Reason::Landscape)),
             "{i}"
         );
     }
@@ -11716,4 +11734,151 @@ async fn an_app_switcher_that_was_refused_halfway_may_be_open() {
     no_more_than(1, &all).go(Go::Recents, vec![]).await;
     let read = all.read_tree(keep_out(WEB)).await;
     assert!(matches!(read, Err(Unread::Refused(_))), "{read:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_while_getting_ready_brings_a_new_reading_without_a_touch() {
+    for action in ["tap", "swipe", "slide", "unknown", "upside down"] {
+        let phone = if action == "slide" {
+            with_slider()
+        } else {
+            phone()
+        };
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let change: Then = match action {
+            "unknown" => |p| tree_of(p).orientation = None,
+            "upside down" => |p| tree_of(p).orientation = Some(Orientation::UpsideDown),
+            _ => |p| tree_of(p).orientation = Some(Orientation::LandscapeRight),
+        };
+        at(&phone).at_arm.push_back(change);
+        at(&phone).arm_delay = Duration::from_millis(80);
+        let report = match action {
+            "swipe" => swiped(&control, &seen).await,
+            "slide" => control.slide_read(sliding(vec![]), first).await,
+            _ => {
+                control
+                    .tap_read(
+                        TapRead {
+                            seen: Some(seen.clone()),
+                            ..reading()
+                        },
+                        first,
+                    )
+                    .await
+            }
+        };
+        assert_not_sent(&report, &phone);
+        let reason = match action {
+            "unknown" | "upside down" => Reason::OrientationUnknown,
+            _ => Reason::Landscape,
+        };
+        assert_eq!(report.reason, Some(reason), "{action}");
+        let fresh = report.tree.unwrap();
+        assert_ne!(fresh.screen_id, seen);
+        assert_eq!(
+            fresh.screen.orientation,
+            tree_of(&mut at(&phone)).orientation
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_stops_a_named_step_even_when_the_screen_turns_back() {
+    let phone = phone();
+    at(&phone)
+        .at_arm
+        .push_back(|p| tree_of(p).orientation = Some(Orientation::LandscapeLeft));
+    at(&phone).during_second_tree = Some(|p| tree_of(p).orientation = Some(Orientation::Portrait));
+    let batch = steps([called("확인"), Step::Go(Go::Home)]);
+    let report = start(&phone).batch(batch).await;
+    assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::Landscape));
+    assert!(report.stopped.unwrap().report.tree.is_none());
+    assert_eq!(at(&phone).trees_read, 2);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_the_orientation_service_overlaps_getting_ready() {
+    async fn elapsed(name: &str, open: u64, delay: u64) -> Duration {
+        let phone = phone();
+        tree_of(&mut at(&phone)).elements[0].name = Some(name.into());
+        at(&phone).arm_delay = Duration::from_millis(80);
+        at(&phone).orientation_open = Duration::from_millis(open);
+        at(&phone).orientation_delay = Duration::from_millis(delay);
+        let control = start(&phone);
+        let start = Instant::now();
+        let report = control.tap_read(reading(), first).await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        start.elapsed()
+    }
+    for (name, readings) in [("사진", 1), ("확인", 2)] {
+        let baseline = elapsed(name, 0, 0).await;
+        // Preparation can hide opening the service, never the question itself.
+        for (open, delay, extra) in [(0, 80, 80), (20, 20, 20), (80, 20, 20), (110, 20, 50)] {
+            assert_eq!(
+                elapsed(name, open, delay).await,
+                baseline + Duration::from_millis(extra * readings),
+                "{name} {open} {delay}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_hides_the_target_on_the_second_reading_stops_the_batch() {
+    let phone = phone();
+    at(&phone).stream = None;
+    at(&phone).during_second_tree = Some(|p| {
+        tree_of(p).orientation = Some(Orientation::LandscapeLeft);
+        tree_of(p).elements[0].name = Some("취소".into());
+    });
+    let report = start(&phone)
+        .batch(steps([called("확인"), Step::Go(Go::Home)]))
+        .await;
+    assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::Landscape));
+    assert_eq!(at(&phone).trees_read, 2);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_does_not_show_the_app_that_came_during_the_new_reading() {
+    let phone = phone();
+    at(&phone)
+        .at_arm
+        .push_back(|p| tree_of(p).orientation = Some(Orientation::LandscapeRight));
+    at(&phone).during_second_tree = Some(|p| p.front = Front::App(WEB.into()));
+    let report = start(&phone)
+        .tap_read(
+            TapRead {
+                how: keep_out(WEB),
+                ..reading()
+            },
+            first,
+        )
+        .await;
+    assert_not_sent(&report, &phone);
+    assert!(report.tree.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_checks_the_direction_once_the_phone_is_ready() {
+    for delay in [80, 110] {
+        let phone = phone();
+        tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
+        at(&phone).arm_delay = Duration::from_millis(80);
+        // With a question sent at the start of arming, the old reply would
+        // be available on the same poll as readiness, or even later.
+        at(&phone).orientation_delay = Duration::from_millis(delay);
+        at(&phone)
+            .at_arm
+            .push_back(|p| tree_of(p).orientation = Some(Orientation::LandscapeRight));
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Landscape));
+        assert_eq!(
+            report.tree.unwrap().screen.orientation,
+            Some(Orientation::LandscapeRight)
+        );
+    }
 }
