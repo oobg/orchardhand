@@ -132,7 +132,7 @@ keeps it in its history. For anything private, use `type -`, which reads the tex
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
-seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+seconds, and up to 0.3 more when a key with Shift comes right after it, such as a capital. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
@@ -496,6 +496,8 @@ pretend iPhone.
    ohand login Shop            # add --return to send it
    ```
 
+   `ohand login Shop --check` first says whether it could begin now, see [below](#check-a-login-first).
+
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
 In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
@@ -553,6 +555,17 @@ at its end. `ohand vault share com.example.shop` lets them use it again. [More a
   means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
 - **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
   the list, or ask `op` itself.
+
+### Check a login first
+
+`ohand login Shop --check` does the checks of a login up to where 1Password would be asked, and stops there:
+
+- It never asks 1Password, types nothing, and uses up no try.
+- It says which rule or field is in the way. An entry that you did not allow gets the same answer as one that does not
+  exist.
+- Without a problem the result is `ok`, and `check.not_checked` says that 1Password was not asked. That is no promise and
+  no permission. The login checks everything again from the start.
+- At most 5 checks fit in 10 minutes (`too_many_checks`).
 
 ## Several steps
 
@@ -622,6 +635,37 @@ type "At noon?"
 ```
 
 Tapping by name in a run was only tried with a pretend iPhone.
+
+### Check the steps first
+
+```sh
+ohand run steps.txt --check
+```
+
+This does the checks of the run and stops where the first step would send something. It taps nothing, types nothing, opens
+no app and does not wake the iPhone.
+
+```text
+failed  2 steps have a problem, and nothing was sent
+step 2 (line 3): app_not_found: it is not clear which app that is; use a bundle ID from `ohand apps`
+step 5 (line 7): protected: the owner protects that app
+not checked, step 1 (line 1): the screen was not looked at, because the steps would end before this one
+not checked, step 3-4 (line 4-6): the screen was not looked at, because the steps would end before this one
+This is no promise. The real command checks everything again.
+```
+
+- It names every step with a problem, and not only the first. Lines that cannot be read are told first, all of them.
+- **It also says what it could not check**, such as a name on a screen that an earlier step opens, whether an app opens, or
+  whether a field takes the text once the keyboard is connected.
+- The result is `ok` without a problem and `failed` with one. With `--json`, `check` has `problems` and `not_checked`.
+- No problem is no promise and no permission. The run checks everything again, because the screen and your rules can change
+  in between.
+- For the steps by name it reads the screen, like a run, and waits as long as a run for a name that is not there: up to 5
+  seconds. It takes no picture, and does not use up the one you have.
+- After a text, the keyboard of `ohand` hides the one on the screen until about 30 seconds after the last request, and a
+  check counts as one. Until then the steps on the screen are not checked, because putting it away would be an input too.
+- At most 20 checks fit in 10 minutes (`too_many_checks`). It does not go with `--name`, `--once-per` or `--image`.
+- For a single tap, skip it. Every tap is checked anyway. It was only tried with a pretend iPhone.
 
 ### Routines that run by the clock
 
@@ -974,6 +1018,7 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
   often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
   whether its app has another version now. For a [note](#notes-about-an-app), it is how often and when agents got it, and such a
   mark.
+- The [times of your presets and named runs](reference/learned-times.md) in `ohand stats` go with it too.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.

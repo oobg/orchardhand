@@ -156,6 +156,45 @@ whys! { ALL:
 // What a command says about the iPhone. These are made in other files, and a test looks for
 // the English there.
 whys! { ANSWERS:
+    CHECK_NOT_LOOKED
+        "the screen was not looked at, because the steps would end before this one"
+        "그 전에 끝나게 되어 있어서 화면을 보지 않았습니다.";
+    CHECK_LATER
+        "an earlier step changes the screen first"
+        "앞 단계가 먼저 화면을 바꿉니다.";
+    CHECK_WAITS
+        "it is not there now, and the steps would wait for it"
+        "지금은 없고, 실제로 할 때는 나올 때까지 기다립니다.";
+    CHECK_CONDITION
+        "it depends on what the screen shows at that moment"
+        "그때 화면에 무엇이 있는지에 따라 다릅니다.";
+    CHECK_OPENS
+        "only opening the app shows whether it opens"
+        "앱이 열리는지는 열어 봐야 압니다.";
+    CHECK_FIELD
+        "the field is checked once more when the keyboard is connected"
+        "키보드를 연결한 다음에 입력란을 한 번 더 확인합니다.";
+    CHECK_SEARCH
+        "only scrolling shows whether it comes up"
+        "화면을 넘겨 봐야 나오는지 알 수 있습니다.";
+    CHECK_PICTURE
+        "a check takes no picture"
+        "확인할 때는 사진을 찍지 않습니다.";
+    CHECK_KEYBOARD
+        "the keyboard for the last text is still connected, and hides a part of the screen. Check again in a minute"
+        "마지막 글을 넣은 키보드가 아직 연결되어 있어서 화면의 일부가 보이지 않습니다. 1분 뒤에 다시 확인하세요.";
+    CHECK_NOT_COMPARED
+        "your last picture was used already, and only the run compares it with the screen"
+        "마지막 사진은 이미 썼습니다. 사진과 화면은 실제로 할 때만 비교합니다.";
+    CHECK_VAULT
+        "the vault was not asked, so nobody knows yet whether it gives the password"
+        "1Password에 묻지 않아서, 비밀번호를 줄지는 아직 모릅니다.";
+    CHECKED_STEPS_OFTEN
+        "steps were checked 20 times in the last 10 minutes, so nothing was checked"
+        "10분 동안 단계를 20번 확인해서 이번에는 확인하지 않았습니다.";
+    CHECKED_LOGINS_OFTEN
+        "logins were checked 5 times in the last 10 minutes, so nothing was checked"
+        "10분 동안 로그인을 5번 확인해서 이번에는 확인하지 않았습니다.";
     NO_SUCH_APP
         "it is not clear which app that is; use a bundle ID from `ohand apps`"
         "어느 앱인지 알 수 없습니다. `ohand apps` 명령으로 앱의 번들 ID를 찾아 넣으세요.";
@@ -499,6 +538,7 @@ mod tests {
     fn what_a_command_says_is_still_said_like_this() {
         let sources = [
             include_str!("answer.rs"),
+            include_str!("checks.rs"),
             include_str!("rules.rs"),
             include_str!("session.rs"),
             include_str!("../control/mod.rs"),

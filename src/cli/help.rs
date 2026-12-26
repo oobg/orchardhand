@@ -612,7 +612,7 @@ pub const MORE: &[More] = &[
         command: "login",
         group: "Touch and type",
         time: "5 to 30 s, and as long as the owner needs to agree in 1Password",
-        fields: &["app", "reason", "next"],
+        fields: &["app", "check", "reason", "next"],
         notes: &[
             "The owner allows one entry for one app with `ohand vault allow`. 1Password may still ask the owner on this computer.",
             "Open the app and tap its password field first. There has to be exactly one on the screen, empty and with the cursor. The app has to say that it is for a password, which not every app does.",
@@ -621,9 +621,14 @@ pub const MORE: &[More] = &[
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
             "It never prints the password. But commands go on as usual after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out. Agents of `ohand serve` cannot use the app afterwards, until the owner allows that with `ohand vault share`.",
             "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
+            "--check does the same checks up to where 1Password would be asked, and stops there. It asks 1Password nothing, types nothing and uses up no try. No problem found is no promise and no permission: the login checks everything again. At most 5 checks in 10 minutes.",
             "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
-        examples: &["ohand login Shop", "ohand login Shop --return"],
+        examples: &[
+            "ohand login Shop --check",
+            "ohand login Shop",
+            "ohand login Shop --return",
+        ],
         ..NONE
     },
     More {
@@ -715,9 +720,12 @@ pub const MORE: &[More] = &[
         group: "Several steps",
         picture: true,
         time: "1 s per step, 2 to 5 s for each app that it opens",
-        fields: &["done", "state", "app", "capture", "input", "reason", "next"],
+        fields: &[
+            "done", "state", "app", "capture", "input", "check", "reason", "next",
+        ],
         notes: &[
             "Use it when you know every step and need not look in between.",
+            "--check says what is wrong with the steps, all at once, with the number of each step. It does the checks of the run up to where the first step would send something, and sends nothing. It also lists what it could not check, such as a name on a screen that a later step opens. No problem found is no promise: the run checks everything again. At most 20 checks in 10 minutes. Not needed for a few easy steps.",
             "All lines are read before the first step goes out.",
             "It has 2 minutes. While `ohand serve` runs, waits and text that alone take longer are refused before the first step.",
             "It needs no picture when it begins with open, home, back or recents and has no tap, swipe, pinch or rotate. Nor when it begins with tap --name or a place and has no point, swipe or --keyboard.",
@@ -733,6 +741,7 @@ pub const MORE: &[More] = &[
         examples: &[
             "ohand run steps.txt --image now.png",
             "ohand run -",
+            "ohand run steps.txt --check",
             "ohand run steps.txt --name morning --once-per 12h",
         ],
     },
@@ -785,8 +794,9 @@ pub const MORE: &[More] = &[
         notes: &[
             "Bundle IDs and times of the saved iPhone, only from what worked: until an app is in front, until the screen changes after a tap, and until it is still again.",
             "No text, no names on the screen, no places, no pictures and no protected apps. The oldest of more than 100 apps goes.",
+            "Also how long your presets and the runs with a name took, only when they worked. From the 6th time on, the middle of the last 3 is beside the middle of the first 3. The time that a person takes to answer a question does not count. With `ohand history off` these are not kept.",
             "Nothing waits shorter because of them yet. While `ohand serve` runs, it measures what agents do too.",
-            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last.",
+            "--json prints a list with app, open, change and still. The last three are null, or have count, median_ms and slow_ms. The app that was used last comes last. After them come the tasks, with task, kind (preset or run), count, now_ms and first_ms, which is null until it can be compared.",
         ],
         examples: &["ohand stats", "ohand stats --json"],
         ..NONE
@@ -1470,6 +1480,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "Only with --walk, for each step: `reached` (yes, no, not_known or not_reached), how many elements come `before` it, `why` it cannot go on, `said_as` another type, how many of its type are `without_name`, and whether the reading `changed` after a tap",
     ),
     (
+        "check",
+        "object",
+        "Only with --check: the `problems`, each with its `step`, `line`, `code` and `message`, and what was `not_checked`, with the `step` and a `message`. Steps count from 1",
+    ),
+    (
         "input",
         "integer",
         "The number of this input in `ohand events`",
@@ -1492,7 +1507,7 @@ const RESULTS: [(Ending, &str, &str, &str); 6] = [
     (
         Ending::Failed,
         "failed",
-        "Looking did not work, or the command could not start. Nothing was sent.",
+        "Looking did not work, the command could not start, or --check found a problem. Nothing was sent.",
         "Read the reason.",
     ),
     (

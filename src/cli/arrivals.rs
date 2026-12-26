@@ -204,7 +204,7 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
                 feed.is_locked(kind == Kind::Locked);
                 feed.tell_seen(kind, seen);
             }
-            if let Some((side, from, to)) = known.turns(&screen.state_under(policy), &rules) {
+            if let Some((side, from, to)) = known.turns(&screen.state(&rules), &rules) {
                 feed.tell_turned(side, from, to);
             }
         }
@@ -300,10 +300,10 @@ mod tests {
 
     struct Desk {
         phone: Fake,
-        screen: Memory,
         /// As the control module has it.
         device: Watched<Fake>,
         store: Store,
+        screen: Memory,
         logins: Logins,
         feed: Feed,
         heard: Receiver<Notice>,
@@ -336,8 +336,8 @@ mod tests {
                 device: connect.connect(&|_| {}).await.unwrap(),
                 _following: AbortOnDropHandle::new(tokio::spawn(following)),
                 phone,
-                screen,
                 store,
+                screen,
                 logins,
                 feed,
                 heard,
@@ -531,7 +531,7 @@ mod tests {
             ["app.changed com.example.notes false"]
         );
 
-        let login = desk.logins.begin();
+        let login = desk.logins.begin(&desk.screen);
         assert_eq!(desk.shows(app(SHOP)).await, [""; 0]);
         desk.phone.stops_moving();
         assert_eq!(desk.told().await, [""; 0]);

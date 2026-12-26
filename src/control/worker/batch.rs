@@ -4,8 +4,8 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Next, Picker, Step, Stopped, Unpicked, batch_begun,
-    event::Evidence, tree::Tapped,
+    Batch, BatchReport, CheckReport, Condition, Next, Picker, Step, Stopped, Unpicked, Unsure,
+    batch_begun, event::Evidence, tree::Tapped,
 };
 
 /// What a [`Picker`] found right before a text.
@@ -45,6 +45,23 @@ enum LastInput {
 }
 
 impl Path {
+    fn after(self, step: &Step) -> Self {
+        let leaves = matches!(step, Step::Open(_) | Step::Go(_));
+        Self {
+            sent: self.sent || step.is_input(),
+            in_switcher: matches!(step, Step::Go(Go::Recents)),
+            has_moved: match is_for_focused(step) {
+                true => self.last == LastInput::Tap,
+                false => self.has_moved && !leaves,
+            },
+            last: match step {
+                Step::Tap { .. } | Step::TapRead { .. } => LastInput::Tap,
+                step if step.is_input() => LastInput::Other,
+                _ => self.last,
+            },
+        }
+    }
+
     /// At the start or end of a row of steps that may be left out.
     fn apart(self) -> Self {
         let last = match self.last {
@@ -122,6 +139,22 @@ pub(super) struct Ground {
 }
 
 impl Run {
+    fn new(expect: Option<Expect>, batch: &Batch) -> Self {
+        Self {
+            expect,
+            at: 0,
+            last: false,
+            show: batch.show,
+            sent: false,
+            before_text: false,
+            tapped: None,
+            holds: None,
+            turns: None,
+            ground: None,
+            gate: batch.gate.clone(),
+        }
+    }
+
     pub fn on(ground: Ground, expect: Expect) -> Self {
         Self {
             expect: Some(expect),
@@ -151,7 +184,151 @@ impl Run {
     }
 }
 
+/// Whether the step itself says which app the gate has to know about.
+fn names_app(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Open(_)
+            | Step::Wait(Condition::Front(_), _)
+            | Step::Check(Condition::Front(_))
+            | Step::Go(Go::Home)
+    )
+}
+
 impl<C: Connect> Worker<C> {
+    fn run_of(&self, batch: &Batch) -> Run {
+        let last = || self.last_app.clone().map(Expect::App);
+        Run::new(batch.expect.clone().or_else(last), batch)
+    }
+
+    /// The checks of [`Self::batch`], up to where the first step would send something.
+    pub(super) async fn check_batch(
+        &mut self,
+        mut batch: Batch,
+        looks: bool,
+    ) -> Result<CheckReport, Reason> {
+        // The caller may still name a mark of what it saw last.
+        let latest = self.latest.clone();
+        let time = batch.time.unwrap_or(self.limits.batch);
+        self.deadline = Instant::now() + time;
+        self.name(batch.seen);
+        self.keep_out = std::mem::take(&mut batch.keep_out);
+        self.halt = batch.halt.clone();
+        let mut report = CheckReport {
+            problems: self.check_steps(&batch.steps, time),
+            unsure: Vec::new(),
+        };
+        let mut run = self.run_of(&batch);
+        for (i, step) in batch.steps.iter().enumerate() {
+            let has_problem = report.problems.iter().any(|(at, _)| *at == i);
+            if let Some(gate) = batch
+                .gate
+                .clone()
+                .filter(|_| names_app(step) && !has_problem)
+                && let Err(reason) = self.pass(&*gate, i, &mut step.clone(), &run).await
+            {
+                report.problems.push((i, reason));
+            }
+        }
+        // A run ends there and does not look at the screen.
+        let first = match looks && report.problems.is_empty() {
+            true => self.check_screen(&batch, &mut run, &mut report).await,
+            false => (0, Unsure::NotLooked),
+        };
+        self.latest = latest;
+        self.start_input();
+        if let Some(reason) = self.unwanted() {
+            return Err(reason);
+        }
+        if self.halt.is_set() {
+            return Err(Reason::Halted);
+        }
+        let (from, why) = first;
+        let rest = batch.steps.iter().enumerate().skip(from);
+        let rest = rest.filter(|(_, step)| !matches!(step, Step::Pause(_)));
+        for (i, _) in rest {
+            if report.problems.iter().all(|(at, _)| *at != i) {
+                report.unsure.push((i, why));
+            }
+        }
+        report.problems.sort_by_key(|(at, _)| *at);
+        Ok(report)
+    }
+
+    /// Steps until one would send something or stops the batch. Gives the first step that
+    /// nobody can check now, and why.
+    async fn check_screen(
+        &mut self,
+        batch: &Batch,
+        run: &mut Run,
+        report: &mut CheckReport,
+    ) -> (usize, Unsure) {
+        for (i, step) in batch.steps.iter().enumerate() {
+            let sends = step.is_input();
+            if self.has_keyboard && !matches!(step, Step::Open(_) | Step::Go(_)) {
+                return (i, Unsure::Keyboard);
+            }
+            let (mut step, waits) = match step.clone() {
+                Step::If { .. } | Step::Until { .. } => return (i, Unsure::Condition),
+                Step::Wait(condition, _) => (Step::Wait(condition, Duration::ZERO), true),
+                Step::Pause(_) => (Step::Pause(Duration::ZERO), false),
+                step => (step, false),
+            };
+            run.last = i + 1 == batch.steps.len();
+            run.before_text = needs_field(&batch.steps[i + 1..]);
+            run.at = i;
+            self.start_input();
+            let is_picture = matches!(step, Step::Capture);
+            if is_picture {
+                // Taking one gets the iPhone ready for a touch.
+                step = Step::Pause(Duration::ZERO);
+            }
+            // What a run still finds out about the step after this point.
+            let rest = match &step {
+                Step::Open(_) | Step::Go(Go::Back) => Some(Unsure::Opens),
+                Step::Type { .. } => Some(Unsure::Field),
+                Step::Scroll { until: Some(_), .. } => Some(Unsure::Search),
+                _ => None,
+            };
+            self.reached = Some(false);
+            let result = Box::pin(async {
+                if let Some(gate) = &batch.gate {
+                    self.pass(gate.as_ref(), i, &mut step, run).await?;
+                }
+                self.step(step, run).await
+            })
+            .await;
+            let result = self.explain(result).await;
+            // Another reason after that point is one that a run would have too.
+            if self.reached == Some(true) && matches!(result, Err(Reason::Halted)) {
+                if let Some(rest) = rest {
+                    report.unsure.push((i, rest));
+                }
+                return (i + 1, Unsure::Later);
+            }
+            let problem = match result {
+                Ok(done) if goes_on(&done) => {
+                    if is_picture {
+                        report.unsure.push((i, Unsure::Picture));
+                    }
+                    continue;
+                }
+                // One without a reason says that the text is another one, for example.
+                Ok(done) => done.reason.unwrap_or(Reason::NotConfirmed),
+                Err(reason) => reason,
+            };
+            if waits && may_come(&problem) {
+                return (i, Unsure::Waits);
+            }
+            report.problems.push((i, problem));
+            return match sends {
+                true => (i + 1, Unsure::Later),
+                false => (i + 1, Unsure::NotLooked),
+            };
+        }
+        (batch.steps.len(), Unsure::Later)
+    }
+
     pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
         let time = batch.time.unwrap_or(self.limits.batch);
         let began = Instant::now();
@@ -159,25 +336,11 @@ impl<C: Connect> Worker<C> {
         self.name(batch.seen);
         self.keep_out = std::mem::take(&mut batch.keep_out);
         self.halt = batch.halt.clone();
-        let mut run = Run {
-            expect: batch
-                .expect
-                .clone()
-                .or_else(|| self.last_app.clone().map(Expect::App)),
-            at: 0,
-            last: false,
-            show: batch.show,
-            sent: false,
-            before_text: false,
-            tapped: None,
-            holds: None,
-            turns: None,
-            ground: None,
-            gate: batch.gate.clone(),
-        };
+        let mut run = self.run_of(&batch);
         let input = self.tracks.batch.as_ref().map(|track| track.input);
         let mut report = batch_begun(input);
-        if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
+        let mut problems = self.check_steps(&batch.steps, time).into_iter();
+        if let Some((step, reason)) = problems.next() {
             report.stopped = Some(Stopped {
                 step,
                 report: Report::new(Outcome::NotSent, Some(reason)),
@@ -369,13 +532,14 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Find what can never work before anything is sent.
-    fn check_steps(&self, steps: &[Step], most_time: Duration) -> Result<(), (usize, Reason)> {
+    /// Find what can never work before anything is sent: the first problem of each step.
+    fn check_steps(&self, steps: &[Step], most_time: Duration) -> Vec<(usize, Reason)> {
         if steps.is_empty() || steps.len() > self.limits.batch_steps {
             let most = self.limits.batch_steps;
             let why = format!("a batch has between 1 and {most} steps");
-            return Err((0, Reason::Invalid(why)));
+            return vec![(0, Reason::Invalid(why))];
         }
+        let mut problems = Vec::new();
         let mut path = Path::default();
         let mut rows: Option<Rows> = None;
         for (i, step) in steps.iter().enumerate() {
@@ -394,7 +558,9 @@ impl<C: Connect> Worker<C> {
                 let end = i + 1 + then + other;
                 if rows.is_some() || then + other == 0 || end > steps.len() {
                     let why = "the steps of a condition come right after it, and none of them can be another condition";
-                    return Err((i, Reason::Invalid(why.into())));
+                    // Nobody knows which steps belong together from here on.
+                    problems.push((i, Reason::Invalid(why.into())));
+                    return problems;
                 }
                 path = path.apart();
                 rows = Some(Rows {
@@ -414,7 +580,8 @@ impl<C: Connect> Worker<C> {
                     || inside.iter().any(has_switcher)
                 {
                     let why = "the steps to repeat come right after their condition. None of them can be another condition or open the app switcher";
-                    return Err((i, Reason::Invalid(why.into())));
+                    problems.push((i, Reason::Invalid(why.into())));
+                    return problems;
                 }
                 // Each step can also come after all of them.
                 let before = Path {
@@ -431,57 +598,54 @@ impl<C: Connect> Worker<C> {
                     after_first: before,
                 });
             }
-            // A look during the batch does not count, because the caller has not
-            // seen it. Leaving an app needs none.
-            let is_harmless = match step {
-                Step::Open(app) => !app.restarts(),
-                step => matches!(step, Step::Go(_)) || !step.is_input(),
-            };
-            if self.look_after.is_some() && !is_harmless {
-                return Err((i, Reason::LookFirst));
+            let to_come = &steps[i + 1..row_end.max(i + 1)];
+            if let Err(reason) = self.check_after(path, (i, step), to_come, most_time) {
+                problems.push((i, reason));
             }
-            let leaves = matches!(step, Step::Open(_) | Step::Go(_));
-            if path.in_switcher && !leaves {
-                return Err((i, Reason::AppSwitcher));
-            }
-            path.in_switcher = matches!(step, Step::Go(Go::Recents));
-            self.check_step(step, path.sent, most_time)
-                .map_err(|reason| (i, reason))?;
-            if leaves {
-                path.has_moved = false;
-            }
-            // Any step may have moved the fields. An app can also open with its keyboard up.
-            if i > 0 && is_point(step) && needs_field(&steps[i + 1..row_end]) {
-                let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
-                return Err((i, Reason::Invalid(why.into())));
-            }
-            let is_blind = is_point(step)
-                || matches!(
-                    step,
-                    Step::Scroll { .. } | Step::Swipe(_) | Step::Gesture(_)
-                );
-            if path.has_moved && is_blind {
-                let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
-                return Err((i, Reason::Invalid(why.into())));
-            }
-            if is_for_focused(step) {
-                path.has_moved = match path.last {
-                    LastInput::None => false,
-                    LastInput::Tap => true,
-                    LastInput::Other => {
-                        let why =
-                            "tap the field right before a text, unless the text is the first input";
-                        return Err((i, Reason::Invalid(why.into())));
-                    }
-                };
-            }
-            if step.is_input() {
-                path.sent = true;
-                path.last = match step {
-                    Step::Tap { .. } | Step::TapRead { .. } => LastInput::Tap,
-                    _ => LastInput::Other,
-                };
-            }
+            path = path.after(step);
+        }
+        problems
+    }
+
+    /// One step after everything on `path`, and before those in `to_come`.
+    fn check_after(
+        &self,
+        path: Path,
+        (i, step): (usize, &Step),
+        to_come: &[Step],
+        most_time: Duration,
+    ) -> Result<(), Reason> {
+        // A look during the batch does not count, because the caller has not
+        // seen it. Leaving an app needs none.
+        let is_harmless = match step {
+            Step::Open(app) => !app.restarts(),
+            step => matches!(step, Step::Go(_)) || !step.is_input(),
+        };
+        if self.look_after.is_some() && !is_harmless {
+            return Err(Reason::LookFirst);
+        }
+        let leaves = matches!(step, Step::Open(_) | Step::Go(_));
+        if path.in_switcher && !leaves {
+            return Err(Reason::AppSwitcher);
+        }
+        self.check_step(step, path.sent, most_time)?;
+        // Any step may have moved the fields. An app can also open with its keyboard up.
+        if i > 0 && is_point(step) && needs_field(to_come) {
+            let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
+            return Err(Reason::Invalid(why.into()));
+        }
+        let is_blind = is_point(step)
+            || matches!(
+                step,
+                Step::Scroll { .. } | Step::Swipe(_) | Step::Gesture(_)
+            );
+        if path.has_moved && is_blind {
+            let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
+            return Err(Reason::Invalid(why.into()));
+        }
+        if is_for_focused(step) && path.last == LastInput::Other {
+            let why = "tap the field right before a text, unless the text is the first input";
+            return Err(Reason::Invalid(why.into()));
         }
         Ok(())
     }
@@ -1281,6 +1445,19 @@ pub(super) fn goes_on(step: &Report) -> bool {
 
 fn not_there() -> Reason {
     Reason::NotPicked("it is not on the screen".into())
+}
+
+/// Whether waiting could still help.
+fn may_come(reason: &Reason) -> bool {
+    matches!(
+        reason,
+        Reason::NotPicked(_)
+            | Reason::NotFound { .. }
+            | Reason::StillThere
+            | Reason::WrongApp { .. }
+            | Reason::Incomplete
+            | Reason::CoveredBySystem
+    )
 }
 
 fn is_point(step: &Step) -> bool {

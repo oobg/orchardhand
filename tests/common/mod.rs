@@ -4,6 +4,8 @@
 
 #[macro_use]
 mod wait;
+#[cfg(unix)]
+pub mod program;
 
 use std::{
     path::PathBuf,
