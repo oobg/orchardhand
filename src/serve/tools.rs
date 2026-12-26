@@ -990,6 +990,7 @@ fn events(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         "description": "control.taken, control.returned: the user took control or gave it back. \
                         app.changed: another app came to the front. screen.changed: something \
                         on the screen changed, in an app that is not protected. phone.locked. \
+                        orientation.changed: the screen turned since the last read. \
                         screen.state: iphone_status knows something else about \
                         the screen. control.lost: no connection to the iPhone. \
                         request.waiting: the user asked by voice."

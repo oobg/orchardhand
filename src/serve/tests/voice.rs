@@ -192,7 +192,13 @@ async fn a_chosen_agent_hears_no_more_about_the_screen_than_others() {
     };
     let (blind, tokens) = connect(&server.store, control, &server.site.resource());
     voice::choose(&server.store, &blind).unwrap();
-    for event in ["app.changed", "screen.changed", "phone.locked"] {
+    for event in [
+        "app.changed",
+        "screen.changed",
+        "orientation.changed",
+        "phone.locked",
+        "screen.state",
+    ] {
         let asked = json!({ "event": event, "seconds": 1 });
         let refused = server.call_as(Some(&tokens.access), "iphone_wait_event", asked);
         assert_eq!(refused.send().await.unwrap().status(), 403, "{event}");

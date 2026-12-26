@@ -267,6 +267,20 @@ fn allows_links_of_one_kind_in_one_app() {
     owner.ok("protected list");
 }
 
+/// So that setup never decides it again.
+#[test]
+fn what_was_chosen_for_settings_is_remembered_apart_from_the_rules() {
+    for command in ["add", "guide", "remove"] {
+        let owner = Owner::new();
+        let mark = owner.0.join("settings-decided");
+        owner.ok("protected add com.example.bank");
+        assert!(!mark.exists());
+        owner.ok(&format!("protected {command} com.apple.preferences"));
+        assert!(mark.exists(), "{command}");
+        assert!(!Store::open(&owner.0).unwrap().settings_decided().unwrap());
+    }
+}
+
 #[test]
 fn only_settings_can_be_protected_and_still_be_opened() {
     let owner = Owner::new();

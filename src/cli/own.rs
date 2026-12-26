@@ -23,7 +23,7 @@ use super::{
     Asker,
     alias::check_name,
     answer::{Answer, Ending, Keyboard, Press, Request, Wait, Why},
-    preset,
+    preset, question,
     reason::Code,
     revealed,
     saved::{self, Address},
@@ -688,12 +688,18 @@ pub fn person() -> Option<Person> {
             std::thread::spawn(move || {
                 let _ = told.send(typed_lines(std::io::stdin().lock()).next());
             });
-            tokio::select! {
-                line = answer => line.ok().flatten(),
-                _ = tokio::signal::ctrl_c() => {
-                    eprintln!();
-                    None
+            let answer = async {
+                tokio::select! {
+                    line = answer => line.ok().flatten(),
+                    _ = tokio::signal::ctrl_c() => {
+                        eprintln!();
+                        None
+                    }
                 }
+            };
+            match saved::folder() {
+                Ok(dir) => question::waiting(&dir, answer).await,
+                Err(_) => answer.await,
             }
         })
     }))

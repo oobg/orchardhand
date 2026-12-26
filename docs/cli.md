@@ -70,7 +70,8 @@ printed, also with `--summary`.
 - A number is good for one swipe, and only until something else is sent. With `--read`, the answer has what the screen says
   afterwards and the next number. Otherwise read the screen again.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
-- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe. In Settings, when the owner lets
+  you open it, a swipe [only begins on some rows](access.md#protected-apps), and there is no picture afterwards.
 
 **Text without a picture:** `ohand type "Hello" --screen 7f3a9c21-14` works the same way. First tap the field by its name,
 then read the screen: the field says `focused`, or "has the cursor" with `--summary`.
@@ -315,7 +316,8 @@ for people who cannot.
   (`overlapped`), and the answer has the type and the frame of what is there. Only the point of the tap counts. The answer
   also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
-  bars of Safari over a web page. A field for at most a few lines is tapped although a plain text lies in it, such as
+  bars of Safari over a web page, and the search field of Maps, with the buttons in its row, over the list of results.
+  A field for at most a few lines is tapped although a plain text lies in it, such as
   "Message" in a chat, because a text takes no taps. All of the text has to be inside the field.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
@@ -413,7 +415,8 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
-  With `--json` they are in `calls`. They hold no app names, no text and no positions.
+  With `--json` they are in `calls`. They hold no app names, no text and no positions. When `type --screen` has to connect the
+  keyboard a second time, a line `connects the keyboard twice` says what was different, such as `text +1 -0`.
 
 ## A grid over the picture
 
@@ -1054,7 +1057,7 @@ owner agreed. An agent only passes on that there is a new version.
 | --- | --- | --- |
 | In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
 | On the page on the iPhone | Not yet | Not yet |
-| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| By voice | Not yet. `ohand events --speak` only says [that there is a question](reference/events.md#questions), once `ohand update` asks | Not yet |
 | From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
 
 - The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.

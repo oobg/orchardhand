@@ -19,6 +19,7 @@ mod connections;
 pub mod desk;
 mod gate;
 mod greeting;
+pub(crate) mod guiding;
 pub mod handover;
 mod health;
 pub mod invite;

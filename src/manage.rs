@@ -13,7 +13,7 @@ use clap::{Subcommand, ValueEnum};
 use orchardhand::{
     app_link::{self, Allowed},
     cli::{
-        own, saved,
+        own, question, saved,
         setup::words::{Language, Line, Words},
         terminal::{Terminal, is_yes},
         way::{self, Device},
@@ -186,7 +186,7 @@ pub enum Protected {
         /// From `ohand apps`
         bundle_id: String,
     },
-    /// Let agents open the Settings app for you and read a part of it. They cannot change a setting
+    /// Let agents open the Settings app for you and read a part of it. Before you change something there yourself, run `ohand take`
     Guide {
         /// Only com.apple.Preferences
         bundle_id: String,
@@ -527,11 +527,20 @@ async fn approve(store: &Store, number: &str, only: Option<Only>) -> Result<()> 
     let language = Terminal::of_a_command().language();
     let device = &way::devices(&[asking.device]).await[0];
     print!("{}", about_app(asking, rights, device, language));
-    let mut answer = String::new();
-    std::io::stdout()
-        .flush()
-        .and_then(|()| std::io::stdin().lock().read_line(&mut answer))
-        .map_err(|e| Error::Invalid(format!("cannot ask: {e}")))?;
+    let cannot = |e| Error::Invalid(format!("cannot ask: {e}"));
+    std::io::stdout().flush().map_err(cannot)?;
+    let answer = tokio::task::spawn_blocking(|| {
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        Ok(answer)
+    });
+    let answer = async { answer.await.unwrap_or_else(|e| Err(e.into())) };
+    let answer = if std::io::stdin().is_terminal() {
+        question::waiting(store.dir(), answer).await
+    } else {
+        answer.await
+    }
+    .map_err(cannot)?;
     let yes = is_yes(&answer);
     let given = if yes { rights } else { Rights::default() };
     if !store.update(|s| s.answer(store.now(), number, asking, given))? {
@@ -580,6 +589,15 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
 
 fn protected(store: &Store, command: Protected) -> Result<()> {
     let terminal = Terminal::of_a_command();
+    let settings = match &command {
+        Protected::List => None,
+        Protected::Add { bundle_id }
+        | Protected::Guide { bundle_id }
+        | Protected::Remove { bundle_id } => Some(bundle_id),
+    };
+    let settings = settings.is_some_and(|id| id.eq_ignore_ascii_case(SETTINGS));
+    // The rules change also when this fails.
+    let decided = settings.then(|| store.settings_decided()).transpose();
     match command {
         Protected::List => {
             let state = store.read()?;
@@ -626,6 +644,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
         }
     }
+    decided?;
     Ok(())
 }
 
@@ -737,6 +756,9 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
             println!("{added}");
             if event.can_be_missed() {
                 println!("{}", heard::hook_can_miss(event.name(), language()));
+            }
+            if event == Kind::OrientationChanged {
+                println!("{}", heard::hook_needs_a_reading(event.name(), language()));
             }
         }
         Hook::Remove { number } => {

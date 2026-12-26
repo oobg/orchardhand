@@ -298,6 +298,19 @@ pub fn hook_added(number: u64, command: &str, event: &str, language: Language) -
     }
 }
 
+pub fn hook_needs_a_reading(event: &str, language: Language) -> String {
+    match language {
+        English => format!(
+            "It can miss {event}, or run late: ohand only notices this when a command or an agent \
+             reads the screen."
+        ),
+        Korean => format!(
+            "이 훅은 {event} 이벤트를 놓치거나 늦게 받을 수 있습니다. 명령이나 에이전트가 화면을 읽을 때만 \
+             알 수 있습니다."
+        ),
+    }
+}
+
 pub fn hook_can_miss(event: &str, language: Language) -> String {
     match language {
         English => format!(
@@ -365,6 +378,7 @@ mod tests {
                 certificate_saved("/tmp/ca.pem", l),
                 hook_added(7, "[\"say\"]", "control.taken", l),
                 hook_can_miss("app.changed", l),
+                hook_needs_a_reading("orientation.changed", l),
                 no_hook(l).into(),
             ]
         };

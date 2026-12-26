@@ -547,9 +547,6 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             .ends
             .as_ref()
             .map(|_| self.logins.begin(&self.switcher.memory));
-        if request.is_input() {
-            self.guiding.end();
-        }
         self.live.work(Some(Working {
             agent: coming.who().app,
             is_command: coming.agent.is_none(),
