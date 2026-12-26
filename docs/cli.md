@@ -498,13 +498,16 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
-In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
 reasons for a failure are in English.
 
-**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
-is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
-time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, the
+commands go on as usual: pictures, readings and inputs. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
+others wait for their turn.
+
+**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. The command says so
+at its end. `ohand vault share com.example.shop` lets them use it again. [More about that](serve.md#logins).
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
@@ -528,7 +531,10 @@ time that the command takes also says roughly how long it is, and so does the ti
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- What you allow like this is for commands on this computer. An agent on the MCP server needs
+  [an entry of its own](serve.md#logins), with `--agent`.
+- **Allow it only for an app that always logs in to the same service.** `ohand` does not know where the app sends the
+  password. If the server can be chosen in the app, it can go to another one.
 - **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
   then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
 - **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
@@ -537,7 +543,7 @@ time that the command takes also says roughly how long it is, and so does the ti
 - **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
   If you agree there afterwards, nothing is typed.
 - **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
-  `ohand vault allow`, and not the window of 1Password.
+  `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
 - `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
   in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
   `ohand stop` first, or start the server with it.
@@ -747,8 +753,16 @@ ohand do family "I am on my way"
 - When some steps are done already, the result is `partial`, with their number in `done`.
 - **`ohand preset list` shows how each of your presets went:** how often it worked and when it was last used. A `!` marks one
   that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
-  says what to do. Nothing is changed or removed by itself, and a mark or a count does not change what a preset may do or when
-  it asks. A step only counts as not fitting while the right app is in front and the whole screen was read. `--walk` counts too.
+  says what to do. Nothing is changed or removed by itself. A step only counts as not fitting while the right app is in front
+  and the whole screen was read. `--walk` counts too.
+- **A preset that goes on not fitting is not trusted any more.** This happens when it did not fit 3 times in a row, or once
+  after the app was updated. Then it only runs while a person is at the terminal, and says why. Without one it does nothing and
+  says `needs_person`. Agents do not see its name. When it works once, it is trusted again, and agents see it if you let
+  them before. A preset that often worked asks as much as any other.
+- For this, `ohand` asks the iPhone for its list of apps after some runs: once a day when a preset worked, and when it stops
+  fitting. It keeps only whether the version is the same as before. When the iPhone names no version, only the
+  3 times count. An update alone changes nothing, because each step is compared with the screen anyway. While the history is
+  off, nothing is counted.
 - **When the app calls a thing by a similar name now, `ohand do` proposes to change the preset.** It shows the saved step and the
   new one, and changes only the name in that step, only after you agree in the terminal. It does so when the right app is
   in front, the whole screen was read, and exactly one thing of the same type has the same words, or all of them and some more.
@@ -943,12 +957,14 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
 2026-01-02T03:04:09Z  open     not_sent      95 ms  protected
 ```
 
-- **It only holds the time, the kind of command, how it ended, the reason code and how long it took.** Never what was
+- **It only holds the time, the kind of command, how it ended, the reason code, how long it took and the [labs](#labs) that it
+  used.** Never what was
   typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
   only your user can read, and it has no log of the libraries that `ohand` uses.
 - `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
 - The same goes for [how your presets went](#your-own-presets). That is kept until then, or until you remove the preset: how
-  often it worked, when it was last used, and the number of the step that did not fit.
+  often it worked and did not fit, when it was last used, the number of the step that did not fit, and a mark that only tells
+  whether its app has another version now.
 - Entries older than 7 days are deleted by the next command that uses the iPhone, or when you look. Above 1 MB, the oldest go first.
 - If it cannot be written, the command works as usual and prints a warning. It waits at most 0.2 seconds for that.
 - `--json` prints one object per line. `v` changes when a field changes its meaning, and `ms` includes connecting.
@@ -1120,6 +1136,10 @@ commands. **It cannot stop one that is running already.**
 
 `ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
 you run `ohand labs on <NAME>`. The list is empty for now.
+
+When a command used a lab, its result names it in `labs`, and so do its [event](reference/events.md#whole-commands) and
+`ohand history`. A lab that is only turned on is not named. When a command is cut off in the middle, its event does not name
+any.
 
 A lab never loosens the owner's rules. It may change or go away in any release. Agents get no tool to turn one on, but
 one that can use your terminal could run this command, as said above.

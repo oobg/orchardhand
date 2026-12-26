@@ -3144,6 +3144,15 @@ fn what_ends_a_tap() -> [fn(&mut state::State); 4] {
     ]
 }
 
+/// Without how long it took, which can be any number.
+fn without_times(answer: &Value) -> String {
+    let mut told = answer["structuredContent"].clone();
+    let text: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(told, text);
+    told.as_object_mut().unwrap().remove("time");
+    told.to_string()
+}
+
 #[tokio::test]
 async fn a_tap_by_name_stops_when_something_changed_while_reading() {
     for name in ["Secret plan", "7"] {
@@ -3154,7 +3163,7 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
             server.phone.show_during_look(app_in_front(app));
             let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent");
-            assert!(!tap.to_string().contains("195"), "{tap}");
+            assert!(!without_times(&tap).contains("195"), "{tap}");
             assert!(!tap.to_string().contains(app), "{tap}");
             // There never was one.
             assert!(!tap.to_string().contains("picture"), "{tap}");
@@ -3171,7 +3180,7 @@ async fn a_tap_by_name_stops_when_something_changed_while_reading() {
                 .after_reading(move || store.update(change).unwrap());
             let tap = result(server.call("iphone_tap", tap(screen))).await;
             assert_eq!(tap["structuredContent"]["outcome"], "not_sent", "{tap}");
-            assert!(!tap.to_string().contains("195"), "{tap}");
+            assert!(!without_times(&tap).contains("195"), "{tap}");
             server.assert_untouched();
         }
     }
@@ -4662,6 +4671,7 @@ async fn the_page_asks_again_for_an_app_without_a_name_but_not_all_the_time() {
     let app = |name: &str, id: &str| App {
         name: name.into(),
         bundle_id: id.into(),
+        ..App::default()
     };
     let uses = |id: &str| {
         let input = live.queued(&caller(), &open(id));
@@ -5682,6 +5692,28 @@ async fn an_agent_hears_of_another_app_but_not_which_protected_one() {
         );
         assert_eq!(event["after_input"], true);
         assert_eq!(came.to_string().contains(front), front == app, "{came}");
+    }
+
+    // For everybody else, an app that one agent logged in to is like a protected one.
+    let since = server.store.read().unwrap().connections[&server.id].created;
+    let agent = |id: &str| crate::cli::logins::Agent {
+        id: id.into(),
+        since,
+    };
+    for (by, app) in [("another", "hidden"), (&server.id, "com.example.shop")] {
+        server.phone.show(app_in_front("com.example.other"));
+        sleep(Duration::from_secs(1)).await;
+        let dir = server.store.dir();
+        crate::cli::logins::screens::close(dir, "com.example.shop", Some(&agent(by))).unwrap();
+        let (came, ()) = tokio::join!(server.wait_event("app.changed", 20), async {
+            server.until_waiting(1).await;
+            server.phone.show(app_in_front("com.example.shop"));
+        });
+        assert_eq!(came["structuredContent"]["event"]["app"], app, "{came}");
+        let still = server.wait_event("screen.changed", 1).await;
+        let is_theirs = by == server.id;
+        let outcome = if is_theirs { "timed_out" } else { "unknown" };
+        assert_eq!(still["structuredContent"]["outcome"], outcome, "{by}");
     }
 }
 

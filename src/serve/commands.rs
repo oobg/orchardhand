@@ -212,6 +212,7 @@ impl Door {
             asked,
             news,
             left: left.clone(),
+            agent: None,
         };
         let mut work = std::pin::pin!(self.desk.command(coming, &self.was_up));
         // Nothing more is expected, so this means that the client left.

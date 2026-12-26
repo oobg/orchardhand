@@ -186,6 +186,7 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
             }
         }
         feed.is_locked(known.is_locked == Some(true));
+        feed.shows(known.side.clone());
         feed.hears(Source::Fronts, is_heard);
 
         let side = known.open_side().filter(|_| is_heard && !screen.is_open());

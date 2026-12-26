@@ -174,6 +174,8 @@ struct Senses {
     /// Whether these are so now, as far as a live source told.
     is_locked: bool,
     is_lost: bool,
+    /// What is in front, as far as anybody knows.
+    side: Option<Side>,
 }
 
 impl Senses {
@@ -196,6 +198,14 @@ pub(crate) enum Side {
 }
 
 impl Side {
+    fn is_hidden(&self, hides: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Home => false,
+            Self::App(app) => hides(app),
+            Self::Hidden => true,
+        }
+    }
+
     fn without(self, hides: impl Fn(&str) -> bool) -> Self {
         match self {
             Self::App(app) if hides(&app) => Self::Hidden,
@@ -258,7 +268,7 @@ impl Notice {
 
     /// The same for somebody who may not know about these apps. `None` when it says
     /// something about nothing else.
-    fn without(mut self, hides: impl Fn(&str) -> bool) -> Option<Self> {
+    pub(crate) fn without(mut self, hides: impl Fn(&str) -> bool) -> Option<Self> {
         let Some((from, to)) = self.sides.take() else {
             return Some(self);
         };
@@ -271,6 +281,15 @@ impl Notice {
         }
         self.sides = Some((from, to));
         Some(self)
+    }
+
+    /// Another app came, and one of the two is hidden.
+    fn goes_through(&self, hides: impl Fn(&str) -> bool) -> bool {
+        let sides = self
+            .sides
+            .as_ref()
+            .filter(|_| self.kind == Kind::AppChanged);
+        sides.is_some_and(|(from, to)| from.is_hidden(&hides) || to.is_hidden(&hides))
     }
 
     fn goes_to(&mut self, to: &Side) {
@@ -417,6 +436,10 @@ impl Feed {
         self.senses().is_locked = is_locked;
     }
 
+    pub(crate) fn shows(&self, side: Option<Side>) {
+        self.senses().side = side;
+    }
+
     pub(crate) fn is_lost(&self, is_lost: bool) {
         self.senses().is_lost = is_lost;
     }
@@ -524,16 +547,18 @@ impl Feed {
     }
 
     pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
-        self.wait_without(kind, at_most, |_| false).await
+        self.wait_for(kind, at_most, |_| false, || true).await
     }
 
     /// The same for somebody who may not know about these apps. What only says something
-    /// about them does not end the wait.
-    pub(crate) async fn wait_without(
+    /// about them does not end the wait. `may_hear` is asked about each [`Kind::ScreenState`],
+    /// which does not say what it is about.
+    pub(crate) async fn wait_for(
         &self,
         kind: Kind,
         at_most: Duration,
         hides: impl Fn(&str) -> bool,
+        mut may_hear: impl FnMut() -> bool,
     ) -> Waited {
         if kind.is_for_hooks() {
             return Waited::Unknown(FOR_HOOKS);
@@ -549,6 +574,13 @@ impl Feed {
             Err(why) => return Waited::Unknown(why),
             Ok(before) => before,
         };
+        // For what happens on the screen of such an app, silence is no answer.
+        let is_hidden = self
+            .senses()
+            .side
+            .clone()
+            .is_some_and(|s| s.is_hidden(&hides));
+        let was_hidden = AtomicBool::new(is_hidden);
         // Known from its own look. Nothing that comes later can change that.
         let is_seen = AtomicBool::new(false);
         let is_old = |notice: &Notice| before.is_some_and(|(_, takes)| notice.is_older_than(takes));
@@ -556,10 +588,19 @@ impl Feed {
             loop {
                 match notices.recv().await {
                     Ok(notice) if is_old(&notice) => {}
+                    Ok(notice) if notice.kind == Kind::ScreenState && kind == notice.kind => {
+                        if may_hear() {
+                            return Waited::Came(Some(notice));
+                        }
+                    }
                     Ok(notice) if notice.kind == kind => {
                         if let Some(notice) = notice.without(&hides) {
                             return Waited::Came(Some(notice));
                         }
+                    }
+                    // Whatever happens in there is not told.
+                    Ok(notice) if notice.goes_through(&hides) => {
+                        was_hidden.store(true, Ordering::Relaxed);
                     }
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
@@ -591,6 +632,9 @@ impl Feed {
                         Kind::Lost => NOT_CONNECTED,
                         _ => NOT_ALL_THE_TIME,
                     })
+                }
+                Ok(_) if kind == Kind::ScreenChanged && was_hidden.load(Ordering::Relaxed) => {
+                    Waited::Unknown(NOT_ALL_THE_TIME)
                 }
                 Ok(_) => Waited::TimedOut,
             }),
@@ -883,7 +927,7 @@ mod tests {
         let app = |id: &str| Side::App(id.into());
         let hears = async |kind, from, to, hidden: &[&str]| {
             let hides = |app: &str| hidden.contains(&app);
-            let (told, ()) = tokio::join!(feed.wait_without(kind, 4 * SHORT, hides), async {
+            let (told, ()) = tokio::join!(feed.wait_for(kind, 4 * SHORT, hides, || true), async {
                 sleep(SHORT).await;
                 let after_input = AfterInput::Known(true);
                 feed.tell_seen(
@@ -901,6 +945,7 @@ mod tests {
                     Some((told["place"].clone(), told["app"].clone()))
                 }
                 Waited::TimedOut => None,
+                Waited::Unknown(NOT_ALL_THE_TIME) if kind == Kind::ScreenChanged => None,
                 told => panic!("{told:?}"),
             }
         };
@@ -922,6 +967,27 @@ mod tests {
         let notes = hears(moved, app(NOTES), app(NOTES), &[BANK]).await;
         assert_eq!(notes, Some((null.clone(), null)));
         assert_eq!(hears(moved, app(BANK), app(BANK), &[BANK]).await, None);
+        // It was in front for a part of the time, whether anything moved there or not.
+        let hides = |app: &str| app == BANK;
+        let waits = || feed.wait_for(moved, 4 * SHORT, hides, || true);
+        feed.shows(Some(app(NOTES)));
+        assert_eq!(waits().await, Waited::TimedOut);
+        let (told, ()) = tokio::join!(waits(), async {
+            sleep(SHORT).await;
+            for (from, to) in [(NOTES, BANK), (BANK, NOTES)] {
+                let after_input = AfterInput::Known(false);
+                let (from, to) = (app(from), app(to));
+                let seen = Sight {
+                    from,
+                    to,
+                    after_input,
+                };
+                feed.tell_seen(changed, seen);
+            }
+        });
+        assert_eq!(told, Waited::Unknown(NOT_ALL_THE_TIME));
+        feed.shows(Some(app(BANK)));
+        assert_eq!(waits().await, Waited::Unknown(NOT_ALL_THE_TIME));
     }
 
     #[test]

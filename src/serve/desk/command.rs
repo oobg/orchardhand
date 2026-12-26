@@ -9,15 +9,18 @@ use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
     keeper::{TELLS, interrupted, waits_for},
+    logins,
     reason::Code,
     rules::Rules,
-    session::{batch_time, until_connected},
-    setup::words::Line,
+    session::{For, batch_time, until_connected},
+    setup::words::{Line, Words},
 };
 
 /// No connection of an agent has this ID.
 const ID: &str = "-";
 const NAME: &str = "commands";
+/// The tool of the agents.
+const LOGIN: &str = "iphone_login";
 /// Turning the screen off has places of its own.
 const LOCKING: &str = "-lock";
 /// Telling a command that it has its turn takes no time, unless it is suspended.
@@ -48,6 +51,48 @@ pub(in crate::serve) struct Coming {
     pub news: mpsc::UnboundedSender<News>,
     /// Cancelled when the command has ended.
     pub left: CancellationToken,
+    /// It is a login for this agent, and no command.
+    pub agent: Option<Asker>,
+}
+
+/// An agent that asks for a login.
+pub(in crate::serve) struct Asker {
+    caller: Caller,
+    by: For,
+}
+
+impl Coming {
+    fn who(&self) -> Caller {
+        match &self.agent {
+            Some(agent) => agent.caller.clone(),
+            None => caller(),
+        }
+    }
+
+    /// Ends when whoever asked has left and that ends the request. An agent that leaves ends
+    /// nothing from the first key on, as with its other inputs.
+    async fn left(&self) {
+        self.left.cancelled().await;
+        if self
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.by.typing.is_cancelled())
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn record(&self, access: &dyn Access, result: &str) {
+        match &self.agent {
+            // In the words of the other tools.
+            Some(agent) => access.record(
+                &agent.caller,
+                LOGIN,
+                &result.replace("not sent", "not_sent"),
+            ),
+            None => access.record(&caller(), &name(&self.request), result),
+        }
+    }
 }
 
 pub(super) enum Reply {
@@ -146,7 +191,10 @@ impl Ask {
         if self.only_locks() {
             return Ok(());
         }
-        self.coming.rules.permit().map(|_| ())
+        self.coming.rules.permit()?;
+        let may_go_on = self.coming.agent.as_ref().map(|agent| &agent.by.may_go_on);
+        let may_go_on = may_go_on.map_or(Ok(()), |ask| ask());
+        may_go_on.map_err(|why| Why::new(Code::Refused, why))
     }
 
     pub(super) fn is_taken_over(&self, access: &dyn Access) -> bool {
@@ -158,7 +206,7 @@ impl Ask {
         if held {
             result.push_str(" (may still be pressed)");
         }
-        access.record(&caller(), &name(&self.coming.request), &result);
+        self.coming.record(access, &result);
         live.command_ended(self.input, &answer);
         let _ = self.reply.send(Reply::Done(Box::new(answer)));
     }
@@ -185,11 +233,12 @@ impl Desk {
     pub(in crate::serve) async fn command(&self, coming: Coming, was_up: &AtomicBool) -> Told {
         let coming = Arc::new(coming);
         let request = &coming.request;
-        let input = self.live.command_queued(request, NAME);
+        let who = coming.who();
+        let is_command = coming.agent.is_none();
+        let input = self.live.command_queued(request, &who.app, is_command);
         let refused = |why: Why| {
             let answer = Told::refused(request, why);
-            self.access
-                .record(&caller(), &name(request), &result_of(&answer));
+            coming.record(&*self.access, &result_of(&answer));
             self.live.command_ended(input, &answer);
             answer
         };
@@ -211,8 +260,14 @@ impl Desk {
             }
         }
         let only_locks = request.only_locks();
-        let Some(_place) = self.places.take(if only_locks { LOCKING } else { ID }) else {
-            let why = format!("{QUEUE_OF_ONE} commands wait or run already");
+        let Some(_place) = self
+            .places
+            .take(if only_locks { LOCKING } else { &who.connection })
+        else {
+            let why = match is_command {
+                true => format!("{QUEUE_OF_ONE} commands wait or run already"),
+                false => TOO_MANY.into(),
+            };
             return refused(Why::new(Code::Busy, why));
         };
         let login = matches!(request, Request::Login { .. }).then(|| self.logins.comes());
@@ -295,7 +350,7 @@ impl Desk {
             let connected = until_connected(&control, was_up.load(Ordering::Relaxed), rules, &say);
             let connected = tokio::select! {
                 connected = connected => connected,
-                () = coming.left.cancelled() => Err(left()),
+                () = coming.left() => Err(left()),
                 () = until(ends.as_ref()) => Err(never_begun()),
                 () = self.closing.cancelled() => Err(stopping()),
             };
@@ -304,6 +359,115 @@ impl Desk {
             }
             was_up.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+impl Desk {
+    /// Types the password of an entry that the owner allowed this agent. Cancel `left` when
+    /// nobody waits for the answer any more, and let this run to its end.
+    ///
+    /// Whether there is such an entry is known before anything else is looked at.
+    pub(in crate::serve) async fn log_in(
+        &self,
+        caller: Caller,
+        entry: String,
+        submit: bool,
+        left: CancellationToken,
+    ) -> Told {
+        let request = Request::Login { entry, submit };
+        let refused = |why: Why| {
+            let answer = Told::refused(&request, why);
+            let result = result_of(&answer).replace("not sent", "not_sent");
+            self.access.record(&caller, LOGIN, &result);
+            answer
+        };
+        let takes = match self.access.takes() {
+            Ok((takes, false)) => takes,
+            Ok((_, true)) => return refused(Why::new(Code::TakenOver, TAKEN)),
+            Err(why) => return refused(Why::new(Code::Refused, why)),
+        };
+        let agent = self.agent(&caller);
+        let (access, asks, since) = (self.access.clone(), caller.clone(), agent.clone());
+        let may_go_on = move || {
+            access.may_begin(&asks, &[Need::Look, Need::Act], takes, None)?;
+            let now = access.since(&asks.connection);
+            let is_same = now.is_some() && now == since.as_ref().map(|agent| agent.since);
+            is_same.then_some(()).ok_or_else(|| DISCONNECTED.into())
+        };
+        if let Err(why) = may_go_on() {
+            return refused(Why::new(Code::Refused, why));
+        }
+        let Request::Login { entry, .. } = &request else {
+            unreachable!("it was made here")
+        };
+        let not_allowed = || Why::new(Code::NotAllowed, "");
+        let (Some(agent), Some(folder)) = (agent, &self.folder) else {
+            return refused(logins::for_agent(not_allowed()));
+        };
+        if let Err(why) = logins::find(folder, entry, Some(&agent)) {
+            tell_the_owner(&why);
+            return refused(logins::for_agent(why));
+        }
+        let mut rules = Rules::in_folder(folder.clone());
+        rules.asked_at(takes);
+        let (news, mut told) = mpsc::unbounded_channel();
+        let by = For {
+            agent,
+            may_go_on: Arc::new(may_go_on),
+            typing: CancellationToken::new(),
+        };
+        let coming = Coming {
+            request,
+            rules,
+            asked: takes,
+            news,
+            left,
+            agent: Some(Asker { caller, by }),
+        };
+        // A lost connection is told in the same way as to an agent that has used it.
+        let was_up = AtomicBool::new(true);
+        let mut work = std::pin::pin!(self.command(coming, &was_up));
+        let mut answer = loop {
+            tokio::select! {
+                biased;
+                Some(news) = told.recv() => if let News::Starts(sure) = news {
+                    let _ = sure.send(());
+                },
+                answer = &mut work => break answer,
+            }
+        };
+        if let Some(why) = answer.reason.take() {
+            tell_the_owner(&why);
+            answer.reason = Some(logins::for_agent(why));
+        }
+        answer
+    }
+
+    /// Whether the owner allowed this agent an entry, and it may use it.
+    pub(in crate::serve) fn may_log_in(&self, caller: &Caller) -> bool {
+        let may = |need| self.access.may(caller, need);
+        let agent = self.agent(caller).zip(self.folder.as_ref());
+        may(Need::Look) && may(Need::Act) && agent.is_some_and(|(a, dir)| logins::has_any(dir, &a))
+    }
+
+    fn agent(&self, caller: &Caller) -> Option<logins::Agent> {
+        Some(logins::Agent {
+            id: caller.connection.clone(),
+            since: self.access.since(&caller.connection)?,
+        })
+    }
+}
+
+/// Why it cannot work at all, which an agent does not hear.
+fn tell_the_owner(why: &Why) {
+    let is = |code: Code| why.code == code.as_str();
+    if is(Code::RulesUnreadable) || is(Code::VaultFailed) {
+        warn(
+            Words::because(Line::AgentLoginRefused, &why.message),
+            || {
+                complain!("warning: a login of an agent was refused: {}", why.message);
+            },
+        );
     }
 }
 
@@ -349,14 +513,15 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         let ending = CancellationToken::new();
         session.stop_with(self.halting.begin(&self.locks), ending.clone());
+        session.log_in_for(coming.agent.as_ref().map(|agent| agent.by.clone()));
         // Before anything is asked, and until the last key is up.
         let login = ask.ends.as_ref().map(|_| self.logins.begin());
         if request.is_input() {
             self.guiding.end();
         }
         self.live.work(Some(Working {
-            agent: NAME.into(),
-            is_command: true,
+            agent: coming.who().app,
+            is_command: coming.agent.is_none(),
             input: ask.input,
         }));
         let is_marked = request.is_input() && access.input_begins();
@@ -377,7 +542,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             biased;
             why = not_allowed => Err(Cut::NotAllowed(why)),
             () = close.cancelled() => Err(Cut::Closing),
-            () = coming.left.cancelled() => Err(Cut::Left),
+            () = coming.left() => Err(Cut::Left),
             () = until(ask.ends.as_ref()) => Err(Cut::Ended),
             () = sleep(LONGEST) => Err(Cut::TooLong),
             answer = &mut work => Ok(answer),
@@ -469,7 +634,28 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             // The connection began after the take, so it was not handed over yet.
             self.stopped_for = None;
         }
+        if let Some(agent) = &coming.agent {
+            self.agent_logged_in(&agent.caller, answer.outcome, coming.left.is_cancelled());
+        }
         self.live.work(None);
         ask.finish(&self.live, &*access, answer, held);
+    }
+
+    /// What a login of an agent changes for the requests after it.
+    ///
+    /// Who may see the app from now on was written down before the first key, for commands
+    /// too: see [`crate::cli::logins::screens`].
+    fn agent_logged_in(&mut self, agent: &Caller, outcome: Ending, has_left: bool) {
+        if outcome == Ending::NotSent {
+            return;
+        }
+        // The owner's commands have not seen what is there now.
+        if let Some(session) = &mut self.session {
+            session.others_were_here(true);
+        }
+        // It does not know about its input.
+        if has_left {
+            self.must_look.insert(agent.connection.clone());
+        }
     }
 }

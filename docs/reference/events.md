@@ -85,7 +85,7 @@ for them.
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `place` | `app`, `home` | Only for `app.changed`: what is in front now |
-| `app` | bundle ID, `hidden` | Only for `app.changed`. `hidden` when you protect the app. Missing on the Home Screen |
+| `app` | bundle ID, `hidden` | Only for `app.changed`. `hidden` when you protect the app, or when somebody [logged in](../serve.md#logins) to it and it is not shared. Only the agent that logged in gets the name. Missing on the Home Screen |
 | `after_input` | true, false, `unknown` | Whether `ohand` sent an input in the 3 seconds before. `unknown` when nobody saw when it happened |
 
 - **They can be missed.** The iPhone only tells while it is ready for input, and that ends about 30 seconds after the last
@@ -95,7 +95,7 @@ for them.
   happened in the last 2 seconds.
 - **`after_input` is no proof.** An input of `ohand` may not be the cause of what comes right after it, such as an app that
   a notification opened. An app can also take longer than 3 seconds to react.
-- Between two protected apps, nothing is told. `screen.changed` is not told in a protected app, on the lock screen or while
+- Between two protected apps, nothing is told. `screen.changed` is not told in a protected app or in one that `hidden` stands for, on the lock screen or while
   the app switcher may be open. A wait for it ends with `unknown` then.
 - While you have control or a password is typed, none of them is told. What you did meanwhile is not told afterwards.
 - Unlocking is no event. When the same app is in front after that, `app.changed` does not come either.
@@ -200,6 +200,7 @@ As JSON, one event looks like this. The values are made up.
 | `command.unclear` | Nobody knows if it arrived |
 
 `reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+At the end of a command, `labs` lists the [unfinished features](../cli.md#labs) that it used. It is missing when there were none.
 
 ## Spoken
 

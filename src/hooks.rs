@@ -31,6 +31,7 @@ use crate::{
     aloud::warn_once,
     cli::{
         arrivals,
+        logins::screens,
         rules::Rules,
         saved,
         setup::words::{Line, Words},
@@ -203,6 +204,9 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             Err(RecvError::Closed) => return,
         };
         while running.try_join_next().is_some() {}
+        let Some(notice) = notice.without(|app| screens::is_closed(&dir, app)) else {
+            continue;
+        };
         // Read each time, so that a change counts at once.
         let hooks = list(&dir).unwrap_or_else(|e| {
             failed(&e, || complain!("warning: {e}"));
@@ -453,6 +457,7 @@ pub(crate) mod tests {
     use tokio_util::task::AbortOnDropHandle;
 
     use super::*;
+    use crate::notices::{AfterInput, Side, Sight};
     use crate::{
         cli::switcher::Watched,
         control::{Control, Limits},
@@ -591,6 +596,29 @@ pub(crate) mod tests {
             (&"control.lost".into(), &2.into())
         );
         assert!(!taken.exists());
+    }
+
+    /// It leaves this computer's control, and an agent may not know of that app.
+    #[tokio::test]
+    async fn a_hook_does_not_get_the_name_of_an_app_that_somebody_logged_in_to() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let file = dir.join("changed");
+        add(&dir, Kind::AppChanged, hook("copy", &file)).unwrap();
+        screens::close(&dir, "com.example.Shop", None).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        feed.tell_seen(
+            Kind::AppChanged,
+            Sight {
+                from: Side::Home,
+                to: Side::App("com.example.Shop".into()),
+                after_input: AfterInput::Known(false),
+            },
+        );
+        let text = until(|| fs::read_to_string(&file).ok().filter(|t| t.ends_with('\n'))).await;
+        assert!(text.contains(r#""app":"hidden""#), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("shop"), "{text}");
     }
 
     #[tokio::test]

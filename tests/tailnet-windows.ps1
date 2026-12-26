@@ -23,6 +23,20 @@ function Start-Ohand([string[]] $More = @()) {
     $process
 }
 
+# Until it answers, which a slow computer can take a while for.
+function Wait-Ohand($Process) {
+    $until = (Get-Date).AddSeconds(30)
+    while ($true) {
+        if ($Process.HasExited) { throw "the server ended with $($Process.ExitCode): $(Get-Content $err -Raw)" }
+        $answer = try {
+            (Invoke-WebRequest $url -SkipHttpErrorCheck -SkipCertificateCheck -NoProxy -TimeoutSec 5).StatusCode
+        } catch { "$_" }
+        if ($answer -eq 401) { return }
+        if ((Get-Date) -gt $until) { throw "the server did not answer within 30 seconds: $answer $(Get-Content $err -Raw)" }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
 function Assert-Refused([string] $When, [string[]] $More = @()) {
     $process = Start-Ohand $More
     if (-not $process.WaitForExit(10000)) { $process.Kill(); throw "started $When" }
@@ -116,13 +130,17 @@ Write-Output "uses $name ($($virtual.InterfaceDescription))"
 $server = $null
 try {
     New-NetIPAddress -InterfaceIndex $virtual.ifIndex -IPAddress $ip -PrefixLength 32 | Out-Null
-    Start-Sleep 5 # Windows first checks that nobody else has the address
+    # Windows first checks that nobody else has the address.
+    $until = (Get-Date).AddSeconds(30)
+    while ("$((Get-NetIPAddress -IPAddress $ip -ErrorAction Ignore).AddressState)" -ne 'Preferred') {
+        if ((Get-Date) -gt $until) { throw "Windows did not take the address: $(Get-NetIPAddress -IPAddress $ip | Out-String)" }
+        Start-Sleep -Milliseconds 200
+    }
     # Other VPNs use the same range, so the name of the adapter counts too.
     Assert-Refused "on an adapter called $name"
     Rename-NetAdapter -Name $name -NewName Tailscale
     $server = Start-Ohand
-    Start-Sleep 2
-    if ($server.HasExited) { throw "the server did not start: $(Get-Content $err)" }
+    Wait-Ohand $server
     & 'C:\Program Files\Git\bin\bash.exe' tests/invited.sh ($Ohand -replace '\\', '/') $url
     if ($LASTEXITCODE -ne 0) { throw 'an invited agent could not connect' }
     $token = & 'C:\Program Files\Git\bin\bash.exe' tests/connect.sh ($Ohand -replace '\\', '/') $url

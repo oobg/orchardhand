@@ -38,10 +38,11 @@ fn change(dir: &Path, change: impl FnOnce(&mut Chosen)) -> Result<()> {
     }
 }
 
-/// When in doubt, it is hidden. So is one that was put away, until it is back.
+/// When in doubt, it is hidden. So is one that was put away or is not trusted, until it is
+/// back.
 pub fn is_revealed(dir: &Path, name: &str, own: &Own) -> bool {
     load(dir).is_ok_and(|chosen| chosen.get(name).is_some_and(|app| app == own.app()))
-        && !own::is_away(dir, name, own)
+        && own::is_offered(dir, name, own)
 }
 
 /// What an agent may know: the name, the app and how many values it needs.
@@ -50,7 +51,7 @@ pub fn list(dir: &Path) -> Vec<(String, String, usize)> {
     let known = chosen.filter_map(|(name, app)| {
         let own = Own::load(dir, &name).ok()?;
         let is_same =
-            own.app() == app && !preset::is_built_in(&name) && !own::is_away(dir, &name, &own);
+            own.app() == app && !preset::is_built_in(&name) && own::is_offered(dir, &name, &own);
         is_same.then(|| (name, app, own.blanks().len()))
     });
     known.collect()

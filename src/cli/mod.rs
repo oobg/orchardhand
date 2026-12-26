@@ -56,6 +56,7 @@ pub mod wrong;
 pub mod zones;
 
 use std::{
+    collections::BTreeSet,
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -619,8 +620,16 @@ pub enum VaultAction {
         /// The bundle ID of the app that it is for
         #[arg(long, value_name = "ID")]
         app: String,
+        /// Only for this agent on the MCP server, by its ID from `ohand connections`
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
-    /// List the entries that are allowed
+    /// Let every agent use an app again after a login. Only for the owner, and it asks a question
+    Share {
+        /// The bundle ID of the app, from `ohand vault list`
+        app: String,
+    },
+    /// List the entries that are allowed, and the apps that not every agent may use after a login
     List,
     /// Take one back
     Remove {
@@ -1141,10 +1150,23 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             // An agent or a script gets English.
             let language = terminal::Terminal::of_a_command().language();
             let said = match action {
-                VaultAction::Allow { entry, app } => {
+                VaultAction::Allow { entry, app, agent } => {
                     let person = own::person();
-                    logins::allow(&dir, &OnePassword, person.as_ref(), &entry, &app, language)
+                    logins::allow(
+                        &dir,
+                        &OnePassword,
+                        person.as_ref(),
+                        &entry,
+                        &app,
+                        agent.as_deref(),
+                        language,
+                    )
+                    .await?
+                }
+                VaultAction::Share { app } => {
+                    logins::share(&dir, own::person().as_ref(), &app, language)
                         .await?
+                        .into()
                 }
                 VaultAction::List => logins::describe(&dir, language)?,
                 VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
@@ -1484,7 +1506,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         None => by.carry_out(&dir, &request, &|| {}).await,
     };
     let kind = history::kind(&request);
-    finish(&dir, kind, answer, image.as_deref(), out, began)
+    let after = match &request {
+        Request::Login { entry, .. } => {
+            let language = terminal::Terminal::of_a_command().language();
+            logins::after(&dir, entry, &answer, language)
+        }
+        _ => None,
+    };
+    let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
+    if let Some(after) = after {
+        eprintln!("{after}");
+    }
+    ended
 }
 
 /// What the owner should know about a newly saved iPhone.
@@ -1705,6 +1738,8 @@ struct Asker<'a> {
     address: &'a Address,
     /// How often the owner had taken control when the first request came.
     since: Option<u64>,
+    /// The labs that the requests used.
+    labs: BTreeSet<String>,
 }
 
 impl<'a> Asker<'a> {
@@ -1713,6 +1748,7 @@ impl<'a> Asker<'a> {
             dir,
             address,
             since: None,
+            labs: BTreeSet::new(),
         }
     }
 
@@ -1723,7 +1759,14 @@ impl<'a> Asker<'a> {
                 Err(why) => return Ok(Answer::refused(request, why)),
             }
         }
-        ask_since(self.dir, self.address, request, self.since, &|| {}).await
+        let answer = ask_since(self.dir, self.address, request, self.since, &|| {}).await?;
+        self.labs.extend(answer.labs.iter().cloned());
+        Ok(answer)
+    }
+
+    /// For the answer to all requests together.
+    fn labs(&self) -> Vec<String> {
+        self.labs.iter().cloned().collect()
     }
 }
 
@@ -3162,6 +3205,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(why) = &answer.reason {
         text += &format!("{gap}{}: {}", why.code, why.message);
+    }
+    if !answer.labs.is_empty() {
+        text += &format!("{gap}labs: {}", answer.labs.join(", "));
     }
     if let Some(name) = &answer.found_by_sound {
         text += &format!("{gap}found by sound: {name}");

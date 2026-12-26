@@ -135,7 +135,15 @@ async fn allow(dir: &Path) {
         Box::pin(async { Some("yes".into()) })
     });
     let vault = Pretend::new(Duration::ZERO);
-    let allowed = logins::allow(dir, &*vault, Some(&person), "Shop", APP, Language::English);
+    let allowed = logins::allow(
+        dir,
+        &*vault,
+        Some(&person),
+        "Shop",
+        APP,
+        None,
+        Language::English,
+    );
     allowed.await.unwrap();
 }
 
@@ -605,6 +613,284 @@ async fn turning_the_screen_off_ends_a_login_without_the_server_too() {
     }
 }
 
+// --- For an agent ---
+
+/// What the owner says to the question, and what happens meanwhile.
+async fn allow_as(
+    dir: &Path,
+    entry: &str,
+    agent: Option<&str>,
+    meanwhile: impl Fn() + Send + Sync + 'static,
+) -> Result<String> {
+    let person = logins::Person::new(Language::English, move |_| {
+        meanwhile();
+        Box::pin(async { Some("yes".into()) })
+    });
+    let vault = Pretend::new(Duration::ZERO);
+    let person = Some(&person);
+    logins::allow(dir, &*vault, person, entry, APP, agent, Language::English).await
+}
+
+/// The agent of the server has the entry "Shop".
+async fn with_agent(vault: Arc<Pretend>) -> Both {
+    let both = ready_with(vault, patient()).await;
+    let id = Some(&*both.server.id);
+    allow_as(&both.dir, "Shop", id, || {}).await.unwrap();
+    both
+}
+
+fn shop() -> Value {
+    json!({ "entry": "Shop" })
+}
+
+async fn agent_logs_in(both: &Both) -> Value {
+    result(both.server.call("iphone_login", shop())).await
+}
+
+async fn has_tool(both: &Both, token: &str) -> bool {
+    let list = both.server.modern(Some(token), "tools/list", json!({}));
+    names(&result(list).await).contains(&"iphone_login")
+}
+
+fn detail(answer: &Value) -> &str {
+    let content = &answer["structuredContent"];
+    assert_eq!(content["outcome"], "not_sent", "{answer}");
+    content["detail"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_logs_in_with_the_entry_that_the_owner_allowed_it() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let answer = agent_logs_in(&both).await;
+    // No times, no picture, and nothing about the field.
+    assert_eq!(answer["structuredContent"], json!({ "outcome": "sent" }));
+    assert_eq!(answer["content"].as_array().unwrap().len(), 1);
+    assert_eq!(both.server.phone.actions().len(), PASSWORD.len());
+
+    let who = ("Test".into(), "iphone_login".into(), "sent".into());
+    assert_eq!(both.logged(), [who]);
+    let events = both.desk.live().events();
+    let event = events.last().unwrap();
+    assert_eq!((event.agent.as_deref(), event.length), (Some("Test"), None));
+    assert!(!event.is_command);
+}
+
+#[tokio::test]
+async fn only_who_has_an_entry_sees_the_tool() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let store = &both.server.store;
+    let resource = both.server.site.resource();
+    let (_, other) = connect(store, Rights::ALL, &resource);
+    let mine = &*both.server.tokens.access;
+    assert!(!has_tool(&both, mine).await, "it is for the commands");
+    allow_as(&both.dir, "Shop", Some(&both.server.id), || {})
+        .await
+        .unwrap();
+    assert!(has_tool(&both, mine).await);
+    assert!(!has_tool(&both, &other.access).await);
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert!(!has_tool(&both, mine).await);
+}
+
+#[tokio::test]
+async fn an_agent_cannot_tell_whether_an_entry_is_there() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = ready(vault.clone()).await;
+    let resource = both.server.site.resource();
+    let (other, _) = connect(&both.server.store, Rights::ALL, &resource);
+    let ask = async || {
+        let answer = agent_logs_in(&both).await;
+        assert!(detail(&answer).contains("did not allow you"), "{answer}");
+        answer
+    };
+    // It is for the commands.
+    let first = ask().await;
+    allow_as(&both.dir, "Shop", Some(&other), || {})
+        .await
+        .unwrap();
+    assert_eq!(ask().await, first);
+    // Another app is in front, which would say more.
+    both.server.phone.show(app_in_front("com.example.other"));
+    assert_eq!(ask().await, first);
+    both.server.phone.show(app_in_front(APP));
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert_eq!(ask().await, first);
+    std::fs::write(both.dir.join("vault.json"), "{}").unwrap();
+    assert_eq!(ask().await, first);
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(both.server.phone.actions().is_empty());
+    let log = format!("{:?}", both.logged());
+    assert!(
+        log.contains("iphone_login") && !log.contains("Shop"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_does_not_use_the_entry_of_an_agent() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let answer = both.ask(login()).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "not_allowed")
+    );
+}
+
+#[tokio::test]
+async fn an_agent_hears_the_same_however_the_last_try_went() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    // The same item for the commands, under its ID.
+    allow_as(&both.dir, "shop1", None, || {}).await.unwrap();
+    let mine = Request::Login {
+        entry: "shop1".into(),
+        submit: false,
+    };
+    assert_eq!(both.ask(mine).await.outcome, Ending::Sent);
+    let typed = agent_logs_in(&both).await;
+    let file = both.dir.join("vault.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let cut = saved.replace("\"is_cut\":false", "\"is_cut\":true");
+    let cut = cut.replace("\"is_cut\": false", "\"is_cut\": true");
+    assert_ne!(cut, saved);
+    std::fs::write(&file, cut).unwrap();
+    assert_eq!(agent_logs_in(&both).await, typed);
+    assert!(detail(&typed).contains("cannot be used now"), "{typed}");
+}
+
+/// Ends the login of an agent while the vault is asked, which answers right after that.
+async fn while_an_agent_is_asked(end: impl AsyncFnOnce(&Both)) -> Value {
+    let vault = Pretend::asking();
+    let both = with_agent(vault.clone()).await;
+    let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
+        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        end(&both).await;
+        vault.agree();
+    });
+    wait_while!(both.desk.logins().is_running());
+    assert!(both.server.phone.actions().is_empty());
+    detail(&answer);
+    answer
+}
+
+#[tokio::test]
+async fn an_agent_types_nothing_once_its_permission_has_ended() {
+    let disconnect = async |both: &Both| {
+        let id = &both.server.id;
+        assert!(both.server.store.update(|s| s.disconnect(id)).unwrap());
+    };
+    let give_to_another = async |both: &Both| {
+        let resource = both.server.site.resource();
+        let (other, _) = connect(&both.server.store, Rights::ALL, &resource);
+        allow_as(&both.dir, "Shop", Some(&other), || {})
+            .await
+            .unwrap();
+    };
+    let take_and_give = async |both: &Both| {
+        both.server.store.update(|s| s.take()).unwrap();
+        both.server.store.update(|s| s.give()).unwrap();
+    };
+    let stop = async |both: &Both| stop_the_login(both).await;
+    tokio::join!(
+        while_an_agent_is_asked(disconnect),
+        while_an_agent_is_asked(give_to_another),
+        while_an_agent_is_asked(take_and_give),
+        while_an_agent_is_asked(stop),
+    );
+}
+
+#[tokio::test]
+async fn disconnecting_an_agent_ends_its_typing() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, KEY);
+    let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
+        in_use(&both.server.phone).await;
+        let id = &both.server.id;
+        assert!(both.server.store.update(|s| s.disconnect(id)).unwrap());
+    });
+    assert_eq!(answer["structuredContent"]["outcome"], "unknown");
+    assert!(both.server.phone.actions().len() < PASSWORD.len());
+    assert!(!both.server.phone.is_held());
+}
+
+#[tokio::test]
+async fn an_agent_that_leaves_ends_its_login_only_before_the_first_key() {
+    let vault = Pretend::asking();
+    let both = with_agent(vault.clone()).await;
+    tokio::select! {
+        _ = agent_logs_in(&both) => panic!("nobody agreed yet"),
+        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+    }
+    wait_while!(both.desk.logins().is_running());
+    vault.agree();
+    assert!(both.server.phone.actions().is_empty());
+
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    slow_keys(&both.server.phone, Duration::from_secs(1));
+    tokio::select! {
+        _ = agent_logs_in(&both) => panic!("it is too fast"),
+        () = in_use(&both.server.phone) => {}
+    }
+    wait_while!(both.desk.logins().is_running());
+    assert_eq!(both.server.phone.actions().len(), PASSWORD.len());
+    wait_while!(both.logged().is_empty());
+    // It does not know how that ended, so it looks before it goes on.
+    let open = both.server.outcome("iphone_open_app", open_app()).await;
+    assert_eq!(open.0, "not_sent", "{open:?}");
+}
+
+#[tokio::test]
+async fn an_agent_needs_both_permissions_to_log_in() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let id = both.server.id.clone();
+    let only_control = |s: &mut state::State| {
+        s.connections.get_mut(&id).unwrap().rights.read = false;
+    };
+    both.server.store.update(only_control).unwrap();
+    assert!(!has_tool(&both, &both.server.tokens.access).await);
+    let mine = agent_logs_in(&both).await;
+    let none = json!({ "entry": "None" });
+    let none = result(both.server.call("iphone_login", none)).await;
+    assert_eq!(mine, none);
+    detail(&mine);
+    assert!(both.server.phone.actions().is_empty());
+    let why = allow_as(&both.dir, "Shop", Some(&id), || {})
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("see and control"), "{why}");
+}
+
+#[tokio::test]
+async fn an_entry_is_for_one_connection_and_ends_with_it() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let id = both.server.id.clone();
+    // Its name is not enough.
+    let why = allow_as(&both.dir, "Shop", Some("Test"), || {})
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("ohand connections"), "{why}");
+    // The connection in the question is gone when the owner agrees.
+    let (store, gone) = (both.server.store.clone(), id.clone());
+    let again = move || {
+        let since = |s: &mut state::State| s.connections.get_mut(&gone).unwrap().created += 1;
+        store.update(since).unwrap();
+    };
+    let why = allow_as(&both.dir, "Shop", Some(&id), again)
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("nothing was allowed"), "{why}");
+
+    allow_as(&both.dir, "Shop", Some(&id), || {}).await.unwrap();
+    let list = logins::describe(&both.dir, Language::English).unwrap();
+    assert!(list.contains("only for the agent Test"), "{list}");
+    // Another connection that happens to have the same ID.
+    let since = |s: &mut state::State| s.connections.get_mut(&id).unwrap().created += 1;
+    both.server.store.update(since).unwrap();
+    assert!(!has_tool(&both, &both.server.tokens.access).await);
+    detail(&agent_logs_in(&both).await);
+    let list = logins::describe(&both.dir, Language::English).unwrap();
+    assert!(list.contains("not connected any more"), "{list}");
+}
+
 #[tokio::test]
 async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
     let both = ready_with(Pretend::new(Duration::ZERO), patient()).await;
@@ -829,7 +1115,9 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
             agent("iphone_batch", json!({ "steps": [step] })),
         )
     };
-    let ((alone, batch, one, several), ended) = during_a_login(&both, others, |_| {}).await;
+    // Whoever is the first begins there, because no agent can begin in the app of the login.
+    let elsewhere = |phone: &Fake| phone.show(app_in_front(MAPS));
+    let ((alone, batch, one, several), ended) = during_a_login(&both, others, elsewhere).await;
     assert!([alone, batch, one, several].iter().all(|at| *at > ended));
     let actions = both.server.phone.actions();
     assert_eq!(
@@ -886,4 +1174,342 @@ async fn the_page_says_why_a_picture_without_a_time_is_left_out() {
         () = read => panic!("the video ended"),
         () = look => {}
     }
+}
+
+// --- Who sees the app afterwards ---
+
+const MAPS_APP: &str = "com.apple.Maps";
+
+/// An agent that may see and control the iPhone, and has no entry.
+fn another(both: &Both) -> Tokens {
+    let resource = both.server.site.resource();
+    connect(&both.server.store, Rights::ALL, &resource).1
+}
+
+async fn call(both: &Both, who: &Tokens, tool: &str, arguments: Value) -> Value {
+    result(both.server.call_as(Some(&who.access), tool, arguments)).await
+}
+
+async fn goes_to(both: &Both, app: &str) {
+    both.server.phone.show(app_in_front(app));
+    // Any request asks what is in front now.
+    let _ = both.ask(Request::Screen).await;
+}
+
+/// Every way in which an agent could hear of the screen, or use it.
+fn ways() -> Vec<(&'static str, Value)> {
+    let batch = |steps: Value| json!({ "steps": steps });
+    vec![
+        ("iphone_screenshot", json!({})),
+        ("iphone_read_screen", json!({})),
+        ("iphone_read_screen", json!({ "goal": "log in" })),
+        (
+            "iphone_tap",
+            json!({ "name": "Password", "screen": "7f3a9c21-1" }),
+        ),
+        (
+            "iphone_enter_text",
+            json!({ "text": "a", "screen": "7f3a9c21-1" }),
+        ),
+        (
+            "iphone_batch",
+            batch(json!([{ "action": "tap", "name": "Password" }])),
+        ),
+        ("iphone_open_app", json!({ "app": APP })),
+        ("iphone_open_app", json!({ "app": MAPS_APP })),
+        ("iphone_batch", batch(json!([{ "action": "home" }]))),
+        (
+            "iphone_batch",
+            batch(
+                json!([{ "action": "wait_for_name", "name": "Password", "seconds": 0 }, { "action": "home" }]),
+            ),
+        ),
+        (
+            "iphone_batch",
+            batch(
+                json!([{ "action": "wait_for_app", "app": APP }, { "action": "picture" }, { "action": "home" }]),
+            ),
+        ),
+    ]
+}
+
+/// Nothing goes out, and the answer says why and what to do, and nothing of the screen.
+async fn assert_closed(both: &Both, who: &Tokens) {
+    let before = both.server.phone.actions();
+    for (tool, arguments) in ways() {
+        let answer = call(both, who, tool, arguments.clone()).await;
+        let said = answer.to_string();
+        assert!(
+            said.contains("ohand vault share"),
+            "{tool} {arguments}: {said}"
+        );
+        assert!(!said.contains("Password"), "{tool} {arguments}: {said}");
+        assert_eq!((images(&answer), &answer["isError"]), (0, &json!(true)));
+    }
+    let status = call(both, who, "iphone_status", json!({})).await;
+    let screen = &status["structuredContent"]["screen"];
+    assert_eq!(screen["app"], "hidden", "{status}");
+    assert_eq!(screen["keyboard"], "unknown", "{status}");
+    assert!(status.to_string().contains("ohand vault share"), "{status}");
+    assert!(!status.to_string().contains(APP), "{status}");
+    assert_eq!(both.server.phone.actions(), before);
+}
+
+async fn assert_open(both: &Both, who: &Tokens, text: &str) {
+    let picture = call(both, who, "iphone_screenshot", json!({})).await;
+    assert_eq!(images(&picture), 1, "{picture}");
+    let read = call(both, who, "iphone_read_screen", json!({})).await;
+    assert!(read.to_string().contains(text), "{read}");
+}
+
+/// Then nothing but the login itself keeps an app closed.
+fn protect_nothing(both: &Both) {
+    let store = &both.server.store;
+    store.update(|s| s.protected.clear()).unwrap();
+}
+
+async fn share(both: &Both, answer: &'static str) -> Result<&'static str> {
+    let person = logins::Person::new(Language::English, move |question| {
+        assert!(question.contains(APP), "{question}");
+        Box::pin(async move { Some(answer.into()) })
+    });
+    logins::share(&both.dir, Some(&person), APP, Language::English).await
+}
+
+#[tokio::test]
+async fn only_the_agent_that_logged_in_sees_the_app_afterwards() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    assert_open(&both, &other, "Password").await;
+    let opened = call(&both, &other, "iphone_open_app", open_app()).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "sent", "{opened}");
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"], json!({ "outcome": "sent" }));
+
+    assert_closed(&both, &other).await;
+    // Its own steps from before are no preset either.
+    let draft = json!({ "name": "mine" });
+    let draft = call(&both, &other, "iphone_draft_skill", draft).await;
+    assert!(
+        draft["isError"] == true && !draft.to_string().contains(APP),
+        "{draft}"
+    );
+    assert_open(&both, &both.server.tokens, "Password").await;
+    // The owner's commands and page go on as before.
+    assert!(both.ask(Request::Screen).await.reason.is_none());
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    let window = window_of(phone, store, both.desk.clone()).await;
+    both.ask(Request::Screen).await;
+    window.until(|now| now["hidden"].is_null()).await;
+    let mut video = window.get("/video").send().await.unwrap();
+    first_frame(&mut video).await;
+    assert_closed(&both, &other).await;
+    let list = logins::describe(&both.dir, Language::English).unwrap();
+    assert!(list.contains("is the only agent") && list.contains(&both.server.id));
+
+    // Another app is for everybody, and this one stays closed.
+    goes_to(&both, MAPS_APP).await;
+    assert_open(&both, &other, "Password").await;
+    let opened = call(&both, &other, "iphone_open_app", open_app()).await;
+    assert!(detail(&opened).contains("ohand vault share"), "{opened}");
+    goes_to(&both, APP).await;
+    assert_closed(&both, &other).await;
+
+    // Taking control and giving it back does not open it, and a no does not either.
+    both.server.store.update(|s| (s.take(), s.give())).unwrap();
+    assert_closed(&both, &other).await;
+    share(&both, "no").await.unwrap_err();
+    assert_closed(&both, &other).await;
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &other, "Password").await;
+    share(&both, "yes").await.unwrap_err();
+}
+
+#[tokio::test]
+async fn after_the_login_of_a_command_no_agent_sees_the_app() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+    assert_closed(&both, &both.server.tokens).await;
+    assert!(both.ask(Request::Screen).await.reason.is_none());
+}
+
+#[tokio::test]
+async fn the_owner_shares_only_the_login_in_the_question() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    let agent = logins::screens::all(&both.dir).unwrap()[0].1.by.clone();
+    // Also when the same one logged in again.
+    for by in [None, agent] {
+        let dir = both.dir.clone();
+        let person = logins::Person::new(Language::English, move |_| {
+            logins::screens::close(&dir, APP, by.as_ref()).unwrap();
+            Box::pin(async { Some("yes".into()) })
+        });
+        let done = logins::share(&both.dir, Some(&person), APP, Language::English).await;
+        let why = done.unwrap_err().to_string();
+        assert!(why.contains("another one now"), "{why}");
+        assert_closed(&both, &other).await;
+    }
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &other, "Password").await;
+}
+
+#[tokio::test]
+async fn without_its_list_an_app_that_had_a_login_is_closed_to_every_agent() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let list = both.dir.join("logged_in.json");
+    let entries = both.dir.join("vault.json");
+    agent_logs_in(&both).await;
+    std::fs::remove_file(&list).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+
+    // A list of entries from before has only the time.
+    let before = std::fs::read(&entries).unwrap();
+    let mut old: Value = serde_json::from_slice(&before).unwrap();
+    let apps = old.as_object_mut().unwrap().remove("typed_into");
+    assert_eq!(apps, Some(json!([APP.to_ascii_lowercase()])));
+    std::fs::write(&entries, old.to_string()).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+    std::fs::write(&entries, before).unwrap();
+
+    // Also after the entry is gone.
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert_closed(&both, &both.server.tokens).await;
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &both.server.tokens, "Password").await;
+}
+
+#[tokio::test]
+async fn it_is_written_down_before_the_first_key_and_undone_without_one() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    let closed = async || {
+        let caller = other_caller(&both, &other);
+        both.server.store.closed_to(&caller).unwrap()
+    };
+    slow_keys(&both.server.phone, KEY);
+    let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
+        in_use(&both.server.phone).await;
+        assert_eq!(closed().await, [APP.to_ascii_lowercase()]);
+        stop_the_login(&both).await;
+    });
+    // Some keys went out, so it stays.
+    assert_eq!(answer["structuredContent"]["outcome"], "unknown");
+    assert_closed(&both, &other).await;
+
+    // No key can go out here.
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    let mut without_keyboard = sign_in();
+    without_keyboard.elements.truncate(1);
+    both.server.phone.shows(without_keyboard);
+    detail(&agent_logs_in(&both).await);
+    assert!(both.server.phone.actions().is_empty());
+    assert_open(&both, &other, "Password").await;
+}
+
+fn other_caller(both: &Both, who: &Tokens) -> Caller {
+    let state = both.server.store.read().unwrap();
+    let is_mine = |id: &&String| **id != both.server.id;
+    let id = state.connections.keys().find(is_mine).unwrap().clone();
+    assert!(!who.access.is_empty());
+    Caller {
+        connection: id,
+        app: "Test".into(),
+    }
+}
+
+/// It could not look at the app, so it does not type into it either.
+#[tokio::test]
+async fn an_agent_does_not_log_in_to_an_app_that_is_closed_to_it() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    allow_as(&both.dir, "shop1", None, || {}).await.unwrap();
+    let mine = Request::Login {
+        entry: "shop1".into(),
+        submit: false,
+    };
+    assert_eq!(both.ask(mine).await.outcome, Ending::Sent);
+    // The owner allows it another try, which does not open the app.
+    let id = Some(&*both.server.id);
+    allow_as(&both.dir, "Shop", id, || {}).await.unwrap();
+    vault.asked.store(false, Ordering::SeqCst);
+    let typed = both.server.phone.actions().len();
+    let answer = agent_logs_in(&both).await;
+    assert!(detail(&answer).contains("ohand vault share"), "{answer}");
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    share(&both, "yes").await.unwrap();
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    assert_eq!(both.server.phone.actions().len(), typed + PASSWORD.len());
+}
+
+/// The app comes to the front while a batch of another agent waits.
+#[tokio::test]
+async fn a_batch_that_the_app_interrupts_shows_nothing_of_it() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    goes_to(&both, MAPS_APP).await;
+    both.server.phone.shows(RawTree {
+        app_name: Some("Maps".into()),
+        elements: Vec::new(),
+        ..sign_in()
+    });
+    assert_eq!(
+        images(&call(&both, &other, "iphone_screenshot", json!({})).await),
+        1
+    );
+    let steps = json!([
+        { "action": "wait_for_name", "name": "Password", "seconds": 10 },
+        { "action": "picture" },
+        { "action": "home" }
+    ]);
+    let batch = json!({ "steps": steps, "answer": "text" });
+    let phone = both.server.phone.clone();
+    both.server.phone.after_reading(move || {
+        phone.show(app_in_front(APP));
+        phone.shows(sign_in());
+    });
+    let answer = call(&both, &other, "iphone_batch", batch).await;
+    assert_eq!(both.server.phone.front_now(), app_in_front(APP), "{answer}");
+    assert_eq!(images(&answer), 0, "{answer}");
+    assert_eq!(answer["isError"], true, "{answer}");
+    let said = answer.to_string();
+    assert!(!said.contains("Password") && !said.contains(APP), "{said}");
+}
+
+/// Waiting for news tells an agent no more of the app than of a protected one.
+#[tokio::test]
+async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    both.ask(Request::Screen).await;
+    let tell = async |who: &Tokens, app: Option<&str>, seconds: u32| {
+        let before = both.server.feed.listeners();
+        let asked = json!({ "event": "screen.state", "seconds": seconds });
+        let (heard, ()) = tokio::join!(call(&both, who, "iphone_wait_event", asked), async {
+            wait_while!(both.server.feed.listeners() == before);
+            if let Some(app) = app {
+                goes_to(&both, app).await;
+            }
+            both.server.feed.tell(crate::notices::Kind::ScreenState);
+        });
+        heard["structuredContent"].to_string().contains("\"seq\"")
+    };
+    let mine = &both.server.tokens;
+    assert!(tell(mine, None, 30).await);
+    assert!(!tell(&other, None, 2).await);
+    // That another app is there now is news for everybody.
+    assert!(tell(&other, Some(MAPS_APP), 30).await);
 }
