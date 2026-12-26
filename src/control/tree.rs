@@ -224,15 +224,18 @@ impl Tapped {
         }
     }
 
-    /// Whether another field with this name came after the tap. Then nobody can tell which
-    /// one has the keyboard.
+    /// Whether the tap could now match more than one field. A name that was unique
+    /// before the tap must still be unique when the keyboard appears.
     pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
+        if self.field.is_only_one {
+            return !tree.has_one_like(&self.field);
+        }
         let fields = tree
             .elements
             .iter()
             .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
         let same = fields.filter(|e| self.is(&FocusedField::from((*e).clone())));
-        self.by_name && same.count() > 1
+        same.count() > 1
     }
 }
 
@@ -297,11 +300,15 @@ impl FocusedField {
 
     /// The same before anything was typed, so it has to hold the same too.
     pub(super) fn is_still(&self, other: &Self) -> bool {
-        let value = |field: &Self| match field.is_hint {
-            true => String::new(),
-            false => field.value.clone(),
+        fn value(field: &FocusedField) -> &str {
+            if field.is_hint { "" } else { &field.value }
+        }
+        let same = if other.is_only_one {
+            self.is_only_one_like(other)
+        } else {
+            self.is_same_field(other)
         };
-        self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
+        same && value(self) == value(other)
     }
 
     /// The same, but it may be anywhere on the screen.

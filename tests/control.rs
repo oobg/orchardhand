@@ -10632,6 +10632,55 @@ async fn a_text_goes_into_an_address_bar_that_moves_and_replaces_the_address() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_single_field_can_move_and_change_width_without_an_extra_reading() {
+    for tap in [on_field(0, Press::Once), called("Subject")] {
+        let (phone, control, seen) = form().await;
+        at(&phone).form = vec![("Subject", String::new())];
+        at(&phone).form_narrows = true;
+        let batch = seen_steps(seen, [tap, enter("가", Field::Focused)]);
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(at(&phone).trees_read, 4);
+        assert_eq!(taps(&phone), 1);
+        assert_eq!(key_downs(&phone).len(), 2);
+        assert_eq!(held(&phone), ["가"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_checks_the_field_when_the_keyboard_appears_and_before_the_first_key() {
+    let twin: Then = |p| {
+        p.form.push(("Subject", String::new()));
+        p.focus(1);
+    };
+    let changed: Then = |p| p.page.as_mut().unwrap().done = "other".into();
+    let masked: Then = |p| p.page.as_mut().unwrap().done = "••••".into();
+    for (after_tap, change, reason) in [
+        (true, twin, Reason::FieldUnclear),
+        (false, twin, Reason::FieldChanged),
+        (false, changed, Reason::FieldChanged),
+        (false, masked, Reason::SecureField),
+    ] {
+        for tap in [on_field(0, Press::Once), called("Subject")] {
+            let (phone, control, seen) = form().await;
+            at(&phone).form = vec![("Subject", String::new())];
+            if after_tap {
+                at(&phone).after_touches = Some((1, change));
+            } else {
+                at(&phone).during_later_tree = Some((3, change));
+            }
+            let batch = seen_steps(seen, [tap, enter("가", Field::Focused), called("Subject")]);
+            let report = control.batch(batch).await;
+            assert_no_key(&phone, &report, 1, &reason);
+            assert_eq!(taps(&phone), 1);
+            if !after_tap {
+                assert_eq!(at(&phone).trees_read, 3);
+            }
+        }
+    }
+}
+
 /// Another field may have the same name, so a place has to tell them apart.
 #[tokio::test(start_paused = true)]
 async fn a_field_that_moves_and_has_a_twin_gets_no_text() {

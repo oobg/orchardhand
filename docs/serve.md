@@ -462,8 +462,9 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
   one whose name does not say what it is for, unless it is a search field, and when the field ends up with another text. Nothing is
   tapped either when another field of the same type has the same name and left edge.
   A tap at a point before a text has to be the first step. After any other step, also `open`, the batch is refused before
-  the first step. Tap by name instead, or end it there and look at a new picture. If the app moves the cursor to such a field
-  later, nobody notices.
+  the first step. Tap by name instead, or end it there and look at a new picture. A field with a unique name can move
+  and change width when the keyboard appears. Before the first key, the batch checks that the same field still has the
+  cursor and holds the same text. It cannot tell when one field replaces another and they look identical in every reading.
   Nothing is typed again. After it, a tap at a point or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
   or protecting any app ends a running batch.
