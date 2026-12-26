@@ -388,10 +388,18 @@ impl Session {
         };
         // The control module only knows that something stopped or refused it.
         let is_told = |r: &Why| r.code == "stopped" || r.code == "refused";
-        if answer.reason.as_ref().is_some_and(is_told)
+        let is_check = matches!(
+            request,
+            Request::CheckRun { .. } | Request::CheckLogin { .. }
+        );
+        if (is_check || answer.reason.as_ref().is_some_and(is_told))
             && let Err(why) = self.rules.permit()
         {
-            answer.reason = Some(why);
+            match is_check {
+                // Whatever it found is from before.
+                true => answer = Answer::refused(request, why),
+                false => answer.reason = Some(why),
+            }
         }
         self.steps.note(|trail| trail.command(request, &answer));
         answer.labs = self.labs.take();

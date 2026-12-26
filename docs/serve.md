@@ -297,7 +297,9 @@ words of a real one, or what only a real one can tell:
 
 - It is no promise and no permission. The login checks everything again. A check does not use up the one try, and no app
   is closed to other agents after it.
-- One agent has 5 of these checks in 10 minutes, and all agents together 15. Those of the commands are counted apart.
+- One agent has 5 of these checks in 10 minutes, and all that have an entry together 15. Those of the
+  commands are counted apart.
+- When you take control meanwhile, the answer only says that, whatever the check found.
 - The activity log has it as `iphone_login` with `checked` or `failed`, without the entry.
 
 About the login itself:
@@ -413,6 +415,7 @@ With `"check": true` nothing is sent. The answer says what is wrong with the ste
 - `problems` has every step with a problem. `not_checked` has what only a real batch can tell, such as a name on a screen
   that an earlier step opens.
 - No problem is no promise and no permission. The real batch checks everything again.
+- When you take control meanwhile, the answer only says that, whatever the check found.
 - One agent has 20 checks in 10 minutes, and all agents together 60. It does not go with `name` or `once_per`.
 - The activity log has it as `iphone_batch` with `checked`, without the steps.
 

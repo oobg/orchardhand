@@ -662,8 +662,8 @@ This is no promise. The real command checks everything again.
   in between.
 - For the steps by name it reads the screen, like a run, and waits as long as a run for a name that is not there: up to 5
   seconds. It takes no picture, and does not use up the one you have.
-- For up to 30 seconds after a text, the keyboard of `ohand` hides the one on the screen. Then the steps on the screen are
-  not checked, because putting it away would be an input too.
+- After a text, the keyboard of `ohand` hides the one on the screen until about 30 seconds after the last request, and a
+  check counts as one. Until then the steps on the screen are not checked, because putting it away would be an input too.
 - At most 20 checks fit in 10 minutes (`too_many_checks`). It does not go with `--name`, `--once-per` or `--image`.
 - For a single tap, skip it. Every tap is checked anyway. It was only tried with a pretend iPhone.
 

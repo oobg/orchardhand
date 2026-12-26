@@ -1782,6 +1782,10 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             self.captures.clear();
             self.looks.clear();
         }
+        // Whatever a check found is from before.
+        if matches!(answer, Answer::Checked(_)) && is_taken_over(&*access, takes) {
+            answer = order.failed(false, TAKEN);
+        }
         let mut result = result_name(&answer);
         if !answer.is_whole() && is_taken_over(&*access, takes) {
             mark_taken(&mut answer, &mut result);

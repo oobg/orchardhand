@@ -271,17 +271,29 @@ impl Checked {
 
 /// When agents had something checked, so that none can try out one name after the other.
 #[derive(Default)]
-pub struct Checks(VecDeque<(Instant, String)>);
+pub struct Checks(VecDeque<Check>);
+
+struct Check {
+    at: Instant,
+    connection: String,
+    /// Whether it counts for the limit of all agents together.
+    is_shared: bool,
+}
 
 impl Checks {
     /// Counts one more in [`WITHIN`]. `false` when this agent had so many already, or all
-    /// together three times as many.
-    pub(super) fn count(&mut self, connection: &str, most: usize) -> bool {
-        self.0.retain(|(at, _)| at.elapsed() < WITHIN);
-        let own = self.0.iter().filter(|(_, by)| by == connection).count();
-        let fits = own < most && self.0.len() < 3 * most;
+    /// together three times as many. One that is not `is_shared` only counts for its agent.
+    pub(super) fn count(&mut self, connection: &str, most: usize, is_shared: bool) -> bool {
+        self.0.retain(|check| check.at.elapsed() < WITHIN);
+        let own = self.0.iter().filter(|c| c.connection == connection).count();
+        let all = self.0.iter().filter(|c| c.is_shared).count();
+        let fits = own < most && (!is_shared || all < 3 * most);
         if fits {
-            self.0.push_back((Instant::now(), connection.to_owned()));
+            self.0.push_back(Check {
+                at: Instant::now(),
+                connection: connection.to_owned(),
+                is_shared,
+            });
         }
         fits
     }
@@ -681,7 +693,7 @@ impl Hands<'_> {
         (steps, wrong, capture): (&[Move], &[(usize, String)], Option<u64>),
     ) -> Result<Checked, String> {
         // Before anything is looked up, so that every try counts.
-        if !self.checks.count(&run.caller.connection, STEPS) {
+        if !self.checks.count(&run.caller.connection, STEPS, true) {
             return Err(TOO_MANY_CHECKS.into());
         }
         let mut problems = Problems::All(wrong.to_vec());

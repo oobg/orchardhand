@@ -418,9 +418,13 @@ impl Desk {
         }
         // Before anything is looked up, so that every try counts.
         if check {
+            // One without any entry has nothing to check, so it takes nothing from the others.
+            // This is asked for everybody, whatever entry was named.
+            let has_any = agent.as_ref().zip(self.folder.as_ref());
+            let has_any = has_any.is_some_and(|(agent, dir)| logins::has_any(dir, agent));
             let mut checks = self.login_checks.lock();
             let checks = checks.as_mut().unwrap_or_else(|e| e.get_mut());
-            if !checks.count(&caller.connection, checks::LOGINS) {
+            if !checks.count(&caller.connection, checks::LOGINS, has_any) {
                 return refused(Why::new(Code::TooManyChecks, TOO_MANY_LOGIN_CHECKS));
             }
         }

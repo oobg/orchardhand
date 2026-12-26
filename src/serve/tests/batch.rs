@@ -1596,6 +1596,40 @@ async fn a_check_says_no_more_than_the_batch_would() {
     server.assert_untouched();
 }
 
+/// Whether the name is there makes no difference then, for a check and for a run.
+#[tokio::test]
+async fn a_check_says_that_the_user_took_control_meanwhile() {
+    let mut heard = Vec::new();
+    for (name, check) in [
+        ("Secret plan", true),
+        ("Nowhere", true),
+        ("Secret plan", false),
+        ("Nowhere", false),
+    ] {
+        let server = start(keypad()).await;
+        // It is the last thing that a check does when the name is there.
+        let store = server.store.clone();
+        server.phone.after_reading(move || {
+            store.update(|s| s.take()).unwrap();
+        });
+        let order = json!({ "steps": [name_step(name)], "check": check });
+        let answer = result(server.call("iphone_batch", order)).await;
+        assert_eq!(answer["isError"], true, "{answer}");
+        let mut said = answer["structuredContent"].clone();
+        assert_eq!(said["reason"], "taken_over", "{name}: {said}");
+        said.as_object_mut().unwrap().remove("time");
+        let why = match check {
+            true => said["problems"][0]["reason"].clone(),
+            false => said["stopped"]["reason"].clone(),
+        };
+        heard.push((why, said));
+        server.assert_untouched();
+    }
+    let whys: Vec<_> = heard.iter().map(|(why, _)| why).collect();
+    assert!(whys.iter().all(|why| **why == access::TAKEN), "{whys:?}");
+    assert_eq!(heard[0], heard[1]);
+}
+
 #[tokio::test]
 async fn agents_can_only_check_so_often() {
     let server = start(keypad()).await;

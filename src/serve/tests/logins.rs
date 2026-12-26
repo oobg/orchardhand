@@ -804,25 +804,77 @@ async fn a_check_does_not_tell_an_agent_whether_an_entry_is_there() {
     both.server.assert_untouched();
 }
 
+/// Gives this agent an entry of its own for the same login.
+fn has_entry(both: &Both, id: &str) {
+    let file = both.dir.join("vault.json");
+    let mut list: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut one = list["allowed"][0].clone();
+    let since = both.server.store.read().unwrap().connections[id].created;
+    one["entry"] = id.into();
+    one["agent"] = json!({ "id": id, "since": since });
+    list["allowed"].as_array_mut().unwrap().push(one);
+    std::fs::write(&file, list.to_string()).unwrap();
+}
+
 #[tokio::test]
 async fn agents_can_only_check_a_login_so_often() {
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
-    let others = [another(&both), another(&both), another(&both)];
+    let resource = both.server.site.resource();
+    let more = || connect(&both.server.store, Rights::ALL, &resource);
     let is_too_many = |answer: &Value| detail(answer).contains("too often");
-    let mine = &both.server.tokens;
-    for who in [mine, &others[0], &others[1]] {
+    let uses_up = async |who: &Tokens| {
         for _ in 0..5 {
             assert!(!is_too_many(&agent_checks(&both, who).await));
         }
-        assert!(is_too_many(&agent_checks(&both, who).await));
+        let often = agent_checks(&both, who).await;
+        assert!(is_too_many(&often), "{often}");
+        often
+    };
+    // Those without an entry take nothing from the others, and hear the same.
+    let without = [more().1, more().1, more().1];
+    let mut often = Vec::new();
+    for who in &without {
+        often.push(uses_up(who).await);
     }
-    assert!(is_too_many(&agent_checks(&both, &others[2]).await));
+    let others = [more(), more(), more()];
+    others.iter().for_each(|(id, _)| has_entry(&both, id));
+    let mine = &both.server.tokens;
+    for who in [mine, &others[0].1, &others[1].1] {
+        often.push(uses_up(who).await);
+    }
+    often.push(agent_checks(&both, &others[2].1).await);
+    assert!(is_too_many(&often[0]) && often.iter().all(|said| *said == often[0]));
+    assert!(!is_too_many(&agent_checks(&both, &more().1).await));
     // Those of the commands are counted apart, and a login needs no check.
     let entry = "Shop".into();
     let command = both.ask(Request::CheckLogin { entry }).await;
     assert_eq!(code(&command), "not_allowed");
     let answer = agent_logs_in(&both).await;
     assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+}
+
+#[tokio::test]
+async fn a_check_of_a_login_says_that_the_user_took_control_meanwhile() {
+    let mut heard = Vec::new();
+    for has_field in [true, false] {
+        let both = with_agent(Pretend::new(Duration::ZERO)).await;
+        let phone = &both.server.phone;
+        if !has_field {
+            let mut without = sign_in();
+            without.elements.remove(0);
+            phone.shows(without);
+        }
+        let store = both.server.store.clone();
+        phone.after_reading(move || {
+            store.update(|s| s.take()).unwrap();
+        });
+        let answer = agent_checks(&both, &both.server.tokens).await;
+        assert_eq!(answer["isError"], true, "{answer}");
+        let (_, _, result) = both.logged().pop().unwrap();
+        assert_eq!(result, "failed (taken over)", "{answer}");
+        heard.push(answer);
+    }
+    assert_eq!(heard[0], heard[1]);
 }
 
 /// Also with an entry of its own, a check says no more than a login.
