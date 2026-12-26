@@ -21,7 +21,7 @@ use tokio::{
 
 use super::{
     attested::{self, Signer},
-    keeper,
+    keeper, question,
     saved::{self, Address},
     setup::words::{Line, Words},
     terminal::{Terminal, letter},
@@ -105,7 +105,7 @@ async fn ask_owner(here: &Here, is_elsewhere: bool, terminal: &Terminal) -> Resu
     terminal.say(&version(Line::UpdateAsks));
     loop {
         terminal.forget_lines().await;
-        let Some(line) = terminal.line().await else {
+        let Some(line) = question::waiting(dir, terminal.line()).await else {
             return Ok(());
         };
         match letter(&line).as_str() {

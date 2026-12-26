@@ -290,6 +290,10 @@ pub trait Device: Send + 'static {
             true
         }
     }
+    /// Something that happened between the calls and that takes time, for whoever measures
+    /// them. It never has a text, a name or a place from the screen in it. A device around
+    /// another one passes this on.
+    fn note(&mut self, _: String) {}
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
