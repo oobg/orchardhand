@@ -23,6 +23,10 @@ const ONLY_NAMED_INSIDE: &str =
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
     Apps,
+    /// Check that a complete reading came back, without passing it on.
+    CheckScreen,
+    /// One press in an already empty Calculator, with a check of the display.
+    TrySeven,
     Screen,
     /// The elements on the screen as text, one per line, or as `ohand.tree` JSON.
     Read {
@@ -242,6 +246,7 @@ impl Request {
         !matches!(
             self,
             Self::Apps
+                | Self::CheckScreen
                 | Self::Screen
                 | Self::Read { .. }
                 | Self::Choices { .. }
@@ -809,6 +814,9 @@ pub struct Answer {
     /// What was noticed after a tap. Neither proves what the tap did.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub state: Option<Noticed>,
+    /// Only for TrySeven. The display changed from zero to seven on the next reading.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub calculator_changed: Option<bool>,
     /// The app in front, when the iPhone says it and the owner does not protect it.
     pub app: Option<String>,
     /// The name of the app that was opened, when only its sound fits what was
@@ -878,6 +886,7 @@ impl Answer {
             reason,
             input: None,
             state: None,
+            calculator_changed: None,
             app: None,
             capture: None,
             grid: None,

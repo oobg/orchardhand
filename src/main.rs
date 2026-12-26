@@ -126,8 +126,14 @@ enum Command {
         #[arg(long, conflicts_with_all = ["at_login", "pair_again", "iphone"])]
         not_at_login: bool,
     },
-    /// Check that the iPhone can be controlled, or say why not
+    /// Check this computer's connection to the iPhone
     Status {
+        /// Also check screen reading without showing the screen or sending input
+        #[arg(long)]
+        read: bool,
+        /// Ask before pressing 7 once in an empty Calculator on the saved iPhone
+        #[arg(long, conflicts_with_all = ["json", "read"])]
+        try_seven: bool,
         /// Show every step of connecting, with its port and time. Shows
         /// neither the iPhone's address nor keys
         #[arg(long, short)]
@@ -360,7 +366,12 @@ fn start(
             port,
             ..
         } => pair_for_agent(iphone.as_deref(), address, port).unwrap_or_else(|e| fail(&e)),
-        Command::Status { verbose, json } => status(&target, verbose, json),
+        Command::Status {
+            verbose,
+            json,
+            read,
+            try_seven,
+        } => status(&target, verbose, json, read || try_seven, try_seven),
         command => finish(run(target, command)),
     }
 }
@@ -622,7 +633,13 @@ async fn run(target: Target, command: Command) -> Result<()> {
 type Tell<'a> = &'a (dyn Fn(&str) + Sync);
 
 #[tokio::main]
-async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
+async fn status(
+    target: &Target,
+    verbose: bool,
+    json: bool,
+    read: bool,
+    try_seven: bool,
+) -> ExitCode {
     let tell = |line: &str| match (verbose, json) {
         (false, _) => {}
         (true, false) => println!("{line}"),
@@ -630,19 +647,20 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
     };
     let found = match (&target.runner, saved::folder()) {
         (Some(url), _) => match runner_status(url).await {
-            Ok(said) if !json => {
-                println!("{said}");
+            Ok(said) if !json && !read => {
+                println!("{said}\nScreen reading not checked.\nInput not checked.");
                 return ExitCode::SUCCESS;
             }
             Ok(_) => Status {
                 connected: true,
                 way: Some(Kind::Runner),
+                checks: read.then(status::Checks::unsupported),
                 ..Status::default()
             },
             Err(e) => Status::failed(&e.to_string(), Way::default()),
         },
         (None, Ok(dir)) => {
-            let found = Box::pin(find_status(target, &dir, &tell)).await;
+            let found = Box::pin(find_status(target, &dir, &tell, read, try_seven)).await;
             found
                 .unwrap_or_else(|e| Status::failed(&e.to_string(), Way::default()))
                 .with_last(&dir, target.is_saved(&dir))
@@ -652,6 +670,7 @@ async fn status(target: &Target, verbose: bool, json: bool) -> ExitCode {
     let store = saved::folder().and_then(|dir| Store::open(&dir));
     let newer = saved::folder().ok().and_then(|dir| versions::newer(&dir));
     let found = Status {
+        checks: found.checks.or_else(|| read.then(status::Checks::default)),
         new_version: newer.map(|newer| newer.to_string()),
         shortcut: store.as_ref().ok().and_then(Works::look),
         ask: store.ok().and_then(|store| voice::works(&store)),
@@ -683,9 +702,27 @@ async fn runner_status(url: &str) -> Result<String> {
     RunnerAt(url.to_owned()).reach().await?.status().await
 }
 
-async fn find_status(target: &Target, dir: &Path, tell: Tell<'_>) -> Result<Status> {
+async fn find_status(
+    target: &Target,
+    dir: &Path,
+    tell: Tell<'_>,
+    read: bool,
+    try_seven: bool,
+) -> Result<Status> {
     if let Some(address) = target.over_network()? {
-        return status_of(address, dir, tell).await;
+        let mut found = status_of(address.clone(), dir, tell).await?.with_stops();
+        if read && found.connected && found.reason.is_none() {
+            found.checks = Some(
+                Box::pin(status::Checks::run(
+                    dir,
+                    &address,
+                    try_seven,
+                    &Terminal::of_a_command(),
+                ))
+                .await,
+            );
+        }
+        return Ok(found);
     }
     let phone = NativeAt::Cable.reach_in_steps(&Steps::new(tell)).await?;
     let way = Way {
@@ -693,7 +730,11 @@ async fn find_status(target: &Target, dir: &Path, tell: Tell<'_>) -> Result<Stat
         ..Way::default()
     };
     // Nobody asked over the cable whether the pairing for the network works.
-    Ok(Status::looked(status::look(phone).await, None, way))
+    let mut found = Status::looked(status::look(phone).await, None, way).with_stops();
+    if read && found.reason.is_none() {
+        found.checks = Some(status::Checks::unsupported());
+    }
+    Ok(found)
 }
 
 /// Only one `ohand` may connect to the iPhone, so the background process answers

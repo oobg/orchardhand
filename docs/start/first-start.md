@@ -48,6 +48,9 @@ these:
 
 If you stop halfway, run `ohand setup` again. It goes on from there.
 
+**Optional, before you invite anyone.** In another terminal, [check screen reading or one tap](../reference/status.md#before-inviting-an-agent).
+The tap leaves 7 on the display. The first invitation below asks for a separate tap.
+
 ## 3. Invite your agent
 
 The setup goes on with this. **As soon as you paste the invitation, your agent opens the Calculator and presses 7.**
@@ -66,8 +69,8 @@ Until it is used, the text is a secret. It works once, for 10 minutes. If the pa
 
 ## 4. See that it works
 
-When your agent has pressed 7 in the Calculator, the setup says that you are all set. If nothing happens,
-ask your agent to do it.
+Setup tells you when your agent sends input. Ask the agent what changed on the screen.
+If the result is uncertain, check Calculator before asking for another tap.
 
 The setup then asks whether `ohand` should start by itself when you log in to the computer. Type `y` for yes. Otherwise
 your agent can use the iPhone as long as the window is open.

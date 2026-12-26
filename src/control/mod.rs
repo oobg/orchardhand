@@ -1139,6 +1139,8 @@ type MayStart = Box<dyn FnMut(&Tree, Point) -> bool + Send>;
 /// For [`Control::tap_row`].
 #[derive(Debug, Clone)]
 pub struct TapRow {
+    /// Whether a changing or incomplete screen may be read again after the taps.
+    pub retry_after: bool,
     pub how: Read,
     /// Like [`TapRead::expect`].
     pub expect: Option<Expect>,

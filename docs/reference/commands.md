@@ -24,7 +24,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 
 | Command | What it does | Tried without a runner | Tried with a runner |
 | --- | --- | --- | --- |
-| `status [--verbose] [--json]` | Checks that the iPhone can be controlled, or says [why not and what to do](status.md). `--verbose` shows every step of connecting, with its port and time | Real iPhone | Pretend |
+| `status [--verbose] [--json] [--read]` or `status --try-seven` | Checks the connection. Optionally [check screen reading or one tap](status.md#before-inviting-an-agent) | Real iPhone | Pretend |
 | `setup [--pair-again]` | [Connects your iPhone](setup.md), one step at a time, and does only what is missing | Pretend iPhone | Not supported |
 | `devices`, `use`, `screen`, [`check`](../check.md), `tap`, `choices`, `pick`, `swipe`, `pinch`, `rotate`, `key`, `type`, `home`, `back`, `recents`, `open`, `apps`, `events`, [`wait`](events.md#wait-and-hooks), `shell`, `run`, `runs`, [`point`](../cli.md#named-places), `alias`, `preset`, `do`, [`note`](../cli.md#notes-about-an-app), `stop` | [Control the iPhone from a terminal](../cli.md). Over Tailscale only, not over the cable | Real iPhone, [in part](../cli.md) | `screen`, `tap` and `type` with a pretend one |
 | [`skill draft\|list\|show\|accept\|edit\|remove`](../cli.md#keep-a-task-that-worked) | Turns the steps of a task that worked into a draft, which the owner can make a preset | Pretend iPhone | Not supported |

@@ -1,10 +1,13 @@
 # `ohand status`
 
-It says whether the iPhone can be controlled, and if not, why and what to do. It never shows an address.
+It checks whether this computer can reach the iPhone. If it cannot, read the cause and the next step.
+A connection alone tells you nothing about screen reading or taps.
 
 ```
 $ ohand status
-ready (native)
+Connected from this computer.
+Screen reading not checked.
+Input not checked.
 Way: over Tailscale, direct
 Locked: no
 Battery: 83%, charging
@@ -32,6 +35,35 @@ to standard output.
 **How it was tested:** with a pretend iPhone and a stand-in for the `tailscale` command. A real iPhone told its battery in
 time all 60 times that `iphone_status` asked, which asks in the same way. Whether it is right about charging was not checked.
 
+## Before inviting an agent
+
+On the computer, run `ohand status --read` with an unprotected app open on the paired iPhone.
+It checks for a complete list of screen elements without printing their contents, taking a picture or sending input.
+It uses the usual background connection, starting one if needed. The cable and the runner only get a connection check.
+
+To check **one tap**, open Calculator yourself. Leave an unfinished calculation alone.
+Only if the display is already at zero with nothing in progress, run `ohand status --try-seven` in a terminal.
+Type `y` and press Return to agree. Return alone skips the tap. This works only with the saved iPhone.
+It needs no agent, invitation, AI login, microphone or screen sharing.
+
+The check uses the [built-in Calculator keypad](../../src/cli/presets/calc.json) and the
+[display identifier](../cli.md#read-the-screen). It needs the full keypad, All Clear and a single zero display.
+It never presses Clear. It presses 7 at most once and reports success only if the next reading shows 7
+in the same app with the key still in place. A different layout can stop the check. If the result is uncertain,
+check Calculator before doing anything else. It does not retry or undo the tap.
+
+The result covers this computer and this connection only. It does not establish pairing on the iPhone alone,
+a VPN running there or access over cellular data. Use [pairing and Tailscale](../start/connect.md#3-pair-for-tailscale)
+on the computer first. When the developer image needs mounting, the computer can
+[download missing files](../start/connect.md#2-check-the-cable-connection-optional). If the iPhone has no saved
+signature, the computer [asks Apple for one](../../src/image_restore.rs) using the image manifest and the
+iPhone's chip ID. The background process also follows the usual [update setting](../cli.md#new-versions).
+
+The exit code still describes the connection. `--read --json` adds `checks.screen` (`read`, `blocked`,
+`unconfirmed`, `unchecked` or `needs_network_pairing`) and `checks.input` (`unchecked`).
+`--try-seven` is interactive and cannot be combined with `--json` or `--read`.
+Both optional checks were tested with a pretend iPhone only.
+
 ## JSON
 
 | Field | Type | Meaning |
@@ -49,7 +81,7 @@ time all 60 times that `iphone_status` asked, which asks in the same way. Whethe
 | `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
 | `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
 | `ask` | object or null | The same for the shortcut that [asks by voice](../guides/ask-by-voice.md) |
-| `new_version` | string or null | A [newer version](../cli.md#new-versions) of `ohand`, when one is known and `ohand update` is not off. `status` does not ask for it |
+| `new_version` | string or null | A [newer version](../cli.md#new-versions) of `ohand`, when one is known and `ohand update` is not off. plain `status` does not ask for it |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.
 

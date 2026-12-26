@@ -216,7 +216,8 @@ impl Live {
         }
         let event = match request {
             // Not its name, which is on the screen.
-            Request::TapNamed { .. }
+            Request::TrySeven
+            | Request::TapNamed { .. }
             | Request::TapSpot { .. }
             | Request::TapInside { .. }
             | Request::TapBeside { .. }
@@ -253,6 +254,7 @@ impl Live {
                 ..event("input.batch")
             },
             Request::Apps
+            | Request::CheckScreen
             | Request::Screen
             | Request::Read { .. }
             | Request::Choices { .. }

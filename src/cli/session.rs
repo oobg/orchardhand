@@ -524,7 +524,22 @@ impl Session {
                 capture,
                 show,
             } => self.batch(steps, capture.as_deref(), *show, timer).await,
-            Request::Keys { row, show } => self.keys(row, *show, timer).await,
+            Request::Keys { row, show } => self.keys(row, *show, false, timer).await,
+            Request::CheckScreen => {
+                let (front, tree) = self.tree(false, true, timer).await?;
+                if !matches!(front, Front::App(_))
+                    || !tree.complete
+                    || !tree.warnings.is_empty()
+                    || !tree.is_of_an_app()
+                {
+                    return Err(Why::new(Code::ScreenDiffers, "no complete app screen"));
+                }
+                Ok(Answer::new(Ending::Ok, None))
+            }
+            Request::TrySeven => {
+                let row = super::preset::seven()?;
+                self.keys(&row, false, true, timer).await
+            }
             Request::Key {
                 key: Key::Home,
                 show,
@@ -1836,7 +1851,13 @@ impl Session {
     }
 
     /// Presses all keys of a row, or none when they are not all there.
-    async fn keys(&mut self, row: &Row, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
+    async fn keys(
+        &mut self,
+        row: &Row,
+        show: bool,
+        verify: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
         if !row.is_allowed() {
             let why = "only the keys of the Calculator can be pressed in a row";
             return Err(Why::new(Code::Invalid, why));
@@ -1845,9 +1866,11 @@ impl Session {
         let app = Front::App(row.app.clone());
         self.allowed(&app)?;
         let taps = TapRow {
+            retry_after: !verify,
             how: Read {
                 keep_out: self.still_permitted()?.protected(),
-                quick: true,
+                quick: !verify,
+                is_part: verify,
                 reader: READER.into(),
                 ..Read::default()
             },
@@ -1856,11 +1879,23 @@ impl Session {
             halt: self.halt.clone(),
         };
         let row = row.clone();
-        let pick = move |tree: &Tree, when| row.find(tree, when);
+        let pick = move |tree: &Tree, when| {
+            if verify {
+                super::preset::check_display(tree, when)?;
+            }
+            row.find(tree, when)
+        };
         let control = self.asking();
         let seen = self.seen.take();
         let (report, stopped) = self.watched(control.tap_row(taps, pick)).await;
         timer.add(&report.times);
+        // The row worker calls the picker on the next reading. Missing or
+        // mismatched evidence sets unsure even when the tap went out.
+        let verified = verify
+            && stopped.is_none()
+            && report.taps.stopped.is_none()
+            && report.unsure.is_none()
+            && report.taps.done.len() == 1;
         let (taps, unsure) = (report.taps, report.unsure);
         let done = taps.done.len();
         let mut last = match (taps.stopped, unsure) {
@@ -1896,6 +1931,7 @@ impl Session {
         if is_partial {
             answer.outcome = Ending::Partial;
         }
+        answer.calculator_changed = verify.then_some(verified);
         answer.done = Some(done);
         Ok(answer)
     }
