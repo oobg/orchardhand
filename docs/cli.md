@@ -80,7 +80,9 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
 - `ohand` finds out itself which keyboard is there.
 - It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
-  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
+  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more. What the
+  keyboard had covered may show in the second one, but nothing that could be a window: only texts, headings, links and
+  buttons, none over anything else and none called like an answer, such as `Cancel`.
 - When the text in any field changed since you read the screen, nothing is typed and it ends with `field_text_changed`. So
   you learn that a hidden text changed, but not which one or what it says. Fields that may be for a password are not
   compared.
@@ -589,7 +591,7 @@ wait 0.5
 swipe up
 ```
 
-- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
+- The steps are `tap`, `swipe`, `pinch`, `rotate`, `type`, `key`, `open`, `home`, `back`, `recents` and `wait SECONDS`, at
   most 20 in 2 minutes.
 - All lines are read before the first step goes out.
 - With nothing but `wait`, it only waits, and needs no iPhone. The result is `ok`.
@@ -625,6 +627,12 @@ swipe up
 - For a button that opens a field, name the field: `type --name To "Kim"` types only if the field with that name has the
   cursor. An app that does not send the identifiers of its fields gets no text either (`field_unclear`). The same when
   the screen has two fields of the same type and name after the tap.
+- After `type`, use `key` to press `backspace`, `tab`, `up`, `down`, `left` or `right`. Only other keys and `wait` can
+  come between `type` and `key`. Before every key, the run reads the screen and stops unless the same field still has
+  the cursor and is not a password field. The run checks for changes to the text only before the first key after
+  `type`. After `tab`, tap a field again and use `type` before another key. No key works after `type --keyboard`
+  because the field was not read. `return` can send a text, so it is refused (`risky`). Press it after the run.
+  This was only tried with a pretend iPhone.
 - After a `tap` and a `type`, a further `tap` at a point or `swipe` needs a new picture, because the keyboard moves the
   screen. A `tap` by name does not. A field that is behind the keyboard is not tapped, and the run does not scroll to it. Such
   steps are refused before the first one goes out. After `open`, `home` or `back` they are allowed again.
@@ -862,6 +870,12 @@ ohand do family "On my way"
 - **The steps begin at the last `ohand open`**, and only those that were sent count. Going to the Home Screen or locking
   ends the task. If you take control or an agent uses the iPhone in between, the steps are forgotten.
 - A tap at a [named place](#named-places) such as `@chat.new` counts as a tap by name. `@screen.center` is a point.
+- **When you did the same task 3 times, `ohand` says so** right after its last step, once: in the terminal, or as `repeated` in
+  JSON. The same means the same app and the same buttons and fields, whatever you typed. It makes no draft by itself. It only
+  counts tasks that could become a draft, with 2 steps or more, and none that is a preset already. It counts in memory
+  only, so it begins again when the background process has ended, which it does after 30 minutes without a command.
+  **While the [history](#history) is off, it counts nothing and says nothing**, also for agents. After `ohand history on` or
+  `ohand history clear` it begins again.
 - **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
   at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, a field without
   a name, text without
@@ -880,6 +894,8 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 - **It only gets what it did itself.** Its steps are forgotten when another agent or one of your commands sends an input, and
   when you take control.
+- After the 3rd time, the agent hears that it did the same steps, and that it can make a draft. Each agent is counted for itself, as
+  long as the server runs.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
   When a preset that it can see or any waiting draft has the name, it hears that the name is taken. So it can find out that
@@ -1166,6 +1182,19 @@ output, and the result goes to standard error.
 `ohand --plain apps` prints no columns: every entry is one line, with commas between its parts and no spaces that line
 things up. It works with every command, also with `--help`. `OHAND_PLAIN=1` in the environment turns it on for all.
 
+`ohand setup` asks once at the start whether you listen to the screen. The answer is no unless you type `y`.
+`ohand listening` shows it, and `ohand listening on` and `off` change it. With `on`, in a terminal:
+
+- Every command works as with `--plain`.
+- `ohand events` and `ohand screen --summary` speak as with `--speak`. No other command begins to speak.
+- What you give yourself counts more: `OHAND_PLAIN=0` brings the columns back, and `--no-speak` keeps a command quiet.
+- **Programs and agents get the same as before**, because nothing changes with `--json`, or when the input or the output
+  is not a terminal. An agent that runs commands in a terminal of its own gets lines without columns too.
+- It is saved in a file that only your user can read. It is in no event, no history and no answer to an agent, and
+  `ohand listening` tells it only in a terminal. A program that runs as your user can still read the file.
+
+About the output:
+
 - Nothing is left out. `--json` stays the same.
 - No command draws in the terminal by itself. `ohand serve` shows a QR code only after you type `q`, and `a` gives the
   address as a text instead. A picture of the screen only goes into the file of `--image`.
@@ -1227,6 +1256,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and `slide` in `run`.
+- `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

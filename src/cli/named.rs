@@ -1,9 +1,10 @@
 //! The iPhone that `ohand use` is told by its name in Tailscale. Only its address is
 //! saved, so a name that moves to another device later changes nothing.
 
-use std::net::IpAddr;
+use std::{net::IpAddr, path::Path};
 
 use super::{
+    question, saved,
     terminal::Terminal,
     way::{self, Iphone, Tailnet},
 };
@@ -47,15 +48,7 @@ async fn look_up(name: &str) -> Result<IpAddr> {
     match &with_name(&iphones, name)[..] {
         [] => Err(Error::Invalid(nobody(&iphones, name))),
         [only] => Ok(only.address),
-        several if terminal.is_there() => {
-            terminal.forget_lines().await;
-            ask(
-                several,
-                |text| terminal.show(text),
-                async || terminal.line().await,
-            )
-            .await
-        }
+        several if terminal.is_there() => choose(&saved::folder()?, &terminal, several).await,
         several => Err(Error::Invalid(format!(
             "{} devices in Tailscale have this name. Give the address of the right one, or run \
              this in a terminal to choose",
@@ -79,6 +72,20 @@ fn nobody(iphones: &[Iphone], name: &str) -> String {
         own => format!("Yours are: {}", own.join(", ")),
     };
     format!("no iPhone in Tailscale has the name {name:?}. {there}")
+}
+
+async fn choose(dir: &Path, terminal: &Terminal, several: &[&Iphone]) -> Result<IpAddr> {
+    // On first use, events may start only after the question.
+    if !dir.exists() {
+        let _ = saved::secure(dir);
+    }
+    terminal.forget_lines().await;
+    let answer = ask(
+        several,
+        |text| terminal.show(text),
+        async || terminal.line().await,
+    );
+    question::waiting(dir, answer).await
 }
 
 /// Goes on asking until it is one of the numbers.
@@ -145,6 +152,32 @@ mod tests {
         assert!(ends("phon").is_empty());
         let said = nobody(&all[2..], "x");
         assert!(said.ends_with("Yours are: phone-1"), "{said}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tells_of_the_question_while_waiting_for_a_number() {
+        use crate::cli::setup::words::Language;
+        use std::{fs, time::Duration};
+        use tokio::{sync::mpsc, time::timeout};
+
+        let dir = std::env::temp_dir().join(format!("ohand-use-{}", uuid::Uuid::new_v4()));
+        let (typed, lines) = mpsc::unbounded_channel();
+        let terminal = Terminal::pretend(true, Language::English, lines, |_| {});
+        let (one, two) = (iphone("a", 1, true, true), iphone("a", 2, false, false));
+        let several = [&one, &two];
+        let events = question::follow(&dir, |event| {
+            assert_eq!(event["type"], question::ASKED);
+            assert_eq!(event.as_object().unwrap().len(), 3);
+            typed.send("2".into()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            _ = events => unreachable!(),
+            result = timeout(Duration::from_secs(5), choose(&dir, &terminal, &several)) => {
+                assert_eq!(result.unwrap().unwrap(), two.address);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

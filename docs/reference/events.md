@@ -41,7 +41,7 @@ ohand hook remove 1
 | `came` | It happened while you waited. The `event` is missing when nobody saw when | 0 |
 | `already` | It was so before you asked. For `control.taken`, `control.returned`, `phone.locked` and `control.lost` | 0 |
 | `timed_out` | Nothing was noticed in this time | 6 |
-| `unknown` | Nobody can tell. It comes at the end, when `ohand` could not hear the iPhone all the time, or when the owner took control again in between, maybe after returning it for a moment | 4 |
+| `unknown` | Nobody can tell. It mostly comes at the end, when `ohand` could not hear the iPhone all the time, or when the owner took control again in between, maybe after returning it for a moment | 4 |
 
 What happens between two calls can be missed. Look at the screen before you rely on it.
 One agent can wait 4 times at once, and all agents together 24 times. Further calls get an error at once.
@@ -64,7 +64,11 @@ A hook gets the event as one line of JSON on its standard input:
 - It gets no other environment variables of `ohand`, because they may hold keys and passwords. It only gets `PATH`, `HOME`,
   `TMPDIR`, `LANG` and `LC_*`. On Linux it also gets `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and
   `XDG_RUNTIME_DIR`, which `notify-send` needs. On Windows it gets `Path` and the usual system and user folders.
-- At most 4 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
+- At most 6 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
+- **A slow hook for the screen holds up no other.** At most 2 of the 6 are for `app.changed`, `screen.changed`,
+  `screen.state`, `orientation.changed` and `phone.locked`. While such a hook runs, it is not started again. When it ends, it
+  only gets the newest event that came meanwhile, so a gap in `seq` is normal. The other 4 places are for all other events,
+  and each of those events starts its hooks.
 - When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
   closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with
   `SIGKILL` there, running hooks go on too.
@@ -90,7 +94,7 @@ for them.
 | --- | --- | --- |
 | `place` | `app`, `home` | Only for `app.changed`: what is in front now |
 | `app` | bundle ID, `hidden` | Only for `app.changed`. `hidden` when you protect the app, or when somebody [logged in](../serve.md#logins) to it and it is not shared. Only the agent that logged in gets the name. Missing on the Home Screen |
-| `after_input` | true, false, `unknown` | Whether `ohand` sent an input in the 3 seconds before. `unknown` when nobody saw when it happened |
+| `after_input` | true, false, `unknown` | Whether `ohand` sent an input in the 3 seconds before. `unknown` when nobody saw when it happened and an input could have been in these 3 seconds |
 
 - **They can be missed.** The iPhone only tells while it is ready for input, and that ends about 30 seconds after the last
   input. For an agent, a picture can start it too. After that, `ohand` notices another app or the lock only when a command or an agent asks for
@@ -107,6 +111,8 @@ for them.
   does not say what changed, and a small change can be missed. A screen that never stops moving gives only one.
 - A command that finds the connection lost says so itself. A hook for `control.lost` may not run then, because the
   connection of the commands can end before the 10 seconds are over. `ohand wait` and `ohand serve` still tell it.
+- **An iPhone that answers but does not let `ohand` in is not lost**, for example while it stays locked after a restart. After 10
+  seconds without a connection, a wait for `control.lost` then ends at once with `unknown`, and no hook runs.
 
 **How it was tested:** only with a pretend iPhone.
 
@@ -125,7 +131,8 @@ for them.
 - It is not told in a protected app, nor in one that somebody [logged in](../serve.md#logins) to. **Unlike `screen.changed`, the
   agent that logged in does not get it there either**, but it sees `orientation` in the state. In the next app, `from` is
   what was told before the hidden one.
-- Taps and swipes in landscape are still refused with `landscape`.
+- In landscape, a tap or swipe on something found by name or in a reading is still refused with `landscape`. **A tap at a
+  place in a picture is not refused** on a real iPhone, and where it lands was not checked.
 
 **How it was tested:** only with a pretend iPhone. Which way `landscape_left` is on a real one was not checked.
 
@@ -238,8 +245,8 @@ When a command waits for the owner's answer in a terminal, `ohand events` tells 
 - It does not say what is asked, which command asks, or about which app. It has no `seq`.
   So read the question in the terminal before you answer. You may not have started that command yourself.
 - Nothing tells how the question ended or that it did.
-- It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update` and `approve`. Not
-  yet for those of `ohand setup`, nor for the choice between several devices with the same name.
+- It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update`, `approve` and
+  `setup`. It also comes when `ohand use` asks which of several devices with the same name to save.
 - Questions that follow each other at once can be told as one. One that is open when `ohand events` starts is told too.
 - Hooks, `ohand wait` and `iphone_wait_event` do not have it, so no agent of `ohand serve` is told. A program that runs as
   your user can read it, like all of `ohand events`.
@@ -264,7 +271,8 @@ question, the name of an app or typed text.
 - `ohand` only stops its own words. With `spd-say` it cannot, so there it finishes its sentence first. Refusals, changes of
   control and what went wrong can interrupt a screen reader there. "Working" and "Done" are left out while it speaks.
 - When the voice does not work, a warning comes once in the terminal.
-- It is off unless you ask for it, and ends with Control-C or when the connection is closed.
+- It is off unless you ask for it, or said that you [listen to the screen](../cli.md#output-for-screen-readers).
+  `--no-speak` keeps it quiet then. It ends with Control-C or when the connection is closed.
 - It uses `say` on macOS, `spd-say` or `espeak` on Linux, and the voice of Windows.
 - While `ohand serve` runs, it says who has control and what agents do, like "An agent tapped." or "Agents typed 3 times."
   It never says the name of an agent or an app, typed text or anything from the screen. It does not tell when an agent

@@ -1046,6 +1046,44 @@ async fn one_thing_is_shown_without_pressing_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn showing_general_needs_a_recent_reading_and_never_touches_settings() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    let mut tree = settings();
+    tree.elements[1].value = Some("0".into());
+    tree.elements[2].handle = Some(vec![7; 20]);
+    phone.at().tree = Some(tree);
+    phone.at().front = Front::Home;
+    let focus = || Request::Focus {
+        named: Named::only("General".into(), None),
+    };
+    let opened = ask(&mut session, open(SETTINGS)).await;
+    assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_refused(&ask(&mut session, focus()).await, "protected");
+    assert!(phone.at().focused.is_empty());
+
+    let read = ask(&mut session, READ).await;
+    assert!(read.text.unwrap().contains("General"));
+    let shown = ask(&mut session, focus()).await;
+    assert_eq!(shown.outcome, Ending::Sent, "{:?}", shown.reason);
+    assert_eq!((shown.screen, shown.text, shown.png), (None, None, None));
+    {
+        let state = phone.at();
+        assert_eq!(state.focused, [vec![7; 20]]);
+        assert!(state.touches.is_empty());
+        assert_eq!(state.captures, 0);
+        assert_eq!(state.front, Front::App(SETTINGS.into()));
+        let switch = &state.tree.as_ref().unwrap().elements[1];
+        assert_eq!(switch.value.as_deref(), Some("0"));
+    }
+    let home = ask(&mut session, key(Key::Home)).await;
+    assert_eq!(home.outcome, Ending::Sent, "{:?}", home.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn settings_are_scrolled_only_from_a_known_row() {
     let on = |screen: &str, read| Request::SwipeRead {
         way: Way::Up,
@@ -3659,6 +3697,50 @@ fn name_step(name: &str, kind: Option<Kind>) -> Move {
         name: name.into(),
         kind,
         press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_presses_a_key_after_a_text_but_never_return() {
+    for (key, code) in [
+        (Key::Backspace, None),
+        (Key::Tab, None),
+        (Key::Return, Some("risky")),
+        (Key::Lock, Some("invalid")),
+        (Key::VolumeUp, Some("invalid")),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut tree = message_field("Message");
+        tree.orientation = Some(Orientation::Portrait);
+        phone.at().tree = Some(tree);
+        let mut session = start(&phone, &folder);
+        let text = Move::Type {
+            text: "hi".into(),
+            keyboard: None,
+            into: None,
+        };
+        let steps = vec![name_step("Message", None), text, Move::Key { key }];
+        let checked = ask(&mut session, check_of(steps.clone())).await;
+        let problems = checked.check.unwrap().problems;
+        let told: Vec<_> = problems
+            .iter()
+            .map(|p| (p.step, p.why.code.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            code.map(|code| (3, code)).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!((phone.taps(), phone.at().keys), (0, 0));
+
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code);
+        let went_out = match code {
+            None => (Ending::Sent, 1, 3),
+            Some(_) => (Ending::NotSent, 0, 0),
+        };
+        assert_eq!((answer.outcome, phone.taps(), phone.at().keys), went_out);
+        assert!(phone.at().buttons.is_empty());
     }
 }
 

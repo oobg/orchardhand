@@ -11,6 +11,7 @@ mod dtx;
 mod focus;
 mod listen;
 mod motion;
+mod processes;
 mod quiet;
 mod video;
 
@@ -38,7 +39,6 @@ use idevice::{
             UniversalHidServiceClient,
         },
     },
-    dvt::remote_server::RemoteServerClient,
     lockdown::LockdownClient,
     rsd::RsdHandshake,
     springboardservices::{InterfaceOrientation, SpringBoardServicesClient},
@@ -53,6 +53,7 @@ use zeroize::Zeroizing;
 
 use listen::{Listener, Shown};
 use motion::Motion;
+use processes::Processes;
 use quiet::Quiet;
 #[cfg(test)]
 pub(crate) use video::Reel;
@@ -85,9 +86,6 @@ const SYSTEM_EXTENSIONS: &str = "/System/Library/ExtensionKit/Extensions/";
 const CONNECT: Duration = Duration::from_secs(30);
 const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
-const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
-/// The library numbers channels from 1, and this connection only opens one.
-const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
 /// Seen on a phone as in front whatever the owner was looking at.
 const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
@@ -623,7 +621,7 @@ struct Questions {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
-    processes: Option<RemoteServerClient<Socket>>,
+    processes: Option<Processes>,
     settings: Option<LockdownClient>,
     /// As of the last answer.
     has_emoji_keyboard: Arc<AtomicBool>,
@@ -646,7 +644,7 @@ const NEXT_QUESTION: Duration = Duration::from_secs(2);
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
         let asked = Instant::now();
-        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        let service = Processes::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
         let (list, locked) = tokio::join!(
@@ -753,35 +751,15 @@ impl listen::Ask for Sidelines {
 async fn try_processes(
     adapter: &mut AdapterHandle,
     rsd: &RsdHandshake,
-    service: &mut Option<RemoteServerClient<Socket>>,
+    service: &mut Option<Processes>,
 ) -> Result<Vec<Dictionary>, IdeviceError> {
-    let mut client = match service.take() {
+    let mut client: Processes = match service.take() {
         Some(client) => client,
-        None => {
-            let mut client: RemoteServerClient<Socket> = media::open_service(adapter, rsd).await?;
-            client.make_channel(DEVICE_INFO).await?;
-            client
-        }
+        None => media::open_service(adapter, rsd).await?,
     };
-    client
-        .call_method(
-            DEVICE_INFO_CHANNEL,
-            Some(Value::from("runningProcesses")),
-            None,
-            true,
-        )
-        .await?;
-    let reply = client.read_message(DEVICE_INFO_CHANNEL).await?;
+    let list = client.list().await?;
     *service = Some(client);
-    reply
-        .data
-        .and_then(Value::into_array)
-        .map(|all| {
-            all.into_iter()
-                .filter_map(Value::into_dictionary)
-                .collect::<Vec<_>>()
-        })
-        .ok_or_else(|| IdeviceError::UnexpectedResponse("no process list".into()))
+    Ok(list)
 }
 
 async fn try_locked(

@@ -357,6 +357,36 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
     }
 }
 
+/// The video can have more than the screen at its edges.
+#[tokio::test]
+async fn the_page_hears_the_size_of_the_screen_once_there_was_a_picture() {
+    let both = ready(Pretend::asking()).await;
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    let film = Film::default();
+    let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
+    let window = window_showing(screen, Language::English, phone.clone(), store, desk).await;
+    let mut video = window.get("/video").send().await.unwrap();
+    let still = crate::serve::view::Screen::still(&phone).unwrap();
+    film.has_size_of(&still);
+    // Something has to come from the iPhone before the page is told.
+    film.show(VideoFrame {
+        is_key: false,
+        data: [1].into(),
+        came: tokio::time::Instant::now(),
+        made: None,
+    });
+    let told = async {
+        let mut data = Vec::new();
+        while data.len() < 13 {
+            data.extend(video.chunk().await.unwrap().unwrap());
+        }
+        data
+    };
+    let told = timeout(EVER, told).await.expect("it is told soon");
+    assert_eq!(told[..5], [2, 0, 0, 0, 8]);
+    assert_eq!(told[5..13], still[16..24]);
+}
+
 #[tokio::test]
 async fn no_still_picture_comes_out_while_a_password_is_typed() {
     let vault = Pretend::asking();

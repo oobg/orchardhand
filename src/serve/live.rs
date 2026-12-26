@@ -291,7 +291,7 @@ impl Live {
             },
             // Not its name, which is on the screen.
             Order::TapNamed { .. } | Order::Pick { .. } => event("input.tap"),
-            Order::Scroll { .. } => event("input.scroll"),
+            Order::Scroll { .. } | Order::ScrollRead { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } | Order::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),

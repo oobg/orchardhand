@@ -34,6 +34,7 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | [`slide --name <NAME> --to <PERCENT>`](../cli.md#move-a-slider) | Moves a slider and reads its value again | Pretend iPhone | Not supported |
 | [`focus --name <NAME>`](../cli.md#labs) | Shows one thing on the screen without pressing it. A lab, so off until you turn it on | Pretend iPhone | Not supported |
 | [`state [--json]`](state.md) | Says what `ohand` last knew about the screen, without asking the iPhone | Pretend iPhone | Not supported |
+| [`listening [on\|off]`](../cli.md#output-for-screen-readers) | Shows or changes whether you listen to the screen, so that `--plain` and `--speak` are the default in a terminal | No iPhone needed | |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
 | [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version, and installs it when the owner answers so in a terminal | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app, preset and named run usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |

@@ -730,9 +730,7 @@ pub enum Reason {
     /// All of the text is there. Only its field had more in it before.
     #[error("the text is there, but the field already held something, and both are in it now")]
     TextAdded,
-    #[error(
-        "the field holds something else than when the text was checked, so Return was not pressed"
-    )]
+    #[error("the field holds something else than when the text was checked, so no key was pressed")]
     ChangedSince,
     /// Counted from 1. The text has no words in it, because it may be kept.
     #[error(
@@ -1470,6 +1468,10 @@ pub enum Step {
         clear: bool,
         submit: bool,
     },
+    /// Only behind a [`Field::Focused`] text, for a key that stays in its field. Nobody has
+    /// seen the screen, so that field is read again before the key. [`Key::Tab`] leaves the
+    /// field, so no other key can follow it.
+    Key(Key),
     Scroll {
         direction: Direction,
         until: Option<Selector>,
@@ -1525,7 +1527,7 @@ impl Step {
     fn is_input(&self) -> bool {
         match self {
             Self::Tap { .. } | Self::TapRead { .. } => true,
-            Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Type { .. } | Self::Key(_) | Self::Scroll { .. } => true,
             Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
@@ -1544,6 +1546,7 @@ impl fmt::Debug for Step {
             Self::Type { text, field, .. } => {
                 write!(f, "Type({} characters, {field:?})", text.chars().count())
             }
+            Self::Key(key) => write!(f, "Key({key:?})"),
             Self::Scroll {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),

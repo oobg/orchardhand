@@ -6,7 +6,7 @@ use crate::{
     cli::{
         answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait, Way},
         devices::Found,
-        keeper, links, notes, own, revealed,
+        history, keeper, links, notes, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -693,6 +693,43 @@ async fn an_agent_drafts_only_what_it_did_itself() {
     handover::give(store).unwrap();
     let (said, is_made) = both.drafts(one, "other").await;
     assert!(!is_made && said.contains(none), "{said}");
+}
+
+#[tokio::test]
+async fn an_agent_hears_once_that_it_did_the_same_three_times() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let (_, two) = connect(
+        &both.server.store,
+        Rights::ALL,
+        &both.server.site.resource(),
+    );
+    let does = async |who: &Tokens| {
+        both.does(who, "Mina Park").await;
+        let call = |tool, arguments| both.server.call_as(Some(&who.access), tool, arguments);
+        let read = call("iphone_read_screen", json!({}));
+        let screen = screen_of(&result(read).await);
+        let tap = json!({ "name": "Mina Park", "screen": screen, "answer": "nothing" });
+        let done = result(call("iphone_tap", tap)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        done["structuredContent"].to_string()
+    };
+    for (who, count) in [(one, 1), (one, 2), (&two, 1), (one, 3), (one, 4), (&two, 2)] {
+        let said = does(who).await;
+        // What another agent did in between does not count, and does not undo it either.
+        assert_eq!(
+            said.contains("steps 3 times"),
+            count == 3,
+            "{count}: {said}"
+        );
+        assert!(!said.contains("Mina"), "{said}");
+    }
+    // While the history is off, nothing counts for agents either.
+    history::switch(&both.dir, false).unwrap();
+    for _ in 0..4 {
+        assert!(!does(&two).await.contains("these same steps"));
+    }
+    assert!(skill::list(&both.dir).is_empty());
 }
 
 #[tokio::test]

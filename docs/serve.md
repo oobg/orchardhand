@@ -78,7 +78,7 @@ not supported.
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
 | `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. The lines have no numbers like `[e5]`, because no tool takes one. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
 | `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
-| `iphone_scroll` | scrolls up or down by about a third of the screen |
+| `iphone_scroll` | scrolls up or down by about a third of the screen, [with or without a picture](#scroll-without-a-picture) |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
 | `iphone_login` | types a [password from 1Password](#logins). Only agents that you allowed an entry have this tool |
@@ -87,7 +87,7 @@ not supported.
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
-A tap at a point and a scroll name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
+A tap at a point, and a scroll without `screen`, name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
 capture. `"answer": "nothing"` skips it, which is faster when the agent does not need to look.
@@ -142,6 +142,21 @@ This was only tried with a pretend iPhone.
 
 Instead of `screen`, an agent can still give the `capture` of a picture that shows the cursor, and the `keyboard` in it.
 One of the two is always needed, and never both.
+
+### Scroll without a picture
+
+Give `iphone_scroll` the `screen` number from `iphone_read_screen`. For example,
+`{ "direction": "down", "screen": "7f3a9c21-13", "answer": "text" }` shows more of the content below,
+like [`ohand swipe up --screen`](cli.md#look-then-act). The answer lists what is on the screen afterwards
+and gives its new number.
+
+`screen` has the same limits as for a tap by name, and the agent needs both permissions. Each number is good for one scroll.
+If the screen says something else by then, nothing is scrolled, and the answer has the new screen with its number.
+In Settings, when you let agents open it, a scroll [only begins on some rows](access.md#protected-apps).
+This was only tried with a pretend iPhone.
+
+Instead of `screen`, an agent can still give the `capture` of its newest picture. One of the two is always needed, and
+never both.
 
 ### Short lists
 
@@ -356,7 +371,7 @@ the person who has the iPhone to tap it.
 
 | Step | What it does |
 | --- | --- |
-| `tap`, `scroll` | the same as the single tools. A point and a scroll need `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
+| `tap`, `scroll` | In a batch, a tap at a point and a scroll need `capture`. Only the single `iphone_scroll` tool accepts `screen` for a scroll. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name` |
 | `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |

@@ -14,10 +14,11 @@ pub mod devices;
 pub mod for_agent;
 mod grid;
 pub mod help;
-mod history;
+pub(crate) mod history;
 pub mod keeper;
 pub mod labs;
 pub(crate) mod links;
+pub mod listening;
 pub mod logins;
 pub mod named;
 mod names;
@@ -160,6 +161,9 @@ pub enum Command {
         /// --summary chooses one
         #[arg(long, requires = "summary")]
         speak: bool,
+        /// Do not read it aloud this time, also after `ohand listening on`
+        #[arg(long, requires = "summary", conflicts_with = "speak")]
+        no_speak: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -506,6 +510,9 @@ pub enum Command {
         /// terminal in the language of this computer, or choose with --speak=ko
         #[arg(long, value_name = "LANGUAGE", num_args = 0..=1, require_equals = true)]
         speak: Option<Option<elements::Language>>,
+        /// Say nothing aloud this time, also after `ohand listening on`
+        #[arg(long, conflicts_with = "speak")]
+        no_speak: bool,
     },
     /// Say what `ohand` last knew about the screen, without asking the iPhone. Only a
     /// hint, because it may have changed since
@@ -550,6 +557,12 @@ pub enum Command {
     Update {
         #[command(subcommand)]
         action: Option<UpdateAction>,
+    },
+    /// Show or change whether you listen to the screen instead of looking at it. Only in a
+    /// terminal
+    Listening {
+        #[command(subcommand)]
+        action: Option<listening::ListeningAction>,
     },
     /// Show which commands ran, how they ended and how long they took
     History {
@@ -966,6 +979,7 @@ impl Command {
                 | Self::Vault { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
+                | Self::Listening { .. }
                 | Self::Stop
                 | Self::Keep
                 | Self::Wait { .. }
@@ -993,6 +1007,7 @@ impl Command {
                 | Self::Runs { .. }
                 | Self::History { .. }
                 | Self::Update { .. }
+                | Self::Listening { .. }
         )
     }
 
@@ -1081,6 +1096,7 @@ pub fn run(command: Command, given: Option<Address>) -> ExitCode {
 
 async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitCode> {
     let dir = saved::folder()?;
+    listening::speak_if_wanted(&mut command, &dir);
     let find = |given: Option<Address>| match given {
         Some(address) => Ok(Some(address)),
         None => Address::load(&dir),
@@ -1218,6 +1234,10 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             limit,
             json,
         } => return show_history(&dir, action, limit, json),
+        Command::Listening { action } => {
+            listening::show_or_change(&dir, action.as_ref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Update { action } => {
             let terminal = Terminal::of_a_command();
             let said = match action {
@@ -1301,7 +1321,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                 None => ExitCode::SUCCESS,
             });
         }
-        Command::Events { json, speak } => {
+        Command::Events { json, speak, .. } => {
             let speaker = match speak {
                 Some(language) => {
                     let language = language.unwrap_or_else(language_of_a_command);
@@ -2738,6 +2758,7 @@ fn request(command: Command) -> Result<Asked> {
             section,
             summary,
             speak: _,
+            no_speak: _,
             out,
         } => (
             Request::Read {
@@ -3013,6 +3034,7 @@ fn request(command: Command) -> Result<Asked> {
         | Command::Vault { .. }
         | Command::History { .. }
         | Command::Update { .. }
+        | Command::Listening { .. }
         | Command::Alias { .. }
         | Command::Point { .. }
         | Command::Zone { .. }
@@ -3223,6 +3245,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     }
     if out.timing {
         show_timing(answer, began);
+    }
+    if let Some(count) = answer.repeated.filter(|_| !out.json) {
+        let words = Words::with(Line::TaskRepeated, count.to_string());
+        eprintln!("{}", Terminal::of_a_command().text(&words));
     }
     if let Some(e) = lost {
         eprintln!("error: the picture could not be saved: {e}");

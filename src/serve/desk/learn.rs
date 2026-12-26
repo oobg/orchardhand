@@ -1,13 +1,18 @@
 //! What each agent did, so that it can make a draft of a preset from its task. Every agent
 //! has its own steps, and only the last one that sent an input has any.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use super::{Access, CLOSED, Hands, Kept, Move, Order, Run, Steps, check_protected};
 use crate::{
     cli::{
         answer::{Keyboard, Press},
-        steps::{IN_BATCH, SWIPED, Trail},
+        history::{self, Since},
+        own,
+        steps::{IN_BATCH, Repeated, SWIPED, Trail},
     },
     control::{self, BatchReport, Front, Outcome, Reason, Report, keys::Layout},
     serve::access::Caller,
@@ -23,23 +28,66 @@ struct Task {
     steps: Steps,
 }
 
+impl Task {
+    /// It goes on no more, and still counts as done.
+    fn end(self) {
+        self.steps.note(Trail::forget);
+    }
+}
+
 /// By connection.
 #[derive(Default)]
-pub(super) struct Tasks(HashMap<String, Task>);
+pub(super) struct Tasks {
+    now: HashMap<String, Task>,
+    /// What each agent did several times. It stays when somebody else used the iPhone.
+    repeated: HashMap<String, Repeated>,
+    /// Where the presets are. `None` for a pretend iPhone.
+    folder: Option<PathBuf>,
+}
 
 impl Tasks {
+    pub fn in_folder(folder: Option<PathBuf>) -> Self {
+        Self {
+            folder,
+            ..Self::default()
+        }
+    }
+
+    /// What an agent hears when it did the same task several times.
+    pub fn offer(&self, steps: &Steps) -> Option<String> {
+        let has = |app: &str, lines: &[String]| {
+            let folder = self.folder.as_ref();
+            folder.is_some_and(|dir| own::has_revealed(dir, app, lines))
+        };
+        // It may have been turned off just now.
+        steps.count_since(self.since());
+        let count = steps.offers(has)?;
+        Some(format!(
+            "You did these same steps {count} times. If the task is over, iphone_draft_skill can \
+             make a draft of them, which the user may accept as a preset"
+        ))
+    }
+
+    fn since(&self) -> Option<Since> {
+        match &self.folder {
+            Some(dir) => history::since(dir),
+            None => Some(Since::ALWAYS),
+        }
+    }
+
     /// Somebody else used the iPhone, so no task goes on.
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.now.drain().for_each(|(_, task)| task.end());
     }
 
     /// The same for all but this agent.
     pub fn only(&mut self, connection: &str) {
-        self.0.retain(|id, _| id == connection);
+        let others = self.now.extract_if(|id, _| id != connection);
+        others.for_each(|(_, task)| task.end());
     }
 
     fn of(&self, caller: &Caller, takes: u64) -> Option<&Steps> {
-        let task = self.0.get(&caller.connection);
+        let task = self.now.get(&caller.connection);
         task.filter(|task| task.takes == takes)
             .map(|task| &task.steps)
     }
@@ -53,15 +101,19 @@ impl Tasks {
         front: &Front,
     ) -> Steps {
         if self.of(caller, takes).is_none() {
-            let known: HashSet<_> = self.0.keys().cloned().collect();
+            let known: HashSet<_> = self.repeated.keys().cloned().collect();
             for gone in access.ended(&known) {
-                self.0.remove(&gone);
+                self.now.remove(&gone);
+                self.repeated.remove(&gone);
             }
-            let steps = Steps::default();
-            self.0
-                .insert(caller.connection.clone(), Task { takes, steps });
+            let id = &caller.connection;
+            let steps = Steps::counting(self.repeated.entry(id.clone()).or_default());
+            if let Some(before) = self.now.insert(id.clone(), Task { takes, steps }) {
+                before.end();
+            }
         }
-        let steps = self.0[&caller.connection].steps.clone();
+        let steps = self.now[&caller.connection].steps.clone();
+        steps.count_since(self.since());
         steps.note(|trail| {
             trail.begins();
             trail.aims(app_of(front), None);
@@ -103,7 +155,7 @@ pub(super) fn ended(trail: &mut Trail, order: &Order, report: &Report, opened: O
         Order::Type { keyboard, .. } => trail.typed(Some(named(*keyboard))),
         Order::TypeRead { keyboard, .. } => trail.typed(keyboard.map(named)),
         Order::Tap { .. } => trail.other("it tapped a point. Tap by name or with pick instead"),
-        Order::Scroll { .. } => trail.other(SWIPED),
+        Order::Scroll { .. } | Order::ScrollRead { .. } => trail.other(SWIPED),
         // A new kind of input may not go missing without a word.
         _ => trail.other("a preset cannot do this"),
     }
