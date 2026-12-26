@@ -77,6 +77,9 @@ the same name and left edge, nothing is tapped. A field with a unique name can m
 appears. The batch waits for the cursor but stops as soon as two fields match the tap. Before the first key, it checks
 the field and its text again. It cannot tell when one field replaces another and they look identical in every reading.
 
+After typing, the batch stops if it cannot tell which field holds the text. Check the field before typing again.
+If the field becomes unclear before a later key, the batch keeps the confirmed typing step in `done` and skips the key.
+
 With `into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
 batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
 

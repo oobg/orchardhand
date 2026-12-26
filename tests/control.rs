@@ -11210,6 +11210,123 @@ async fn a_key_in_a_batch_goes_into_the_field_of_the_text_before_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_batch_checks_the_field_after_typing_and_again_before_a_key() {
+    const TEXT: &str = "가나다";
+    let moved: Then = |p| p.form_narrows = true;
+    fn another(p: &mut Phone) {
+        p.form.push(("Subject", TEXT.into()));
+        p.focus(1);
+        p.during_later_tree = Some((p.trees_read + 1, |p| {
+            p.focus(0);
+            p.form.pop();
+        }));
+    }
+    let shifted: Then = |p| {
+        another(p);
+        p.form_narrows = true;
+    };
+    for reading in [4, 5] {
+        for (unique, change) in [(true, moved), (false, another as Then), (false, shifted)] {
+            for tap in [on_field(0, Press::Once), called("Subject")] {
+                let (phone, control, seen) = form().await;
+                at(&phone).form = vec![("Subject", String::new())];
+                at(&phone).during_later_tree = Some((reading, change));
+                let steps = [tap, enter(TEXT, Field::Focused), Step::Key(Key::Left)];
+                let report = control.batch(seen_steps(seen, steps)).await;
+                let arrows = presses(&phone, keys::Stroke::LEFT);
+                assert_eq!(key_downs(&phone).len() - arrows, 6);
+                assert_eq!(arrows, usize::from(unique));
+                assert_eq!(at(&phone).trees_read, if unique { 5 } else { reading });
+                if unique || reading == 5 {
+                    let text = &report.done[1];
+                    assert_eq!(text.outcome, Outcome::Sent);
+                    assert_eq!(text.typed.as_ref().unwrap().verdict, Verdict::Exact);
+                }
+                if unique {
+                    assert!(report.stopped.is_none());
+                } else if reading == 4 {
+                    assert!(report.stopped.as_ref().unwrap().report.typed.is_none());
+                    assert_eq!(stop(&report), (1, Outcome::Unknown, Reason::FieldChanged));
+                } else {
+                    assert_eq!(stop(&report), (2, Outcome::NotSent, Reason::FieldUnclear));
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_keeps_the_evidence_that_distinguishes_fields_with_the_same_name() {
+    const TEXT: &str = "가나다";
+    fn overlap(p: &mut Phone) {
+        if tree_of(p).has_gaps {
+            tree_of(p).has_gaps = false;
+        } else {
+            tree_of(p).elements.pop();
+        }
+        p.form.push(("Subject", TEXT.into()));
+        p.focus(1);
+    }
+
+    for by_name in [false, true] {
+        for gaps in [false, true] {
+            // Only a point can distinguish two fields with the same name.
+            if by_name && !gaps {
+                continue;
+            }
+            for reading in [None, Some(4), Some(5)] {
+                let (phone, control, seen) = form().await;
+                {
+                    let mut p = at(&phone);
+                    p.form = vec![("Subject", String::new())];
+                    if !gaps {
+                        let mut side = p.form_elements().remove(0);
+                        side.frame = Some([375.0, 380.0, 23.0, 40.0]);
+                        side.value = Some(TEXT.into());
+                        tree_of(&mut p).elements.push(side);
+                    } else if by_name {
+                        p.during_second_tree = Some(|p| tree_of(p).has_gaps = true);
+                    } else {
+                        tree_of(&mut p).has_gaps = true;
+                    }
+                    if let Some(read) = reading {
+                        p.during_later_tree = Some((read, overlap));
+                    } else {
+                        p.during_later_tree = Some((4, |p| tree_of(p).has_gaps = false));
+                    }
+                }
+                let tap = if by_name {
+                    called("Subject")
+                } else {
+                    on_field(0, Press::Once)
+                };
+                let steps = [tap, enter(TEXT, Field::Focused), Step::Key(Key::Left)];
+                let report = control.batch(seen_steps(seen, steps)).await;
+                let arrows = presses(&phone, keys::Stroke::LEFT);
+                assert_eq!(key_downs(&phone).len() - arrows, 6);
+                assert_eq!(arrows, usize::from(reading.is_none()));
+                match reading {
+                    None => assert!(report.stopped.is_none()),
+                    Some(5) if !gaps => {
+                        assert_eq!(at(&phone).trees_read, 5);
+                        assert_eq!(
+                            report.done[1].typed.as_ref().unwrap().verdict,
+                            Verdict::Exact
+                        );
+                        assert_eq!(stop(&report), (2, Outcome::NotSent, Reason::FieldUnclear));
+                    }
+                    // A gap on the fourth reading already prevents confirmation.
+                    Some(_) => {
+                        assert_eq!(at(&phone).trees_read, 4);
+                        assert_eq!(stop(&report), (1, Outcome::Unknown, Reason::FieldChanged));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_key_in_a_batch_stays_out_of_every_other_field() {
     let other: Then = |p| p.focus(2);
     let secret: Then = |p| p.page.as_mut().unwrap().is_password = true;
