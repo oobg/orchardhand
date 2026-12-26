@@ -2,7 +2,10 @@
 //!
 //! Only the kind of a call and its times are kept: no app, no text and no point.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -26,7 +29,7 @@ pub struct Call {
 }
 
 struct Done {
-    call: &'static str,
+    call: Cow<'static, str>,
     began: Instant,
     ended: Instant,
 }
@@ -58,7 +61,7 @@ impl Calls {
             // One that an earlier input left running only counts from here.
             let began = done.began.max(start);
             Call {
-                call: done.call.into(),
+                call: done.call.into_owned(),
                 at_ms: ms(began.duration_since(start)),
                 ms: ms(done.ended.duration_since(began)),
             }
@@ -94,7 +97,7 @@ impl Drop for Running {
             }
             _ if is_full => {}
             _ => list.push(Done {
-                call: self.call,
+                call: self.call.into(),
                 began: self.began,
                 ended,
             }),
@@ -216,6 +219,20 @@ impl<D: Device> Device for Measured<D> {
     async fn release(&mut self) {
         let _running = self.calls.begin("let go");
         self.inner.release().await;
+    }
+
+    fn note(&mut self, what: String) {
+        let now = Instant::now();
+        let mut list = self.calls.list();
+        if list.len() < KEPT {
+            list.push(Done {
+                call: what.clone().into(),
+                began: now,
+                ended: now,
+            });
+        }
+        drop(list);
+        self.inner.note(what);
     }
 
     async fn unplug_keys(&mut self) -> bool {

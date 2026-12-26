@@ -228,8 +228,13 @@ async fn in_settings_only_a_known_switch_can_be_waited_for() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     folder.guide(SETTINGS);
-    phone.at().front = Front::App(SETTINGS.into());
     phone.at().tree = Some(settings(false, "0"));
+    let open = async || {
+        phone.at().front = Front::Home;
+        assert!(run(&folder, &["open", SETTINGS]).await.status.success());
+        phone.at().launched.clear();
+    };
+    open().await;
 
     // What is there and not told gets the same answer as what is not there.
     let wait = async |name: &str, more: &[&str]| {
@@ -285,14 +290,43 @@ async fn in_settings_only_a_known_switch_can_be_waited_for() {
     assert!(String::from_utf8_lossy(&there.0).contains("protected"));
 
     // Once the owner closes Settings again, nothing is told of it.
-    phone.at().front = Front::App(SETTINGS.into());
     phone.at().tree = Some(settings(false, "0"));
+    open().await;
     let out = wait_and(&folder, &phone, &args, async || {
         folder.protect(false, &[SETTINGS]);
         phone.at().tree = Some(settings(true, "0"));
     });
     assert_eq!(end(&out.await), ended("stopped", "protected", 1));
     assert!(sent_nothing(&phone) && phone.at().captures == 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_is_open_for_agents_after_the_owner_gave_control_back_there() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    folder.guide(SETTINGS);
+    phone.at().tree = Some(settings(false, "0"));
+    phone.at().front = Front::App(SETTINGS.into());
+    let is_read = async || {
+        let out = run(&folder, &["screen"]).await;
+        let is_read = out.status.success();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).contains("Airplane"),
+            is_read
+        );
+        is_read
+    };
+    assert!(!is_read().await);
+    for command in ["take", "give"] {
+        assert!(run(&folder, &[command]).await.status.success(), "{command}");
+    }
+    timeout(Duration::from_secs(20), async {
+        while !is_read().await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

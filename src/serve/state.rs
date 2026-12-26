@@ -621,6 +621,16 @@ impl State {
         self.guided.insert(bundle_id.to_owned());
     }
 
+    /// For someone new: agents may open Settings from the start. `false` when anything was
+    /// changed before, and then all stays as it is.
+    fn guide_from_the_start(&mut self) -> bool {
+        let is_untouched = *self == Self::default();
+        if is_untouched {
+            self.guide(SETTINGS);
+        }
+        is_untouched
+    }
+
     /// `false` when it was not protected.
     pub fn unprotect(&mut self, bundle_id: &str) -> bool {
         remove(&mut self.guided, bundle_id);
@@ -1395,6 +1405,23 @@ impl Store {
         &self.dir
     }
 
+    /// Remembers that it is decided what agents may do in Settings, apart from the rules, which
+    /// do not say whether the owner chose them. `false` when it was decided before.
+    pub fn settings_decided(&self) -> Result<bool> {
+        let mut options = fs::OpenOptions::new();
+        let file = self.dir.join(DECIDED);
+        match options.write(true).create_new(true).open(file) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(broken("remember what you chose for Settings", &e)),
+        }
+    }
+
+    /// Lets agents open Settings, unless anything says that this is not for someone new.
+    pub fn guide_from_the_start(&self) -> Result<bool> {
+        Ok(self.settings_decided()? && self.update(State::guide_from_the_start)?)
+    }
+
     /// Seconds since 1970.
     pub fn now(&self) -> u64 {
         self.now_exactly().as_secs()
@@ -1660,6 +1687,9 @@ pub(super) struct Taken {
     pub known: Option<Known>,
     pub trouble: Option<Error>,
 }
+
+/// Stays when the rules or the pairings are deleted.
+const DECIDED: &str = "settings-decided";
 
 fn broken(what: &str, e: &io::Error) -> Error {
     Error::Invalid(format!("cannot {what}: {e}"))

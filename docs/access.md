@@ -101,7 +101,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed` and `phone.locked` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed`, `orientation.changed` and `phone.locked` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
@@ -247,14 +247,16 @@ Nothing is shown only by a color or by something that moves:
 | A pale button: it does nothing now | The title says who has control | A screen reader says that it is not available |
 
 The page does not say each time that an agent begins or pauses, because that would never end. For that, let
-`ohand events --speak` run.
+`ohand events --speak` run. It also says when a command waits for your answer
+[in the terminal](reference/events.md#questions).
 
 In the terminal, colors only repeat what the words say. The one exception is the QR code of an invitation: `a` tells the
 same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothing of its own while an agent works.
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **The video of a real iPhone was only tried in Chrome**, with one iPhone, and not in Safari. `--fake` shows a pretend one.
+- **The video of a real iPhone was tried in Chrome and Safari on a Mac**, with one iPhone 13 Pro Max, and not in other
+  browsers. `--fake` shows a pretend one.
 - When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
   address.
 - The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
@@ -284,26 +286,47 @@ and add your own.
 **Shortcuts, Messages, Mail, App Store, Safari and Phone are not on the list.** Shortcuts can run actions of other
 apps. Protect it if agents do not need it: `ohand protected add com.apple.shortcuts`.
 
-**Settings can be opened for you.** `ohand protected guide com.apple.Preferences` lets agents open it, and read a part of it.
-You change the setting yourself. No other protected app can be opened like this.
+**Settings can be opened for you.** Agents can then open it, and read a part of it. You change the setting yourself. No
+other protected app can be opened like this.
 
-- **Run `ohand take` before you type something secret**, such as a password. Agents can then do nothing until you run
-  `ohand give`.
+- **It is on from the start** when `ohand setup` connected your first iPhone and said so.
+- **Otherwise it is off**, and an update does not turn it on. You do that with `ohand protected guide com.apple.Preferences`.
+- `ohand protected add com.apple.Preferences` turns it off. Setup never turns it on again after that. `ohand protected list`
+  shows how it is.
+
+While it is on:
+
+- **Run `ohand take` before you change something yourself**, or type something secret, such as a password. Agents can then
+  do nothing until you run `ohand give`.
+- **When you open Settings yourself, agents get nothing of it.** They can read, tap and scroll only after they opened it, or
+  after you ran `ohand give` while it was in front. The commands and MCP follow the same rule.
+- They can read it for 5 minutes after they opened it. To tap, to scroll or, over MCP, to leave it, they must have opened
+  or read it in the last 30 seconds. When `ohand` sees that somebody types there, all of this ends at once. After `ohand give`,
+  everything works for 5 minutes, but nothing is tapped or scrolled while you type. It also ends when you run `ohand take`.
+- All of it ends as soon as `ohand` sees another app or the Home Screen in front, or the iPhone tells that you went there.
+  Agents then have to open Settings again.
+- **The iPhone does not always tell that.** It only does while it is ready for input: for about 30 seconds after an agent
+  opened Settings, tapped or scrolled there. It does not when an agent only reads after a longer break, or after
+  `ohand give` until the first tap or scroll. If you go away then and open Settings again before `ohand` looks, the agent
+  can still read, tap and scroll there until the 5 minutes are over. To be sure, run `ohand take` first.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
-  and the way back. The commands can also [wait until you turn on](reference/events.md#one-element) one of these switches.
+  and the way back, and only when all of the row is on the screen. The commands can also
+  [wait until you turn on](reference/events.md#one-element) one of these switches.
+- The commands can also scroll there, with `ohand swipe up --screen`. The finger only goes down on a row that `ohand` knows,
+  that is all on the screen and that is no switch, with nothing else in the same place but text. Without such a row where a
+  swipe begins, nothing is sent, and never on a screen with a slider. So the screens of Wi-Fi and of Display & Brightness
+  do not scroll. When something on the screen changed since it was read, nothing is sent either, and the agent learns
+  only that it changed. This was only tried with a pretend iPhone. Agents over MCP cannot scroll in Settings yet.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
-- While you type there, they can tap nothing, not even the way back.
-- `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
-  can land on that one. `ohand take` prevents that.
-- An agent over MCP can leave Settings only within 30 seconds after it opened it. When it reads the screen in that time and
-  nobody types there, the 30 seconds begin again, for at most 5 minutes after it opened Settings. When `ohand` sees
-  that somebody types there, this ends at once. After you ran `ohand give` while Settings was in front, agents can leave it
-  for 5 minutes. All of this ends as soon as `ohand` sees another app in front. Otherwise you leave Settings yourself.
+- While you type there, they can tap and scroll nothing, not even the way back.
+- `ohand` reads the screen right before it taps or scrolls. If you go to another screen in the very moment between the
+  two, the finger can land on that one, also on a switch. `ohand take` prevents that.
+- When an agent over MCP may not leave Settings any more, you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
-- `ohand protected add com.apple.Preferences` closes it again. Run it with this version of `ohand`: an older one cannot
-  read the rules while this is on, and refuses everything.
+- Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
+  rules while it is on, and refuses everything.
 
 ### Links
 

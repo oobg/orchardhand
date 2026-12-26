@@ -7,7 +7,7 @@ use std::{process::Stdio, time::Duration};
 use common::{APP, BANK, Fake, Folder, keep, ohand, run, save, text};
 use orchardhand::control::{
     Front,
-    tree::{RawElement, RawTree},
+    tree::{Orientation, RawElement, RawTree},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -72,7 +72,10 @@ async fn without_a_connection_nothing_is_known_and_none_is_made() {
 async fn it_tells_what_other_commands_read_and_asks_for_nothing() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    phone.at().tree = Some(screen("Notes", &[]));
+    phone.at().tree = Some(RawTree {
+        orientation: Some(Orientation::LandscapeLeft),
+        ..screen("Notes", &[])
+    });
     assert!(run(&folder, &["screen"]).await.status.success());
     let read = phone.at().trees;
     // Nobody asks what is in front now.
@@ -84,6 +87,7 @@ async fn it_tells_what_other_commands_read_and_asks_for_nothing() {
     );
     assert!(now["age_ms"].is_u64() && now["at"].as_str().unwrap().contains('T'));
     assert_eq!(phone.at().trees, read);
+    assert_eq!(now["orientation"], "landscape_left");
     let said = text(&run(&folder, &["state"]).await.stdout);
     assert!(said.contains(APP) && said.contains("It may have changed since."));
 

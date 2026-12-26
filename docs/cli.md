@@ -70,7 +70,8 @@ printed, also with `--summary`.
 - A number is good for one swipe, and only until something else is sent. With `--read`, the answer has what the screen says
   afterwards and the next number. Otherwise read the screen again.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
-- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe. In Settings, when the owner lets
+  you open it, a swipe [only begins on some rows](access.md#protected-apps), and there is no picture afterwards.
 
 **Text without a picture:** `ohand type "Hello" --screen 7f3a9c21-14` works the same way. First tap the field by its name,
 then read the screen: the field says `focused`, or "has the cursor" with `--summary`.
@@ -146,7 +147,8 @@ When `ohand key return` comes right after it, the field is read once more. If th
 address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
 repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
-holds the text so far, and otherwise stops with `field_changed`.
+holds the text so far, and otherwise stops with `field_changed`. The same goes for a field without a name, as on many web
+pages. When it is still in the same place, one letter is enough, and else it takes three.
 
 | Result | Meaning |
 | --- | --- |
@@ -314,7 +316,8 @@ for people who cannot.
   (`overlapped`), and the answer has the type and the frame of what is there. Only the point of the tap counts. The answer
   also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
-  bars of Safari over a web page. A field for at most a few lines is tapped although a plain text lies in it, such as
+  bars of Safari over a web page, and the search field of Maps, with the buttons in its row, over the list of results.
+  A field for at most a few lines is tapped although a plain text lies in it, such as
   "Message" in a chat, because a text takes no taps. All of the text has to be inside the field.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
 - A dialog that asks for a permission is not noticed.
@@ -345,7 +348,8 @@ twice. The names are in `ohand screen`, and this needs no picture either.
 - Before every move, `ohand` asks for your rules again and checks the app in front.
 - It does not work with `--runner`, nor as a step of `run`.
 
-This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
+On one iPhone 13 Pro Max it moved a slider to 0 and 100 exactly. Between them it can end one off, such as 39 instead of
+40, and says `partial` with the value. The refusals were only tried with a pretend iPhone.
 
 ## Short choices
 
@@ -411,7 +415,8 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
-  With `--json` they are in `calls`. They hold no app names, no text and no positions.
+  With `--json` they are in `calls`. They hold no app names, no text and no positions. When `type --screen` has to connect the
+  keyboard a second time, a line `connects the keyboard twice` says what was different, such as `text +1 -0`.
 
 ## A grid over the picture
 
@@ -978,11 +983,13 @@ ohand do weather
 - Agents cannot use them through `ohand serve`.
 
 On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
-in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` brought
+Weather to the front, once, and iOS asked for nothing.
 
 If iOS asks for the location, nothing is pressed. The answer is `ios_asks`, and you answer on the iPhone.
 
-There is no preset for a timer yet. The buttons and the way to set the time in the Clock app were not read on an iPhone yet.
+There is no preset for a timer. In the Clock app of a real iPhone, the wheels for hours, minutes and seconds had no name
+and no value, so `ohand` could not check which time it had set.
 
 ## Links
 
@@ -1050,7 +1057,7 @@ owner agreed. An agent only passes on that there is a new version.
 | --- | --- | --- |
 | In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
 | On the page on the iPhone | Not yet | Not yet |
-| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| By voice | Not yet. `ohand events --speak` only says [that there is a question](reference/events.md#questions), once `ohand update` asks | Not yet |
 | From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
 
 - The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.
@@ -1209,6 +1216,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and swipes between two points in `run`.
+- `key` and `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.

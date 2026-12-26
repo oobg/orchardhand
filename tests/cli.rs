@@ -20,7 +20,7 @@ use orchardhand::{
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, Language, List, NOTE, Named, Part},
-    serve::state::SETTINGS,
+    serve::state::{SETTINGS, State, Store},
 };
 use tokio::time::sleep;
 
@@ -1053,12 +1053,140 @@ async fn settings_can_be_opened_and_read_in_part() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn settings_are_scrolled_only_from_a_known_row() {
+    let on = |screen: &str, read| Request::SwipeRead {
+        way: Way::Up,
+        screen: screen.into(),
+        show: true,
+        read,
+    };
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    // It counts as opened by the agent only if something else was there before.
+    let begin = async |session: &mut Session| {
+        phone.at().front = Front::App(APP.into());
+        let opened = ask(session, open(SETTINGS)).await;
+        assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
+    };
+    begin(&mut session).await;
+    // The finger goes down at 0.7 of 800, or a little higher.
+    let with = |change: &dyn Fn(&mut RawTree)| {
+        let mut tree = settings();
+        tree.elements[2].frame = Some([20.0, 540.0, 350.0, 50.0]);
+        change(&mut tree);
+        tree
+    };
+    let whole = with(&|_| ());
+    phone.at().tree = Some(whole.clone());
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    let sent = ask(&mut session, on(&read, true)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert!(sent.png.is_none());
+    let now = sent.screen.unwrap();
+    assert!(
+        now.contains("General") && !now.contains("Somebody"),
+        "{now}"
+    );
+    let y = |touch: Option<&Touch>| match touch {
+        Some(Touch::Down(point) | Touch::Up(point)) => point.y(),
+        other => panic!("{other:?}"),
+    };
+    let touches = phone.at().touches.clone();
+    assert!((y(touches.first()) - 0.70).abs() < 1e-9);
+    assert!((y(touches.last()) - 0.35).abs() < 1e-9);
+    assert_refused(&ask(&mut session, on(&read, false)).await, "old_screen");
+
+    // A switch is there, and the row above it is known.
+    phone.at().tree = Some(with(&|tree| {
+        tree.elements[1].frame = Some([20.0, 540.0, 350.0, 50.0]);
+        tree.elements[2].frame = Some([20.0, 480.0, 350.0, 50.0]);
+    }));
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    let before = phone.at().touches.len();
+    let sent = ask(&mut session, on(&read, false)).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert!(sent.screen.is_none());
+    let first = y(phone.at().touches.get(before));
+    assert!((first - 0.66).abs() < 1e-9, "{first}");
+
+    // Nothing goes out, and nothing says what is there.
+    let count = phone.at().touches.len();
+    type Change<'a> = &'a dyn Fn(&mut RawTree);
+    let refused: [(&str, Change); 5] = [
+        ("a switch", &|tree| {
+            tree.elements[2].traits = Some(1 | 1 << 53)
+        }),
+        ("a slider", &|tree| tree.elements[2].traits = Some(1 << 12)),
+        ("no row", &|tree| {
+            tree.elements[2].frame = Some([20.0, 300.0, 350.0, 50.0]);
+        }),
+        ("not a known row", &|tree| {
+            tree.elements[0].frame = tree.elements[2].frame.replace([20.0, 300.0, 350.0, 50.0]);
+        }),
+        ("somebody types", &|tree| {
+            tree.elements.push(RawElement {
+                name: Some("a".into()),
+                traits: Some(1 << 5),
+                ..RawElement::default()
+            });
+        }),
+    ];
+    for (name, change) in refused {
+        phone.at().tree = Some(with(change));
+        let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+        let answer = ask(&mut session, on(&read, true)).await;
+        assert_refused(&answer, "protected");
+        assert!(answer.screen.is_none() && answer.text.is_none(), "{name}");
+        assert_eq!(phone.at().touches.len(), count, "{name}");
+    }
+
+    // Somebody typed, so it has to be opened again.
+    phone.at().tree = Some(whole.clone());
+    assert_eq!(ask(&mut session, READ).await.outcome, Ending::Failed);
+    begin(&mut session).await;
+
+    // It changed after it was read, and only a new reading says how.
+    phone.at().tree = Some(whole.clone());
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    phone.at().tree = Some(with(&|tree| tree.elements[0].name = Some("Else".into())));
+    let changed = ask(&mut session, on(&read, true)).await;
+    assert_refused(&changed, "screen_changed");
+    assert!(changed.screen.is_none() && changed.text.is_none());
+
+    // The owner opened it, or took control in between.
+    phone.at().tree = Some(whole.clone());
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    let store = Store::open(&folder.0).unwrap();
+    store.update(State::take).unwrap();
+    store.update(State::give).unwrap();
+    assert_refused(&ask(&mut session, on(&read, true)).await, "protected");
+    assert_eq!(phone.at().touches.len(), count);
+    begin(&mut session).await;
+
+    // Another app came to the front, or the owner closed Settings again.
+    phone.at().tree = Some(whole);
+    let read = number_in(&ask(&mut session, READ).await.text.unwrap());
+    phone.at().front = Front::App(APP.into());
+    assert_refused(&ask(&mut session, on(&read, true)).await, "wrong_app");
+    folder.protect(false, &[SETTINGS, BANK]);
+    for app in [SETTINGS, BANK] {
+        phone.at().front = Front::App(app.into());
+        assert_refused(&ask(&mut session, on(&read, true)).await, "protected");
+    }
+    assert_eq!(phone.at().touches.len(), count);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_part_of_settings_is_only_that_part() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
     folder.guide(SETTINGS);
     phone.at().tree = Some(settings());
-    phone.at().front = Front::App(SETTINGS.into());
+    assert_eq!(
+        ask(&mut session, open(SETTINGS)).await.outcome,
+        Ending::Sent
+    );
     let mut read = async |part| {
         let request = Request::Read {
             json: false,
@@ -1114,6 +1242,105 @@ async fn another_protected_app_is_not_read_because_settings_is() {
     let read = ask(&mut session, READ).await;
     assert_eq!(read.reason.unwrap().code, "taken_over");
     assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_get_nothing_of_settings_that_the_owner_opened() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    let mut tree = settings();
+    // Whether it is on.
+    tree.elements[1].value = Some("0".into());
+    phone.at().tree = Some(tree);
+    let by_hand = || phone.at().front = Front::App(SETTINGS.into());
+    let glance = || Request::Glance {
+        named: Named::only("Airplane Mode".into(), None),
+    };
+    let is_guided = async |session: &mut Session| {
+        let taps = phone.taps();
+        let mut answers = Vec::new();
+        for request in [READ, glance(), named("General", None, None)] {
+            answers.push(ask(session, request).await);
+        }
+        let went = |answer: &Answer| matches!(answer.outcome, Ending::Ok | Ending::Sent);
+        let is_guided = went(&answers[0]);
+        for (n, answer) in answers.iter().enumerate() {
+            assert_eq!(went(answer), is_guided, "{n}: {:?}", answer.reason);
+        }
+        for answer in answers.iter().filter(|_| !is_guided) {
+            let why = answer.reason.as_ref().unwrap();
+            assert_eq!(why.code, "protected");
+            assert!(
+                why.message.contains("open it yourself to begin"),
+                "{}",
+                why.message
+            );
+            assert!(answer.text.is_none() && answer.glance.is_none());
+        }
+        assert_eq!(phone.taps(), taps + usize::from(is_guided));
+        is_guided
+    };
+    by_hand();
+    assert!(!is_guided(&mut session).await);
+    // Opening it again changes nothing.
+    ask(&mut session, open(SETTINGS)).await;
+    assert!(!is_guided(&mut session).await);
+
+    let home = || key(Key::Home);
+    assert_eq!(ask(&mut session, home()).await.outcome, Ending::Sent);
+    assert_eq!(
+        ask(&mut session, open(SETTINGS)).await.outcome,
+        Ending::Sent
+    );
+    assert!(is_guided(&mut session).await);
+    // The owner looks for a switch for a minute. Then it has to be read before a tap.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let refused = ask(&mut session, named("General", None, None)).await;
+    let why = refused.reason.unwrap();
+    assert_eq!(
+        (refused.outcome, &*why.code),
+        (Ending::NotSent, "protected")
+    );
+    assert!(
+        why.message.contains("Read the screen again"),
+        "{}",
+        why.message
+    );
+    assert!(is_guided(&mut session).await);
+    // Not without an end.
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        assert_eq!(ask(&mut session, READ).await.outcome, Ending::Ok);
+    }
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    assert!(!is_guided(&mut session).await);
+
+    // Anything that ends it, and then the owner is there.
+    for what in ["left", "seen elsewhere", "taken"] {
+        ask(&mut session, home()).await;
+        assert_eq!(
+            ask(&mut session, open(SETTINGS)).await.outcome,
+            Ending::Sent
+        );
+        assert!(is_guided(&mut session).await, "{what}");
+        match what {
+            "left" => {
+                ask(&mut session, open(APP)).await;
+            }
+            "seen elsewhere" => {
+                phone.at().front = Front::App(APP.into());
+                ask(&mut session, READ).await;
+            }
+            _ => {
+                let store = Store::open(&folder.0).unwrap();
+                store.update(State::take).unwrap();
+                store.update(State::give).unwrap();
+            }
+        }
+        by_hand();
+        assert!(!is_guided(&mut session).await, "{what}");
+    }
 }
 
 /// The first screen of Settings.

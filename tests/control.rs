@@ -154,6 +154,8 @@ struct Phone {
     times_armed: usize,
     /// How often only the keyboard was let go.
     unplugged: usize,
+    /// What was told to whoever measures the calls.
+    notes: Vec<String>,
     /// Letting go of only the keyboard does not work.
     keeps_keys: bool,
     /// How many events had come by the time of each release.
@@ -492,6 +494,10 @@ struct Page {
     switches: bool,
     /// How far the app has moved the field in from the left and down.
     moved: f64,
+    /// The same, but only down.
+    lower: f64,
+    /// Its names while it is empty and while it holds something, in place of `name`.
+    unnamed: Option<[Option<&'static str>; 2]>,
 }
 
 impl Page {
@@ -575,12 +581,19 @@ impl Page {
     }
 
     fn element(&self, keyboard: Option<Layout>) -> RawElement {
+        let text = self.text(keyboard);
+        let name = match self.unnamed {
+            Some([empty, filled]) => {
+                if text.is_empty() { empty } else { filled }.map(str::to_owned)
+            }
+            None => self.name.clone(),
+        };
         RawElement {
-            name: self.name.clone(),
-            value: Some(self.text(keyboard)),
+            name,
+            value: Some(text),
             frame: Some([
                 20.0 + self.moved,
-                100.0 + self.moved,
+                100.0 + self.moved + self.lower,
                 300.0 - self.moved,
                 40.0,
             ]),
@@ -829,6 +842,10 @@ impl Device for Line {
         (p.armed, p.has_keys) = (false, false);
     }
 
+    fn note(&mut self, what: String) {
+        at(&self.0).notes.push(what);
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let mut p = self.0.lock().unwrap();
         p.unplugged += 1;
@@ -1001,6 +1018,7 @@ fn phone() -> Shared {
         has_keys: false,
         times_armed: 0,
         unplugged: 0,
+        notes: Vec::new(),
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
@@ -2966,6 +2984,98 @@ async fn a_field_that_moves_is_known_by_the_text_it_holds() {
             .await;
         assert_eq!((report.outcome, report.reason), (outcome, reason), "{text}");
         assert_eq!(at(&phone).page.as_ref().unwrap().moved, 40.0);
+    }
+}
+
+/// As on a web page in Safari, where the field had an empty name or none, and the other one
+/// once it held something.
+const UNNAMED: [[Option<&str>; 2]; 2] = [[Some(""), None], [None, Some("")]];
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_a_name_is_the_same_one_with_a_text_in_it() {
+    for unnamed in UNNAMED {
+        for text in ["Hello 안녕 ok", "a 가", "a"] {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            let report = control
+                .type_text(vouched(text, Layout::English, seen))
+                .await;
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert_eq!(written(&phone), text);
+            // Return is only for what was typed there.
+            at(&phone).page.as_mut().unwrap().behind = " more".into();
+            let seen = control.capture().await.unwrap().id;
+            let enter = KeyPress {
+                seen: Some(seen),
+                ..key(Key::Return)
+            };
+            let report = control.press_key(enter).await;
+            assert_eq!(report.reason, Some(Reason::ChangedSince), "{text}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_field_without_a_name_gets_nothing_more() {
+    const TEXT: &str = "a 가 and more";
+    // Once the first letters after Caps Lock are out: it is in the same place, or only as
+    // wide, and holds nothing, something else, or too little to tell.
+    for (holds, lower) in [
+        ("", 0.0),
+        ("b 나", 0.0),
+        ("", 60.0),
+        ("b 나", 60.0),
+        ("a 가", 60.0),
+    ] {
+        for unnamed in UNNAMED {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            // It says that it has no name in the other way, so that way tells nothing.
+            let other = Page {
+                unnamed: Some([unnamed[1]; 2]),
+                lower,
+                ..Page::holding(holds)
+            };
+            at(&phone).next_page = Some((other, |_| {}));
+            at(&phone).during_second_tree = Some(show_page);
+            let before = pressed(&phone).len();
+            let report = control
+                .type_text(vouched(TEXT, Layout::English, seen))
+                .await;
+            assert_eq!(report.outcome, Outcome::Unknown, "{holds} {lower}");
+            assert_eq!(report.reason, Some(Reason::FieldChanged), "{holds} {lower}");
+            // Only the first letters went out, and not the rest.
+            assert!(pressed(&phone).len() - before < 8, "{holds} {lower}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_a_name_may_grow_upwards_with_its_text() {
+    let grows: Then = |p| p.page.as_mut().unwrap().lower = -20.0;
+    for unnamed in UNNAMED {
+        for (text, outcome, reason) in [
+            ("wait 가 and more", Outcome::Sent, None),
+            // Too short to tell it from the field above.
+            ("ab", Outcome::Unknown, Some(Reason::FieldChanged)),
+        ] {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            at(&phone).during_second_tree = Some(grows);
+            let report = control
+                .type_text(vouched(text, Layout::English, seen))
+                .await;
+            assert_eq!((report.outcome, report.reason), (outcome, reason), "{text}");
+        }
     }
 }
 
@@ -8444,7 +8554,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
 #[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_unless_the_reading_shows_where() {
     type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         // Control Center, while the app below still counts as in front.
         (
             |t| t.app_name = Some(" ".into()),
@@ -8465,7 +8575,15 @@ async fn nothing_is_tapped_unless_the_reading_shows_where() {
             |r| *r == Reason::OrientationUnknown,
         ),
         (
-            |t| t.orientation = Some(Orientation::Landscape),
+            |t| t.orientation = Some(Orientation::UpsideDown),
+            |r| *r == Reason::OrientationUnknown,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeLeft),
+            |r| *r == Reason::Landscape,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeRight),
             |r| *r == Reason::Landscape,
         ),
         (
@@ -8665,6 +8783,52 @@ async fn a_swipe_goes_out_once_for_each_reading() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_swipe_begins_only_where_it_may() {
+    let swipe = |seen: String, direction| SwipeRead {
+        how: Read::default(),
+        seen,
+        direction,
+        wait: Wait::Drawn,
+    };
+    for (direction, tried) in [
+        (Direction::Down, [0.70, 0.66, 0.62, 0.58]),
+        (Direction::Up, [0.35, 0.39, 0.43, 0.47]),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let ask = |last: bool| {
+            let asked = asked.clone();
+            move |_: &Tree, point: Point| {
+                let mut asked = asked.lock().unwrap();
+                asked.push(point.y());
+                last && asked.len() == 4
+            }
+        };
+        let none = control
+            .swipe_read_from(swipe(seen.clone(), direction), ask(false))
+            .await;
+        assert!(matches!(none.reason, Some(Reason::NotPicked(_))));
+        assert_not_sent(&none, &phone);
+        assert!(at(&phone).events.is_empty());
+        let is_about = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let all = std::mem::take(&mut *asked.lock().unwrap());
+        assert!(
+            all.iter().zip(tried).all(|(a, b)| is_about(*a, b)),
+            "{all:?}"
+        );
+        assert_eq!(all.len(), tried.len());
+        // Nothing went out, so the reading still counts.
+        let sent = control
+            .swipe_read_from(swipe(seen, direction), ask(true))
+            .await;
+        assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
+        assert!(is_about(at(&phone).finger.y(), tried[3]));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
     let same: Then = |_| {};
     // The caller did not get this value.
@@ -8766,7 +8930,9 @@ async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     // It lay on its side already.
     for (orientation, reason) in [
         (None, Reason::OrientationUnknown),
-        (Some(Orientation::Landscape), Reason::Landscape),
+        (Some(Orientation::UpsideDown), Reason::OrientationUnknown),
+        (Some(Orientation::LandscapeLeft), Reason::Landscape),
+        (Some(Orientation::LandscapeRight), Reason::Landscape),
     ] {
         let phone = phone();
         tree_of(&mut at(&phone)).orientation = orientation;
@@ -8841,7 +9007,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
             Reason::CoveredBySystem,
         ),
         (
-            |p| tree_of(p).orientation = Some(Orientation::Landscape),
+            |p| tree_of(p).orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
         // The same button, but of another dialog.
@@ -10171,7 +10337,7 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
         ),
         (
             message(""),
-            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::Landscape),
+            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
     ];
@@ -11065,13 +11231,18 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         tree_of(p).has_ids = false;
         p.during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
     };
-    for (has_board, change, before_the_keys) in [
-        (true, None, 2),
-        (true, Some(moves), 2),
+    for (has_board, change, before_the_keys, why) in [
+        (true, None, 2, None),
+        (true, Some(moves), 2, None),
         // Nothing tells that these keys are the keyboard, or the second one is not enough.
-        (false, None, 4),
-        (true, Some(is_cut), 4),
-        (true, Some(has_no_ids), 4),
+        (false, None, 4, Some("key +0 -")),
+        (true, Some(is_cut), 4, Some("a part could not be read")),
+        (
+            true,
+            Some(has_no_ids),
+            4,
+            Some("the identifiers did not come"),
+        ),
     ] {
         let (phone, control, typed) = before_a_text_by_reading(has_board).await;
         at(&phone).during_later_tree = change.map(|change| (3, change));
@@ -11080,6 +11251,9 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert_eq!(written(&phone), "가");
         // The first was for the caller, and the last saw the text.
         assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+        let notes = std::mem::take(&mut at(&phone).notes);
+        assert_eq!(notes.len(), usize::from(why.is_some()), "{notes:?}");
+        assert!(why.is_none_or(|why| notes[0].contains(why)), "{notes:?}");
         // Only the keyboard goes away, so the next tap does not have to wait.
         assert!(at(&phone).armed && !at(&phone).has_keys);
     }
@@ -11124,6 +11298,8 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
             assert_eq!(report.outcome, Outcome::NotSent, "{name}");
             assert_eq!(key_presses(&phone), 0, "{name}");
             assert!(!at(&phone).armed && !at(&phone).has_keys, "{name}");
+            let is_ascii = |note: &String| note.is_ascii() && !note.contains("Web");
+            assert!(at(&phone).notes.iter().all(is_ascii), "{name}");
         }
     }
 }

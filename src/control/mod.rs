@@ -302,6 +302,10 @@ pub trait Device: Send + 'static {
             true
         }
     }
+    /// Something that happened between the calls and that takes time, for whoever measures
+    /// them. It never has a text, a name or a place from the screen in it. A device around
+    /// another one passes this on.
+    fn note(&mut self, _: String) {}
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
@@ -1132,6 +1136,7 @@ pub enum Unpicked {
 }
 
 type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
+type MayStart = Box<dyn FnMut(&Tree, Point) -> bool + Send>;
 
 /// For [`Control::tap_row`].
 #[derive(Debug, Clone)]
@@ -1792,7 +1797,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
-    SwipeRead(SwipeRead, oneshot::Sender<Report>),
+    SwipeRead(SwipeRead, Option<MayStart>, oneshot::Sender<Report>),
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
     TypeRead(TypeRead, oneshot::Sender<Report>),
     Scroll(Scroll, oneshot::Sender<Report>),
@@ -2350,7 +2355,19 @@ impl Control {
     /// right before, and it is refused like [`Control::tap_read`] and when the screen does
     /// not say the same any more.
     pub async fn swipe_read(&self, swipe: SwipeRead) -> Report {
-        self.input(|tx| Ask::SwipeRead(swipe, tx)).await
+        self.input(|tx| Ask::SwipeRead(swipe, None, tx)).await
+    }
+
+    /// The same, but the finger only goes down where `may_start` allows it on the last
+    /// reading. A few places above each other are tried, and without any it ends with
+    /// [`Reason::NotPicked`].
+    pub async fn swipe_read_from(
+        &self,
+        swipe: SwipeRead,
+        may_start: impl FnMut(&Tree, Point) -> bool + Send + 'static,
+    ) -> Report {
+        let may_start = Some(Box::new(may_start) as MayStart);
+        self.input(|tx| Ask::SwipeRead(swipe, may_start, tx)).await
     }
 
     /// Types without a capture, only into the field that had the cursor when the caller read

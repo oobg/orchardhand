@@ -2,14 +2,14 @@
 //! same as for a tap by name.
 
 use super::{
-    READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, Shown, TAP_READINGS, Worker,
-    after_keys, after_tap, check_text,
+    READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, SWIPE_SHIFTS, Shown, TAP_READINGS,
+    Worker, after_keys, after_tap, check_text,
     checking::{First, Found, Planned, Ready},
     unread_to_tap,
 };
 use crate::control::{
-    Basis, Connect, Device, Direction, Expect, Field, Method, Picker, Point, Press, Read, Reason,
-    Report, SwipeRead, Type, TypeRead, Unpicked,
+    Basis, Connect, Device, Direction, Expect, Field, MayStart, Method, Picker, Point, Press, Read,
+    Reason, Report, SwipeRead, Type, TypeRead, Unpicked,
     tree::{Orientation, RawTree, Tree},
 };
 use std::time::Duration;
@@ -23,11 +23,18 @@ enum Again {
 }
 
 impl<C: Connect> Worker<C> {
-    pub(super) async fn swipe_read(&mut self, swipe: SwipeRead) -> Result<Report, Reason> {
-        let path = path(swipe.direction)?;
-        let expect = match self.read_again(swipe.how, &swipe.seen, None).await? {
-            Again::Same(expect, ..) => expect,
+    pub(super) async fn swipe_read(
+        &mut self,
+        swipe: SwipeRead,
+        may_start: Option<MayStart>,
+    ) -> Result<Report, Reason> {
+        let (expect, shown) = match self.read_again(swipe.how, &swipe.seen, None).await? {
+            Again::Same(expect, shown, _) => (expect, shown),
             Again::Other(report) => return Ok(*report),
+        };
+        let path = match may_start {
+            Some(may_start) => path_from(&shown.tree, swipe.direction, may_start)?,
+            None => path(swipe.direction, 0.0)?,
         };
         self.basis = Some(Basis::Tree);
         self.gesture(&expect, &path).await?;
@@ -172,7 +179,9 @@ impl<C: Connect> Worker<C> {
                 let screen = &shown.tree.screen;
                 match screen.orientation {
                     Some(Orientation::Portrait) if screen.width <= screen.height => {}
-                    None => return Err(Reason::OrientationUnknown),
+                    None | Some(Orientation::UpsideDown) => {
+                        return Err(Reason::OrientationUnknown);
+                    }
                     _ => return Err(Reason::Landscape),
                 }
                 // The same as for a tap by name.
@@ -232,7 +241,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         direction: Direction,
     ) -> Result<(), Reason> {
-        self.gesture(expect, &path(direction)?).await
+        self.gesture(expect, &path(direction, 0.0)?).await
     }
 }
 
@@ -250,10 +259,26 @@ fn found_in(raw: RawTree, text: &str, how: &Read) -> Option<Found> {
     })
 }
 
-fn path(direction: Direction) -> Result<Vec<(Point, Duration)>, Reason> {
+/// The first of a few that begin where it is allowed.
+fn path_from(
+    tree: &Tree,
+    direction: Direction,
+    mut may_start: MayStart,
+) -> Result<Vec<(Point, Duration)>, Reason> {
+    for shift in SWIPE_SHIFTS {
+        let path = path(direction, shift)?;
+        if may_start(tree, path[0].0) {
+            return Ok(path);
+        }
+    }
+    Err(Reason::NotPicked("no swipe may begin here".into()))
+}
+
+/// It begins nearer to the middle by `shift`, and is as long as ever.
+fn path(direction: Direction, shift: f64) -> Result<Vec<(Point, Duration)>, Reason> {
     let (from, to) = match direction {
-        Direction::Down => SWIPE,
-        Direction::Up => (SWIPE.1, SWIPE.0),
+        Direction::Down => (SWIPE.0 - shift, SWIPE.1 - shift),
+        Direction::Up => (SWIPE.1 + shift, SWIPE.0 + shift),
     };
     (0..=SWIPE_FRAMES)
         .map(|i| {
