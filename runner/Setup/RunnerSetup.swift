@@ -8,32 +8,41 @@ struct RunnerSetup: App {
     }
 }
 
+extension PhoneSupport {
+    @MainActor static var current: Self {
+        #if targetEnvironment(simulator)
+        let simulator = true
+        #else
+        let simulator = false
+        #endif
+        return Self(iPhone: UIDevice.current.userInterfaceIdiom == .phone && UIDevice.current.model == "iPhone",
+                    majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                    simulator: simulator)
+    }
+}
+
 private struct SetupView: View {
     @Environment(\.scenePhase) private var phase
     @State private var wifi: Bool?
     @State private var monitor: NWPathMonitor?
     @State private var check = ScreenCheck()
 
-    private var supported: Bool {
-        #if targetEnvironment(simulator)
-        false
-        #else
-        UIDevice.current.userInterfaceIdiom == .phone
-            && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
-        #endif
-    }
+    private let supported = PhoneSupport.current.supported
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("On this iPhone alone") {
-                    NavigationLink("Try one button in this app") { LocalTrial() }
-                    Text("You can run a local action here. Controlling other apps needs a computer.")
+                    if supported {
+                        NavigationLink("Try one button in this app") { LocalTrial() }
+                        Text("This action works inside Runner Setup only.")
+                    } else {
+                        Text("Local actions and runner checks need a physical iPhone running iOS 27 or later.")
+                    }
                 }
 
                 Section("Computer setup") {
-                    Text(supported ? "This iPhone meets the iOS 27 minimum."
-                                   : "Use an iPhone running iOS 27 or later.")
+                    if supported { Text("This iPhone meets the iOS 27 minimum.") }
                     Text("First pairing needs a computer. This app can’t start a runner by itself.")
                     Text("Model support is unknown. The iPhone 18 family isn’t supported yet.")
                 }

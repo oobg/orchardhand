@@ -12,6 +12,7 @@ private final class Counter: UIStackView, CounterControl {
         spacing = 8
         label.font = .preferredFont(forTextStyle: .largeTitle)
         label.adjustsFontForContentSizeCategory = true
+        label.isUserInteractionEnabled = true
         label.textAlignment = .center
         label.text = "0"
         label.accessibilityLabel = "Count"
@@ -29,11 +30,32 @@ private final class Counter: UIStackView, CounterControl {
 
     required init(coder: NSCoder) { fatalError("Use init()") }
 
+    private func visible(_ view: UIView, in window: UIWindow) -> Bool {
+        let frame = view.convert(view.bounds, to: window)
+        var area = window.safeAreaLayoutGuide.layoutFrame
+        var ancestor: UIView? = view
+        while let current = ancestor {
+            guard !current.isHidden, current.alpha == 1 else { return false }
+            if let scroll = current as? UIScrollView {
+                guard !scroll.isDragging, !scroll.isDecelerating else { return false }
+                let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
+                area = area.intersection(scroll.convert(viewport, to: window))
+            } else if current.clipsToBounds {
+                area = area.intersection(current.convert(current.bounds, to: window))
+            }
+            ancestor = current.superview
+        }
+        return exposed(frame, within: area) { point in
+            guard let target = window.hitTest(point, with: nil) else { return false }
+            return target === view || target.isDescendant(of: view)
+        }
+    }
+
     var displayedCount: Int? {
-        guard let window, window.windowScene?.activationState == .foregroundActive,
-              !isHidden, button.isEnabled, let text = label.text,
-              window.bounds.contains(label.convert(label.bounds, to: window)),
-              window.bounds.contains(button.convert(button.bounds, to: window)) else { return nil }
+        guard PhoneSupport.current.supported, let window, window.isKeyWindow,
+              window.windowScene?.activationState == .foregroundActive,
+              button.isEnabled, let text = label.text,
+              visible(label, in: window), visible(button, in: window) else { return nil }
         return Int(text)
     }
 
@@ -51,24 +73,28 @@ private struct CounterView: UIViewRepresentable {
 struct LocalTrial: View {
     @Environment(\.scenePhase) private var phase
     @State private var counter = Counter()
-    @State private var control = LocalControl()
+    @State private var control = LocalControl(supported: PhoneSupport.current.supported)
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Only this app’s counter can change. No computer, network, pairing or screen capture is needed.")
-                CounterView(counter: counter)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(control.result.message)
-                Text("Allow this app to press Add one in three seconds and read the count again. Stop cancels a pending press. It can’t undo a press.")
-                Button("Allow one press") { control.allowOnce(counter) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(control.active || phase != .active)
-                Text(control.active ? "Local session open. Stop to close it."
-                                    : "No local session. No other apps are connected here.")
+        VStack {
+            // Keep both the number and the button out of the scrolling instructions.
+            CounterView(counter: counter)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(control.result.message)
+                    Text("Only this app’s counter can change. No computer, network, pairing or screen capture is needed.")
+                    Text("Allow this app to press Add one in three seconds and read the count again. Stop cancels a pending press. It can’t undo a press.")
+                    Button("Allow one press") { control.allowOnce(counter) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(control.active || phase != .active)
+                    Text(control.active ? "Local session open. Stop to close it."
+                                        : "No local session. No other apps are connected here.")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
         }
         .navigationTitle("Try one button")
         .navigationBarTitleDisplayMode(.inline)

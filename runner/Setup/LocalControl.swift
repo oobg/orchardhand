@@ -1,5 +1,26 @@
+import CoreGraphics
 import Foundation
 import Observation
+
+struct PhoneSupport {
+    let iPhone: Bool
+    let majorVersion: Int
+    let simulator: Bool
+
+    var supported: Bool { iPhone && majorVersion >= 27 && !simulator }
+}
+
+// A frame can fit in the window but be clipped by an ancestor or be under
+// the navigation bar. Check both geometry and the actual touch targets.
+func exposed(_ frame: CGRect, within visibleArea: CGRect, hits: (CGPoint) -> Bool) -> Bool {
+    guard frame.width >= 2, frame.height >= 2, visibleArea.contains(frame) else { return false }
+    for x in [frame.minX + 1, frame.midX, frame.maxX - 1] {
+        for y in [frame.minY + 1, frame.midY, frame.maxY - 1] {
+            guard hits(CGPoint(x: x, y: y)) else { return false }
+        }
+    }
+    return true
+}
 
 // A session can address only this app's own counter. No socket, test
 // host, input coordinates or global accessibility permission.
@@ -27,6 +48,12 @@ final class LocalControl {
         }
     }
 
+    private let supported: Bool
+
+    init(supported: Bool) {
+        self.supported = supported
+    }
+
     private(set) var result = Result.idle
     private var session: UUID?
     private var task: Task<Void, Never>?
@@ -37,7 +64,7 @@ final class LocalControl {
         _ counter: CounterControl,
         wait: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(3)) }
     ) -> Task<Void, Never>? {
-        guard !active else { return nil }
+        guard supported, !active else { return nil }
         guard let before = counter.displayedCount, before < Int.max else {
             result = .unavailable
             return nil
