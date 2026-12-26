@@ -3985,3 +3985,83 @@ async fn a_run_stops_at_a_name_that_is_unclear_or_risky() {
         assert_eq!(answer.choices.len(), if name == "12" { 2 } else { 0 });
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_leads_to_another_app_says_so_and_ends_the_run() {
+    let with_back = || {
+        let (phone, folder) = with_keypad();
+        let mut tree = keypad();
+        tree.elements[2].frame = Some([20.0, 50.0, 40.0, 40.0]);
+        phone.at().tree = Some(tree);
+        (phone, folder)
+    };
+    for (app, name) in [
+        ("com.example.other", Some("com.example.other")),
+        (BANK, None),
+    ] {
+        for is_run in [false, true] {
+            let (phone, folder) = with_back();
+            phone.at().on_lift = Some(Box::new(|phone| phone.front = Front::App(app.into())));
+            let mut session = start(&phone, &folder);
+            let request = match is_run {
+                false => named("Save", None, None),
+                true => batch(vec![
+                    name_step("Save", None),
+                    name_step("7", Some(Kind::Button)),
+                ]),
+            };
+            let answer = ask(&mut session, request).await;
+            let reason = answer.reason.as_ref().unwrap();
+            assert_eq!(reason.code.as_str(), "other_app", "{reason:?}");
+            assert_eq!(phone.taps(), 1);
+            let said = serde_json::to_string(&answer).unwrap();
+            assert!(!said.contains(BANK), "{said}");
+            assert!(!reason.message.contains(app));
+            assert_eq!(answer.outcome, Ending::Sent);
+            assert_eq!(answer.done, is_run.then_some(0));
+            if !is_run {
+                assert_eq!(answer.app.as_deref(), name);
+            }
+        }
+    }
+    let (phone, folder) = with_back();
+    let answer = ask(&mut start(&phone, &folder), named("Save", None, None)).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert!(answer.reason.is_none(), "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_wait_does_not_confirm_the_destination_of_a_tap() {
+    let (phone, folder) = with_keypad();
+    phone.at().on_lift = Some(Box::new(|p| {
+        p.front = Front::App("com.example.other".into())
+    }));
+    let run = batch(vec![
+        name_step("Save", None),
+        Move::Wait { seconds: 0.5 },
+        open_step(APP),
+    ]);
+    let answer = ask(&mut start(&phone, &folder), run).await;
+    assert_eq!(answer.reason.unwrap().code, "other_app");
+    assert_eq!(answer.done, Some(0));
+    assert_eq!(phone.taps(), 1);
+    assert!(phone.at().launched.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_can_return_before_the_new_app_is_known() {
+    let (phone, folder) = with_keypad();
+    phone.at().on_lift = Some(Box::new(|p| {
+        p.front = Front::App(BANK.into());
+        p.front_time = Duration::from_secs(3);
+    }));
+    let mut request = named("Save", None, None);
+    if let Request::TapNamed { wait, .. } = &mut request {
+        *wait = Wait::Sent;
+    }
+    let answer = ask(&mut start(&phone, &folder), request).await;
+    assert_eq!(phone.taps(), 1);
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert!(answer.reason.is_none());
+    assert!(!serde_json::to_string(&answer).unwrap().contains(BANK));
+}

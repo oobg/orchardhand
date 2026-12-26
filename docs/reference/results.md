@@ -59,6 +59,7 @@ reopening an app has to wait.
 | `NoExpectedApp` | Name the app the input is for |
 | `WrongApp` | Another app is in front, or the iPhone is locked |
 | `NotInFront` | The app was opened but is not in front |
+| `OtherApp` | The tap went out, and another app is in front now. `Report::front` says which |
 | `NotMoved` | The button went out, but the iPhone is still somewhere else |
 | `NoEarlierApp` | No earlier app was seen, so there is none to go back to. Open one by name |
 | `AppNotChecked` | Sent, but nobody could check the app in front |

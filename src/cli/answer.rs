@@ -617,6 +617,7 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            Reason::OtherApp => Code::OtherApp,
             // The caller looks for what is different.
             Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,

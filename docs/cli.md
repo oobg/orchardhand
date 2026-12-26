@@ -313,6 +313,12 @@ for people who cannot.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
+- **Another app after a tap.** When a tap in an app returns with a different app in front, the outcome stays
+  `sent` and the reason is `other_app`. The answer omits a protected app's name. Do not repeat the tap.
+  A run stops at that tap. `done` counts only the steps before it. A timed wait does not confirm a destination.
+  A run can still leave a protected app if the next step goes Home or opens an allowed app.
+  This uses the answer available when the tap returns. A later switch can be missed. Rapid sequences of coordinate
+  taps keep their own checks. The result does not tell you what received the tap or why the app changed.
 - **Say which screen you chose from:** `ohand tap --name OK --screen 7f3a9c21-12`. The number is in the first line of
   `ohand screen`. Then an `OK` of another dialog, which came since, is not tapped. **Without `--screen`, it is tapped**, because `ohand` only knows the screen from
   right before the tap. The last 8 screens are known, or fewer when many use the iPhone
