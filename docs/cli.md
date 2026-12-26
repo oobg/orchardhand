@@ -345,7 +345,8 @@ twice. The names are in `ohand screen`, and this needs no picture either.
 - Before every move, `ohand` asks for your rules again and checks the app in front.
 - It does not work with `--runner`, nor as a step of `run`.
 
-This was only tried with a pretend iPhone. On a real one, a slider was read, but not moved.
+On one iPhone 13 Pro Max it moved a slider to 0 and 100 exactly. Between them it can end one off, such as 39 instead of
+40, and says `partial` with the value. The refusals were only tried with a pretend iPhone.
 
 ## Short choices
 
@@ -1210,6 +1211,6 @@ one that can use your terminal could run this command, as said above.
 ## Missing for now
 
 - `logs` and `tree`.
-- `key` and swipes between two points in `run`.
+- `key` and `slide` in `run`.
 - Commands over the cable: `tap`, `type`, `open` and `screen` now reach the iPhone over Tailscale only. The old way over
   the cable could not check the app in front and replaced the clipboard.
