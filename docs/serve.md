@@ -269,6 +269,8 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
   connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
   begins again.
 - They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- A note from before an update of the app comes with the line that the agent has to check it on the screen first. See
+  [how that is noticed](cli.md#notes-about-an-app).
 - What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
 - It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
 - An agent does not hear that you have notes for other apps.
@@ -300,7 +302,6 @@ one empty password field, and never for Apple, money, browsers and password apps
   - If somebody logs in again while `ohand vault share` asks, nothing changes, and you run it again.
   - The rule is in `logged_in.json`, in the folder of `ohand`. Without that file, every app that a password went into is
     closed to all agents until you share it. Whoever can change the files in that folder can also undo the rule.
-  - The numbers of events (`seq`) go on for every agent. So one that hears nothing of an app can still count its events.
   - **After a login by a command, no agent can use the app**, because none of them asked for it.
   - An agent that may not use the app cannot log in to it either, also with an entry of its own.
   - `ohand view` and the commands on this computer show the app as before. An agent that can run `ohand` here sees it too.

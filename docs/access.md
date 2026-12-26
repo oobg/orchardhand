@@ -101,10 +101,10 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed` and `phone.locked` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
-Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands.
+Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
 A tap at a point and a scroll need a screenshot first. A tap by name, and a text without a screenshot, need both permissions. So an agent with only the control permission can only open apps.
 

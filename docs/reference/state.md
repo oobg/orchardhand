@@ -26,7 +26,7 @@ open by hand shows up with their next look. `at`, `age_ms` and `sure` alone make
 It starts no connection. Without one, it says that nothing is known and goes on when there is one.
 
 To run a program or to wait for a change, use the event [`screen.state`](events.md#wait-and-hooks). It says only that
-something else is known, not what.
+something else is known, not what. [`app.changed`](events.md#what-the-iphone-tells) says which app came.
 
 ## JSON
 
@@ -60,6 +60,7 @@ What nobody knows is `unknown`. `null` means that there is none.
 - `sure` is mostly `false`, because the screen is only watched while `ohand` is ready for input. A small change can be
   missed.
 - **While an `ohand login` runs, it stands still.** It says what was known before, with the same `at` and `age_ms`.
+  This does not reach an `ohand` with another folder that has its own connection to the same iPhone.
 - It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
 ## For agents

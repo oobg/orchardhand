@@ -19,7 +19,7 @@ use super::{
     rules::{Policy, Rules},
 };
 use crate::control::{
-    Changes, Front, Scene,
+    Changes, Front, Fronts, Scene,
     keys::Layout,
     tree::{Keys, Surface},
 };
@@ -28,7 +28,7 @@ use crate::control::{
 const VERSION: u32 = 1;
 const UNKNOWN: &str = "unknown";
 /// In the place of an app that the owner protects, or that could be such a one.
-const HIDDEN: &str = "hidden";
+pub(crate) const HIDDEN: &str = "hidden";
 /// Two presses of the Home button that are nearer than this can open the app switcher.
 const HOME_TWICE: Duration = Duration::from_secs(1);
 /// A reading that began this soon after an input may still show the screen from before.
@@ -251,6 +251,8 @@ struct Inner {
     keyboard_changed: Option<Instant>,
     /// Tells when the screen changes, and since when.
     watching: Option<(Changes, Instant)>,
+    /// Where the iPhone tells on its own what is in front.
+    fronts: Option<Fronts>,
     /// When a change could last go unnoticed, because something small always moved.
     flickered: Option<Instant>,
     home_went_down: Option<Instant>,
@@ -264,6 +266,20 @@ struct Switcher {
     under: Option<String>,
     /// `None` when an earlier process opened it.
     opened: Option<Instant>,
+}
+
+/// What somebody needs who tells others about changes.
+pub(crate) struct Signs {
+    /// `None` while the iPhone does not tell on its own.
+    pub fronts: Option<Fronts>,
+    /// The last answer about what is in front, and when it was asked for.
+    pub answer: Option<(Front, Instant)>,
+    /// When the last input went out.
+    pub sent: Option<Instant>,
+    /// What the screen does. `None` while nobody watches it.
+    pub scene: Option<Scene>,
+    /// When a change of the screen could last go unnoticed.
+    pub flickered: Option<Instant>,
 }
 
 impl Shown {
@@ -421,6 +437,24 @@ impl Shown {
         let ended = |(changes, _): &(Changes, _)| changes.has_changed().is_err();
         if inner.watching.as_ref().is_none_or(ended) {
             inner.watching = changes.map(|changes| (changes, Instant::now()));
+        }
+    }
+
+    /// The iPhone tells there from now on, or not any more.
+    pub(crate) fn hears(&self, fronts: Option<Fronts>) {
+        self.changing().fronts = fronts;
+    }
+
+    pub(crate) fn signs(&self) -> Signs {
+        let inner = self.inner();
+        let watching = inner.watching.as_ref().map(|(changes, _)| changes);
+        let is_on = |changes: &&Changes| changes.has_changed().is_ok();
+        Signs {
+            fronts: inner.fronts.clone().filter(|f| f.has_changed().is_ok()),
+            answer: inner.front.as_ref().map(|(f, asked)| (f.clone(), asked.at)),
+            sent: inner.sent,
+            scene: watching.filter(is_on).map(|changes| *changes.borrow()),
+            flickered: inner.flickered,
         }
     }
 
