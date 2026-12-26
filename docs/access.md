@@ -247,7 +247,8 @@ Nothing is shown only by a color or by something that moves:
 | A pale button: it does nothing now | The title says who has control | A screen reader says that it is not available |
 
 The page does not say each time that an agent begins or pauses, because that would never end. For that, let
-`ohand events --speak` run.
+`ohand events --speak` run. It also says when a command waits for your answer
+[in the terminal](reference/events.md#questions).
 
 In the terminal, colors only repeat what the words say. The one exception is the QR code of an invitation: `a` tells the
 same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothing of its own while an agent works.

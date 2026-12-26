@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use super::{read_aloud, reason::Code};
+use super::{question, read_aloud, reason::Code};
 use crate::{
     elements::Language,
     hooks,
@@ -77,6 +77,10 @@ const RETURNED: Words = Words::new(
     "에이전트가 다시 아이폰을 쓸 수 있습니다.",
 );
 const LOST: Words = Words::new("The connection is lost.", "연결이 끊겼습니다.");
+const ASKED: Words = Words::new(
+    "There is a question. Answer it in the terminal.",
+    "질문이 있습니다. 터미널에서 답하세요.",
+);
 pub const CLOSED: Words = Words::new("The connection was closed.", "연결을 닫았습니다.");
 
 const WINDOWS: &str = "Add-Type -AssemblyName System.Speech; \
@@ -96,6 +100,8 @@ pub enum News {
     Failed,
     Unclear,
     Agent(Act, Ended),
+    /// A command waits for the owner in a terminal.
+    Question,
     Refused(Words),
     Control(Words),
 }
@@ -117,6 +123,7 @@ impl News {
                 c if c == Code::IosAsks.as_str() => IOS_ASKS,
                 _ => REFUSED,
             }),
+            question::ASKED => Self::Question,
             "control.taken" => Self::Control(TAKEN),
             "control.returned" => Self::Control(RETURNED),
             "control.lost" => Self::Control(LOST),
@@ -159,7 +166,7 @@ impl Gathered {
             News::Failed => self.failed += 1,
             News::Unclear => self.unclear += 1,
             News::Agent(act, ended) => self.agents.add(act, ended),
-            News::Refused(_) | News::Control(_) => return,
+            News::Question | News::Refused(_) | News::Control(_) => return,
         }
         self.due.get_or_insert_with(|| Instant::now() + GATHER);
     }
@@ -229,6 +236,9 @@ pub async fn run(
     let mut urgent = VecDeque::new();
     let mut now: Option<(News, Instant)> = None;
     let mut last_refusal: Option<(Words, Instant)> = None;
+    // Nothing else makes a question go away, so it is said again when it was cut off.
+    let mut is_asked = false;
+    let mut last_question: Option<Instant> = None;
     let mut is_open = true;
     let mut has_warned = false;
     let mut warn = |voice: &_| {
@@ -243,6 +253,9 @@ pub async fn run(
                     voice.say(words.told_in(language), true);
                 }
                 now = Some((next, Instant::now()));
+            } else if std::mem::take(&mut is_asked) {
+                voice.say(ASKED.told_in(language), true);
+                now = Some((News::Question, Instant::now()));
             } else if gathered
                 .due
                 .is_some_and(|due| due <= Instant::now() || !is_open)
@@ -267,6 +280,20 @@ pub async fn run(
                     gathered = Gathered::default();
                     last_refusal = None;
                     if voice.can_stop() {
+                        is_asked |= matches!(now, Some((News::Question, _)));
+                        voice.stop();
+                        now = None;
+                    }
+                }
+                Some(News::Question) => {
+                    // Several in a row are one conversation.
+                    if last_question.is_some_and(|at| at.elapsed() < SAME) {
+                        continue;
+                    }
+                    last_question = Some(Instant::now());
+                    is_asked = true;
+                    let is_urgent = matches!(now, Some((News::Refused(_) | News::Control(_), _)));
+                    if voice.can_stop() && !is_urgent {
                         voice.stop();
                         now = None;
                     }
@@ -282,6 +309,7 @@ pub async fn run(
                     urgent.retain(|news| matches!(news, News::Control(_)));
                     urgent.push_back(refusal);
                     if voice.can_stop() && !matches!(now, Some((News::Control(_), _))) {
+                        is_asked |= matches!(now, Some((News::Question, _)));
                         voice.stop();
                         now = None;
                     }
@@ -650,6 +678,36 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_question_cuts_in_and_is_never_lost() {
+        const ASKS: &str = "There is a question. Answer it in the terminal.";
+        const NO: &str = "Refused. You protect this app.";
+        let voice = Pretend::default;
+        let cut = |words: &str| (words.to_owned(), false);
+        let said = hear(voice(), &[(0, News::Done), (1500, News::Question)]).await;
+        assert_eq!(said, [vec![cut("Done.")], whole(&[ASKS])].concat());
+        // The others are more urgent, but do not answer it.
+        for (news, words) in [(KEPT_OUT, NO), (MINE, "You have control.")] {
+            let said = hear(voice(), &[(0, News::Question), (500, news)]).await;
+            assert_eq!(said, [vec![cut(ASKS)], whole(&[words, ASKS])].concat());
+            let said = hear(voice(), &[(0, news), (500, News::Question)]).await;
+            assert_eq!(said, whole(&[words, ASKS]));
+        }
+        // What works goes on working.
+        let said = hear(voice(), &[(0, News::Started), (100, News::Question)]).await;
+        assert_eq!(said, whole(&[ASKS, "Working."]));
+        let many: Vec<_> = (0..20).map(|i| (i * 200, News::Question)).collect();
+        assert_eq!(hear(voice(), &many).await, whole(&[ASKS]));
+        let twice = [(0, News::Question), (6000, News::Question)];
+        assert_eq!(hear(voice(), &twice).await, whole(&[ASKS, ASKS]));
+        let shares = Pretend {
+            shares: true,
+            ..voice()
+        };
+        let all = [(0, News::Question), (100, KEPT_OUT)];
+        assert_eq!(hear(shares, &all).await, whole(&[ASKS, NO]));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_same_refusal_is_not_repeated_all_the_time() {
         let many: Vec<_> = (0..20).map(|i| (i * 200, KEPT_OUT)).collect();
         assert_eq!(hear(Pretend::default(), &many).await.len(), 1);
@@ -709,12 +767,14 @@ mod tests {
             (40, News::Agent(Act::Tap, Ended::Sent)),
             (4000, KEPT_OUT),
             (9000, MINE),
+            (12_000, News::Question),
         ];
         let said = hear_in(Language::Korean, Pretend::default(), &all).await;
         let words = [
             "2개를 했습니다. 실패했습니다. 됐는지 알 수 없습니다. 에이전트가 한 번 눌렀습니다.",
             "거절했습니다. 보호한 앱입니다.",
             "아이폰을 되찾았습니다. 이제 에이전트는 쓸 수 없습니다.",
+            "질문이 있습니다. 터미널에서 답하세요.",
         ];
         assert_eq!(said, whole(&words));
     }

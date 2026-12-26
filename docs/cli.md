@@ -1054,7 +1054,7 @@ owner agreed. An agent only passes on that there is a new version.
 | --- | --- | --- |
 | In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
 | On the page on the iPhone | Not yet | Not yet |
-| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| By voice | Not yet. `ohand events --speak` only says [that there is a question](reference/events.md#questions), once `ohand update` asks | Not yet |
 | From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
 
 - The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.

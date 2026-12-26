@@ -74,7 +74,8 @@ A hook gets the event as one line of JSON on its standard input:
   `ohand wait` for `control.taken` and `control.returned` needs neither. For the others it starts no connection either. It
   waits until there is one, and says `unknown` at the end.
 
-While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets, and
+[questions in the terminal](#questions).
 
 ## What the iPhone tells
 
@@ -224,21 +225,41 @@ As JSON, one event looks like this. The values are made up.
 `reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
 At the end of a command, `labs` lists the [unfinished features](../cli.md#labs) that it used. It is missing when there were none.
 
+## Questions
+
+When a command waits for the owner's answer in a terminal, `ohand events` tells it, also while `ohand serve` runs:
+
+```json
+{"v":1,"at":"2026-01-02T03:04:05.678Z","type":"question.asked"}
+```
+
+- **It is no answer and no permission.** It only means that somebody has to look at the terminal.
+- It does not say what is asked, which command asks, or about which app. It has no `seq`.
+  So read the question in the terminal before you answer. You may not have started that command yourself.
+- Nothing tells how the question ended or that it did.
+- It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update` and `approve`. Not
+  yet for those of `ohand setup`, nor for the choice between several devices with the same name.
+- Questions that follow each other at once can be told as one. One that is open when `ohand events` starts is told too.
+- Hooks, `ohand wait` and `iphone_wait_event` do not have it, so no agent of `ohand serve` is told. A program that runs as
+  your user can read it, like all of `ohand events`.
+
 ## Spoken
 
 ```sh
 ohand events --speak
 ```
 
-The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. It never says the
-name of an app or typed text.
+The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. When a
+command [asks you something](#questions), it says "There is a question. Answer it in the terminal." It never says the
+question, the name of an app or typed text.
 
 - In a terminal it speaks Korean when the computer is set to Korean, and else English. `--speak=ko` and `--speak=en`
   choose. What it prints stays English, and so does `--json`.
 - Without a Korean voice it says so once in the terminal and speaks English. On Linux it cannot know that.
 - Commands never wait for the voice.
 - What ends within a second, or while the voice still speaks, is told together, like "3 done."
-- A refusal and a change of control cut in at once. The same refusal is not repeated within 5 seconds.
+- A refusal, a change of control and a question cut in at once. The same refusal is not repeated within 5 seconds, and
+  neither is a question. A question that was cut off is said again.
 - `ohand` only stops its own words. With `spd-say` it cannot, so there it finishes its sentence first. Refusals, changes of
   control and what went wrong can interrupt a screen reader there. "Working" and "Done" are left out while it speaks.
 - When the voice does not work, a warning comes once in the terminal.
