@@ -291,12 +291,14 @@ pub const MORE: &[More] = &[
             "For an event, the outcome is `came`, `already` when it was so before, `timed_out` or `unknown`. The exit code is 0, 0, 6 and 4.",
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
-            "So far ohand only notices `control.taken`, `control.returned` and `screen.state`. The others end with `unknown` at once.",
-            "`unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
+            "`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own, which it only does for about 30 seconds after an input. When it did not tell all the time, the outcome at the end is `unknown`.",
+            "`app` in an `app.changed` is a bundle ID, `hidden` for an app that the owner protects, or missing on the Home Screen. `after_input` says whether ohand sent an input in the 3 seconds before. That need not be the cause.",
+            "For `control.taken` and `control.returned`, `unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
         examples: &[
             "ohand wait control.returned",
             "ohand wait control.taken --timeout 30 --json",
+            "ohand wait app.changed --timeout 30 --json",
             "ohand wait --name Wi-Fi --value on --timeout 300",
         ],
         ..NONE
@@ -617,7 +619,7 @@ pub const MORE: &[More] = &[
             "ohand types the password a few keys at a time, once, and never repeats it. In between, and before Return, it reads the field again. If that is another one, it stops and says unknown, but the last few keys may be there.",
             "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
-            "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
+            "It never prints the password. But commands go on as usual after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out. Agents of `ohand serve` cannot use the app afterwards, until the owner allows that with `ohand vault share`.",
             "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
             "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
@@ -766,7 +768,7 @@ pub const MORE: &[More] = &[
             "`calc` finds each key by its name on the screen. When one is not there, nothing is pressed, and `ohand preset check calc` shows which.",
             "`web`, `maps` and `weather` open an app and press nothing. `sent` means that the app is in front, not that the page has loaded.",
             "A preset of the owner reads the screen before each step. When it does not fit, nothing more is pressed, and the answer says at which step and what is there.",
-            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so.",
+            "needs_person means that a step may not be undone. Only a person at a terminal can agree to it. It can come in the middle, when only the screen says so. It also comes before anything is done when the last runs of a preset did not fit. Then tell the user, and do not try again.",
             "--walk says for each step of your preset whether a screen reader gets what it taps, and where it cannot go on. It taps like without it. It cannot tell where a screen reader is after something opens.",
         ],
         examples: &[
@@ -1024,9 +1026,23 @@ pub const MORE: &[More] = &[
         notes: &[
             "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
             "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one, or lets another name of the same item be typed again at once.",
-            "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
+            "From then on, everyone who can run ohand here can have it typed into that app. With --agent it is only for that agent on the MCP server, as long as it stays connected, and not for commands.",
+            "It can show on the iPhone afterwards. Then the agent that logged in can see it, and so can the commands and the page of `ohand view`. Other agents of `ohand serve` cannot use that app until `ohand vault share`.",
+            "Only for apps that always log in to the same service. If the server can be chosen in the app, the password could go to another one.",
         ],
-        examples: &["ohand vault allow Shop --app com.example.shop"],
+        examples: &[
+            "ohand vault allow Shop --app com.example.shop",
+            "ohand vault allow Shop --app com.example.shop --agent a1b2c3d4",
+        ],
+        ..NONE
+    },
+    More {
+        command: "vault share",
+        notes: &[
+            "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
+            "After a login with the vault, only the agent that asked for it can use that app over `ohand serve`. This lets every agent use it again, until the next login.",
+        ],
+        examples: &["ohand vault share com.example.shop"],
         ..NONE
     },
     More {
@@ -1077,6 +1093,9 @@ pub const MORE: &[More] = &[
     },
     More {
         command: "note restore",
+        notes: &[
+            "Also for a note that is marked because its app was updated: it says that the note is still right.",
+        ],
         examples: &["ohand note restore n3f9a"],
         ..NONE
     },
@@ -1373,9 +1392,9 @@ pub const MORE: &[More] = &[
         command: "hook add",
         notes: &[
             "Only the owner runs this.",
-            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or the name of an app.",
+            "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and it says `hidden` for one that you protect.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. They do not run for `app.changed` yet, and for `control.lost` only while `ohand serve` runs.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE
@@ -1449,8 +1468,17 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "number",
         "For `slide`: what the slider says now, in percent. Missing when it is not known",
     ),
+    (
+        "labs",
+        "array",
+        "Names of the unfinished features from `ohand labs` that this used. Missing when it used none",
+    ),
     ("done", "integer", "How many steps were done"),
-    ("apps", "array", "Objects with `name` and `bundle_id`"),
+    (
+        "apps",
+        "array",
+        "Objects with `name`, `bundle_id` and, when the iPhone says it, `version`",
+    ),
     (
         "choices",
         "array",

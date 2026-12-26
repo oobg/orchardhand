@@ -5,7 +5,8 @@ use super::{
     *,
 };
 use crate::{
-    cli::{own, setup::words::Language},
+    cli::{own, setup::words::Language, uses},
+    notices::{AfterInput, Kind, Side, Sight},
     serve::{shortcut::Door, voice},
 };
 
@@ -162,6 +163,72 @@ async fn a_preset_runs_by_its_name_and_approves_nothing() {
     let (state, said) = phone.say("good night").await;
     assert_eq!(state, "failed", "{said}");
     assert_eq!(server.phone.actions(), actions, "the app is protected");
+}
+
+#[tokio::test]
+async fn a_preset_that_went_on_not_fitting_waits_for_a_person_at_the_computer() {
+    let (both, phone) = heard(|_| {}).await;
+    let server = &both.server;
+    save(server, "good-night", PRESET);
+    let (dir, steps) = (server.store.dir(), [PRESET.to_owned()]);
+    let note = |went| uses::note(dir, "good-night", &steps, went, None).unwrap();
+    (0..3).for_each(|_| note(uses::Went::Differed(1)));
+    let (state, said) = phone.say("good night").await;
+    assert_eq!(state, "failed", "{said}");
+    assert!(said.contains("did not fit its app"), "{said}");
+    assert!(server.phone.actions().is_empty());
+    note(uses::Went::Worked);
+    assert_eq!(phone.say("good night").await.0, "done");
+}
+
+/// To be chosen for requests shows it nothing more than other agents see.
+#[tokio::test]
+async fn a_chosen_agent_hears_no_more_about_the_screen_than_others() {
+    let (both, _phone) = heard(|_| {}).await;
+    let server = &both.server;
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (blind, tokens) = connect(&server.store, control, &server.site.resource());
+    voice::choose(&server.store, &blind).unwrap();
+    for event in ["app.changed", "screen.changed", "phone.locked"] {
+        let asked = json!({ "event": event, "seconds": 1 });
+        let refused = server.call_as(Some(&tokens.access), "iphone_wait_event", asked);
+        assert_eq!(refused.send().await.unwrap().status(), 403, "{event}");
+    }
+
+    let shop = "com.example.shop";
+    let hears = async |event: &str, kind, from: Side, to: Side| {
+        let before = server.feed.listeners();
+        let asked = json!({ "event": event, "seconds": 2 });
+        let (heard, ()) = tokio::join!(result(server.call("iphone_wait_event", asked)), async {
+            wait_while!(server.feed.listeners() == before);
+            let after_input = AfterInput::Known(false);
+            server.feed.tell_seen(
+                kind,
+                Sight {
+                    from,
+                    to,
+                    after_input,
+                },
+            );
+        });
+        assert!(!heard.to_string().contains(shop), "{heard}");
+        heard["structuredContent"]["event"].clone()
+    };
+    let there = || Side::App(shop.into());
+    crate::cli::logins::screens::close(server.store.dir(), shop, None).unwrap();
+    for is_protected in [false, true] {
+        if is_protected {
+            let protect = |s: &mut state::State| s.protected.insert(shop.into());
+            server.store.update(protect).unwrap();
+        }
+        let came = hears("app.changed", Kind::AppChanged, Side::Home, there()).await;
+        assert_eq!(came["app"], "hidden", "{came}");
+        let moved = hears("screen.changed", Kind::ScreenChanged, there(), there()).await;
+        assert_eq!(moved, Value::Null);
+    }
 }
 
 #[tokio::test]

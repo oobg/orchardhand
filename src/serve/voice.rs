@@ -856,6 +856,10 @@ impl Voice {
         if !own.blanks().is_empty() {
             return Err(Said::NeedsValue(preset.into()));
         }
+        // The run would refuse it too, but could not say why.
+        if own::is_doubted(&dir, preset, &own) {
+            return Err(Said::NotFitting(preset.into()));
+        }
         let address = self.address.clone().ok_or(Said::Pretend)?;
         if let Some(running) = &board.running {
             let name = running.preset.clone();

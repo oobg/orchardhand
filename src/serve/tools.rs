@@ -9,10 +9,18 @@ use std::{
 use axum::http::request::Parts;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::{
-    ServerHandler,
-    handler::server::{common::Extension, router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    ErrorData, RoleServer, ServerHandler,
+    handler::server::{
+        common::{Extension, reject_cursor},
+        router::tool::ToolRouter,
+        wrapper::Parameters,
+    },
+    model::{
+        CacheScope, CallToolResult, ContentBlock, Implementation, ListToolsResult,
+        PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    },
     schemars::{self, JsonSchema},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -20,7 +28,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Caller, DISCONNECTED},
+    access::{Access, Caller, DISCONNECTED},
     desk::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
@@ -36,9 +44,10 @@ use crate::{
     app_link::Given,
     cli::{
         alias::check_name,
-        answer::Why,
+        answer::{Ending, Why},
         own::By,
         reason::Code,
+        rules::Rules,
         runs::{self, Agent, Kept, Run},
         screen_state::ScreenState,
         setup::words::{Line, Words},
@@ -143,6 +152,24 @@ struct Status {
     iphone: Health,
     /// Only a hint, `age_ms` old. It does not count as a look for your next input.
     screen: ScreenState,
+}
+
+/// Nothing about the screen, and no times.
+#[derive(Debug, Serialize)]
+struct LoggedIn {
+    outcome: Outcome,
+    /// Why not, or what you still have to check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LogIn {
+    /// The name that the user gave you. There is no list of names.
+    entry: String,
+    /// Press Return afterwards.
+    #[serde(default)]
+    submit: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -879,6 +906,7 @@ struct NextRequest {
 const LONGEST_WAIT: u32 = 45;
 /// The name of the tool.
 const WAIT: &str = "iphone_wait_event";
+const LOGIN: &str = "iphone_login";
 /// Of all agents together. Each holds a connection, and one device has 48 of them.
 const MOST_WAITING: usize = 24;
 /// How often it looks whether the user disconnected the agent that waits.
@@ -1168,6 +1196,55 @@ impl Tools {
     }
 
     #[tool(
+        description = "Type the password of an entry that the user allowed you, for the one app \
+                       that it is for. You name the entry and never get the password. Open that \
+                       app and tap its password field first: it has to be empty and the only one. \
+                       The user may have to agree in the password vault. \"sent\" only means that \
+                       the keys went out, so look afterwards whether the app took it. It is typed \
+                       once: do not repeat it, and ask the user when it is refused. Do not try to \
+                       find the password out.",
+        annotations(title = "Log in", read_only_hint = false, idempotent_hint = false)
+    )]
+    async fn iphone_login(
+        &self,
+        Extension(parts): Extension<Parts>,
+        left: CancellationToken,
+        Parameters(LogIn { entry, submit }): Parameters<LogIn>,
+    ) -> CallToolResult {
+        let Some(caller) = parts.extensions.get::<Caller>().cloned() else {
+            return refused(UNCHECKED.into());
+        };
+        // It lets go of the iPhone and notes how it ended, also when nobody waits any more.
+        let (desk, gone) = (self.desk.clone(), CancellationToken::new());
+        let _gone = gone.clone().drop_guard();
+        let work = tokio::spawn(async move { desk.log_in(caller, entry, submit, gone).await });
+        let answer = tokio::select! {
+            biased;
+            () = left.cancelled() => return refused("the agent left".into()),
+            answer = work => answer,
+        };
+        let (outcome, detail) = match answer {
+            Ok(answer) => (
+                match answer.outcome {
+                    Ending::Sent => control::Outcome::Sent,
+                    Ending::NotSent => control::Outcome::NotSent,
+                    _ => control::Outcome::Unknown,
+                },
+                answer.reason.map(|why| why.message),
+            ),
+            Err(_) => (control::Outcome::Unknown, None),
+        };
+        let told = serde_json::json!(LoggedIn {
+            outcome: outcome.into(),
+            detail,
+        });
+        match outcome {
+            control::Outcome::Sent => CallToolResult::structured(told),
+            _ => CallToolResult::structured_error(told),
+        }
+    }
+
+    #[tool(
         description = "Do several steps in one request, without looking in between. For the keys of Calculator, \
                        for tapping a field and typing into it, and for other screens you know. Give names \
                        instead of points, and it needs no `capture`. It takes at most 45 seconds. It ends at the \
@@ -1318,8 +1395,12 @@ impl Tools {
 
     #[tool(
         description = "Wait until something happens, instead of asking again and again. It also \
-                       works while the user has control. For screen.state, iphone_status tells what is \
-                       known now. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       works while the user has control. app.changed says \"hidden\" for an app that \
+                       the user protects. after_input says whether an input went out in the 3 \
+                       seconds before, not that it was the cause. For screen.state, iphone_status \
+                       tells what is known now. The iPhone only tells of apps, the screen and the \
+                       lock for about 30 seconds after an input. The outcome is \"already\" when it \
+                       was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1356,11 +1437,26 @@ impl Tools {
                 sleep(STILL_THERE).await;
             }
         };
+        // Somebody else may have logged in to an app, and what happens in there is not told.
+        let hides = |app: &str| {
+            let closed = self.store.closed_to(caller);
+            let is_closed = closed.map(|apps| apps.iter().any(|a| a.eq_ignore_ascii_case(app)));
+            // The user may have protected it just now.
+            is_closed.unwrap_or(true) || self.store.is_protected(app) != Ok(false)
+        };
+        let rules = Rules::in_folder(self.store.dir().to_owned());
+        let mut known = self.desk.screen_for(&rules, caller);
+        let is_news = || {
+            let learns = known.learns(&self.desk.screen_for(&rules, caller));
+            let closed = self.store.closed_to(caller);
+            closed.is_ok_and(|apps| apps.is_empty()) || learns
+        };
+        let at_most = Duration::from_secs(seconds.into());
         let waited = tokio::select! {
             biased;
             () = left.cancelled() => return failed("the agent left"),
             () = disconnected => return failed(DISCONNECTED),
-            waited = self.feed.wait(event, Duration::from_secs(seconds.into())) => waited,
+            waited = self.feed.wait_for(event, at_most, hides, is_news) => waited,
         };
         if !self.may_hear(caller, event) {
             return failed(DISCONNECTED);
@@ -1618,7 +1714,10 @@ impl Tools {
         times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
         let notes = match answer.app() {
-            Some(app) => self.notes.tell(&self.store, caller, app).await,
+            Some(app) => {
+                let version = self.desk.version_of(app);
+                self.notes.tell(&self.store, caller, app, version).await
+            }
             None => None,
         };
         let mut result = match answer {
@@ -1839,5 +1938,29 @@ impl ServerHandler for Tools {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("ohand", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    /// Only who has an entry sees the tool for it.
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        reject_cursor(request.as_ref())?;
+        let parts = context.extensions.get::<Parts>();
+        let caller = parts.and_then(|parts| parts.extensions.get::<Caller>());
+        let may_log_in = caller.is_some_and(|caller| self.desk.may_log_in(caller));
+        let mut tools = ROUTER.list_all();
+        tools.retain(|tool| tool.name != LOGIN || may_log_in);
+        let version = context.protocol_version();
+        let has_hints = version.is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: has_hints.then_some(0),
+            cache_scope: has_hints.then_some(CacheScope::Private),
+        })
     }
 }

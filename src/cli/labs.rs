@@ -34,6 +34,30 @@ pub fn is_on(dir: &Path, lab: &Lab) -> bool {
     load(dir).is_ok_and(|on| on.contains(lab.name))
 }
 
+/// The labs that one command used, for its result, its event and the history. A lab asks here
+/// and not [`is_on`] at the place where it does something else than without it, so that one
+/// that is only turned on is not named.
+#[derive(Debug, Default)]
+pub struct Used(BTreeSet<&'static str>);
+
+impl Used {
+    pub fn tries(&mut self, dir: &Path, lab: &Lab) -> bool {
+        let is_on = is_on(dir, lab);
+        if is_on {
+            self.0.insert(lab.name);
+        }
+        is_on
+    }
+
+    /// The names, and begins again.
+    pub fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0)
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
+}
+
 /// What the owner turned on, also when this version does not have it any more.
 fn load(dir: &Path) -> Result<BTreeSet<String>> {
     match fs::read(dir.join(FILE)) {
@@ -123,6 +147,14 @@ mod tests {
         assert!(text.contains("one  on") && text.contains("two  off"));
         assert!(text.contains("It is slow."));
         assert!(switch(&dir, TWO, "three", true).is_err());
+
+        // Only what was asked for and is on counts as used, and only once.
+        let mut used = Used::default();
+        for (lab, is_on) in [(&TWO[0], true), (&TWO[0], true), (&TWO[1], false)] {
+            assert_eq!(used.tries(&dir, lab), is_on);
+        }
+        assert_eq!(used.take(), ["one"]);
+        assert!(used.take().is_empty());
 
         // A version without it can turn it off, but not on.
         switch(&dir, &[], "one", false).unwrap();

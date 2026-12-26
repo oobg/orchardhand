@@ -1082,7 +1082,7 @@ mod tests {
             (
                 "ohand vault",
                 &[
-                    "`allow`, `list`, `remove` 중에서",
+                    "`allow`, `share`, `list`, `remove` 중에서",
                     "`ohand vault list`",
                     "`ohand vault --help`",
                 ],

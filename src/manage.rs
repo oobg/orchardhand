@@ -735,8 +735,8 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
             let command = format!("{:?}", hook.command);
             let added = heard::hook_added(hook.id, &command, event.name(), language());
             println!("{added}");
-            if !event.is_known() {
-                eprintln!("{}", heard::hook_unknown(event.name(), language()));
+            if event.can_be_missed() {
+                println!("{}", heard::hook_can_miss(event.name(), language()));
             }
         }
         Hook::Remove { number } => {

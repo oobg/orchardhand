@@ -21,6 +21,8 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
   `good-night` is the same as "good night". For a name that is only similar, you hear that name, and nothing runs.
 - **What you say is a request and never an approval.** A preset with a step that asks you first does not run by voice.
   Neither does one that needs a text yet. Protected apps stay protected.
+- **A preset that [went on not fitting its app](../cli.md#your-own-presets) does not run by voice either.** You hear that,
+  and it works again after it worked once at the computer.
 - **"Stop the music" stops nothing.** A short sentence that begins or ends with "stop" and says something else goes to nobody,
   unless it is the name of a preset. You hear that you can say only "stop", or your request in other words.
   "Cancel my order" is a request and goes to your agent. "Cancel that" could mean what goes on now, so it goes to

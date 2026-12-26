@@ -319,6 +319,7 @@ pub async fn run(
         answer => answer?,
     };
     answer.done = Some(running.done);
+    answer.labs = running.asker.labs();
     answer.timing = running.timing;
     Ok(answer)
 }

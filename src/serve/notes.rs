@@ -13,11 +13,13 @@ use super::{
 use crate::cli::{
     notes::{self, Told, Unsaved},
     own::By,
+    uses::Version,
 };
 
 const NOT_USED: &str = "you can only write about an app that was in front in one of your answers. Give \
                         the bundle ID that the answer had";
 const NOT_SAVED: &str = "the note could not be saved on the user's computer";
+const UPDATED: &str = "(The app was updated since. Check this on the screen before you use it.)";
 /// After so many seconds, an agent gets the notes of an app again. A connection can last for
 /// many chats, and a new one knows nothing of the others.
 const FORGOTTEN: u64 = 12 * 60 * 60;
@@ -40,12 +42,19 @@ struct Known {
 
 impl Notes {
     /// The notes for an answer about this app, unless this agent got them not long ago. `app`
-    /// is what the iPhone said.
-    pub async fn tell(&self, store: &Store, caller: &Caller, app: &str) -> Option<String> {
+    /// is what the iPhone said. `version` is the one of the app, if it is known.
+    pub async fn tell(
+        &self,
+        store: &Store,
+        caller: &Caller,
+        app: &str,
+        version: Option<Version>,
+    ) -> Option<String> {
         let (this, store) = (self.clone(), store.clone());
         let (caller, app) = (caller.clone(), app.to_ascii_lowercase());
         // It reads files.
-        let telling = tokio::task::spawn_blocking(move || this.now(&store, &caller, &app));
+        let telling =
+            tokio::task::spawn_blocking(move || this.now(&store, &caller, &app, version.as_ref()));
         telling.await.ok()?
     }
 
@@ -90,7 +99,13 @@ impl Notes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn now(&self, store: &Store, caller: &Caller, app: &str) -> Option<String> {
+    fn now(
+        &self,
+        store: &Store,
+        caller: &Caller,
+        app: &str,
+        version: Option<&Version>,
+    ) -> Option<String> {
         // The owner may have changed the rules since the iPhone was asked.
         store.permit(caller, Need::Look).ok()?;
         if store.is_protected(app).unwrap_or(true) {
@@ -110,7 +125,7 @@ impl Notes {
             return None;
         }
         drop(known);
-        let notes = notes::for_agent(store.dir(), app);
+        let notes = notes::for_agent(store.dir(), app, version);
         if notes.is_empty() {
             return None;
         }
@@ -127,7 +142,9 @@ impl Notes {
         drop(known);
         if !is_noted {
             // Also when the agent has them already, because it can still consult them.
-            notes::note_use(store.dir(), &notes);
+            notes::note_use(store.dir(), &notes, version);
+        } else {
+            notes::note_updated(store.dir(), &notes, version);
         }
         (!is_told).then(|| text(app, &notes))
     }
@@ -161,10 +178,15 @@ fn text(app: &str, notes: &[Told]) -> String {
         (false, "Written by the user:"),
         (true, "Written by an agent and accepted by the user:"),
     ] {
+        // The mark comes first, so that no text can look like one.
+        let line = |note: &Told| match note.is_doubted {
+            true => format!("\n- {UPDATED} {}", note.text),
+            false => format!("\n- {}", note.text),
+        };
         let mut notes = notes.iter().filter(|note| note.by_agent == by_agent);
         if let Some(first) = notes.next() {
-            text += &format!("\n{who}\n- {}", first.text);
-            text.extend(notes.map(|note| format!("\n- {}", note.text)));
+            text += &format!("\n{who}{}", line(first));
+            text.extend(notes.map(line));
         }
     }
     text

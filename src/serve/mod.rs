@@ -11,7 +11,7 @@
 
 pub mod access;
 pub mod begin;
-mod broken;
+pub(crate) mod broken;
 pub mod certificate;
 pub(crate) mod clients;
 mod commands;
@@ -270,8 +270,9 @@ pub async fn run_until<C: Connect>(
         match Listener::open(store.dir()) {
             Ok(listener) => {
                 let (desk, dir, stop) = (desk.clone(), store.dir().to_owned(), stop.clone());
+                let feed = gate.feed.clone();
                 commands.spawn(async move {
-                    commands::serve(listener, desk, &dir, address, stop).await;
+                    commands::serve(listener, desk, feed, &dir, address, stop).await;
                 });
             }
             Err(e) => {

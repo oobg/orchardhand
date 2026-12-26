@@ -212,6 +212,61 @@ async fn the_owner_sees_which_preset_stopped_fitting() {
     assert!(!dir.join("preset-uses/note.json").exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preset_that_stopped_fitting_needs_a_person_until_it_works_again() {
+    let (fits, differs) = (page(&[("New", BUTTON)]), page(&[("Write", BUTTON)]));
+    let on = Setup::new(std::slice::from_ref(&fits)).await;
+    let dir = &on.folder.0;
+    let steps = "tap --type button --name New";
+    Own::read(APP, steps).unwrap().save(dir, "note").unwrap();
+    let yes = on.person(true);
+    assert!(revealed::reveal(dir, "note", Some(&*yes)).await.unwrap());
+    let does = async |tree: &RawTree, person: Option<&Person>| {
+        on.phone.at().tree = Some(tree.clone());
+        let own = Own::load(dir, "note").unwrap();
+        own::run(dir, &on.address, &own, &[], false, person)
+            .await
+            .unwrap()
+    };
+    let is_refused = async || {
+        let launched = on.phone.at().launched.len();
+        let answer = does(&fits, None).await;
+        assert_eq!(on.phone.at().launched.len(), launched, "nothing is sent");
+        assert_eq!(code(&answer), "needs_person");
+        message(&answer).to_owned()
+    };
+    on.phone.at().version = Some("1.0".into());
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    // It is known for a day.
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    assert_eq!(on.phone.at().lists, 1);
+
+    for _ in 0..2 {
+        assert_eq!(code(&does(&differs, None).await), "screen_differs");
+        assert_eq!(revealed::list(dir).len(), 1);
+    }
+    assert_eq!(code(&does(&differs, None).await), "screen_differs");
+    assert!(is_refused().await.contains("the last 3 times"));
+    // Agents hear nothing of it, and what the owner chose stays.
+    assert!(revealed::list(dir).is_empty());
+    let listed = own::list_with_uses(dir)[0].1.clone();
+    assert!(listed.contains("not trusted until it works"), "{listed}");
+    assert_eq!(does(&fits, Some(&*yes)).await.outcome, Ending::Sent);
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    assert_eq!(revealed::list(dir).len(), 1);
+
+    // After an update, once is enough. An update alone changes nothing.
+    on.phone.at().version = Some("2.0".into());
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+    assert_eq!(code(&does(&differs, None).await), "screen_differs");
+    assert!(is_refused().await.contains("the app was updated"));
+    assert!(revealed::list(dir).is_empty());
+    let shown = own::show(dir, "note").unwrap();
+    assert!(shown.contains("the app was updated"), "{shown}");
+    assert_eq!(does(&fits, Some(&*yes)).await.outcome, Ending::Sent);
+    assert_eq!(does(&fits, None).await.outcome, Ending::Sent);
+}
+
 /// What is there now, what the owner says, and what the preset holds after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_similar_name_is_only_saved_after_the_owner_agrees() {

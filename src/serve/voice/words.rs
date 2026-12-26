@@ -63,6 +63,7 @@ pub enum Said {
     Waits(usize),
     Damaged(String),
     NeedsValue(String),
+    NotFitting(String),
     Pretend,
     Running(String),
     Busy(String),
@@ -115,6 +116,7 @@ impl Said {
             | Self::StopWhat
             | Self::Damaged(_)
             | Self::NeedsValue(_)
+            | Self::NotFitting(_)
             | Self::Pretend
             | Self::Busy(_)
             | Self::Failed(..) => State::Failed,
@@ -178,6 +180,10 @@ impl Said {
                     "Nothing was done. {name} needs a text, and that does not work by voice yet."
                 )
             }
+            Self::NotFitting(name) => format!(
+                "Nothing was done. {name} did not fit its app the last times. Run it once at the \
+                 computer. When it works there, it works by voice again."
+            ),
             Self::Pretend => "Nothing was done. The server uses a pretend iPhone.".into(),
             Self::Running(name) => {
                 format!("{name} is running. Ask for the status, or say stop.")
@@ -274,6 +280,10 @@ impl Said {
             }
             Self::NeedsValue(name) => format!(
                 "아무것도 하지 않았어요. {name} 프리셋에는 넣을 글이 필요한데, 아직 말로는 안 돼요."
+            ),
+            Self::NotFitting(name) => format!(
+                "아무것도 하지 않았어요. {name} 프리셋이 요즘 앱 화면과 맞지 않았어요. 컴퓨터에서 한 번 \
+                 실행해 주세요. 잘 되면 다시 말로 할 수 있어요."
             ),
             Self::Pretend => "아무것도 하지 않았어요. 서버가 가짜 아이폰을 쓰고 있어요.".into(),
             Self::Running(name) => {

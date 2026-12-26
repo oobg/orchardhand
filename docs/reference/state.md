@@ -26,7 +26,7 @@ open by hand shows up with their next look. `at`, `age_ms` and `sure` alone make
 It starts no connection. Without one, it says that nothing is known and goes on when there is one.
 
 To run a program or to wait for a change, use the event [`screen.state`](events.md#wait-and-hooks). It says only that
-something else is known, not what.
+something else is known, not what. [`app.changed`](events.md#what-the-iphone-tells) says which app came.
 
 ## JSON
 

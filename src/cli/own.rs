@@ -31,7 +31,8 @@ use super::{
     session::shown,
     setup::words::Language,
     terminal::{is_yes, typed_lines},
-    uses::{self, Went},
+    uses::{self, Doubt, Version, Went},
+    why,
 };
 
 use crate::{
@@ -61,6 +62,8 @@ const MOST_STEPS: usize = 30;
 /// How long the next page may take to appear.
 const PATIENCE: Duration = Duration::from_secs(8);
 const PAUSE: Duration = Duration::from_millis(300);
+/// For the version of an app, which nothing depends on. The run is over by then.
+const VERSION_PATIENCE: Duration = Duration::from_secs(2);
 /// How many names an answer lists when the wanted one is not there.
 const MOST_FOUND: usize = 20;
 /// Of a text on the screen, in a question.
@@ -524,6 +527,16 @@ fn seen(dir: &Path, name: &str, own: &Own) -> uses::Seen {
     uses::seen(dir, name, &own.lines, saved_at(dir, name))
 }
 
+/// Whether it went on not fitting its app, so that only a person at a terminal may run it.
+pub(crate) fn is_doubted(dir: &Path, name: &str, own: &Own) -> bool {
+    uses::doubt(dir, name, &own.lines).is_some()
+}
+
+/// Whether agents may hear of it, if the owner chose that.
+pub(super) fn is_offered(dir: &Path, name: &str, own: &Own) -> bool {
+    !is_away(dir, name, own) && !is_doubted(dir, name, own)
+}
+
 /// Adds how it went.
 fn about_with_uses(dir: &Path, (name, mut about): (String, String)) -> (String, String) {
     if let Ok(own) = Own::load(dir, &name) {
@@ -874,6 +887,7 @@ impl Running<'_> {
     fn finish(&mut self, mut answer: Answer) -> Ended {
         answer.done = Some(self.done);
         answer.timing = std::mem::take(&mut self.timing);
+        answer.labs = self.asker.labs();
         answer.text = None;
         Ended::Answered(Box::new(answer))
     }
@@ -1073,7 +1087,7 @@ async fn go_through(
     match ended {
         Ended::Answered(answer) => {
             if let Some(name) = &own.name {
-                note(dir, name, own, &answer, running.differed);
+                running.note(name, &answer).await;
                 if let (Some(fix), Some(person)) = (running.fix, person) {
                     match fix.propose(dir, name, own, person).await {
                         Ok(yes) => complain!("{}", asked::changed(name, yes, person.language)),
@@ -1087,20 +1101,38 @@ async fn go_through(
     }
 }
 
-/// `differed`: the step that did not fit, if that is why it stopped.
-fn note(dir: &Path, name: &str, own: &Own, answer: &Answer, differed: Option<usize>) {
-    let went = match differed {
-        Some(at) => Went::Differed(at + 1),
-        None if answer.outcome == Ending::Sent => Went::Worked,
-        // That is not about the preset, such as a protected app or a lost connection.
-        None => Went::Tried,
-    };
-    if let Err(why) = uses::note(dir, name, &own.lines, went) {
-        complain!("warning: cannot remember how {name} went: {why}");
-    }
-}
-
 impl Running<'_> {
+    async fn note(&mut self, name: &str, answer: &Answer) {
+        let went = match self.differed {
+            Some(at) => Went::Differed(at + 1),
+            None if answer.outcome == Ending::Sent => Went::Worked,
+            // That is not about the preset, such as a protected app or a lost connection.
+            None => Went::Tried,
+        };
+        let (dir, lines) = (self.asker.dir, &self.own.lines);
+        let version = match uses::needs_version(dir, name, lines, went) {
+            true => self.version().await,
+            false => None,
+        };
+        if let Err(why) = uses::note(dir, name, lines, went, version.as_ref()) {
+            complain!("warning: cannot remember how {name} went: {why}");
+        }
+    }
+
+    /// `None` when the iPhone did not answer, or the owner has control by now. It goes on
+    /// with its list of apps when nobody waits for it any more.
+    async fn version(&mut self) -> Option<Version> {
+        let asked = tokio::time::timeout(VERSION_PATIENCE, self.asker.ask(&Request::Apps));
+        let mut apps = asked.await.ok()?.ok()?.apps?.into_iter();
+        let app = apps.find(|app| app.bundle_id == self.own.app);
+        Some(Version(app.and_then(|app| app.version)))
+    }
+
+    fn doubt(&self) -> Option<Doubt> {
+        let name = self.own.name.as_ref()?;
+        uses::doubt(self.asker.dir, name, &self.own.lines)
+    }
+
     async fn go(
         &mut self,
         values: &[String],
@@ -1116,6 +1148,17 @@ impl Running<'_> {
             && let Some(at) = (0..own.steps.len()).find(|at| own.asks_at(*at))
         {
             return Err(self.refuse(at, Code::NeedsPerson, NEEDS));
+        }
+        // It can stop halfway again, so a person has to see that.
+        if let Some(doubt) = self.doubt() {
+            let Some(person) = person else {
+                let why = match doubt {
+                    Doubt::Often(times) => why::PRESET_NOT_FITTING.text(&[&times.to_string()]),
+                    Doubt::Updated => why::PRESET_APP_UPDATED.text(&[]),
+                };
+                return Err(self.refuse(own.steps.len(), Code::NeedsPerson, &why));
+            };
+            complain!("{}", asked::doubted(doubt, person.language));
         }
         let open = Request::Open {
             app: own.app.clone(),

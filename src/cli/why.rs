@@ -157,6 +157,12 @@ whys! { ALL:
     NO_COMMAND
         "there is no command or alias {0}. `ohand help` lists the commands, `ohand alias list` your own names"
         "`{0}` 명령은 없습니다. 모든 명령은 `ohand help` 명령으로 볼 수 있습니다.";
+    PRESET_NOT_FITTING
+        "nothing was sent, because this preset did not fit the screen the last {0} times. Run it once at a terminal. It is trusted again when it works"
+        "이 프리셋이 최근 {0}번 이어서 화면과 맞지 않아 아무것도 보내지 않았습니다. 사람이 터미널에서 한 번 실행해 주세요. 잘 되면 다시 믿고 씁니다.";
+    PRESET_APP_UPDATED
+        "nothing was sent, because the app was updated and this preset does not fit it any more. Run it once at a terminal. It is trusted again when it works"
+        "앱이 새 버전으로 바뀐 뒤 이 프리셋이 화면과 맞지 않아 아무것도 보내지 않았습니다. 사람이 터미널에서 한 번 실행해 주세요. 잘 되면 다시 믿고 씁니다.";
     POINT_HAS_TWO
         "a point has two numbers, such as 0.5 0.25"
         "점은 숫자 두 개로 씁니다. 예를 들어 `ohand tap 0.5 0.25`처럼 쓰세요.";
