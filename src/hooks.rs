@@ -799,14 +799,11 @@ pub(crate) mod tests {
     async fn a_slow_hook_for_the_screen_holds_up_no_other_and_gets_only_the_newest() {
         let store = temporary();
         let dir = store.dir().to_owned();
-        let [slow, taken] = ["slow", "taken"].map(|name| dir.join(name));
+        // A file with the name "taken" would mean that the owner has control.
+        let [slow, quick] = ["slow", "quick"].map(|name| dir.join(name));
         fs::create_dir(&slow).unwrap();
-        // Without rules that can be read, no app has a name.
-        store
-            .update(|s| s.protect("com.example.Bank".into()))
-            .unwrap();
         add(&dir, Kind::AppChanged, hook("keep", &slow)).unwrap();
-        add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
+        add(&dir, Kind::Taken, hook("copy", &quick)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
         let longest = Duration::from_secs(3);
         let running = run_for(dir.clone(), feed.listen_for_hooks(), longest);
@@ -835,7 +832,7 @@ pub(crate) mod tests {
                 tokio::task::yield_now().await;
             }
         }
-        until(|| taken.exists().then_some(())).await;
+        until(|| quick.exists().then_some(())).await;
         assert_eq!(got().len(), 1);
         until(|| (got().len() == 2).then_some(())).await;
         assert!(got().iter().any(|text| text.contains("com.example.app200")));
