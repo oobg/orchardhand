@@ -4,7 +4,10 @@ A runner is an app on the iPhone that `ohand` calls over HTTP. It lists the visi
 of that without one too. **It has not been tried on a real iPhone**, only in a simulator and against a pretend one, and
 you have to sign it yourself.
 
-Without a runner you need none of this.
+To try one button on the iPhone itself, see [Runner Setup](runner-setup.md). It can also check a runner
+that you have already started on the iPhone’s loopback address.
+
+Without a runner you need none of this for the usual [computer setup](../start/first-start.md).
 
 ## Build and install, from a Mac with Xcode
 
