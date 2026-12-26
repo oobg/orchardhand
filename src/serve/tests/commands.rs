@@ -2475,7 +2475,7 @@ async fn the_page_shows_what_was_last_seen() {
     assert_eq!(hidden["screen"]["at"], "unknown");
 
     let take = window.post("/take").header("Origin", &window.origin);
-    assert_eq!(take.send().await.unwrap().status(), 200);
+    assert_eq!(take.send().await.unwrap().status(), 204);
     let taken = window.until(|now| now["control"] == "owner").await;
     assert_eq!(taken["screen"]["place"], "unknown");
 }
