@@ -7778,6 +7778,46 @@ async fn the_batch_says_why_nothing_is_shown() {
     }
 }
 
+/// Small parts of the Home Screen can go on moving, so only news can tell that no other app
+/// came. Right after connecting there is none yet.
+#[tokio::test(start_paused = true)]
+async fn the_first_picture_waits_for_the_first_news() {
+    let moving = Scene {
+        is_still: false,
+        ..STILL
+    };
+    let picture = async |after: Option<u64>, then: Option<Then>| {
+        let phone = phone();
+        at(&phone).front = Front::Home;
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(moving)));
+        at(&phone).before_picture = then;
+        match after {
+            Some(after) => telling_after(&phone, Duration::from_millis(after)),
+            None => at(&phone).heard = Some(watch::Sender::new(None)),
+        }
+        let control = start(&phone).keeping_out(vec!["com.example.bank".into()]);
+        let front = control.front().await.unwrap();
+        let started = Instant::now();
+        let shot = control.capture_of(front).await;
+        (shot.map(|_| ()), started.elapsed())
+    };
+    for after in [0, 500, 1500, 3000, 5000] {
+        let (shot, took) = picture(Some(after), None).await;
+        assert_eq!(shot, Ok(()), "{after}");
+        assert!(
+            took < Duration::from_millis(after + 5000),
+            "{after} {took:?}"
+        );
+    }
+    // An app that comes meanwhile is still noticed.
+    let to_bank: Then = |p| p.front = Front::App("com.example.bank".into());
+    assert!(picture(Some(3000), Some(to_bank)).await.0.is_err());
+    // And without any news, it still ends.
+    let (shot, took) = picture(None, None).await;
+    assert_eq!(shot, Err(Reason::ScreenMoved));
+    assert!(took < Duration::from_secs(12), "{took:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_comes_before_the_news_is_enough() {
     let run = async |tells: bool| {

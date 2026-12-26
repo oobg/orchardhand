@@ -8,7 +8,14 @@ com.apple.calculator  changes after a tap: 180 ms, slow 230 ms, measured 40 time
 com.apple.calculator  is still after a tap: 450 ms, slow 700 ms, measured 38 times
 ```
 
-The numbers above are made up. **Nothing uses these times yet**, and this was only tried with a pretend iPhone.
+The numbers above are made up. **No wait uses these times** ([why](#why-no-wait-uses-them)), and this was only tried with a pretend iPhone.
+
+After the apps come your tasks, which are [your presets](../cli.md#your-own-presets) and the runs with a name, from `ohand run --name` and `iphone_batch`:
+
+```text
+family   preset: 6.2 s now, 9.8 s at first, worked 14 times
+morning  run: 4.1 s, worked 3 times
+```
 
 ## What is measured
 
@@ -28,6 +35,13 @@ The numbers above are made up. **Nothing uses these times yet**, and this was on
 - **While `ohand serve` runs, the server measures**, both your commands and what agents do. The list does not say who used
   an app. The steps of `iphone_batch` count like those of `run`.
 
+For a task:
+
+- **Only a task that worked counts**, from its turn to its answer. The time that you take to answer a question in the terminal
+  does not count, and neither does `ohand do --walk`.
+- From the 6th time on, the middle one of the last 3 is beside the middle one of the first 3. Before that there is only one time.
+- A faster task does not prove that `ohand` got faster. The app, the network or a longer text can change it too.
+
 ## What is stored
 
 One file on this computer, `times.json`, that only your user can read. For each app it has the bundle ID and, for each
@@ -41,32 +55,29 @@ kind of time, three numbers: how many were measured, the middle one and a slow o
 - The file is for one iPhone. Saving another one, or another address, with `ohand use` or `ohand setup` deletes it.
 - The version of the app is not stored, because `ohand` does not read it yet. After an update the numbers follow slowly.
 
-`ohand forget` deletes the file, and what is being measured at that moment is not written any more. The next use of an app
-is measured again. `ohand stats off` deletes the file and stops measuring, until `ohand stats on`. Both work at once, also
+A second file, `task-times.json`, has the times of the tasks:
+
+- For each one its name, a count, at most 6 times in tenths of a second, and for a preset a mark that tells its steps from others.
+  **No step, no value and no app.** The names are the ones that `ohand preset list` and `ohand runs` show already.
+  A run that `ohand runs` has forgotten goes away with the next new name of a run.
+- With other steps, a preset begins again. A preset that you remove leaves nothing.
+- At most 100 presets and 100 runs with a name. The one that was not used for the longest time goes first.
+- It is a history too, so nothing is kept while the [history](../cli.md#history) is off. `ohand history clear` and
+  `ohand history off` delete it, and so does everything that deletes the other file.
+
+`ohand forget` deletes both files, and what is being measured at that moment is not written any more. The next use of an app
+is measured again. `ohand stats off` deletes both files and stops measuring, until `ohand stats on`. Both work at once, also
 while the server runs. Agents have no tool to read the times.
 
-If the file cannot be deleted, neither of the two saves another iPhone, and they say why. Otherwise the times of one iPhone
+If a file cannot be deleted, neither of the two saves another iPhone, and they say why. Otherwise the times of one iPhone
 would count for the other.
 
-## How it will be used
+## Why no wait uses them
 
-**Planned, not built** ([#82](https://github.com/oobg/orchardhand/issues/82)). It changes the control module, where other
-work is going on.
+The plan was to end the waits after a tap sooner. **It was measured and not built.** With an iPhone 13 Pro Max, ten taps on a
+button in Calculator with a picture of the result, in a debug build:
 
-1. **A learned time only changes how long a wait is, and only makes it shorter.** It never skips a look at the screen.
-   The wait is the slow value and half of it again, but never more than the fixed wait of today. It counts from 10
-   measurements on.
-2. **It never touches a safety check.** The app in front, protected apps, the lock, a still screen before a picture or a
-   second tap, and how long a picture counts stay as they are.
-3. **A shorter wait never claims more.** If no change was seen by then, the tap ends as `sent` and not as `no_change`.
-4. **It gets careful again by itself.** After a tap without a change, a change that comes too late, an app that is not in
-   front or an `unknown`, that time of that app is deleted. The fixed wait is back until there are 10 new measurements.
-   To notice a late change, the screen stream is still watched until the fixed limit of today.
-
-| Wait today | With a learned time |
-| --- | --- |
-| Up to 1 second for a change after a tap | `change` |
-| 1 second after opening an app, before the picture | `still`, once it is measured after opening too. The screen still has to be still |
-| Up to 1 second for the screen to be drawn, before the picture after a tap | `still`, in the same way |
-
-There is no wait to shorten for `open` yet, because an app counts as open as soon as the iPhone says so.
+- The fixed second before the picture counts cost nothing in any of them. The picture alone took 2.6 to 2.9 seconds, so the second
+  had passed.
+- The wait until the screen was drawn took 0.4 to 0.5 seconds in nine of them, of 8.5 to 8.9 seconds for the command. A shorter
+  one could give you a picture from before the tap.

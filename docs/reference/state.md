@@ -59,6 +59,8 @@ What nobody knows is `unknown`. `null` means that there is none.
   nothing is known.
 - `sure` is mostly `false`, because the screen is only watched while `ohand` is ready for input. A small change can be
   missed.
+- **While an `ohand login` runs, it stands still.** It says what was known before, with the same `at` and `age_ms`.
+  This does not reach an `ohand` with another folder that has its own connection to the same iPhone.
 - It does not keep the connection open. That closes 30 minutes after the last other command, however often you ask.
 
 ## For agents

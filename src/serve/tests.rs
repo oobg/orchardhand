@@ -39,6 +39,7 @@ mod commands;
 mod gates;
 pub(crate) mod invite;
 mod logins;
+mod presets;
 mod speed;
 mod times;
 mod typing;

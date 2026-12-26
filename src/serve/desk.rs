@@ -811,9 +811,16 @@ pub struct Desk {
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
     stopped: CancellationToken,
+    /// The iPhone of the commands. `None` for a pretend one.
+    iphone: Option<Address>,
 }
 
 impl Desk {
+    /// Whose times are measured.
+    pub(super) fn iphone(&self) -> Option<Address> {
+        self.iphone.clone()
+    }
+
     /// The connection that `phone` makes is opened at once and stays open. While
     /// the owner has control, that waits until an agent may ask for something.
     /// `home` is where the commands keep their rules, and the iPhone that they ask for.
@@ -860,6 +867,7 @@ impl Desk {
         let start = started.clone();
         let switcher = Memory::new(home.as_ref().map(|(folder, _)| folder.clone()));
         let reach = home.as_ref().map(|(_, address)| Reach::of(address));
+        let iphone = home.as_ref().map(|(_, address)| address.clone());
         let known = limits.clone();
         let shared = switcher.clone();
         let steps = Steps::default();
@@ -958,6 +966,7 @@ impl Desk {
             closing,
             released,
             stopped,
+            iphone,
         })
     }
 

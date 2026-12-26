@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,8 @@ use super::{
     alias::{check_name, plain},
     answer::{Ending, Why},
     reason::Code,
-    saved,
+    saved::{self, Address},
+    times::tasks::{self, Began, Kind},
 };
 use crate::{
     phone::{Error, Result},
@@ -113,12 +114,23 @@ pub struct Agent<'a> {
 type All = BTreeMap<String, Vec<Entry>>;
 
 /// A run that has the name for itself until it ends or this is dropped.
-#[derive(Debug)]
 pub struct Run {
     dir: PathBuf,
     key: String,
     lock: Option<fs::File>,
     state: State,
+    /// The iPhone whose times are measured, if any.
+    timed_on: Option<Address>,
+    began: Option<(Began, Instant)>,
+}
+
+/// Without the address of the iPhone.
+impl std::fmt::Debug for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("Run");
+        shown.field("key", &self.key).field("state", &self.state);
+        shown.finish_non_exhaustive()
+    }
 }
 
 fn now() -> u64 {
@@ -262,6 +274,13 @@ fn make_room(all: &mut All, owner: Option<&str>, now: u64) -> bool {
     true
 }
 
+/// Only names that are in the list have times.
+fn forget_times(dir: &Path, all: &All) {
+    if let Err(e) = tasks::keep_runs(dir, |key| all.contains_key(key)) {
+        eprintln!("warning: old names are still in `ohand stats`: {e}");
+    }
+}
+
 /// Only within a name. What was not sent did nothing, so it is forgotten first.
 fn forget_old(runs: &mut Vec<Entry>) {
     while runs.len() > KEPT {
@@ -350,6 +369,9 @@ impl Run {
                 );
                 return Ok(Err(Why::new(Code::TooManyNames, message)));
             }
+            if !all.contains_key(&key) {
+                forget_times(dir, all);
+            }
             let lock = try_lock(&lock_file(dir, &key)).map_err(failed)?;
             let lock = lock.ok_or_else(|| failed("its file is in use"))?;
             let runs = all.entry(key.clone()).or_default();
@@ -368,8 +390,16 @@ impl Run {
                 key: key.clone(),
                 lock: Some(lock),
                 state: State::Queued,
+                timed_on: None,
+                began: None,
             }))
         })
+    }
+
+    /// For `ohand stats`. Not with a pretend iPhone.
+    pub fn timed_on(mut self, iphone: Option<Address>) -> Self {
+        self.timed_on = iphone;
+        self
     }
 
     /// It has its turn now, so from here on it may do something.
@@ -386,6 +416,14 @@ impl Run {
             return;
         }
         self.state = state;
+        match state {
+            State::Running => {
+                let began = self.timed_on.take().map(Began::now);
+                self.began = began.map(|began| (began, Instant::now()));
+            }
+            State::Sent => self.note_time(),
+            _ => {}
+        }
         let changed = change(&self.dir, |all| {
             let runs = all.get_mut(&self.key).into_iter().flatten();
             for run in runs.filter(|run| run.state.is_open()) {
@@ -401,6 +439,18 @@ impl Run {
         if let Err(e) = changed {
             // Without the lock, the next look calls it unknown.
             eprintln!("warning: {e}");
+        }
+    }
+}
+
+impl Run {
+    fn note_time(&mut self) {
+        let Some((began, since)) = self.began.take() else {
+            return;
+        };
+        let took = since.elapsed();
+        if let Err(e) = tasks::note(&self.dir, (Kind::Run, &self.key), None, &began, took) {
+            eprintln!("warning: a time is missing in `ohand stats`: {e}");
         }
     }
 }

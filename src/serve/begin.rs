@@ -491,12 +491,7 @@ mod tests {
         let (home, bin) = (folder.join("home"), folder.join("home/.cargo/bin"));
         std::fs::create_dir_all(&bin).unwrap();
         let program = bin.join("ohand");
-        std::fs::write(&program, "#!/bin/sh\necho 'ohand 1'\n").unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
+        crate::program::write_program(&program, "#!/bin/sh\necho 'ohand 1'\n");
         let run = async |wanted| {
             let mut command = bash(wanted);
             let path = std::env::var("PATH").unwrap();
