@@ -294,9 +294,10 @@ While it is on:
   everything works for 5 minutes, but nothing is tapped or scrolled while you type. It also ends when you run `ohand take`.
 - All of it ends as soon as `ohand` sees another app or the Home Screen in front, or the iPhone tells that you went there.
   Agents then have to open Settings again.
-- **The iPhone only tells that until about 30 seconds after the last request of an agent.** If you go away later than that
-  and open Settings again before `ohand` looks, the agent can still read, tap and scroll there until the 5 minutes are over. Run
-  `ohand take` first.
+- **The iPhone does not always tell that.** It only does while it is ready for input: for about 30 seconds after an agent
+  opened Settings, tapped or scrolled there. It does not when an agent only reads after a longer break, or after
+  `ohand give` until the first tap or scroll. If you go away then and open Settings again before `ohand` looks, the agent
+  can still read, tap and scroll there until the 5 minutes are over. To be sure, run `ohand take` first.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
