@@ -424,7 +424,8 @@ impl Session {
                 if !is_bundle_id(app) {
                     return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
                 }
-                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                let url =
+                    links::read(app, url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
                 self.open(app, Some(url.as_str()), *show, timer).await
             }
             Request::Batch {
