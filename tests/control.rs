@@ -5140,6 +5140,7 @@ async fn a_stop_leaves_a_quick_tap_certain_only_after_its_answer() {
         assert_eq!(stopped.report.reason, Some(Reason::Interrupted), "{name}");
         assert_eq!(stopped.report.outcome, outcome, "{name}");
         assert_eq!(report.done.len(), done, "{name}");
+        assert_eq!(stopped.step, done, "{name}");
         assert_eq!(sent(), 4, "{name}");
     }
 }
@@ -8120,6 +8121,47 @@ async fn a_long_press_ends_when_another_app_comes() {
     assert_eq!(at(&phone).times.last(), Some(&gone));
     assert_eq!(report.outcome, Outcome::Unknown);
     assert!(matches!(report.reason, Some(Reason::WrongApp { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_quick_tap_has_one_result_when_the_batch_stops_between_taps() {
+    for sent in [1, 4] {
+        let phone = phone();
+        telling(&phone);
+        let control = start(&phone);
+        let mut events = control.events();
+        let clerk = Arc::new(Clerk::default());
+        let mut batch = many_points(&phone, &control, 5).await;
+        batch.gate = Some(clerk.clone());
+        at(&phone).after_touches = Some((sent, |p| p.front = Front::Home));
+
+        let report = control.batch(batch).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!(taps(&phone), sent);
+        assert_eq!(report.done.len(), sent);
+        assert_eq!(
+            (stopped.step, stopped.report.outcome),
+            (sent, Outcome::NotSent)
+        );
+        let mut told = told(&mut events).await;
+        told.retain(|e| e.kind == EventKind::Tap);
+        let heard = clerk.heard.lock().unwrap();
+        assert_eq!(heard.len(), sent + 1);
+        for (i, step) in report.done.iter().chain([&stopped.report]).enumerate() {
+            let expected = if i < sent {
+                Outcome::Sent
+            } else {
+                Outcome::NotSent
+            };
+            assert_eq!((heard[i].0, heard[i].1), (i, expected));
+            let state = if i < sent {
+                State::Sent
+            } else {
+                State::NotSent
+            };
+            assert_eq!(states(&told, step.input), [State::Queued, state]);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

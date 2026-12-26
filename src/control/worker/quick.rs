@@ -48,15 +48,13 @@ impl<C: Connect> Worker<C> {
         let mut watch = None;
         let mut before = None;
         let mut result = Ok(());
-        let mut step = first;
-        while step < end {
+        for step in first..end {
             result = self
                 .quick_tap(batch, (step, end), run, &mut watch, &mut before, report)
                 .await;
             if self.touched {
                 run.sent = true;
             }
-            step += 1;
             if result.is_err() || self.careful && run.ground.is_none() {
                 break;
             }
@@ -143,10 +141,11 @@ impl<C: Connect> Worker<C> {
         self.touched = !open.is_empty();
         match (open.first(), why) {
             (None, None) => {}
-            // This step was refused, and everything before it is certain.
+            // A stop in the gap can arrive after the tap was confirmed.
+            // Only the first unfinished step was refused.
             (None, Some(reason)) => {
                 let refused = self.conclude(Err(reason));
-                self.end_step(batch, step - 1, refused, report);
+                self.end_step(batch, report.done.len(), refused, report);
             }
             (Some(&unsure), why) => {
                 let why = why.unwrap_or(Reason::Phone(Fault::Slow));
