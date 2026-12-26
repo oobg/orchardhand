@@ -444,8 +444,8 @@ impl PartialEq for Rest {
 impl Rest {
     /// Whether this is the same screen as before, only without the keyboard that covered a
     /// part of it: everything is still there in the same order with the same cursor, and
-    /// what came is in the covered part. The phone has no mark for a window over the
-    /// screen, so nothing that could be one may have come.
+    /// what came is in the covered part. Nothing that could
+    /// be a window over the screen may have come.
     pub(super) fn only_lost_the_keyboard(&self, before: &Self) -> bool {
         let Some(from) = before.covered_from.filter(|_| self.covered_from.is_none()) else {
             return false;
@@ -2661,7 +2661,8 @@ mod tests {
             rest(&tree).only_lost_the_keyboard(&before)
         };
         assert!(accepts(&|t| t.elements.push(new(&[6], "셋", low))));
-        let refused: [(&str, &dyn Fn(&mut RawTree)); 18] = [
+        type Change<'a> = &'a dyn Fn(&mut RawTree);
+        let refused: [(&str, Change); 18] = [
             ("a text in the open part", &|t| {
                 t.elements.push(new(&[6], "셋", [20.0, 300.0, 81.0, 24.0]));
             }),
