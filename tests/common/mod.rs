@@ -64,6 +64,8 @@ pub struct Phone {
     /// How often its apps were asked for, how long that takes, and how often it was done.
     pub lists: usize,
     pub list_time: Duration,
+    /// Of [`APP`].
+    pub version: Option<String>,
     pub listed: usize,
     /// How long that takes.
     pub tree_time: Duration,
@@ -122,6 +124,7 @@ impl Phone {
         let app = |(name, n): (&String, usize)| App {
             name: name.clone(),
             bundle_id: format!("com.example.other{n}"),
+            ..App::default()
         };
         self.others.iter().zip(1..).map(app).collect()
     }
@@ -176,6 +179,7 @@ impl Fake {
             trees: 0,
             lists: 0,
             list_time: Duration::ZERO,
+            version: None,
             listed: 0,
             tree_time: Duration::ZERO,
             no_tree: None,
@@ -406,10 +410,14 @@ impl Device for Fake {
         let app = |name: &str, id: &str| App {
             name: name.into(),
             bundle_id: id.into(),
+            ..App::default()
         };
         let mut apps = self.at().more_apps();
         apps.extend([
-            app("Notes", APP),
+            App {
+                version: self.at().version.clone(),
+                ..app("Notes", APP)
+            },
             app("Bank", BANK),
             app(ODD, "com.example.odd"),
         ]);

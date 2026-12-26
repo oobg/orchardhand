@@ -15,7 +15,7 @@ use super::{
     room::{self, Listed, Room},
     saved,
     skill::{MOST_OF_AGENT, folder, maker},
-    uses::{self, Went},
+    uses::{self, Version},
 };
 use crate::{
     check::is_hidden,
@@ -169,6 +169,21 @@ impl Note {
         room::is_away(self.unused(dir, id))
     }
 
+    /// Whether its app was updated since agents got it first.
+    fn is_doubted(&self, dir: &Path, id: &str, version: Option<&Version>) -> bool {
+        uses::is_updated(dir, &used_as(id), &self.text, version)
+    }
+
+    /// What the owner sees, with why agents are told to check it.
+    fn listed(&self, dir: &Path, id: &str) -> String {
+        let mut line = self.shown();
+        if self.is_doubted(dir, id, None) {
+            line += crate::plain::gap();
+            line += "! the app was updated since, so agents are told to check it first";
+        }
+        line
+    }
+
     /// Someone may have changed the file.
     fn is_sound(&self) -> bool {
         is_bundle_id(&self.app) && check_text(&self.text).is_ok()
@@ -214,7 +229,7 @@ pub fn list(dir: &Path, away: bool) -> Result<Vec<(String, String)>> {
     let notes = load(dir)?.into_iter();
     let wanted = notes.filter(|(id, note)| note.is_away(dir, id) == away);
     Ok(wanted
-        .map(|(id, note)| (written(&id), note.shown()))
+        .map(|(id, note)| (written(&id), note.listed(dir, &id)))
         .collect())
 }
 
@@ -251,9 +266,13 @@ pub fn show(dir: &Path, id: &str) -> Result<String> {
         true => format!(
             "\nIt was put away, so agents do not get it. `ohand note restore {id}` brings it back."
         ),
+        false if note.is_doubted(dir, id, None) => format!(
+            "\nIf it is still right, `ohand note restore {id}` says so. If not, `ohand note remove \
+             {id}` removes it."
+        ),
         false => String::new(),
     };
-    Ok(note.shown() + &away)
+    Ok(note.listed(dir, id) + &away)
 }
 
 fn check_room(dir: &Path, notes: &Notes, app: &str) -> Result<()> {
@@ -408,16 +427,24 @@ pub async fn remove(dir: &Path, id: &str, person: Option<&Person>) -> Result<boo
     Ok(true)
 }
 
-/// Puts it back into the list.
-pub fn restore(dir: &Path, id: &str) -> Result<()> {
+/// Puts it back into the list, or says that it is still right after an update of its app.
+/// Gives back whether it was put away.
+pub fn restore(dir: &Path, id: &str) -> Result<bool> {
     change(dir, |notes| {
         let note = find(notes, id)?.clone();
-        if !note.is_away(dir, id) {
-            return invalid(format!("{id} was not put away"));
+        let is_away = note.is_away(dir, id);
+        match (is_away, note.is_doubted(dir, id, None)) {
+            (true, _) => check_room(dir, notes, &note.app)?,
+            (false, true) => {}
+            (false, false) => {
+                return invalid(format!(
+                    "{id} was not put away, and nothing says that its app was updated"
+                ));
+            }
         }
-        check_room(dir, notes, &note.app)?;
+        uses::trust(dir, &used_as(id), &note.text)?;
         find(notes, id)?.saved = now();
-        Ok(())
+        Ok(is_away)
     })
 }
 
@@ -428,16 +455,19 @@ pub struct Told {
     pub text: String,
     /// Whether an agent proposed it.
     pub by_agent: bool,
+    /// Whether the app was updated since agents got it first.
+    pub is_doubted: bool,
 }
 
 /// The notes for an agent that uses this app, the ones that the owner wrote first. Not more
-/// than the owner could save, whatever is in the file.
-pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
+/// than the owner could save, whatever is in the file. `version`: of the app, if it is known.
+pub fn for_agent(dir: &Path, app: &str, version: Option<&Version>) -> Vec<Told> {
     let notes = load(dir).unwrap_or_default().into_iter();
     let wanted = notes.filter(|(id, note)| {
         note.app.eq_ignore_ascii_case(app) && note.is_sound() && !note.is_away(dir, id)
     });
     let wanted = wanted.map(|(id, note)| Told {
+        is_doubted: note.is_doubted(dir, &id, version),
         id,
         text: note.text,
         by_agent: note.by_agent,
@@ -448,10 +478,19 @@ pub fn for_agent(dir: &Path, app: &str) -> Vec<Told> {
     wanted
 }
 
+/// For the list of the owner. Counts no use.
+pub fn note_updated(dir: &Path, notes: &[Told], version: Option<&Version>) {
+    for Told { id, text, .. } in notes.iter().filter(|note| note.is_doubted) {
+        if let Err(why) = uses::note_updated(dir, &used_as(id), text, version) {
+            complain!("warning: cannot remember that the app of a note was updated: {why}");
+        }
+    }
+}
+
 /// They were of use, because an agent used their app.
-pub fn note_use(dir: &Path, notes: &[Told]) {
+pub fn note_use(dir: &Path, notes: &[Told], version: Option<&Version>) {
     for Told { id, text, .. } in notes {
-        if let Err(why) = uses::note(dir, &used_as(id), std::slice::from_ref(text), Went::Worked) {
+        if let Err(why) = uses::note_told(dir, &used_as(id), text, version) {
             complain!("warning: cannot remember that a note was used: {why}");
         }
     }
@@ -555,7 +594,7 @@ mod tests {
             "{listed}"
         );
         assert!(listed.contains("damaged") && !listed.contains('\n'));
-        assert!(for_agent(dir, APP).is_empty());
+        assert!(for_agent(dir, APP, None).is_empty());
     }
 
     #[tokio::test]
@@ -574,7 +613,7 @@ mod tests {
 
         older(dir, &ids[0], 91);
         assert_eq!(list(dir, true).unwrap()[0].0, ids[0]);
-        assert_eq!(for_agent(dir, APP).len(), 4);
+        assert_eq!(for_agent(dir, APP, None).len(), 4);
         assert!(
             hint(dir)
                 .unwrap()
@@ -584,7 +623,7 @@ mod tests {
         assert!(show(dir, &ids[0]).unwrap().contains("ohand note restore"));
         assert!(restore(dir, &ids[1]).is_err());
         restore(dir, &ids[0]).unwrap();
-        assert_eq!(for_agent(dir, APP).len(), 5);
+        assert_eq!(for_agent(dir, APP, None).len(), 5);
 
         // One that agents get stays, also after the history was cleared.
         older(dir, &ids[1], 91);
@@ -592,11 +631,44 @@ mod tests {
             id: ids[1].clone(),
             text: "fact 1".into(),
             by_agent: false,
+            is_doubted: false,
         };
-        note_use(dir, &[used]);
+        note_use(dir, &[used], None);
         assert!(list(dir, true).unwrap().is_empty());
         history::clear(dir).unwrap();
         assert!(list(dir, true).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn after_an_update_of_the_app_it_is_doubted_until_the_owner_says_so() {
+        let store = temporary();
+        let dir = store.dir();
+        let id = added(dir, APP, "Search is on top").await.unwrap().unwrap();
+        let use_with = |version: Option<&str>| {
+            let version = version.map(|name| Version(Some(name.into())));
+            let told = for_agent(dir, APP, version.as_ref());
+            note_use(dir, &told, version.as_ref());
+            told[0].is_doubted
+        };
+        // What nobody knows is no other version.
+        for (version, is_doubted) in [
+            (None, false),
+            (Some("1"), false),
+            (None, false),
+            (Some("1"), false),
+            (Some("2"), true),
+            (None, true),
+            (Some("2"), true),
+        ] {
+            assert_eq!(use_with(version), is_doubted, "{version:?}");
+            let listed = list(dir, false).unwrap();
+            assert_eq!(listed[0].1.contains("was updated since"), is_doubted);
+        }
+        assert!(show(dir, &id).unwrap().contains("ohand note restore"));
+        restore(dir, &id).unwrap();
+        assert!(!use_with(None) && !use_with(Some("2")));
+        assert!(restore(dir, &id).is_err());
+        assert!(use_with(Some("3")));
     }
 
     fn by(connection: &str) -> By {
@@ -660,7 +732,7 @@ mod tests {
             assert_eq!(show(dir, name).unwrap(), *line);
         }
         assert_eq!(listed.len(), 2);
-        for note in for_agent(dir, APP) {
+        for note in for_agent(dir, APP, None) {
             assert_eq!(note.by_agent, note.id != mine);
         }
         // Also when it was put away and came back.
@@ -692,7 +764,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let told = for_agent(dir, &small);
+        let told = for_agent(dir, &small, None);
         assert_eq!(told.len(), ROOM.most_for_app);
         assert!(told.iter().all(|note| !note.by_agent), "{told:?}");
     }
@@ -722,7 +794,7 @@ mod tests {
         let unsaved = propose(dir, APP, "more", by("a")).unwrap_err();
         assert!(matches!(unsaved, Unsaved::Failed(_)), "{unsaved:?}");
         assert_eq!(list(dir, false).unwrap().len(), 1);
-        assert!(show(dir, &mine).is_ok() && for_agent(dir, APP).len() == 1);
+        assert!(show(dir, &mine).is_ok() && for_agent(dir, APP, None).len() == 1);
         let other = added(dir, APP, "other").await.unwrap().unwrap();
         assert!(remove(dir, &other, Some(&*yes)).await.unwrap());
         assert_eq!(fs::read_to_string(&drafts).unwrap(), DAMAGED);
@@ -751,7 +823,7 @@ mod tests {
         }
         let fact = "Swipe down 2 times to see search";
         let id = propose(dir, APP, fact, by("a")).unwrap();
-        assert!(for_agent(dir, APP).is_empty() && list(dir, false).unwrap().is_empty());
+        assert!(for_agent(dir, APP, None).is_empty() && list(dir, false).unwrap().is_empty());
         let shown = show(dir, &id).unwrap();
         assert!(shown.contains("draft, not accepted") && shown.contains(fact));
         assert!(
@@ -761,10 +833,10 @@ mod tests {
         assert_eq!(list_drafts(dir).unwrap()[0].0, id);
         assert!(accept(dir, &id, None).await.is_err());
         assert_eq!(accept(dir, &id, Some(&*says(""))).await.unwrap(), None);
-        assert!(for_agent(dir, APP).is_empty());
+        assert!(for_agent(dir, APP, None).is_empty());
         let name = accept(dir, &id, Some(&*says("y"))).await.unwrap();
         assert_eq!(name, Some(id));
-        assert_eq!(for_agent(dir, APP)[0].text, fact);
+        assert_eq!(for_agent(dir, APP, None)[0].text, fact);
         assert!(list_drafts(dir).unwrap().is_empty());
         let kept = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(!kept.contains("Odd"), "{kept}");

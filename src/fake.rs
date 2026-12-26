@@ -114,6 +114,8 @@ struct State {
     homes: Vec<std::time::Instant>,
     /// See [`Fake::has_an_app_with_a_dot`].
     dotted: bool,
+    /// Of every app.
+    version: Option<String>,
     /// How often it was asked for its apps.
     listings: usize,
     connections: usize,
@@ -191,6 +193,7 @@ impl Default for Fake {
             acted: None,
             homes: Vec::new(),
             dotted: false,
+            version: None,
             listings: 0,
             connections: 0,
             power: Power::default(),
@@ -316,6 +319,11 @@ impl Fake {
     /// Whether our keyboard is connected, which hides the one on the screen.
     pub fn has_keys(&self) -> bool {
         self.state().has_keys
+    }
+
+    /// Of every app, in the next list that is asked for.
+    pub fn has_apps_of_version(&self, version: &str) {
+        self.state().version = Some(version.into());
     }
 
     /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
@@ -696,9 +704,11 @@ impl Device for Fake {
     fn apps(&mut self) -> Listing {
         self.state().listings += 1;
         let is_silent = self.state().trouble == Trouble::Apps;
+        let version = self.state().version.clone();
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
+            version: version.clone(),
         };
         let mut apps = vec![
             app("Orchard", "com.example.orchard"),

@@ -47,8 +47,12 @@ impl Gate {
         let reach = iphone.as_ref().map(Reach::of);
         let home = iphone.map(|address| (store.dir().to_owned(), address));
         let desk = Desk::open(phone, Arc::new(store.clone()), limits, home)?;
-        let (feed, mut telling) = hooks::open_feed(store.dir(), desk.screen_memory(), stop);
-        let feed = feed.that_notices_a_loss();
+        let (feed, mut telling) = hooks::open_feed(
+            store.dir(),
+            desk.screen_memory(),
+            desk.logins().clone(),
+            stop,
+        );
         let control = desk.clone();
         let link = move || control.control().map(|control| control.link());
         let way = move || async move {

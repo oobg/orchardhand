@@ -5,6 +5,7 @@
 
 pub(crate) mod alias;
 pub mod answer;
+pub(crate) mod arrivals;
 mod attested;
 pub mod calls;
 pub mod cause;
@@ -45,7 +46,7 @@ pub mod terminal;
 pub mod through;
 pub(crate) mod times;
 pub mod update;
-mod uses;
+pub(crate) mod uses;
 pub mod versions;
 mod waiting;
 pub mod way;
@@ -55,6 +56,7 @@ pub mod wrong;
 pub mod zones;
 
 use std::{
+    collections::BTreeSet,
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -73,7 +75,7 @@ use crate::{
     },
     control::Limits,
     elements::{self, Bounds, Kind as ElementKind, Named, Part, Spot},
-    notices::{self, Feed, Kind, Told},
+    notices::{self, Feed, Kind},
     phone::{Error, Phone, Point, Result},
     plain,
     serve::{handover, state::Store},
@@ -618,8 +620,16 @@ pub enum VaultAction {
         /// The bundle ID of the app that it is for
         #[arg(long, value_name = "ID")]
         app: String,
+        /// Only for this agent on the MCP server, by its ID from `ohand connections`
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
-    /// List the entries that are allowed
+    /// Let every agent use an app again after a login. Only for the owner, and it asks a question
+    Share {
+        /// The bundle ID of the app, from `ohand vault list`
+        app: String,
+    },
+    /// List the entries that are allowed, and the apps that not every agent may use after a login
     List,
     /// Take one back
     Remove {
@@ -848,9 +858,9 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
-    /// Bring one back that was put away
+    /// Bring one back that was put away, or say that it is still right after an update
     Restore {
-        /// From `ohand note list --away`
+        /// From `ohand note list`
         name: String,
     },
     /// Remove one. Only the owner does this
@@ -1140,10 +1150,23 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             // An agent or a script gets English.
             let language = terminal::Terminal::of_a_command().language();
             let said = match action {
-                VaultAction::Allow { entry, app } => {
+                VaultAction::Allow { entry, app, agent } => {
                     let person = own::person();
-                    logins::allow(&dir, &OnePassword, person.as_ref(), &entry, &app, language)
+                    logins::allow(
+                        &dir,
+                        &OnePassword,
+                        person.as_ref(),
+                        &entry,
+                        &app,
+                        agent.as_deref(),
+                        language,
+                    )
+                    .await?
+                }
+                VaultAction::Share { app } => {
+                    logins::share(&dir, own::person().as_ref(), &app, language)
                         .await?
+                        .into()
                 }
                 VaultAction::List => logins::describe(&dir, language)?,
                 VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
@@ -1216,6 +1239,7 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             // Only the process with the connection knows.
             let address = match event {
                 Kind::ScreenState => Some(saved_or(find(given)?)?),
+                event if event.needs_the_connection() => Some(saved_or(find(given)?)?),
                 _ => None,
             };
             return wait(&dir, address, event, timeout, json).await;
@@ -1482,7 +1506,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         None => by.carry_out(&dir, &request, &|| {}).await,
     };
     let kind = history::kind(&request);
-    finish(&dir, kind, answer, image.as_deref(), out, began)
+    let after = match &request {
+        Request::Login { entry, .. } => {
+            let language = terminal::Terminal::of_a_command().language();
+            logins::after(&dir, entry, &answer, language)
+        }
+        _ => None,
+    };
+    let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
+    if let Some(after) = after {
+        eprintln!("{after}");
+    }
+    ended
 }
 
 /// What the owner should know about a newly saved iPhone.
@@ -1703,6 +1738,8 @@ struct Asker<'a> {
     address: &'a Address,
     /// How often the owner had taken control when the first request came.
     since: Option<u64>,
+    /// The labs that the requests used.
+    labs: BTreeSet<String>,
 }
 
 impl<'a> Asker<'a> {
@@ -1711,6 +1748,7 @@ impl<'a> Asker<'a> {
             dir,
             address,
             since: None,
+            labs: BTreeSet::new(),
         }
     }
 
@@ -1721,7 +1759,14 @@ impl<'a> Asker<'a> {
                 Err(why) => return Ok(Answer::refused(request, why)),
             }
         }
-        ask_since(self.dir, self.address, request, self.since, &|| {}).await
+        let answer = ask_since(self.dir, self.address, request, self.since, &|| {}).await?;
+        self.labs.extend(answer.labs.iter().cloned());
+        Ok(answer)
+    }
+
+    /// For the answer to all requests together.
+    fn labs(&self) -> Vec<String> {
+        self.labs.iter().cloned().collect()
     }
 }
 
@@ -2127,10 +2172,10 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
                 None => Line::DraftNotSaved.into(),
             });
         }
-        NoteAction::Restore { name } => {
-            notes::restore(dir, &name)?;
-            println!("It is back in the list, and agents get it again.");
-        }
+        NoteAction::Restore { name } => match notes::restore(dir, &name)? {
+            true => println!("It is back in the list, and agents get it again."),
+            false => println!("Agents are no longer told to check it."),
+        },
         NoteAction::Remove { name } => {
             say_removed(notes::remove(dir, &name, own::person().as_ref()).await?);
         }
@@ -2360,11 +2405,19 @@ async fn wait(
     seconds: u32,
     as_json: bool,
 ) -> Result<ExitCode> {
+    let at_most = Duration::from_secs(seconds.into());
     let feed = Feed::new(dir, CancellationToken::new());
     let _following = AbortOnDropHandle::new(tokio::spawn(feed.clone().follow()));
-    let waiting = feed.wait(kind, Duration::from_secs(seconds.into()));
+    let waiting = async {
+        match &address {
+            Some(address) if kind.needs_the_connection() => {
+                keeper::wait_for_event(dir, address, kind, at_most).await
+            }
+            _ => Ok(feed.wait(kind, at_most).await.into()),
+        }
+    };
     let telling = async {
-        let Some(address) = &address else {
+        let Some(address) = address.as_ref().filter(|_| kind == Kind::ScreenState) else {
             return std::future::pending().await;
         };
         // What was known before is no news.
@@ -2384,13 +2437,13 @@ async fn wait(
     };
     let told = tokio::select! {
         biased;
-        told = waiting => Told::from(told),
+        told = waiting => told?,
         ended = telling => return ended.map(|()| ExitCode::FAILURE),
     };
     if as_json {
         println!("{}", json(&told)?);
     }
-    let (name, why) = (kind.name(), told.reason.unwrap_or_default());
+    let (name, why) = (kind.name(), told.reason.clone().unwrap_or_default());
     let (line, code) = match (told.outcome, &told.event) {
         (notices::Outcome::Came, Some(event)) => (event_line(&serde_json::json!(event)), 0),
         // Nobody saw when.
@@ -3152,6 +3205,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(why) = &answer.reason {
         text += &format!("{gap}{}: {}", why.code, why.message);
+    }
+    if !answer.labs.is_empty() {
+        text += &format!("{gap}labs: {}", answer.labs.join(", "));
     }
     if let Some(name) = &answer.found_by_sound {
         text += &format!("{gap}found by sound: {name}");

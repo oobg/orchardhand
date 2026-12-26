@@ -427,8 +427,15 @@ case "$(uname -s)" in
     # The arguments of the running program: "systemctl show" prints them escaped.
     registered() {
       systemctl --user is-enabled --quiet orchardhand 2>/dev/null || return 1
-      sleep 1
-      tr '\0' '\n' < "/proc/$(systemctl --user show orchardhand -p MainPID --value)/cmdline" > "$tmp/service"
+      # systemd can take a moment to start the program.
+      for _ in $(seq 60); do
+        pid=$(systemctl --user show orchardhand -p MainPID --value)
+        { tr '\0' '\n' < "/proc/$pid/cmdline"; } > "$tmp/service" 2>/dev/null || true
+        case $(head -n 1 "$tmp/service") in */ohand) return 0 ;; esac
+        sleep 0.5
+      done
+      systemctl --user status orchardhand >&2 || true
+      return 1
     }
     ;;
 esac
@@ -447,7 +454,7 @@ registered || fail "turning it on again lost the autostart"
 cmp "$file" "$tmp/before"
 if [ -n "${OHAND_EXPECT_URL:-}" ]; then
   # The server at login uses the usual settings folder.
-  for _ in $(seq 20); do
+  for _ in $(seq 60); do
     [ -e "$tmp/ca.pem" ] || env -u OHAND_STATE_DIR "$bin" certificate save "$tmp/ca.pem" || true
     code=$(curl -s --cacert "$tmp/ca.pem" -o /dev/null -w '%{http_code}' "$OHAND_EXPECT_URL" || true)
     [ "$code" = 000 ] || break

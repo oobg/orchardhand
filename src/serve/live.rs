@@ -208,8 +208,9 @@ impl Live {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The same as [`Self::queued`] for a command of the person at this computer.
-    pub fn command_queued(&self, request: &Request, name: &str) -> Option<u64> {
+    /// The same as [`Self::queued`] for a command of the person at this computer, or for a
+    /// login of an agent.
+    pub fn command_queued(&self, request: &Request, name: &str, is_command: bool) -> Option<u64> {
         if !request.is_input() {
             return None;
         }
@@ -259,7 +260,6 @@ impl Live {
             | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
-        let is_command = true;
         Some(self.queue(
             Event {
                 is_command,

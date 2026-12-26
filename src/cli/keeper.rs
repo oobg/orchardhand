@@ -32,6 +32,7 @@ use super::{
     answer::{Answer, Ending, Request, Why},
     cause::{Cause, LastFailure},
     devices::Found,
+    logins::screens,
     net::{self, Ask},
     reason::Code,
     rules::Rules,
@@ -51,8 +52,10 @@ use crate::{
     },
     ending::asked_to_end,
     hooks,
+    notices::{self, Feed},
     phone::{Error, Result},
     serve::{
+        broken,
         desk::{self, Login, Logins},
         handover,
         state::Store,
@@ -233,6 +236,15 @@ async fn keep_all<C: Connect>(
     let session = Session::start(connect, Limits::default(), rules.clone()).with_vault(vault);
     let off_limits = zones::off_limits(dir.to_owned(), &address);
     session.control().avoiding(off_limits);
+    // Apart from what stops an input. Ends when this returns.
+    let stop = CancellationToken::new();
+    let logins = Logins::default();
+    let (feed, mut telling) =
+        hooks::open_feed(dir, session.screen_memory(), logins.clone(), stop.clone());
+    let _stopping = stop.drop_guard();
+    let control = session.control();
+    let link = move || control.link();
+    telling.spawn(broken::follow_quietly(link, feed.clone()));
     let learning = times::follow(
         dir.to_owned(),
         address.clone(),
@@ -243,13 +255,14 @@ async fn keep_all<C: Connect>(
         address,
         control: session.control(),
         screen: session.screen_memory(),
+        feed,
         last_used: StdMutex::new(Instant::now()),
         services,
         rules,
         steps: session.steps(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
-        logins: Logins::default(),
+        logins,
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
@@ -265,9 +278,6 @@ async fn keep_all<C: Connect>(
     if let Ok((takes, _)) = keeper.rules.takes() {
         keeper.has_stopped(takes, true);
     }
-    // Apart from what stops an input. Ends when this returns.
-    let stop = CancellationToken::new();
-    let (_feed, mut telling) = hooks::open_feed(dir, keeper.screen.clone(), stop);
     telling.spawn(learning);
     let mut follow_owner = Box::pin(keeper.follow_owner());
     let mut follow_link = std::pin::pin!(keeper.follow_link());
@@ -295,13 +305,18 @@ async fn keep_all<C: Connect>(
             }
             Some(_) = clients.join_next() => {
                 // The next command connects at once, instead of waiting for the
-                // next of ever rarer tries.
-                if keeper.is_idle(clients.len()) && keeper.is_offline() {
+                // next of ever rarer tries. Unless somebody still wants to hear whether the
+                // connection is lost.
+                let is_awaited = !clients.is_empty() && keeper.is_breaking();
+                if keeper.is_idle(clients.len()) && keeper.is_offline() && !is_awaited {
                     break;
                 }
             }
             () = sleep_until(wake) => {
-                if keeper.is_idle(clients.len()) && keeper.last_used().elapsed() >= limit {
+                // Whether the connection is lost shows in a moment, and somebody may wait
+                // to hear that.
+                let is_over = keeper.last_used().elapsed() >= limit && !keeper.is_breaking();
+                if keeper.is_idle(clients.len()) && is_over {
                     break;
                 }
             }
@@ -339,6 +354,8 @@ struct Keeper {
     address: Address,
     control: Control,
     screen: Memory,
+    /// Tells the hooks and whoever waits.
+    feed: Feed,
     last_used: StdMutex<Instant>,
     /// For what the control module does not cover.
     services: Option<Services>,
@@ -391,6 +408,11 @@ impl Drop for Counted<'_> {
 impl Keeper {
     fn is_offline(&self) -> bool {
         matches!(self.control.link(), Link::Down { .. })
+    }
+
+    /// The connection broke, and nobody was told yet that it is lost.
+    fn is_breaking(&self) -> bool {
+        self.is_offline() && self.feed.may_be_lost()
     }
 
     /// When the last command came or left.
@@ -532,7 +554,7 @@ impl Keeper {
         if matches!(message, ToKeeper::State { .. }) {
             return self.answer(client, message).await;
         }
-        if matches!(message, ToKeeper::Follow { .. }) {
+        if matches!(message, ToKeeper::Follow { .. } | ToKeeper::Await { .. }) {
             let _watching = Counted::new(&self.watching);
             return self.answer(client, message).await;
         }
@@ -557,6 +579,7 @@ impl Keeper {
             | ToKeeper::State { address, .. }
             | ToKeeper::Follow { address, .. }
             | ToKeeper::Moves { address, .. }
+            | ToKeeper::Await { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if address != self.address =>
@@ -569,6 +592,9 @@ impl Keeper {
                 return tell_states(&self.screen, &self.rules, &self.logins, client).await;
             }
             ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
+            ToKeeper::Await { event, millis, .. } => {
+                return tell_event(&self.feed, &self.rules, event, millis, client).await;
+            }
             ToKeeper::Work { request, asked, .. } => {
                 let _working = Counted::new(&self.working);
                 return self.work(client, &request, asked).await;
@@ -849,7 +875,7 @@ impl<'a> Telling<'a> {
             Ending::Partial => Told::CommandPartial,
             Ending::Unknown => Told::CommandUnclear,
         };
-        self.control.tell(kind, code);
+        self.control.tell_end(kind, code, answer.labs.clone());
     }
 }
 
@@ -902,6 +928,27 @@ pub(crate) async fn tell_states(screen: &Memory, rules: &Rules, logins: &Logins,
         }
         #[allow(unreachable_code)]
         io::Result::Ok(())
+    };
+    tokio::select! {
+        _ = telling => {}
+        _ = wire::receive::<ToKeeper>(&mut from) => {}
+    }
+}
+
+/// Tells a client how its wait for an event ended, unless it leaves before.
+pub(crate) async fn tell_event(
+    feed: &Feed,
+    rules: &Rules,
+    event: notices::Kind,
+    millis: u64,
+    client: Server,
+) {
+    let (mut from, mut to) = tokio::io::split(client);
+    let hides = |app: &str| screens::is_unnamed(rules, app);
+    let telling = async {
+        let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
+        let told = FromKeeper::Told(waited.await.into());
+        wire::send(&mut to, &told, &[]).await
     };
     tokio::select! {
         _ = telling => {}
@@ -1398,6 +1445,11 @@ pub async fn state(dir: &Path, address: &Address) -> Result<ScreenState> {
     }
 }
 
+fn other_version() -> Error {
+    let why = "another version of ohand has the connection. Run `ohand stop` first";
+    Error::Invalid(why.into())
+}
+
 /// Hands `each` what is known about the screen, and again whenever that is something else.
 /// Like [`state`], it starts nothing, and waits until something else does.
 pub async fn follow_state(
@@ -1430,10 +1482,7 @@ pub async fn follow_state(
                     Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
                     // Asking it again and again would hold up its other commands.
                     Ok((FromKeeper::OtherVersion, _)) => {
-                        return Err(Error::Invalid(
-                            "another version of ohand has the connection. Run `ohand stop` first"
-                                .into(),
-                        ));
+                        return Err(other_version());
                     }
                     _ => break,
                 }
@@ -1441,6 +1490,49 @@ pub async fn follow_state(
         }
         tell(ScreenState::nothing(rules.permit().err()))?;
         sleep(FOLLOW_AGAIN).await;
+    }
+}
+
+/// Waits for an event that only the process with the connection knows. It starts no such
+/// process. While there is none, nobody can tell.
+pub async fn wait_for_event(
+    dir: &Path,
+    address: &Address,
+    event: notices::Kind,
+    at_most: Duration,
+) -> Result<notices::Told> {
+    let until = Instant::now() + at_most;
+    let mut has_gap = false;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let message = ToKeeper::Await {
+            version: wire::VERSION.into(),
+            address: address.clone(),
+            event,
+            millis: left.as_millis().try_into().unwrap_or(u64::MAX),
+        };
+        if let Ok(mut keeper) = wire::connect(dir).await
+            && wire::send(&mut keeper, &message, &[]).await.is_ok()
+        {
+            match wire::receive(&mut keeper).await {
+                Ok((FromKeeper::Told(told), _)) => match told.outcome {
+                    notices::Outcome::Came | notices::Outcome::Already => return Ok(told),
+                    notices::Outcome::TimedOut if !has_gap => return Ok(told),
+                    notices::Outcome::Unknown if Instant::now() >= until => return Ok(told),
+                    _ => {}
+                },
+                Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
+                Ok((FromKeeper::Refused(why), _)) => return Err(Error::Invalid(why)),
+                Ok((FromKeeper::OtherVersion, _)) => return Err(other_version()),
+                _ => {}
+            }
+        }
+        has_gap = true;
+        let now = Instant::now();
+        if now >= until {
+            return Ok(notices::Waited::Unknown(notices::NOT_CONNECTED).into());
+        }
+        sleep_until((now + FOLLOW_AGAIN).min(until)).await;
     }
 }
 
@@ -1740,6 +1832,55 @@ fn detach(command: &mut Command) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::{
+        cli::{answer::Go, labs},
+        fake::Fake,
+        serve::state::temporary,
+    };
+
+    /// There is no lab yet, so the test brings one, and a place in [`Session`] where it asks.
+    #[tokio::test]
+    async fn the_result_and_the_event_name_a_lab_that_was_used() {
+        const LAB: labs::Lab = labs::Lab {
+            name: "one",
+            about: "Does something.",
+            problems: "It is slow.",
+            issue: 1,
+        };
+        let store = temporary();
+        let dir = store.dir();
+        let rules = Rules::in_folder(dir.to_owned());
+        let mut session = Session::start(Fake::default(), Limits::default(), rules);
+        let control = session.control();
+        let request = Request::Go {
+            to: Go::Home,
+            show: false,
+        };
+        for (is_tried, is_on) in [(true, false), (true, true), (false, true)] {
+            session.tried = is_tried.then_some(&LAB);
+            labs::switch(dir, &[LAB], LAB.name, is_on).unwrap();
+            let mut events = control.events();
+            let telling = Telling::begin(&control, &request);
+            let answer = session.handle(&request, &|_| {}).await;
+            telling.end(&answer);
+            let ended = loop {
+                let event = serde_json::to_value(events.next().await.unwrap()).unwrap();
+                if event["type"] == "command.done" {
+                    break event;
+                }
+            };
+            let result = serde_json::to_value(&answer).unwrap();
+            for said in [ended, result] {
+                match is_tried && is_on {
+                    true => assert_eq!(said["labs"], serde_json::json!(["one"])),
+                    false => assert!(said.get("labs").is_none(), "{said}"),
+                }
+            }
+            let text = crate::cli::describe(&answer);
+            assert_eq!(text.contains("labs: one"), is_tried && is_on, "{text}");
+        }
+        session.close().await;
+    }
 
     /// The test that waits for it has a shorter one.
     #[test]

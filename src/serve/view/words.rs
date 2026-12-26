@@ -354,6 +354,10 @@ const REASONS: &[(&str, &str)] = &[
         "이 이름의 앱이 없거나 여러 개 있습니다.",
     ),
     (
+        "Somebody else logged in to this app, so this agent may not use it.",
+        "다른 쪽에서 이 앱에 로그인했으므로 이 에이전트는 쓸 수 없습니다.",
+    ),
+    (
         "You protect the app that is in front.",
         "보호하는 앱이 열려 있습니다.",
     ),

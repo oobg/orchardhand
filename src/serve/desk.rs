@@ -31,7 +31,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, check_kept_out},
+    access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, Theirs, check_kept_out},
     health::{Health, Why},
     live::{Live, Working},
     state::is_bundle_id,
@@ -43,6 +43,7 @@ use crate::{
     cli::{
         calls::{Calls, Measured},
         cause::Cause,
+        logins::screens::CLOSED,
         picture,
         rules::{NO_LINK, Rules},
         runs,
@@ -54,6 +55,7 @@ use crate::{
         steps::{Kept, Steps},
         switcher::{Memory, Watched},
         times,
+        uses::Version,
         way::{self, Way},
         zones,
     },
@@ -803,6 +805,8 @@ pub struct Desk {
     /// What the commands did.
     steps: Steps,
     logins: Logins,
+    /// Where the owner's rules and the entries for logins are.
+    folder: Option<PathBuf>,
     closing: CancellationToken,
     /// Whether nothing is held down any more, once it is closed.
     released: Arc<AtomicBool>,
@@ -860,6 +864,7 @@ impl Desk {
         let shared = switcher.clone();
         let steps = Steps::default();
         let noted = steps.clone();
+        let folder = home.as_ref().map(|(folder, _)| folder.clone());
         let logins = Logins::default();
         let typing = logins.clone();
         std::thread::Builder::new()
@@ -949,6 +954,7 @@ impl Desk {
             switcher,
             steps,
             logins,
+            folder,
             closing,
             released,
             stopped,
@@ -976,9 +982,23 @@ impl Desk {
         self.started.get().cloned()
     }
 
+    /// The version of an app in the last list of apps that came. The iPhone is not asked.
+    pub(super) fn version_of(&self, app: &str) -> Option<Version> {
+        let apps = self.control()?.known_apps();
+        let app = apps
+            .iter()
+            .find(|a| a.bundle_id.eq_ignore_ascii_case(app))?;
+        Some(Version(app.version.clone()))
+    }
+
     /// What is known about the screen, for a command on this computer.
     pub(super) fn screen(&self, rules: &Rules) -> ScreenState {
         self.switcher.state(rules)
+    }
+
+    /// The same for an agent.
+    pub(super) fn screen_for(&self, rules: &Rules, caller: &Caller) -> ScreenState {
+        shown_to(&*self.access, caller, self.screen(rules))
     }
 
     pub(super) fn screen_memory(&self) -> Memory {
@@ -1544,7 +1564,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             input,
             ..
         } = &job;
-        let (access, takes) = (self.access.clone(), *takes);
+        let access: Arc<dyn Access> = Arc::new(Theirs::of(self.access.clone(), caller));
+        let takes = *takes;
         let early = if reply.is_closed() {
             Err("the agent left".into())
         } else {
@@ -1846,7 +1867,7 @@ fn without(mut apps: Vec<String>, guided: Option<&str>) -> Vec<String> {
 
 fn check_guided(access: &dyn Access, app: Option<&str>) -> Result<(), String> {
     match app {
-        Some(app) if !access.may_open(app)? => Err(PROTECTED_TO_OPEN.into()),
+        Some(app) if !access.may_open(app)? => Err(not_to_open(access, app).into()),
         _ => Ok(()),
     }
 }
@@ -1854,11 +1875,38 @@ fn check_guided(access: &dyn Access, app: Option<&str>) -> Result<(), String> {
 fn check_protected(access: &dyn Access, apps: &[String]) -> Result<(), String> {
     for app in apps {
         if access.is_protected(app)? {
-            let may_open = access.may_open(app)?;
-            return Err(if may_open { GUIDED } else { PROTECTED }.into());
+            return Err(not_to_use(access, app)?.into());
         }
     }
     Ok(())
+}
+
+/// Why an agent may not use this app, which is a protected one for it.
+fn not_to_use(access: &dyn Access, app: &str) -> Result<&'static str, String> {
+    Ok(match access.may_open(app)? {
+        true => GUIDED,
+        false if access.is_closed(app) => CLOSED,
+        false => PROTECTED,
+    })
+}
+
+/// The same for one that it wants to open.
+fn not_to_open(access: &dyn Access, app: &str) -> &'static str {
+    match access.is_closed(app) {
+        true => CLOSED,
+        false => PROTECTED_TO_OPEN,
+    }
+}
+
+/// What an agent may know about the screen.
+fn shown_to(access: &dyn Access, caller: &Caller, screen: ScreenState) -> ScreenState {
+    match access.closed_to(caller) {
+        Ok(closed) if closed.is_empty() => screen,
+        Ok(closed) => {
+            screen.without(|app| closed.iter().any(|closed| closed.eq_ignore_ascii_case(app)))
+        }
+        Err(_) => ScreenState::nothing(None),
+    }
 }
 
 impl Run<'_> {
@@ -1922,7 +1970,12 @@ impl Reach {
 /// Whether an agent may have this link opened in this app now. `app` has to be the bundle ID.
 fn check_link(access: &dyn Access, app: &str, link: &str) -> Result<Checked, String> {
     if access.is_protected(app)? {
-        return Err(NO_LINK.into());
+        return Err(if access.is_closed(app) {
+            CLOSED
+        } else {
+            NO_LINK
+        }
+        .into());
     }
     let allowed = access.links();
     let checked = allowed.and_then(|allowed| app_link::check(app, link, &allowed));
@@ -1935,6 +1988,7 @@ impl Hands<'_> {
             Order::Status => {
                 let (status, health) = self.status(run).await;
                 let screen = self.switcher.memory.known();
+                let screen = shown_to(&**self.access, run.caller, screen);
                 // Asked for once more before the answer goes out.
                 run.apps.borrow_mut().extend(screen.names().map(Into::into));
                 Ok(Answer::Status(status, Box::new(screen), Box::new(health)))
@@ -2513,7 +2567,9 @@ impl Hands<'_> {
         };
         // Agents may open it, and then only show the way in it.
         let mut guided = match &opened {
-            Some(app) if !self.access.may_open(app)? => return Err(PROTECTED_TO_OPEN.into()),
+            Some(app) if !self.access.may_open(app)? => {
+                return Err(not_to_open(&**self.access, app).into());
+            }
             Some(app) if self.access.is_protected(app)? => Some(app.clone()),
             _ => None,
         };
@@ -2787,7 +2843,7 @@ impl Hands<'_> {
                             if let Some(grants) = grants {
                                 self.guiding.go_on(grants);
                             }
-                            return Err(PROTECTED_TO_OPEN.into());
+                            return Err(not_to_open(&**self.access, &id).into());
                         }
                         run.apps.borrow_mut().push(id.clone());
                         self.live.aim(run.input, &id);
@@ -2881,7 +2937,7 @@ impl Hands<'_> {
     async fn app_to_use(&mut self, run: &Run<'_>, app: &str) -> Result<String, String> {
         let id = self.app_called(app).await?;
         if self.access.is_protected(&id)? {
-            return Err(PROTECTED_TO_OPEN.into());
+            return Err(not_to_open(&**self.access, &id).into());
         }
         run.apps.borrow_mut().push(id.clone());
         Ok(id)
@@ -2896,12 +2952,13 @@ impl Hands<'_> {
     /// the lock screen.
     fn explain(&self, reason: &Reason) -> String {
         match reason {
-            Reason::WrongApp { actual, .. } | Reason::NotInFront(actual) => match actual {
+            Reason::WrongApp { actual, .. }
+            | Reason::NotInFront(actual)
+            | Reason::KeptOut(actual) => match actual {
                 Front::Locked => LOCKED.into(),
                 Front::Unclear(_) => unclear(actual).into(),
                 Front::App(app) if self.access.is_protected(app).unwrap_or(true) => {
-                    let may_open = self.access.may_open(app).unwrap_or(false);
-                    if may_open { GUIDED } else { PROTECTED }.into()
+                    not_to_use(&**self.access, app).unwrap_or(PROTECTED).into()
                 }
                 _ => explain(reason),
             },
@@ -3096,7 +3153,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 32] = [
+const FOR_OWNER: [(&str, &str); 33] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -3139,6 +3196,10 @@ const FOR_OWNER: [(&str, &str); 32] = [
     (NO_SUCH_APP, "No single installed app has this name."),
     (PROTECTED, "You protect the app that is in front."),
     (PROTECTED_TO_OPEN, "You protect this app."),
+    (
+        CLOSED,
+        "Somebody else logged in to this app, so this agent may not use it.",
+    ),
     (
         GUIDED,
         "Agents may only show you the way in the app that is in front.",

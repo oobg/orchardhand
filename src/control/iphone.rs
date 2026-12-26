@@ -820,6 +820,10 @@ async fn try_apps(
         .map(|a| App {
             name: a.name,
             bundle_id: a.bundle_identifier,
+            version: match (a.version, a.bundle_version) {
+                (Some(version), Some(build)) => Some(format!("{version} ({build})")),
+                (version, build) => version.or(build),
+            },
         })
         .collect())
 }

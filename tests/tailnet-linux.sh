@@ -33,7 +33,13 @@ sudo ip netns exec lan ip route add "$ip/32" via 10.77.0.1
 
 "$ohand" serve --fake --port "$port" > "$log" 2>&1 &
 server=$!
-for _ in $(seq 50); do grep -q Serving "$log" && break; sleep 0.1; done
+# Until it answers, which a slow computer can take a while for.
+end=$((SECONDS + 30))
+until [ "$(curl -sk --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' "$url" || true)" = 401 ]; do
+  kill -0 "$server" 2>/dev/null || fail "the server ended"
+  [ "$SECONDS" -lt "$end" ] || fail "the server did not answer within 30 seconds"
+  sleep 0.2
+done
 
 "$ohand" certificate save "$OHAND_STATE_DIR/ca.pem"
 export CURL_CA_BUNDLE="$OHAND_STATE_DIR/ca.pem"

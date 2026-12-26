@@ -2,7 +2,7 @@
 //! In Korean everything is a whole sentence, because it may be read aloud.
 
 use super::{Own, Step, written};
-use crate::cli::setup::words::Language;
+use crate::cli::{setup::words::Language, uses::Doubt};
 
 /// The app and all steps.
 pub(super) fn steps(own: &Own, language: Language) -> String {
@@ -34,6 +34,28 @@ fn one(number: usize, step: &Step) -> String {
         Step::Tap { .. } => format!("{number}단계에서는 \"{name}\" 항목을 누릅니다."),
         Step::Type { blank, .. } => {
             format!("{number}단계에서는 \"{name}\" 칸에 {blank} 값을 넣습니다.")
+        }
+    }
+}
+
+/// Before a run of a preset that is not trusted.
+pub(super) fn doubted(why: Doubt, language: Language) -> String {
+    match (why, language) {
+        (Doubt::Often(times), Language::English) => format!(
+            "This preset did not fit the screen the last {times} times. It is trusted again when \
+             it works now."
+        ),
+        (Doubt::Often(times), Language::Korean) => format!(
+            "이 프리셋은 최근 {times}번 이어서 화면과 맞지 않았습니다. 이번에 잘 되면 다시 믿고 씁니다."
+        ),
+        (Doubt::Updated, Language::English) => {
+            "The app was updated, and this preset did not fit it. It is trusted again when it \
+             works now."
+                .into()
+        }
+        (Doubt::Updated, Language::Korean) => {
+            "앱이 새 버전으로 바뀐 뒤 이 프리셋이 화면과 맞지 않았습니다. 이번에 잘 되면 다시 믿고 씁니다."
+                .into()
         }
     }
 }

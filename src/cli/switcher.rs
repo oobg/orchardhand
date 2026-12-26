@@ -113,6 +113,10 @@ impl Memory {
         }
     }
 
+    pub(crate) fn shown(&self) -> &Shown {
+        &self.watch.shown
+    }
+
     /// See [`Shown::moved`].
     pub(crate) async fn moved(&self, since: Instant) {
         self.watch.shown.moved(since).await;
@@ -436,6 +440,7 @@ impl<C: Connect> Connect for Watched<C> {
     async fn connect(&mut self, say: Say<'_>) -> Result<Self::Device, Fault> {
         let inner = self.inner.connect(say).await?;
         self.watch.shown.is_unwatched();
+        self.watch.shown.hears(None);
         // Another process may have pressed it right before.
         *self.watch.home() = Some(Pressed {
             at: Instant::now(),
@@ -554,6 +559,7 @@ impl<D: Device> Device for Watched<D> {
         self.inner.arm(input).await?;
         self.watch.hears(|| self.inner.changes());
         self.watch.shown.is_watched(self.inner.changes());
+        self.watch.shown.hears(self.inner.fronts());
         Ok(())
     }
 
@@ -566,6 +572,7 @@ impl<D: Device> Device for Watched<D> {
 
     async fn release(&mut self) {
         self.watch.shown.is_unwatched();
+        self.watch.shown.hears(None);
         self.inner.release().await;
         self.watch.shown.keyboard_changes();
     }
