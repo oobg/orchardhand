@@ -925,9 +925,7 @@ mod tests {
             let serving = folder.join("serving.json");
             let run = |program: &[u8], args: &[&str]| {
                 let file = folder.join("program");
-                let _ = fs::remove_file(&file);
-                fs::write(&file, program).unwrap();
-                may_run(&file);
+                write_program(&file, program);
                 let mut command = std::process::Command::new(&file);
                 let done = command.args(args).env(FOLDER, folder);
                 let done = done.stdin(Stdio::null()).output().unwrap();
@@ -948,10 +946,12 @@ mod tests {
             }
         }
 
-        fn may_run(file: &Path) {
-            #[cfg(unix)]
-            fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-            let _ = file;
+        #[cfg(unix)]
+        use crate::program::write_program;
+
+        #[cfg(windows)]
+        fn write_program(file: &Path, program: &[u8]) {
+            fs::write(file, program).unwrap();
         }
 
         impl Home {
@@ -1021,12 +1021,18 @@ mod tests {
 
             fn program(&self, name: &str, program: &[u8]) -> PathBuf {
                 let file = self.store.dir().join(name);
-                fs::write(&file, program).unwrap();
-                may_run(&file);
+                write_program(&file, program);
                 file
             }
 
+            /// Not through the script.
+            #[cfg(unix)]
+            async fn overwrite(&self, program: &[u8]) {
+                write_program(&self.here.program, program);
+            }
+
             /// Not through the script. Windows can hold a program for a moment after it ended.
+            #[cfg(windows)]
             async fn overwrite(&self, program: &[u8]) {
                 for _ in 0..50 {
                     if fs::write(&self.here.program, program).is_ok() {
@@ -1304,8 +1310,7 @@ mod tests {
                 let package = package().unwrap();
                 let from = self.store.dir().join("from");
                 let _ = fs::create_dir(&from);
-                fs::write(from.join(PROGRAM), program).unwrap();
-                may_run(&from.join(PROGRAM));
+                write_program(&from.join(PROGRAM), program);
                 let archive = self.store.dir().join(package);
                 pack(&archive, &from, &[PROGRAM]);
                 let archive = fs::read(archive).unwrap();
