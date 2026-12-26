@@ -11,7 +11,7 @@ Say what you want to a shortcut on the iPhone and hear the answer. You do not ne
 
 | You say | What happens |
 | --- | --- |
-| Only "Stop" or "Cancel", also with words such as "please" and "now" | Asks to stop everything and [take control](../access.md#take-control). Listen to the whole reply |
+| Only "Stop" or "Cancel", also with words such as "please" and "now" | Asks to stop everything and [take control](../access.md#take-control). Only `ohand give` on the computer returns it |
 | "Status" or "What are you doing" | You hear what runs or waits, or the last answer |
 | "Repeat" or "Say it again" | You hear the last answer again. Nothing is done again |
 | The name of [your preset](../cli.md#your-own-presets) | It runs, without an agent |
@@ -118,8 +118,8 @@ You can also start it with a phrase of your own. In Settings, open **Accessibili
 a finger or key may still be held down or the last action may not have stopped, [check the iPhone](../access.md#take-control)
 before you run `ohand give`. An earlier action may already have reached the iPhone.
 
-**If you hear that you may not have control, the stop failed or you missed any of the reply, assume agents may still be working.**
-Use `ohand take` on the computer, or turn off Tailscale on the iPhone.
+**If the reply says you do not or may not have control, says nothing stopped, or is missing or incomplete,**
+use `ohand take` on the computer or turn off Tailscale on the iPhone.
 **An answer counts only while `ohand status` says "Asking by voice: works while this computer is on".** While
 `ohand serve` does not run, another program on that computer could answer in its place, and would get the address and what
 you say.
