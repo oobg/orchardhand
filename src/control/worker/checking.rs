@@ -151,7 +151,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Instant, Reason> {
         let (known, tree) = self.arm_and_read(expect, true).await?;
         let field = &written.field;
+        let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
         let missing = match self.field_of(tree).await? {
+            _ if ambiguous => Reason::FieldUnclear,
             Some(now)
                 if now.is_only_one_like(field)
                     || now.is_same_field(field) && !now.is_nameless()
@@ -568,8 +570,11 @@ impl<C: Connect> Worker<C> {
         loop {
             let started = Instant::now();
             let reading = self.start_reading(true)?;
-            match self.wait_for_tree(reading).await?.map(RawTree::focus) {
+            let tree = self.wait_for_tree(reading).await?;
+            let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
+            match tree.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
+                _ if ambiguous => return Err(Reason::FieldChanged),
                 Some(Focus::Field(now))
                     if !now.is_same_field(field)
                         && !now.may_have_moved_from(field)

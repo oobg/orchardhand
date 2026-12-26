@@ -175,6 +175,8 @@ pub(super) struct FocusedField {
     is_odd: bool,
     /// It has a name, and no other field on its screen has the same.
     is_only_one: bool,
+    /// A complete reading showed other fields with this name at other left edges.
+    by_left_edge: bool,
 }
 
 /// The field that the tap before a text was on.
@@ -204,6 +206,7 @@ impl Tapped {
             is_hint: false,
             is_odd: false,
             is_only_one: false,
+            by_left_edge: false,
         };
         match field.is_for_a_secret() {
             Some(true) => return Err(Reason::SecureField),
@@ -413,6 +416,7 @@ impl From<RawElement> for FocusedField {
             top: field.frame.map(|[_, y, ..]| y),
             is_odd: field.is_odd,
             is_only_one: false,
+            by_left_edge: false,
             value,
         }
     }
@@ -703,13 +707,52 @@ impl RawTree {
         }
     }
 
+    fn named_like<'a>(&'a self, field: &'a FocusedField) -> impl Iterator<Item = &'a RawElement> {
+        self.elements.iter().filter(move |e| {
+            Kind::of(e.traits.unwrap_or_default()) == field.kind && e.name == field.name
+        })
+    }
+
     /// Whether a name belongs to one field only. What did not arrive may have another.
     fn has_one_like(&self, field: &FocusedField) -> bool {
-        let is_like = |e: &&RawElement| {
-            Kind::of(e.traits.unwrap_or_default()) == field.kind && e.name == field.name
+        !field.is_nameless() && !self.has_gaps && self.named_like(field).take(2).count() == 1
+    }
+
+    /// A missing cursor can reappear. Two matches cannot be told apart by their text.
+    pub(super) fn is_ambiguous_after(&self, field: &FocusedField) -> bool {
+        if field.is_nameless() {
+            return false;
+        }
+        if self.has_gaps {
+            return true;
+        }
+        if field.by_left_edge {
+            self.left_is_ambiguous(field)
+        } else {
+            self.named_like(field).nth(1).is_some()
+        }
+    }
+
+    /// A point can distinguish fields only while their left edges stay distinct.
+    fn left_is_ambiguous(&self, field: &FocusedField) -> bool {
+        let Some([left, _]) = field.across else {
+            return true;
         };
-        let has_name = field.name.as_deref().is_some_and(|name| !name.is_empty());
-        has_name && !self.has_gaps && self.elements.iter().filter(is_like).count() == 1
+        let mut found = false;
+        for e in self.named_like(field) {
+            let Some([x, ..]) = e.frame else {
+                return true;
+            };
+            if x == left {
+                if found {
+                    return true;
+                }
+                found = true;
+            } else if e.traits.unwrap_or_default() & FOCUSED != 0 {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn focus(self) -> Focus {
@@ -727,6 +770,10 @@ impl RawTree {
         }
         let mut field = FocusedField::from(field.clone());
         field.is_only_one = self.has_one_like(&field);
+        field.by_left_edge = !field.is_only_one
+            && !field.is_nameless()
+            && !self.has_gaps
+            && !self.left_is_ambiguous(&field);
         Focus::Field(field)
     }
 
