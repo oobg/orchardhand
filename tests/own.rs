@@ -316,11 +316,13 @@ async fn a_run_of_old_steps_writes_nothing_about_the_new_ones() {
                 assert_eq!(code(&answer.unwrap()), "screen_differs");
             }
             let before = record();
-            answers.send("y".into()).unwrap();
+            // After another run it would not go on anyway.
+            let says = if is_removed { "y" } else { "n" };
+            answers.send(says.into()).unwrap();
             before
         });
-        assert_eq!(answer.unwrap().outcome, Ending::Sent);
-        assert_eq!(before.is_none(), is_removed);
+        let has_worked = answer.unwrap().outcome == Ending::Sent;
+        assert_eq!((has_worked, before.is_none()), (is_removed, is_removed));
         assert_eq!(record(), before);
         let stats = text(&run(&on.folder, &["stats"]).await.stdout);
         assert!(!stats.contains("note  preset"), "{stats}");
