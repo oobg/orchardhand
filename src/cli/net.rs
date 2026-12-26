@@ -80,9 +80,11 @@ pub enum NetAction {
         #[arg(long)]
         json: bool,
     },
+    /// Print a Markdown bug report with failed requests, steps and details
+    Report,
     /// Save what was heard last in a file that you can pass on
     Save {
-        /// The end of its name says how: .txt, .html (a table), .har or .json. Never one that
+        /// The end of its name says how: .md, .txt, .html (a table), .har or .json. Never one that
         /// is there already
         #[arg(value_name = "FILE")]
         file: PathBuf,
@@ -376,6 +378,12 @@ pub(super) async fn run(
             });
             (json, done)
         }
+        NetAction::Report => {
+            let done = allowed(&rules)
+                .and_then(|_| kept(dir))
+                .map(|r| r.to_share().markdown());
+            (false, done)
+        }
         NetAction::Save { file } => {
             let form = Form::of(&file)?;
             let done = match allowed(&rules).and_then(|_| kept(dir)) {
@@ -537,6 +545,7 @@ fn show(dir: &Path, number: Option<usize>, as_json: bool) -> std::result::Result
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
+    Markdown,
     Text,
     Table,
     Har,
@@ -547,13 +556,14 @@ impl Form {
     fn of(file: &Path) -> Result<Self> {
         let end = file.extension().unwrap_or_default().to_string_lossy();
         Ok(match end.to_lowercase().as_str() {
+            "md" => Self::Markdown,
             "txt" => Self::Text,
             "html" => Self::Table,
             "har" => Self::Har,
             "json" => Self::Json,
             _ => {
                 return Err(Error::Invalid(
-                    "the name of the file has to end in .txt, .html, .har or .json".into(),
+                    "the name of the file has to end in .md, .txt, .html, .har or .json".into(),
                 ));
             }
         })
@@ -563,6 +573,7 @@ impl Form {
 fn save(report: &Report, file: &Path, form: Form) -> Result<String> {
     let report = report.to_share();
     let text = match form {
+        Form::Markdown => report.markdown(),
         Form::Text => report.plain(),
         Form::Table => report.html(),
         Form::Har => report.har(),
@@ -812,6 +823,19 @@ mod tests {
             assert_eq!(mode.mode() & 0o777, 0o600);
         }
         saves_and_compares(&setup.dir);
+        let report = || {
+            run(&setup.dir, NetAction::Report, || {
+                panic!("must work offline")
+            })
+        };
+        assert_eq!(report().await.unwrap(), ExitCode::SUCCESS);
+        setup.owner(|state| {
+            state.protected.insert("com.apple.MobileSafari".into());
+        });
+        assert_eq!(report().await.unwrap(), ExitCode::FAILURE);
+        assert!(!setup.dir.join(FILE).exists());
+        setup.owner(|_| {});
+        heard(&setup.dir, &answer, 1, false).unwrap();
         // Nothing is kept, also not what was there before.
         heard(&setup.dir, &answer, 0, false).unwrap();
         assert!(!setup.dir.join(FILE).exists());
@@ -820,7 +844,7 @@ mod tests {
     /// What is kept in this folder.
     fn saves_and_compares(dir: &Path) {
         let report = kept(dir).unwrap();
-        for name in ["a.txt", "a.html", "a.har", "a.JSON"] {
+        for name in ["a.md", "a.txt", "a.html", "a.har", "a.JSON"] {
             let file = dir.join(name);
             let form = Form::of(&file).unwrap();
             save(&report, &file, form).unwrap();
