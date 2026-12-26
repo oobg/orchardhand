@@ -971,8 +971,17 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, do not look any more, or say what is
 new. It speaks the language of the computer, English or Korean, and takes the letters on a Korean keyboard too. While it
 works, it says about every 30 seconds that it goes on. There is no option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
-otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
-`OHAND_HOST` names another one, because that may be the computer of an agent.
+otherwise says how to do it by hand.
+
+**On the computer of an agent it only tells.** `ohand` takes a computer for one when
+
+- it got its pairing with [`ohand pair --through`](guides/cloud-agent.md#4-agent-connect),
+- the iPhone was saved with `--proxy`, or
+- a variable such as `OHAND_HOST` names another iPhone than the saved one.
+
+It cannot know this when somebody [moved a pairing file](guides/cloud-agent.md#with-a-file-instead) to a computer that needs
+no proxy. There it asks as on your own computer, and says that only the owner may answer. It looks nothing up
+to find out, neither on the internet nor at the company that runs the computer.
 
 1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
    tell otherwise whether the new version works.
