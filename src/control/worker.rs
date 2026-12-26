@@ -27,7 +27,7 @@ use super::{
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, RawTree, Read, Says, Told, Tree, Unread},
+    tree::{self, Holds, RawTree, Read, Says, Told, Tree, Unread},
 };
 use crate::{elements::is_read_twice, phone::Point};
 
@@ -305,6 +305,8 @@ struct Known {
     /// Only what the caller got. `None` once nobody knows what an input did since, so
     /// it has to be read again before anything is chosen from it.
     shows: Option<Says>,
+    /// Also what the caller did not get. Only a text is refused for it.
+    holds: Holds,
     /// All of it, and when it was begun to be read. For a swipe up or down it can be the
     /// first of two readings.
     says: Says,
@@ -855,8 +857,14 @@ impl<C: Connect> Worker<C> {
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
         self.guard = None;
-        // Letters come out apart when the keyboard goes away while the phone is
-        // still writing them.
+        self.after_letters().await;
+        self.unplugged();
+        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+    }
+
+    /// Letters come out apart when the keyboard goes away while the phone is still
+    /// writing them.
+    async fn after_letters(&mut self) {
         if self.has_keyboard
             && let Some(until) = self.keys_until.take()
         {
@@ -865,8 +873,39 @@ impl<C: Connect> Worker<C> {
                 () = closed(self.closing.clone()) => {}
             }
         }
+    }
+
+    /// The keyboard on the screen hides while ours is connected. The phone stays ready for
+    /// a touch and for pictures, as after a tap. [`Self::release`] ends all of it.
+    async fn show_keyboard(&mut self) {
+        if !self.has_keyboard {
+            return;
+        }
+        self.guard = None;
+        self.after_letters().await;
         self.unplugged();
-        rest(&mut self.armed_at, &mut self.device, self.limits.call).await
+        let is_gone = match &mut self.device {
+            Some(device) if self.held.is_empty() => {
+                let gone = timeout(self.limits.call, device.unplug_keys()).await;
+                gone.unwrap_or(false)
+            }
+            _ => false,
+        };
+        if !is_gone {
+            self.release().await;
+        }
+    }
+
+    /// After a text or a key. What did not go through leaves nothing open.
+    async fn after_text(&mut self, result: &Result<Report, Reason>, is_shown: bool) {
+        let is_done = matches!(result, Ok(report) if report.outcome == Outcome::Sent);
+        if !is_done {
+            self.release().await;
+        } else if is_shown {
+            // The on-screen keyboard is hidden until then, and whoever looks next would
+            // see everything in another place.
+            self.show_keyboard().await;
+        }
     }
 
     /// The keyboard on screen comes back and moves things, so older pictures no
@@ -1041,7 +1080,7 @@ impl<C: Connect> Worker<C> {
             Ask::TypeRead(typed, tx) => {
                 let result = Box::pin(self.type_read(typed)).await;
                 let result = self.explain(result).await;
-                self.release().await;
+                self.after_text(&result, true).await;
                 self.finish(result, tx).await;
             }
             Ask::Scroll(scroll, tx) => {
@@ -1073,12 +1112,7 @@ impl<C: Connect> Worker<C> {
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let result = self.explain(result).await;
-                let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
-                if after_keys(wait).is_shown() || !is_done {
-                    // The on-screen keyboard is hidden until then, and whoever looks
-                    // next would see everything in another place.
-                    self.release().await;
-                }
+                self.after_text(&result, after_keys(wait).is_shown()).await;
                 self.finish(result, tx).await;
             }
             Ask::PasswordField(expect, tx) => {
@@ -2643,6 +2677,7 @@ impl<C: Connect> Worker<C> {
             told: tree.told.clone(),
             front,
             shows: Some(tree.shows()),
+            holds: tree.holds(),
             says: tree.says(),
             began,
             is_quick: tree.is_quick(),
@@ -2967,22 +3002,22 @@ impl<C: Connect> Worker<C> {
             Key::Right => Stroke::RIGHT,
         };
         let expect = self.expected(press.expect)?;
-        let before = self.read_screen().await.ok();
-        self.uncovered(before.as_ref())?;
-        if let (Key::Return, Some(written)) = (press.key, &written) {
-            self.still_holds(written).await?;
-        }
         let result = async {
+            let before = self.read_screen().await.ok();
+            self.uncovered(before.as_ref())?;
+            if let (Key::Return, Some(written)) = (press.key, &written) {
+                self.still_holds(written).await?;
+            }
             let known = self.arm_keys(&expect).await?;
-            self.press_all(&expect, &[stroke], Some(known)).await
+            self.press_all(&expect, &[stroke], Some(known)).await?;
+            if after.is_shown() {
+                self.show_keyboard().await;
+            }
+            self.aftermath(&expect, before.as_ref(), after).await
         }
         .await;
-        if after.is_shown() {
-            // The on-screen keyboard is hidden until then.
-            self.release().await;
-        }
-        result?;
-        self.aftermath(&expect, before.as_ref(), after).await
+        self.after_text(&result, false).await;
+        result
     }
 
     async fn go(&mut self, go: Go) -> Result<Report, Reason> {
@@ -3231,7 +3266,7 @@ impl<C: Connect> Worker<C> {
 
     /// Goes by the letters on the keys. The phone hides them while ours is connected.
     async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
-        self.release().await;
+        self.show_keyboard().await;
         self.still_wanted()?;
         let Some(device) = self.device.as_mut() else {
             return Err(Reason::Phone(Fault::Lost("not connected".into())));
@@ -3299,8 +3334,7 @@ impl<C: Connect> Worker<C> {
                 (None, Some(layout))
             }
             Field::Read => {
-                // While keys come from a computer, the on-screen keyboard hides.
-                self.release().await;
+                self.show_keyboard().await;
                 let screen = self.read_screen().await?;
                 if screen.is_landscape() {
                     return Err(Reason::Landscape);
@@ -3424,7 +3458,7 @@ impl<C: Connect> Worker<C> {
                 After::Settled
             };
             if after.is_shown() && !request.submit {
-                self.release().await;
+                self.show_keyboard().await;
             }
             self.aftermath(&expect, None, after).await?
         };
@@ -3474,7 +3508,7 @@ impl<C: Connect> Worker<C> {
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
                 self.press_all(&expect, &[Stroke::RETURN], None).await?;
-                self.release().await;
+                self.show_keyboard().await;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), After::Settled)
                     .await?;

@@ -1741,7 +1741,14 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let (unlocks, unlocked) = tokio::sync::oneshot::channel();
     phone.at().waits = Some(("The iPhone is locked. Unlock it to continue.", unlocked));
-    let _keeping = keep(&folder, &phone, LONG).await;
+    // A minute without the test. It must be long enough for the third command below.
+    let patience = Duration::from_secs(15);
+    let claim = keeper::claim(&folder.0).unwrap().unwrap();
+    let (dir, address, used) = (folder.0.clone(), save(&folder), phone.clone());
+    let keeping = tokio::spawn(async move {
+        keeper::keep_with_patience(claim, &dir, address, used, LONG, patience).await
+    });
+    let _keeping = common::has_begun(&folder, keeping).await;
     let start = |args: &[&str]| {
         let mut command = tokio::process::Command::from(ohand(&folder));
         command.args(args).stdin(std::process::Stdio::null());
@@ -1763,7 +1770,7 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
         start(&["home", "--json"]).wait_with_output(),
     );
     let second = second.await.expect("it waits forever").unwrap();
-    assert!(began.elapsed() >= Duration::from_secs(60));
+    assert!(began.elapsed() >= patience);
     assert_eq!(
         (second.status.code(), code(&second)),
         (Some(3), "busy".into())

@@ -194,6 +194,9 @@ codes! {
     OldScreen "old_screen"
         "The screen that --screen names is not one of the last 8 that were read. When many use the iPhone, fewer are known. For `ohand swipe` and `ohand type`, something was sent since."
         "Read it again with `ohand screen`, and choose from that.";
+    FieldTextChanged "field_text_changed"
+        "The text in a field changed since the screen was read. Nothing was typed, and ohand does not say which field it is."
+        "Read it again with `ohand screen`. When it matters who gets the text, look at a picture too: `ohand screen --image now.png`.";
     NeedsName "needs_name"
         "This may send, pay, delete, sign in or change a setting, or its name does not say. A number is not enough for that."
         "Ask the owner. If they agree, use `ohand tap --name` with --screen.";

@@ -791,8 +791,8 @@ lines! {
 
     // A new version.
     UpdateAsks
-        "ohand {detail} is out. To install it now, type y and press Return. In the same way, l means later, s skips this version, n stops looking for new versions, and w tells you what is new."
-        "ohand의 새 버전은 {detail}입니다. 지금 설치하려면 y를 넣고 Return을 누르세요. 나중에 하려면 l, 이 버전을 건너뛰려면 s, 새 버전을 더 찾지 않으려면 n, 무엇이 바뀌었는지 알려면 w를 넣고 Return을 누르세요.";
+        "ohand {detail} is out. To install it now, type y and press Return. In the same way, l means later, s skips this version, n stops looking for new versions, and w tells you what is new. Only the owner may answer."
+        "ohand의 새 버전은 {detail}입니다. 지금 설치하려면 y를 넣고 Return을 누르세요. 나중에 하려면 l, 이 버전을 건너뛰려면 s, 새 버전을 더 찾지 않으려면 n, 무엇이 바뀌었는지 알려면 w를 넣고 Return을 누르세요. 주인만 답할 수 있습니다.";
     UpdateNotUnderstood
         "I did not understand that."
         "알아듣지 못했습니다.";
