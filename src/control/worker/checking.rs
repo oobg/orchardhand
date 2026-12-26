@@ -185,7 +185,7 @@ impl<C: Connect> Worker<C> {
         loop {
             self.go_on()?;
             // One reading says it all: the field, its keyboard and its identifier.
-            let Some(tree) = self.read_with_identifiers().await? else {
+            let Some(tree) = self.read_with_identifiers(expect, tapped).await? else {
                 failures += 1;
                 if failures >= FAILURES {
                     self.check_front(expect).await?;
@@ -203,17 +203,16 @@ impl<C: Connect> Worker<C> {
                     elements.any(|e| e.id == id && e.focused == Some(true))
                 })
             });
-            let has_twin = tapped.is_some_and(|tapped| tapped.has_twin(&tree));
             let has_ids = tree.has_ids;
             let found = tree.ready_field().and_then(|(field, keyboard)| {
-                if !is_chosen || has_twin || tapped.is_some_and(|tapped| !tapped.is(&field)) {
+                if !is_chosen || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
                 Planned::new(text, keyboard, Method::Keys).map(|_| (field, keyboard))
             });
             match found {
                 Ok(ready) if has_ids => return Ok(ready),
-                Ok(ready) => match self.with_identifier(ready).await? {
+                Ok(ready) => match self.with_identifier(ready, expect, tapped).await? {
                     Some(ready) => return Ok(ready),
                     None if Instant::now() >= until => return Err(Reason::FieldUnclear),
                     None => self.hold(NOTICE).await?,
@@ -231,8 +230,13 @@ impl<C: Connect> Worker<C> {
     /// Only the identifier of some fields says that they are for a password, so a reading
     /// without identifiers is not enough. `None` when another field has the keyboard by
     /// now.
-    async fn with_identifier(&mut self, (field, keyboard): Ready) -> Result<Option<Ready>, Reason> {
-        let tree = self.read_with_identifiers().await?;
+    async fn with_identifier(
+        &mut self,
+        (field, keyboard): Ready,
+        expect: &Expect,
+        tapped: Option<&Tapped>,
+    ) -> Result<Option<Ready>, Reason> {
+        let tree = self.read_with_identifiers(expect, tapped).await?;
         let tree = tree.ok_or(Reason::KeyboardUnknown)?;
         let has_ids = tree.has_ids;
         match tree.focus() {
@@ -246,10 +250,22 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn read_with_identifiers(&mut self) -> Result<Option<RawTree>, Reason> {
+    async fn read_with_identifiers(
+        &mut self,
+        expect: &Expect,
+        tapped: Option<&Tapped>,
+    ) -> Result<Option<RawTree>, Reason> {
         let lost = || Reason::Phone(Fault::Lost("not connected".into()));
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
-        self.wait_for_tree(reading).await
+        let tree = self.wait_for_tree(reading).await?;
+        // Once two fields fit the tap, waiting for one to go away cannot tell which stayed.
+        if let (Some(tapped), Some(tree)) = (tapped, &tree)
+            && tapped.has_twin(tree)
+        {
+            self.check_front(expect).await?;
+            return Err(Reason::FieldUnclear);
+        }
+        Ok(tree)
     }
 
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
