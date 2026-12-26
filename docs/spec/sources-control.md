@@ -102,6 +102,11 @@ noted. Its kind, left edge and width stayed the same.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.
 
+On 2026-12-26, with the cursor in the address field of Safari on its start page: once our keyboard was connected, the one on the
+screen was gone, the address went down, and 3 buttons and 4 texts of the page showed that had not been in the list before (4 of
+4). In the 3 readings where places were noted, everything from before was still there in the same order, and all of the new ones
+whose place was told lay at least in part below the upper edge of the address field as it was before.
+
 ## Still assumed
 
 These are not stated as facts until they are confirmed on a real iPhone.
