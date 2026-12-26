@@ -1775,9 +1775,21 @@ impl Element {
         let kind = Kind::of(traits);
         let is_web = traits & WEB != 0;
         let says = || [&raw.name, &raw.identifier].into_iter().flatten();
-        let is_password =
-            kind == Kind::PasswordField || says().any(|text| names_a_secret(text) == Some(true));
-        let is_named_secret = raw.is_odd || says().any(|text| names_a_secret(text) != Some(false));
+        // An unclear name is enough to withhold this value. The identifier
+        // can still tell us to hide copies of it elsewhere on the screen.
+        let mut is_password = kind == Kind::PasswordField;
+        let mut is_unclear = raw.is_odd;
+        for text in says() {
+            if is_password {
+                break;
+            }
+            match names_a_secret(text) {
+                Some(true) => is_password = true,
+                None => is_unclear = true,
+                Some(false) => {}
+            }
+        }
+        let is_named_secret = is_password || is_unclear;
         let is_nameless = says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
         let is_private = match kind {
             Kind::Unknown | Kind::PasswordField => true,
@@ -1788,14 +1800,8 @@ impl Element {
         };
         let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
         let held = raw.value.as_deref().unwrap_or_default();
-        let may_be_secret = is_password
-            || raw.is_odd
-            || has_dots(kind, held)
-            || names_a_secret(held) == Some(true)
-            || [&raw.name, &raw.identifier]
-                .into_iter()
-                .flatten()
-                .any(|text| names_a_secret(text).is_none());
+        let may_be_secret =
+            is_named_secret || has_dots(kind, held) || names_a_secret(held) == Some(true);
         let holds = (kind.is_field() && !may_be_secret).then(|| KEY.hash_one(held));
         let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
         let percent = raw.value.as_deref().filter(|_| is_slider);
@@ -3463,6 +3469,22 @@ mod tests {
         // Not on a web page.
         assert_eq!(field(&[18, 33], "메모", None), ValueStatus::Withheld);
         assert_eq!(field(&[10, 33], "", None), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn both_the_name_and_the_identifier_matter_when_one_is_unclear() {
+        let long = "long ".repeat(300);
+        for (other, is_password) in [("City", false), ("Password", true)] {
+            for (name, id) in [(long.as_str(), other), (other, long.as_str())] {
+                let mut field = element(&[17, FIELD], Some(name), Some("orchard"));
+                field.identifier = Some(id.into());
+                let tree = tree(vec![field, element(&[6], Some("orchard"), None)]);
+                let field = &tree.elements[0];
+                assert_eq!(field.value_status, ValueStatus::Withheld);
+                assert_eq!(field.holds, None);
+                assert_eq!(tree.elements[1].name.is_none(), is_password);
+            }
+        }
     }
 
     #[test]
