@@ -80,6 +80,32 @@ async fn does_the_steps_in_order_and_shows_the_end() {
 }
 
 #[tokio::test]
+async fn only_a_wait_for_the_app_that_appeared_can_confirm_a_switch() {
+    for wanted in [OTHER, APP] {
+        let server = start(Fake::default()).await;
+        let phone = server.phone.clone();
+        server
+            .phone
+            .during_input(move || phone.show(app_in_front(OTHER)));
+        let wait = json!({ "action": "wait_for_app", "app": wanted, "seconds": 0 });
+        let answer = server.batch(json!([tap(0.1), wait, act("home")])).await;
+        let report = &answer["structuredContent"];
+        if wanted == OTHER {
+            assert_eq!(report["done"], 3, "{answer}");
+            assert!(report["stopped"].is_null());
+            assert_eq!(
+                server.phone.actions(),
+                ["down 0.1 0.5", "up 0.1 0.5", "home"]
+            );
+        } else {
+            assert_eq!(report["done"], 0, "{answer}");
+            assert_eq!(report["stopped"]["step"], 1, "{answer}");
+            assert_eq!(server.phone.actions(), ["down 0.1 0.5", "up 0.1 0.5"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_batch_uses_up_its_capture() {
     let server = start(Fake::default()).await;
     let batch = json!({ "steps": [tap(0.1)], "capture": server.look().await, "show": false });

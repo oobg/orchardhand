@@ -408,7 +408,14 @@ impl<C: Connect> Worker<C> {
                 self.step(step, &mut run).await
             })
             .await;
-            let result = self.explain(result).await;
+            let mut result = self.explain(result).await;
+            if let Ok(sent) = &mut result
+                && sent.reason == Some(Reason::OtherApp)
+                && let (Some(front), Some(next)) = (&sent.front, batch.steps[..end].get(i + 1))
+                && self.may_follow_switch(front, next)
+            {
+                sent.reason = None;
+            }
             let step = self.conclude(result);
             if let Some(gate) = &batch.gate {
                 gate.after(i, &step);
@@ -473,6 +480,18 @@ impl<C: Connect> Worker<C> {
         }
         self.touched = run.sent;
         let _ = tx.send(report);
+    }
+
+    /// The next step still goes through its own checks and the gate.
+    fn may_follow_switch(&self, front: &Front, next: &Step) -> bool {
+        match next {
+            Step::Wait(Condition::Front(wanted), _) | Step::Check(Condition::Front(wanted)) => {
+                is_expected(front, wanted)
+            }
+            // Keep an explicit way out of an app that must be left alone.
+            Step::Go(Go::Home) | Step::Open(_) => self.allowed(front).is_err(),
+            _ => false,
+        }
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.

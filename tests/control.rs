@@ -3644,8 +3644,15 @@ async fn nothing_more_is_sent_once_something_else_is_in_front() {
             let batch = [vec![point(); 3], vec![next.clone(), point()]].concat();
             let report = control.batch(steps(batch)).await;
             let (step, outcome, reason) = stop(&report);
-            assert_eq!((step, outcome), (3, Outcome::NotSent), "{next:?} {reason}");
+            let is_app = matches!(front, Some(Front::App(_)));
+            let stopped = match is_app {
+                // The tap itself says so.
+                true => (2, Outcome::Sent),
+                false => (3, Outcome::NotSent),
+            };
+            assert_eq!((step, outcome), stopped, "{next:?} {reason}");
             match &front {
+                Some(_) if is_app => assert_eq!(reason, Reason::OtherApp, "{next:?}"),
                 Some(front) => assert_eq!(
                     reason,
                     Reason::WrongApp {
@@ -11881,4 +11888,129 @@ async fn a_tap_checks_the_direction_once_the_phone_is_ready() {
             Some(Orientation::LandscapeRight)
         );
     }
+}
+
+// --- Taps that lead to another app ---
+
+fn at_the_top(phone: &Shared) {
+    tree_of(&mut at(phone)).elements[0].frame = Some(TOP);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_checked_tap_reports_only_a_confirmed_switch_between_apps() {
+    for wait in [Wait::Checked, Wait::Drawn, Wait::Settled] {
+        for front in [
+            Front::App(APP.into()),
+            Front::App(WEB.into()),
+            Front::Home,
+            Front::Locked,
+        ] {
+            let phone = phone();
+            at_the_top(&phone);
+            at(&phone).front_after_touch = Some(front.clone());
+            let tap = TapRead { wait, ..reading() };
+            let report = start(&phone).tap_read(tap, first).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{wait:?}");
+            let switched = front == Front::App(WEB.into());
+            assert_eq!(
+                report.reason,
+                switched.then_some(Reason::OtherApp),
+                "{wait:?} {front:?}"
+            );
+            if switched {
+                assert_eq!(report.front, Some(front));
+                assert_eq!(report.front_changed, Some(true));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reporting_a_switch_does_not_delay_the_tap_answer() {
+    let times = async |then: Option<Then>| {
+        let phone = phone();
+        at(&phone).front_delay = Duration::from_millis(100);
+        at(&phone).change_delay = Some(Duration::from_millis(300));
+        at(&phone).after_touches = then.map(|then| (1, then));
+        let tap = TapRead {
+            wait: Wait::Seen,
+            ..reading()
+        };
+        let began = Instant::now();
+        let report = start(&phone).tap_read(tap, first).await;
+        (report, began.elapsed())
+    };
+    let (report, usual) = times(None).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(report.front, None);
+    let (report, time) = times(Some(|p| p.front = Front::App(WEB.into()))).await;
+    assert_eq!(report.reason, Some(Reason::OtherApp));
+    assert_eq!(time, usual);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_stops_where_another_app_came() {
+    let tap = || Step::TapRead {
+        pick: Picker::new(|tree| Ok(tree.elements[0].id.clone())),
+        press: Press::Once,
+    };
+    for (said, next) in [
+        ("tap", tap()),
+        ("swipe", one_swipe()),
+        ("open", Step::Open(launch(APP))),
+        ("home", Step::Go(Go::Home)),
+        (
+            "another destination",
+            Step::Wait(Condition::Front(here().unwrap()), Duration::from_secs(5)),
+        ),
+    ] {
+        let phone = phone();
+        at_the_top(&phone);
+        at(&phone).after_touches = Some((1, |p| p.front = Front::App(WEB.into())));
+        let report = start(&phone).batch(steps([tap(), next])).await;
+        assert_eq!(taps(&phone), 1, "{said}");
+        assert!(at(&phone).launched.is_empty());
+        let stopped = report.stopped.unwrap();
+        assert_eq!((stopped.step, stopped.report.outcome), (0, Outcome::Sent));
+        assert_eq!(stopped.report.reason, Some(Reason::OtherApp), "{said}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_may_check_or_wait_for_the_app_that_came() {
+    let web = Condition::Front(Expect::App(WEB.into()));
+    for next in [
+        Step::Check(web.clone()),
+        Step::Wait(web, Duration::from_secs(5)),
+    ] {
+        let phone = phone();
+        at_the_top(&phone);
+        at(&phone).after_touches = Some((1, |p| p.front = Front::App(WEB.into())));
+        let tap = Step::TapRead {
+            pick: Picker::new(|tree| Ok(tree.elements[0].id.clone())),
+            press: Press::Once,
+        };
+        let report = start(&phone).batch(steps([tap, next])).await;
+        assert!(report.stopped.is_none(), "{:?}", report.stopped);
+        assert_eq!(report.done.len(), 2);
+        assert_eq!(report.done[0].front_changed, Some(true));
+        assert_eq!(report.done[1].front, Some(Front::App(WEB.into())));
+        assert_eq!(taps(&phone), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_returns_before_the_answer_does_not_guess_the_new_app() {
+    let phone = phone();
+    at_the_top(&phone);
+    at(&phone).after_touches = Some((1, |p| {
+        p.front = Front::App(WEB.into());
+        p.front_delay = Duration::from_secs(3);
+    }));
+    let began = Instant::now();
+    let report = start(&phone).tap_read(reading(), first).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!((report.front, report.front_changed), (None, None));
+    assert_eq!(taps(&phone), 1);
+    assert!(began.elapsed() < Duration::from_secs(3));
 }

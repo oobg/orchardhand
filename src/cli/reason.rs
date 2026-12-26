@@ -260,6 +260,9 @@ codes! {
     AppNotChecked "app_not_checked"
         "The input went out, but nobody could check which app was in front."
         "Look with `ohand screen --image now.png` before you go on.";
+    OtherApp "other_app"
+        "The tap went out, and another app is in front now."
+        "Check which app is open before continuing. Do not repeat the tap.";
     NoPicture "no_picture"
         "The input is done, but there is no picture of the result."
         "Run `ohand screen --image now.png`.";

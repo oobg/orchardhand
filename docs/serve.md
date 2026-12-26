@@ -467,7 +467,13 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
   Nothing is typed again. After it, a tap at a point or a scroll needs a new screenshot. This was only tried with a pretend iPhone.
 - Permissions, your [control](access.md#take-control) and protected apps are checked before every step. Taking control
   or protecting any app ends a running batch.
-- Taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
+- When a tap in one app returns with another app in front, `iphone_tap` reports the switch and keeps the outcome
+  `sent`. The message names neither app. A protected app's name stays out of the answer. A later switch can go
+  unnoticed. The answer does not tell you what received the tap. Do not repeat it.
+- `iphone_batch` stops at that tap. `done` counts the steps before it and `stopped.outcome` is `sent`. If the next
+  step is `wait_for_app` for the app that appeared, it still has to confirm that app before continuing. A batch
+  can also leave a protected app through an explicit `home` or `open_app` for an allowed app.
+- Coordinate taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
   suddenly comes to the front**, also a protected one.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
 - `tap` with a `name` reads the screen right before, so it also works after a `type`, when points are refused. It needs the
