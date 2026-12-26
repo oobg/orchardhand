@@ -18,8 +18,11 @@ async fn check(server: &Server, access: &str, input: &[u8]) -> Value {
         return json!({"error": "invalid_request"});
     }
     let request = server.call_as(Some(access), "iphone_status", json!({}));
-    let connected = timeout(Duration::from_secs(15), connection(request)).await;
-    match connected {
+    answer(connection(request)).await
+}
+
+async fn answer(probe: impl std::future::Future<Output = Option<bool>>) -> Value {
+    match timeout(Duration::from_secs(15), probe).await {
         Ok(Some(value)) => json!({"connected": value}),
         _ => json!({"error": "unavailable"}),
     }
@@ -38,6 +41,14 @@ fn connected(reply: &Value) -> Option<bool> {
         return None;
     }
     result["structuredContent"]["iphone"]["connected"].as_bool()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_server_gives_no_answer_after_fifteen_seconds() {
+    let start = tokio::time::Instant::now();
+    let reply = answer(std::future::pending()).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(15));
+    assert_eq!(reply, json!({"error":"unavailable"}));
 }
 
 #[test]
