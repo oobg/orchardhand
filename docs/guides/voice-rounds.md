@@ -14,9 +14,10 @@ answer. Keep the original shortcut for single requests. Make a second one with n
 the clipboard or an automation. Do not share it. The address contains your key.
 
 Use **Get Contents of URL** with **POST** and a **JSON** body for each call below. Append `/rounds`
-to the original address, without `/json`. Use **Get Dictionary Value** to read each reply. Give
-only `say` to **Speak Text** and wait for it to finish. Stop the shortcut whenever `active` is false
-or the call fails. Never retry by starting a session automatically.
+to the original address, without `/json`. Use **Get Dictionary Value** to read each reply.
+Give the **entire** `say` field to **Speak Text**. Never read the address, session ID or dictated words.
+Wait for the full reply before checking `active`, even after **Stop**. If `active` is false or the
+call fails, stop the shortcut. Never retry by starting a session automatically.
 
 1. Send just the text field `action` set to `start`. Save `session` from the reply in a variable
    for this run only. If it is missing, stop.
@@ -35,6 +36,11 @@ or the call fails. Never retry by starting a session automatically.
    the shortcut. Do the same after the last repetition.
 
 ## What to listen for
+
+After **Stop** or **멈춰**, listen all the way through the release warning.
+If a finger or key may still be held down or the last action may not have stopped, check the iPhone
+before returning control. If the reply is incomplete or control is uncertain, use the
+[stop instructions in English](ask-by-voice.md#each-time) or [Korean](ask-by-voice.ko.md#쓸-때).
 
 - **Ready** means the shortcut can ask. Only one voice session can be open. Each turn number works once.
 - **Still waiting** means the last request has no answer yet. Say **Status** on the next turn.

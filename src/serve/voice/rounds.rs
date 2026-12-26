@@ -444,9 +444,22 @@ mod tests {
         assert_eq!(voice.board().count, 1);
         let stop = voice.round(&id, 4, "stop", &key, true).await;
         assert_eq!(stop.reply.state, Went::Stopped);
+        assert!(stop.reply.say.contains("last action may not have stopped"));
+        assert!(stop.reply.say.ends_with("at the computer to go on."));
         assert!(!asking.await.active);
         assert!(voice.answer(&agent, job, "late").is_err());
         assert_eq!(voice.board().count, 1);
+
+        handover::give(&voice.store).unwrap();
+        let fresh = voice.start_session(&key).session.unwrap();
+        let stop = voice.round(&fresh, 1, "멈춰", &key, true).await;
+        assert!(!stop.active);
+        assert!(
+            stop.reply
+                .say
+                .contains("마지막 동작은 아직 안 멈췄을 수 있어요")
+        );
+        assert!(stop.reply.say.ends_with("실행해 주세요."));
     }
 
     #[tokio::test(start_paused = true)]
