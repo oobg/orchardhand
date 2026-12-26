@@ -2929,7 +2929,21 @@ impl<C: Connect> Worker<C> {
                 // Nobody waits for the answer any more.
                 return Ok(());
             }
-            Some(self.confirm().await?)
+            // An answer from after the tap proves that it arrived.
+            let has_answered =
+                |(_, answer): &(Instant, Answered)| matches!(*answer.borrow(), Some(Ok(_)));
+            let has_arrived =
+                report.front.is_some() || self.checking.as_ref().is_some_and(has_answered);
+            match self.confirm().await {
+                Ok(front) => Some(front),
+                Err(_) if has_arrived => {
+                    report.reason.get_or_insert(Reason::AppNotChecked);
+                    (report.front, report.front_changed) = (None, None);
+                    self.last_app = None;
+                    return Ok(());
+                }
+                Err(reason) => return Err(reason),
+            }
         } else {
             let answer = self.checking.as_ref().map(|(_, answer)| answer.borrow());
             let front = answer

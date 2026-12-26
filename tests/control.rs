@@ -11178,3 +11178,37 @@ async fn a_batch_goes_on_when_the_next_step_waits_for_that_app() {
     assert!(report.stopped.is_none(), "{:?}", report.stopped);
     assert_eq!(report.done.len(), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_at_the_top_that_went_out_is_never_reported_as_not_sent() {
+    for wait in [Wait::Sent, Wait::Seen, Wait::Checked] {
+        // Only the later question gets no answer, or none does.
+        for is_later in [true, false] {
+            let phone = phone();
+            at_the_top(&phone);
+            if is_later {
+                let phone = phone.clone();
+                tokio::spawn(async move {
+                    while !at(&phone).events.contains(&Event::Up) {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                    sleep(Duration::from_millis(300)).await;
+                    at(&phone).front_lost = true;
+                });
+            } else {
+                let silent: Then = |p| p.front_delay = Duration::from_secs(60);
+                at(&phone).after_touches = Some((1, silent));
+            }
+            let tap = TapRead { wait, ..reading() };
+            let report = start(&phone).tap_read(tap, first).await;
+            assert_eq!(taps(&phone), 1);
+            if is_later {
+                assert_eq!(report.outcome, Outcome::Sent, "{wait:?}");
+                assert_eq!(report.reason, Some(Reason::AppNotChecked), "{wait:?}");
+                assert_eq!((report.front, report.front_changed), (None, None));
+            } else {
+                assert_eq!(report.outcome, Outcome::Unknown, "{wait:?}");
+            }
+        }
+    }
+}
