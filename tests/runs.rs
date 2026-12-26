@@ -73,7 +73,8 @@ async fn a_run_that_was_killed_is_not_repeated_by_itself() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
     let steps = folder.0.join("steps.txt");
-    std::fs::write(&steps, "home\nwait 9\n").unwrap();
+    // Nobody waits for its end.
+    std::fs::write(&steps, "home\nwait 60\n").unwrap();
     let steps = steps.to_str().unwrap();
     let daily = [
         "run",
@@ -115,9 +116,15 @@ fn interrupt(child: &tokio::process::Child) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_is_stopped_before_its_turn_was_not_sent() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
     let (phone, folder) = (Fake::new(), Folder::new());
+    // The first run goes on until the other one was stopped.
+    let (stopped_it, was_stopped) = oneshot::channel();
+    phone.at().waits = Some(("It is held.", was_stopped));
     let _keeping = keep(&folder, &phone, LONG).await;
-    let [first, daily] = ["home\nwait 8\n", "home\nwait 10\n"].map(|text| {
+    // Nobody waits for the end of the second one.
+    let [first, daily] = ["home\n", "home\nwait 60\n"].map(|text| {
         let file = folder.0.join(format!("{}.txt", text.len()));
         std::fs::write(&file, text).unwrap();
         file.to_str().unwrap().to_owned()
@@ -126,6 +133,7 @@ async fn a_run_that_is_stopped_before_its_turn_was_not_sent() {
         let mut command = tokio::process::Command::from(ohand(&folder));
         command.args(args).stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
         command.kill_on_drop(true).spawn().unwrap()
     };
     let state = |name: &str| {
@@ -145,11 +153,15 @@ async fn a_run_that_is_stopped_before_its_turn_was_not_sent() {
     let presses = || phone.at().buttons.iter().filter(|(_, down)| *down).count();
 
     let holds = start(&["run", &first, "--name", "first"]);
-    wait_while!(presses() == 0);
-    let waits = start(&daily);
-    wait_while!(state("daily") != Some(State::Queued));
-    // It has to reach the background process first.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_while!(state("first") != Some(State::Running));
+    let mut waits = start(&daily);
+    // The background process has it, and tells why it has no turn yet.
+    let mut said = BufReader::new(waits.stderr.take().unwrap()).lines();
+    let mut told = said.next_line().await.unwrap().expect("it says something");
+    while !told.contains("This command waits") {
+        told = said.next_line().await.unwrap().expect("it says more");
+    }
+    assert_eq!(state("daily"), Some(State::Queued));
     interrupt(&waits);
     let stopped = waits.wait_with_output().await.unwrap();
     let answer: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
@@ -159,8 +171,11 @@ async fn a_run_that_is_stopped_before_its_turn_was_not_sent() {
         ("stopped".into(), Some(3))
     );
     assert_eq!(state("daily"), Some(State::NotSent));
+    assert_eq!(presses(), 0);
+    stopped_it.send(()).unwrap();
+    let first = holds.wait_with_output().await.unwrap();
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     assert_eq!(presses(), 1);
-    holds.wait_with_output().await.unwrap();
 
     let runs = start(&daily);
     wait_while!(presses() == 1);
