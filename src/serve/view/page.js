@@ -19,6 +19,8 @@ let isOpen = false;
 let isOver = false;
 let lastWork = -Infinity;
 let canPlay = null;
+// When what is known about the screen was seen.
+let seenAt = null;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -72,7 +74,11 @@ async function follow() {
         const lines = text.split("\n");
         text = lines.pop();
         const last = lines.findLast((line) => line);
-        if (last) now = JSON.parse(last);
+        if (last) {
+          now = JSON.parse(last);
+          const age = now.screen.age_ms;
+          seenAt = Number.isFinite(age) ? performance.now() - age : null;
+        }
         isOpen = true;
         show();
       });
@@ -86,6 +92,9 @@ async function follow() {
 }
 
 const isTaken = () => now?.control === "owner";
+
+/** Why there is no connection, and what to do. */
+const cutOff = () => (now.cause ? `${now.cause.message} ${now.cause.next}` : T.cut_off);
 
 function words() {
   if (isOver) return ["lost", T.ended, T.ended_next];
@@ -103,7 +112,7 @@ function words() {
     return ["owner", T.mine, [detail, ...whatStopped()].filter(Boolean).join(" ")];
   }
   if (now.question) return ["asking", T.asking, T.asking_next];
-  const link = now.connected === false ? T.cut_off : "";
+  const link = now.connected === false ? cutOff() : "";
   if (now.working) lastWork = performance.now();
   if (performance.now() - lastWork < PAUSE) return ["working", works(now.working ?? lastWho()), link];
   return ["idle", T.theirs, link || T.nobody_works];
@@ -139,6 +148,7 @@ function show() {
   setText("title", title);
   setText("detail", detail);
   speak(title, detail);
+  showFront();
   const waiting = isOpen && now ? now.waiting : 0;
   $("waiting").hidden = waiting === 0;
   setText("waiting", fill(T.waiting, { count: waiting }));
@@ -170,7 +180,7 @@ function speak(title, detail) {
   if (isDue && document.title !== name) document.title = name;
 
   // While the owner has control, ohand may not connect at all.
-  if (isLive && now.connected === false && !isTaken()) say("say-link", T.cut_off, SHORT_BREAK);
+  if (isLive && now.connected === false && !isTaken()) say("say-link", cutOff(), SHORT_BREAK);
   else if (isLive) say("say-link", now.connected && $("say-link").textContent ? T.back : "");
 
   // It stays true when the connection to ohand is lost.
@@ -178,8 +188,11 @@ function speak(title, detail) {
   $("held").hidden = !held;
   setText("held", held);
   say("say-held", held);
-  // Nobody asked for the picture while agents only pass through an app.
-  say("say-picture", isAgents && now.has_picture ? HIDDEN[now.hidden] ?? "" : "", SHORT);
+  // Nobody asked for the picture while agents only pass through an app. Its return is only
+  // news for whoever heard that it was gone.
+  const shows = isAgents && now.has_picture;
+  const back = $("say-picture").textContent && !now?.is_late ? T.picture_back : "";
+  say("say-picture", shows ? HIDDEN[now.hidden] ?? back : "", SHORT);
 }
 
 const coming = new Map();
@@ -192,6 +205,49 @@ function say(id, text, after = 0) {
   if (isDue) setText(id, text);
   return isDue;
 }
+
+const KEYBOARDS = { korean: T.korean_keys, english: T.english_keys, other: T.other_keys };
+
+/** The app in front and what covers it, or nothing when nobody knows. */
+function front() {
+  const { place, app, covered_by } = now.screen;
+  if (place === "home") return T.front_home;
+  if (place === "app_switcher") return T.front_switcher;
+  if (place === "locked") return T.front_locked;
+  if (place !== "app") return "";
+  const name = app === "hidden" ? T.front_hidden : now.names[app] ?? app;
+  return covered_by === "system" ? fill(T.covered, { name }) : name;
+}
+
+function age() {
+  if (now.screen.sure) return T.no_change;
+  if (seenAt === null) return "";
+  const seconds = Math.max(0, Math.round((performance.now() - seenAt) / 1000));
+  return seconds < 60
+    ? fill(T.seconds_ago, { count: seconds })
+    : fill(T.minutes_ago, { count: Math.floor(seconds / 60) });
+}
+
+// The app and what covers it, as somebody saw it last.
+let lastFront = null;
+
+/** What agents and commands last saw. Screen readers only hear of another app or cover. */
+function showFront() {
+  const isKnown = isOpen && !isOver && now?.control === "agent";
+  const what = isKnown ? front() : "";
+  $("front").hidden = !what;
+  setText("front", what && [what, KEYBOARDS[now.screen.keyboard], age()].filter(Boolean).join(", "));
+  if (!isKnown) {
+    lastFront = null;
+  } else if (what) {
+    const { place, app, covered_by } = now.screen;
+    // After an input nobody knows the cover for a moment. That is no news.
+    const isSame = covered_by === "unknown" && lastFront?.place === place && lastFront.app === app;
+    if (!isSame) lastFront = { place, app, what };
+  }
+  say("say-front", lastFront?.what ?? "", lastFront ? SHORT : 0);
+}
+setInterval(showFront, 1000);
 
 /** Without touching what has not changed, so that it is not read out again. */
 function setText(id, text) {
@@ -397,13 +453,16 @@ const HIDDEN = {
   undated: T.undated,
   switcher: T.switcher,
   unclear: T.unclear,
+  ios_asks: T.ios_asks,
+  taken: T.taken,
   not_connected: T.not_connected,
 };
 
 function showPicture() {
+  const canShow = canPlay !== false || now.has_stills;
   const none = isOver
     ? T.closed
-    : now.has_picture
+    : now.has_picture && canShow
       ? HIDDEN[now.hidden] ?? ""
       : T.no_picture;
   $("nothing").hidden = !none;
@@ -411,7 +470,7 @@ function showPicture() {
   // It is behind these words then.
   $("video").ariaHidden = $("still").ariaHidden = String(Boolean(none));
   $("late").hidden = isOver || !now.is_late;
-  $("note").hidden = canPlay !== false || !now.has_picture;
+  $("note").hidden = canPlay !== false || !now.has_stills;
   setText("note", T.stills);
 }
 
