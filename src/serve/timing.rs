@@ -255,8 +255,8 @@ impl<D: Device> Device for Timed<D> {
         })
     }
 
-    fn ask_orientation(&mut self) -> Turning {
-        let answer = self.inner.ask_orientation();
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let answer = self.inner.ask_orientation(ready);
         let running = self.clock.begin(Phase::Other);
         Box::pin(async move {
             let _running = running;

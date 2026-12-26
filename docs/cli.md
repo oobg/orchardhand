@@ -304,7 +304,8 @@ for people who cannot.
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
   say that it is upright (`orientation_unknown`).
 - **If the screen turns while getting ready**, a tap by name or element, a slider and a swipe with `--screen` check
-  the direction again before the first touch. If the iPhone no longer says it is upright, nothing is sent
+  the direction again before the first touch. The connection opens while the phone gets ready, but the question
+  goes out only once it is ready. If the iPhone no longer says it is upright, nothing is sent
   (`not_sent`). The tool tries to read the screen again. A batch or preset stops at that named tap, even if the
   screen turns back. A turn after the last check can still go unnoticed. Tested with a pretend iPhone only.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it

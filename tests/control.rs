@@ -161,6 +161,7 @@ struct Phone {
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
+    orientation_open: Duration,
     orientation_delay: Duration,
     /// Getting ready takes this long.
     arm_delay: Duration,
@@ -670,12 +671,17 @@ impl Device for Line {
         })
     }
 
-    fn ask_orientation(&mut self) -> Turning {
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
         let phone = self.0.clone();
         Box::pin(async move {
+            let open = at(&phone).orientation_open;
+            sleep(open).await;
+            ready.await.ok()?;
+            // The phone can have answered before the worker reads the reply.
+            let answer = at(&phone).tree.as_ref().ok()?.orientation;
             let delay = at(&phone).orientation_delay;
             sleep(delay).await;
-            at(&phone).tree.as_ref().ok()?.orientation
+            answer
         })
     }
 
@@ -1028,6 +1034,7 @@ fn phone() -> Shared {
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
+        orientation_open: Duration::ZERO,
         orientation_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
         emoji_keyboard: false,
@@ -11553,11 +11560,12 @@ async fn a_turn_stops_a_named_step_even_when_the_screen_turns_back() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn asking_about_a_turn_overlaps_getting_ready() {
-    async fn elapsed(name: &str, delay: u64) -> Duration {
+async fn opening_the_orientation_service_overlaps_getting_ready() {
+    async fn elapsed(name: &str, open: u64, delay: u64) -> Duration {
         let phone = phone();
         tree_of(&mut at(&phone)).elements[0].name = Some(name.into());
         at(&phone).arm_delay = Duration::from_millis(80);
+        at(&phone).orientation_open = Duration::from_millis(open);
         at(&phone).orientation_delay = Duration::from_millis(delay);
         let control = start(&phone);
         let start = Instant::now();
@@ -11566,13 +11574,13 @@ async fn asking_about_a_turn_overlaps_getting_ready() {
         start.elapsed()
     }
     for (name, readings) in [("사진", 1), ("확인", 2)] {
-        let baseline = elapsed(name, 0).await;
-        for (delay, extra) in [(80, 0), (110, 30), (20, 20)] {
-            // An early answer has to be asked for again after getting ready.
+        let baseline = elapsed(name, 0, 0).await;
+        // Preparation can hide opening the service, never the question itself.
+        for (open, delay, extra) in [(0, 80, 80), (20, 20, 20), (80, 20, 20), (110, 20, 50)] {
             assert_eq!(
-                elapsed(name, delay).await,
+                elapsed(name, open, delay).await,
                 baseline + Duration::from_millis(extra * readings),
-                "{name} {delay}"
+                "{name} {open} {delay}"
             );
         }
     }
@@ -11612,4 +11620,26 @@ async fn a_turn_does_not_show_the_app_that_came_during_the_new_reading() {
         .await;
     assert_not_sent(&report, &phone);
     assert!(report.tree.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_checks_the_direction_once_the_phone_is_ready() {
+    for delay in [80, 110] {
+        let phone = phone();
+        tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
+        at(&phone).arm_delay = Duration::from_millis(80);
+        // With a question sent at the start of arming, the old reply would
+        // be available on the same poll as readiness, or even later.
+        at(&phone).orientation_delay = Duration::from_millis(delay);
+        at(&phone)
+            .at_arm
+            .push_back(|p| tree_of(p).orientation = Some(Orientation::LandscapeRight));
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Landscape));
+        assert_eq!(
+            report.tree.unwrap().screen.orientation,
+            Some(Orientation::LandscapeRight)
+        );
+    }
 }

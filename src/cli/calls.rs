@@ -157,9 +157,9 @@ impl<D: Device> Device for Measured<D> {
         })
     }
 
-    fn ask_orientation(&mut self) -> Turning {
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
         let running = self.calls.begin("ask orientation");
-        let answer = self.inner.ask_orientation();
+        let answer = self.inner.ask_orientation(ready);
         Box::pin(async move {
             let _running = running;
             answer.await

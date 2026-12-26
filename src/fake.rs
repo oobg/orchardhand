@@ -655,13 +655,16 @@ impl Device for Fake {
         Box::pin(async { Err(Fault::Unsupported) })
     }
 
-    fn ask_orientation(&mut self) -> Turning {
-        let orientation = self
-            .state()
-            .tree
-            .as_ref()
-            .map_or(Some(Orientation::Portrait), |tree| tree.orientation);
-        Box::pin(async move { orientation })
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let phone = self.clone();
+        Box::pin(async move {
+            ready.await.ok()?;
+            phone
+                .state()
+                .tree
+                .as_ref()
+                .map_or(Some(Orientation::Portrait), |tree| tree.orientation)
+        })
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

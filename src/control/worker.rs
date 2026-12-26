@@ -2925,31 +2925,18 @@ impl<C: Connect> Worker<C> {
         press: Press,
         said: Option<&told::Said>,
     ) -> Result<Option<Report>, Reason> {
-        let mut asking = self
+        let (send, ready) = oneshot::channel();
+        let asking = self
             .device
             .as_mut()
             .ok_or(Reason::OrientationUnknown)?
-            .ask_orientation();
-        let early = {
-            let ready = self.get_ready(expect, press, said);
-            tokio::pin!(ready);
-            tokio::select! {
-                biased;
-                result = &mut ready => { result?; None }
-                answer = &mut asking => { ready.await?; Some(answer) }
-            }
+            .ask_orientation(ready);
+        let prepare = async {
+            self.get_ready(expect, press, said).await?;
+            let _ = send.send(());
+            Ok::<_, Reason>(())
         };
-        let answer = match early {
-            None => asking.await,
-            Some(Some(tree::Orientation::Portrait)) => {
-                self.device
-                    .as_mut()
-                    .ok_or(Reason::OrientationUnknown)?
-                    .ask_orientation()
-                    .await
-            }
-            Some(other) => other,
-        };
+        let (_, answer) = tokio::try_join!(prepare, async { Ok(asking.await) })?;
         self.go_on()?;
         let Some(reason) = turned(answer) else {
             return Ok(None);

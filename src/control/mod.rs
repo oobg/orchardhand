@@ -252,9 +252,10 @@ pub trait Device: Send + 'static {
     /// Start reading the screen as text. The returned future does not hold on to
     /// the device, so other calls work while the phone is still answering.
     fn read(&mut self) -> Reading;
-    /// Ask again after a reading, while getting ready to touch. A wrapper must pass
-    /// this on. Without a fresh answer a touch based on the reading is refused.
-    fn ask_orientation(&mut self) -> Turning {
+    /// Open the service now, but send the question only once `ready` succeeds.
+    /// An earlier reply could be waiting when the phone finishes getting ready.
+    /// Wrappers must pass this on. Without a fresh answer the touch is refused.
+    fn ask_orientation(&mut self, _ready: oneshot::Receiver<()>) -> Turning {
         Box::pin(async { None })
     }
     /// The screen in the form that callers get. A reading that is dropped has to

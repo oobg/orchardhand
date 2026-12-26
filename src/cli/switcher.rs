@@ -567,8 +567,8 @@ impl<D: Device> Device for Watched<D> {
         self.inner.read()
     }
 
-    fn ask_orientation(&mut self) -> Turning {
-        self.inner.ask_orientation()
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        self.inner.ask_orientation(ready)
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
