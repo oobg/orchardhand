@@ -78,6 +78,10 @@ Until it is used, the text is a secret. It works once, for 10 minutes. If the pa
 Ask your agent what Calculator showed before and after. Opening the app or finding a 7 already there
 does not confirm a tap. If the result is uncertain, leave the calculation alone.
 
+If your agent left 7 alone, setup can wait up to 90 seconds after the app opens.
+When you hear that setup is waiting for input, type `k` and press Return to skip just the wait.
+Input stays unconfirmed. Your agent can still use the iPhone.
+
 The setup then asks whether `ohand` should start by itself when you log in to the computer. Type `y` for yes. Otherwise
 your agent can use the iPhone as long as the window is open.
 

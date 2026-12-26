@@ -551,6 +551,15 @@ lines! {
     WhileOpen
         "Your agent can use the iPhone while this window is open."
         "이 창이 열려 있는 동안 에이전트가 아이폰을 쓸 수 있습니다.";
+    WaitingForInput
+        "Waiting for your agent to send input, up to 90 seconds after it opens an app. To skip just this wait, type k and press Return."
+        "에이전트가 입력을 보내기를 기다립니다. 앱을 연 뒤 최대 90초까지 기다립니다. 기다리는 단계만 건너뛰려면 k를 넣고 Return을 누르세요.";
+    StillWaitingForInput
+        "A finger or key may still be down. I will keep waiting. Once the input ends, type k and press Return to skip the wait."
+        "아직 손가락이나 키가 눌려 있을 수 있어 계속 기다립니다. 입력이 끝나면 k를 넣고 Return을 눌러 대기를 건너뛸 수 있습니다.";
+    SkippedWait
+        "Skipped the wait. Input is unconfirmed. Your agent's permissions are unchanged. To take the iPhone back, run `{ohand} take`."
+        "대기를 건너뛰었습니다. 입력은 확인하지 못했습니다. 에이전트의 권한은 그대로입니다. 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     AllSet
         "Your agent sent input. Ask it what changed on the screen. To take the iPhone back at any time, run `{ohand} take`."
         "에이전트가 입력을 보냈습니다. 화면에서 무엇이 바뀌었는지 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";

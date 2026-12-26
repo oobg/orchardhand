@@ -14,13 +14,13 @@ use crate::{
             News,
             agents::{Act, Ended},
         },
-        terminal::{Terminal, is_yes},
+        terminal::{Terminal, is_yes, letter},
     },
     ending::asked_to_end,
     phone::Result,
     serve::{
         begin::{self, NAME, Running},
-        journal,
+        handover, journal,
         login::CODE_LIFE,
         state::{Rights, Store},
         welcome::{self, Invite},
@@ -32,6 +32,10 @@ pub trait Home {
     fn say(&self, words: &Words);
     /// Whether someone sits at a terminal. Otherwise nobody is asked anything.
     fn is_there(&self) -> bool;
+    /// Forget complete lines typed before the next question.
+    fn forget_lines(&self) -> impl Future<Output = ()> {
+        std::future::ready(())
+    }
     /// The next answer to what was just said. `None` when there will be none.
     fn answer(&self) -> impl Future<Output = Option<String>>;
     /// Ctrl-C, or whatever else ends this command.
@@ -50,9 +54,8 @@ pub trait Home {
     /// The hash of the invitation that an agent used. `starts`: the agent tries the
     /// iPhone at once.
     fn let_in(&self, starts: bool) -> impl Future<Output = Result<Option<String>>>;
-    /// Until the agent with this invitation did something on the iPhone, or cannot
-    /// anymore.
-    fn first_use(&self, invitation: &str) -> impl Future<Output = FirstUse>;
+    /// Only the owner can shorten this wait, and only after this agent connected.
+    fn first_use(&self, invitation: &str, may_skip: bool) -> impl Future<Output = FirstUse>;
     fn can_be_at_login(&self) -> bool;
     /// Why the server cannot start at login. This changes nothing.
     fn try_at_login(&self) -> impl Future<Output = Result<()>>;
@@ -64,6 +67,8 @@ pub enum FirstUse {
     Done,
     /// It did something, but nobody saw that its last step worked.
     Began,
+    /// The owner stopped waiting. Nothing about the input is known.
+    Skipped,
     /// It was disconnected before.
     Ended,
     /// Nobody saw it connected, and its login is over.
@@ -93,7 +98,7 @@ pub async fn finish(home: &impl Home, at_login: bool, is_new: bool) -> Result<bo
                 home.say(&Line::HasAgent.into());
             } else {
                 tokio::select! {
-                    () = first_agent(home, false) => {}
+                    () = first_agent(home, false, true) => {}
                     () = home.asked_to_end() => home.say(&match home.has_agent()? {
                         true => Line::AgentStays.into(),
                         false => Line::InviteStopped.into(),
@@ -180,6 +185,7 @@ async fn may_stay(home: &impl Home, is_new: bool) -> bool {
     if is_new || !home.is_there() {
         return false;
     }
+    home.forget_lines().await;
     home.say(&Line::MayStay.into());
     home.answer().await.is_some_and(|line| is_yes(&line))
 }
@@ -191,14 +197,15 @@ async fn talk(home: &impl Home, at_login: bool) -> Result<bool> {
         home.say(&Line::HasAgent.into());
         home.say(&Line::WhileOpen.into());
     } else {
-        first_agent(home, true).await;
+        // With --at-login the next step would stop this server without asking.
+        first_agent(home, true, !at_login).await;
     }
     if !at_login {
         if !home.can_be_at_login() {
             return Ok(false);
         }
-        home.say(&Line::AtLogin.into());
-        if !home.answer().await.is_some_and(|line| is_yes(&line)) {
+        let answer = answer_after_wait(home, Line::AtLogin).await;
+        if !answer.is_some_and(|line| is_yes(&line)) {
             return Ok(false);
         }
     }
@@ -217,8 +224,19 @@ fn not_at_login(why: &crate::phone::Error) -> Words {
     }
 }
 
-/// Until it has used the iPhone.
-async fn first_agent(home: &impl Home, is_served_here: bool) {
+/// A late skip belongs neither to the login question nor to a new invitation.
+async fn answer_after_wait(home: &impl Home, prompt: Line) -> Option<String> {
+    home.forget_lines().await;
+    home.say(&prompt.into());
+    loop {
+        let line = home.answer().await?;
+        if letter(&line) != "k" {
+            return Some(line);
+        }
+    }
+}
+
+async fn first_agent(home: &impl Home, is_served_here: bool, may_skip: bool) {
     // Until one was used, so that no second agent does the same.
     let mut starts = true;
     loop {
@@ -231,9 +249,10 @@ async fn first_agent(home: &impl Home, is_served_here: bool) {
                 if is_served_here {
                     home.say(&Line::WhileOpen.into());
                 }
-                match home.first_use(&invitation).await {
+                match home.first_use(&invitation, may_skip).await {
                     FirstUse::Done => return home.say(&Line::AllSet.into()),
                     FirstUse::Began => return home.say(&Line::OnlyBegan.into()),
+                    FirstUse::Skipped => return home.say(&Line::SkippedWait.into()),
                     FirstUse::Ended => {}
                     FirstUse::NeverCame => home.say(&Line::NeverCame.into()),
                 }
@@ -241,8 +260,7 @@ async fn first_agent(home: &impl Home, is_served_here: bool) {
             Ok(None) => {}
             Err(why) => home.say(&Words::because(Line::NotInvited, &why)),
         }
-        home.say(&Line::InviteAgain.into());
-        if home.answer().await.is_none() {
+        if answer_after_wait(home, Line::InviteAgain).await.is_none() {
             // Nobody can press it anymore, but `ohand invite` still works.
             pending::<()>().await;
         }
@@ -281,8 +299,11 @@ impl Home for Real<'_> {
         self.terminal.is_there()
     }
 
-    async fn answer(&self) -> Option<String> {
+    async fn forget_lines(&self) {
         self.terminal.forget_lines().await;
+    }
+
+    async fn answer(&self) -> Option<String> {
         question::waiting(self.store.dir(), self.terminal.line()).await
     }
 
@@ -330,12 +351,14 @@ impl Home for Real<'_> {
         welcome::let_in(&self.store, invite, self.terminal).await
     }
 
-    async fn first_use(&self, invitation: &str) -> FirstUse {
+    async fn first_use(&self, invitation: &str, may_skip: bool) -> FirstUse {
         let mut came = false;
         let mut began: Option<Instant> = None;
         let start = Instant::now();
+        let mut offered = false;
         loop {
-            match agent(&self.store, invitation) {
+            let current = agent(&self.store, invitation);
+            match current {
                 Some(Agent::Used) => return FirstUse::Done,
                 Some(Agent::Waits) => came = true,
                 Some(Agent::Began) => {
@@ -356,7 +379,42 @@ impl Home for Real<'_> {
                 // An app that opened a login page may still be on its way.
                 Some(Agent::Away) | None => {}
             }
-            sleep(Duration::from_secs(1)).await;
+            let connected = matches!(current, Some(Agent::Waits | Agent::Began));
+            if !may_skip || !self.is_there() || !connected {
+                offered = false;
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            if !offered {
+                self.terminal.forget_lines().await;
+                self.say(&Line::WaitingForInput.into());
+                offered = true;
+            }
+            // Ignore unrelated typing without delaying the next check. EOF leaves
+            // the usual wait in place. Only this wait listens for the skip.
+            let skip = async {
+                while let Some(line) = self.terminal.line().await {
+                    if letter(&line) == "k" {
+                        return;
+                    }
+                }
+                pending().await
+            };
+            tokio::select! {
+                biased;
+                () = sleep(Duration::from_secs(1)) => {}
+                () = skip => {
+                    if !matches!(agent(&self.store, invitation), Some(Agent::Waits | Agent::Began)) {
+                        continue;
+                    }
+                    if handover::may_be_held(self.store.dir()) {
+                        self.terminal.forget_lines().await;
+                        self.say(&Line::StillWaitingForInput.into());
+                        continue;
+                    }
+                    return FirstUse::Skipped;
+                }
+            }
         }
     }
 
@@ -391,10 +449,13 @@ fn agent(store: &Store, invitation: &str) -> Option<Agent> {
     let state = store.read().ok()?;
     let is_its = |c: &crate::serve::state::Connection| c.invitation.as_deref() == Some(invitation);
     let mut all = state.connections.iter();
-    let Some((id, _)) = all.find(|(_, c)| is_its(c)) else {
+    let Some((id, connection)) = all.find(|(_, c)| is_its(c)) else {
         let may_come = state.is_invited(invitation);
         return Some(if may_come { Agent::Away } else { Agent::Ended });
     };
+    if !connection.is_live(store.now()) {
+        return Some(Agent::Ended);
+    }
     let entries = journal::read(store, 1000).unwrap_or_default();
     let its = entries.iter().filter(|entry| entry.connection == *id);
     let mut now = Agent::Waits;
@@ -416,6 +477,7 @@ fn agent(store: &Store, invitation: &str) -> Option<Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::setup::words::Language;
     use crate::serve::{
         journal::Kind,
         state::{Invitation, State, hash, temporary},
@@ -480,8 +542,62 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_a_fresh_skip_from_the_owner_shortens_the_wait() {
+        let store = temporary();
+        let id = store
+            .update(|s| {
+                let [name, client, here] = ["Agent", "client", "here"].map(String::from);
+                let (id, _) = s.connect(store.now(), name, client, Rights::ALL, here);
+                s.came(&id, "127.0.0.1".parse().unwrap(), Some("one".into()));
+                id
+            })
+            .unwrap();
+        let (types, lines) = tokio::sync::mpsc::unbounded_channel();
+        let (says, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = Terminal::pretend(true, Language::English, lines, move |words| {
+            says.send(words.to_owned()).unwrap();
+        });
+        let home = Real {
+            store: store.clone(),
+            terminal: &terminal,
+        };
+        let before = store.read().unwrap();
+        journal::write(&store, Kind::Action, "other", "-", "iphone_tap", "sent");
+        journal::write(&store, Kind::Other, &id, "-", "iphone_read_screen", "ok");
+        types.send("k".into()).unwrap(); // Typed before the offer.
+        let mut wait = pin!(home.first_use("one", true));
+        let second = Duration::from_secs(1);
+        assert!(tokio::time::timeout(second, &mut wait).await.is_err());
+        assert!(heard.try_recv().unwrap().contains("type k"));
+        journal::write(&store, Kind::Action, &id, "-", "iphone_open_app", "sent");
+        for line in ["", "y", "s", "kk"] {
+            types.send(line.into()).unwrap();
+        }
+        assert!(tokio::time::timeout(second, &mut wait).await.is_err());
+        assert!(heard.try_recv().is_err());
+        types.send("K".into()).unwrap();
+        types.send("y".into()).unwrap(); // Pasted along with the skip.
+        assert_eq!(wait.await, FirstUse::Skipped);
+        assert_eq!(store.read().unwrap(), before);
+
+        let mut answer = pin!(answer_after_wait(&home, Line::AtLogin));
+        assert!(tokio::time::timeout(second, &mut answer).await.is_err());
+        types.send("k".into()).unwrap(); // Arrived after the question.
+        assert!(tokio::time::timeout(second, &mut answer).await.is_err());
+        types.send("n".into()).unwrap();
+        assert_eq!(answer.await.as_deref(), Some("n"));
+
+        // Losing the terminal cannot shorten the wait or confirm a tap.
+        drop(types);
+        let start = Instant::now();
+        assert_eq!(home.first_use("one", true).await, FirstUse::Began);
+        assert!(start.elapsed() >= PRESSING);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_agent_that_cannot_come_anymore_is_not_waited_for() {
-        let terminal = Terminal::new();
+        let (types, lines) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = Terminal::pretend(true, Language::English, lines, |_| {});
         let store = temporary();
         let home = Real {
             store: store.clone(),
@@ -508,8 +624,9 @@ mod tests {
 
         // Whoever used the invitation never finishes the login.
         let invitation = store.update(invite).unwrap();
+        types.send("k".into()).unwrap();
         let start = Instant::now();
-        assert_eq!(home.first_use(&invitation).await, FirstUse::NeverCame);
+        assert_eq!(home.first_use(&invitation, true).await, FirstUse::NeverCame);
         assert!(start.elapsed() >= Duration::from_secs(CODE_LIFE));
         // The owner may invite another one now, so this one cannot come late.
         assert!(!store.read().unwrap().is_invited(&invitation));
@@ -528,7 +645,7 @@ mod tests {
             };
             store.update(end).unwrap();
             let start = Instant::now();
-            assert_eq!(home.first_use(&invitation).await, FirstUse::Ended);
+            assert_eq!(home.first_use(&invitation, true).await, FirstUse::Ended);
             assert_eq!(start.elapsed(), Duration::ZERO, "{again}");
         }
 
@@ -537,9 +654,19 @@ mod tests {
         let id = store.update(|s| connect(s, &invitation)).unwrap();
         journal::write(&store, Kind::Action, &id, "-", "iphone_open_app", "sent");
         let start = Instant::now();
-        assert_eq!(home.first_use(&invitation).await, FirstUse::Began);
+        assert_eq!(home.first_use(&invitation, true).await, FirstUse::Began);
         assert!(start.elapsed() >= PRESSING);
+
+        // A late answer cannot turn a lost connection into a skip.
+        let mut waiting = pin!(home.first_use(&invitation, true));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err()
+        );
         store.update(|s| s.disconnect_all()).unwrap();
+        types.send("k".into()).unwrap();
+        assert_eq!(waiting.await, FirstUse::Ended);
 
         // One that came meanwhile stays.
         let invitation = store.update(invite).unwrap();
@@ -557,7 +684,7 @@ mod tests {
             sleep(COMING).await;
             store.update(|s| s.disconnect(&id)).unwrap();
         };
-        let (ended, ()) = tokio::join!(home.first_use(&invitation), later);
+        let (ended, ()) = tokio::join!(home.first_use(&invitation, true), later);
         assert_eq!(ended, FirstUse::Ended);
     }
 }
