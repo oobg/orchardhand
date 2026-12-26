@@ -10797,6 +10797,60 @@ async fn a_batch_stops_at_the_first_reading_with_two_matches() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_batch_stops_as_soon_as_the_tapped_field_is_protected() {
+    fn restore(p: &mut Phone) {
+        p.leave_form();
+        p.form[0].1.clear();
+        p.focus(0);
+    }
+    let changes: [Then; 5] = [
+        |p| p.page.as_mut().unwrap().done = "••••".into(),
+        |p| {
+            let field = p.page.as_mut().unwrap();
+            field.is_password = true;
+            field.done = "••••".into();
+        },
+        |p| {
+            p.keyboard = None;
+            p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+        },
+        |p| {
+            p.keyboard = None;
+            p.page.as_mut().unwrap().done = "••a".into();
+        },
+        |p| p.page.as_mut().unwrap().done = "a*b".into(),
+    ];
+    for change in changes {
+        for moving in [false, true] {
+            for tap in [on_field(0, Press::Once), called("Subject")] {
+                let (phone, control, seen) = form().await;
+                {
+                    let mut p = at(&phone);
+                    p.form = vec![("Subject", String::new())];
+                    p.form_rises = 0.0;
+                    p.form_narrows = moving;
+                    p.during_second_tree = Some(change);
+                    p.during_later_tree = Some((3, restore));
+                }
+                let batch = seen_steps(
+                    seen,
+                    [
+                        tap,
+                        enter("가", Field::Focused),
+                        Step::Key(Key::Left),
+                        called("Subject"),
+                    ],
+                );
+                let report = control.batch(batch).await;
+                assert_no_key(&phone, &report, 1, &Reason::SecureField);
+                assert_eq!(taps(&phone), 1);
+                assert_eq!(at(&phone).trees_read, 2);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_batch_checks_the_field_before_the_first_key() {
     let changed: Then = |p| p.page.as_mut().unwrap().done = "other".into();
     let masked: Then = |p| p.page.as_mut().unwrap().done = "••••".into();

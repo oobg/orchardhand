@@ -77,6 +77,9 @@ the same name and left edge, nothing is tapped. A field with a unique name can m
 appears. The batch waits for the cursor but stops as soon as two fields match the tap. Before the first key, it checks
 the field and its text again. It cannot tell when one field replaces another and they look identical in every reading.
 
+Once the batch identifies the tapped field and confirms it has the cursor, the batch stops if the field appears
+protected. A literal asterisk (`*`) can also stop the batch because it looks like a masked character.
+
 After typing, the batch stops if it cannot tell which field holds the text. Check the field before typing again.
 If the field becomes unclear before a later key, the batch keeps the confirmed typing step in `done` and skips the key.
 
