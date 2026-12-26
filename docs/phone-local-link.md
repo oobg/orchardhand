@@ -62,6 +62,16 @@ either connection, but the host and trust are still required. Network
 Extensions and Personal VPN require separate capabilities unavailable to
 a free team. Neither is required here.
 
+## What a different app would need
+
+A target app can expose a specific [App Intent](https://developer.apple.com/documentation/appintents/creating-your-first-app-intent)
+to Shortcuts. An owner-run shortcut would need a harmless action with an
+observable result. Opening a URL only shows that an app accepted a link.
+Our [stop shortcut](../src/serve/shortcut.rs) needs a server, and the
+[link rules](../src/app_link.rs) apply to commands from a host. Neither path
+provides a phone-only action in another app.
+Signing the probe would still leave this part missing.
+
 ## What we checked without a phone
 
 Run [the checks](../phone-link/check.sh) on a Mac with Xcode using
