@@ -339,11 +339,14 @@ pub fn check_kept_out<'a>(
 ) -> Result<(), String> {
     match kept_out {
         Some(kept_out) if !protected.into_iter().all(|app| kept_out.contains(app)) => {
-            Err("the user protected another app meanwhile".into())
+            Err(PROTECTED_ANOTHER.into())
         }
         _ => Ok(()),
     }
 }
+
+/// What [`check_kept_out`] says. It does not know which app is in use.
+pub const PROTECTED_ANOTHER: &str = "the user protected another app meanwhile";
 
 /// For whatever was waiting, running or asked for when the owner had control.
 pub const TAKEN: &str = "the user took control of the iPhone, and only the user can return it. \
