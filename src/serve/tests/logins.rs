@@ -254,7 +254,8 @@ async fn the_page_shows_nothing_from_while_a_password_is_typed() {
     both.ask(Request::Screen).await;
     assert_eq!(frame(&window, EVER).await, Some(1));
 
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     first_frame(&mut video).await;
     let answer = async {
         let answer = both.ask(login()).await;
@@ -278,7 +279,7 @@ async fn the_page_shows_nothing_from_while_a_password_is_typed() {
 
     // Afterwards the page goes on as before.
     window.until(|now| now["hidden"].is_null()).await;
-    assert_eq!(window.get("/still").send().await.unwrap().status(), 200);
+    assert_eq!(pictures.get("/still").send().await.unwrap().status(), 200);
 }
 
 /// The same with what a real iPhone sends, which says itself when it was made.
@@ -316,7 +317,8 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
             sleep(Duration::from_millis(20)).await;
         }
     };
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     let watches = async {
         // Each has a head of five bytes.
         let (mut data, mut before) = (Vec::new(), false);
@@ -365,7 +367,8 @@ async fn the_page_hears_the_size_of_the_screen_once_there_was_a_picture() {
     let film = Film::default();
     let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
     let window = window_showing(screen, Language::English, phone.clone(), store, desk).await;
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     let still = crate::serve::view::Screen::still(&phone).unwrap();
     film.has_size_of(&still);
     // Something has to come from the iPhone before the page is told.
@@ -396,7 +399,8 @@ async fn no_still_picture_comes_out_while_a_password_is_typed() {
     let window = window_of(both.server.phone.clone(), store, both.desk.clone()).await;
     let (answer, ()) = tokio::join!(both.ask(login()), async {
         wait_while!(!both.desk.logins().is_running());
-        let still = window.get("/still").send().await.unwrap();
+        let pictures = window.watch().await;
+        let still = pictures.get("/still").send().await.unwrap();
         assert_eq!(still.status(), 404);
         vault.agree();
     });
@@ -1550,7 +1554,8 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
     // Then nothing else keeps the picture back.
     store.update(|s| s.protected.clear()).unwrap();
     let window = window_of(both.server.phone.clone(), store, both.desk.clone()).await;
-    let still = async || window.get("/still").send().await.unwrap().status();
+    let pictures = window.watch().await;
+    let still = async || pictures.get("/still").send().await.unwrap().status();
     both.ask(Request::Screen).await;
     window.until(|now| now["hidden"].is_null()).await;
     assert_eq!(still().await, 200);
@@ -1638,7 +1643,8 @@ async fn the_page_says_why_a_picture_without_a_time_is_left_out() {
     let window = window_of(phone.clone(), store, both.desk.clone()).await;
     both.ask(Request::Screen).await;
     phone.leaves_out_times(true);
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     first_frame(&mut video).await;
     window.until(|now| now["hidden"].is_null()).await;
     let read = async { while video.chunk().await.unwrap().is_some() {} };
@@ -1785,7 +1791,8 @@ async fn only_the_agent_that_logged_in_sees_the_app_afterwards() {
     let window = window_of(phone, store, both.desk.clone()).await;
     both.ask(Request::Screen).await;
     window.until(|now| now["hidden"].is_null()).await;
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     first_frame(&mut video).await;
     assert_closed(&both, &other).await;
     let list = logins::describe(&both.dir, Language::English).unwrap();

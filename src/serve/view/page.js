@@ -19,6 +19,7 @@ let isOpen = false;
 let isOver = false;
 let lastWork = -Infinity;
 let canPlay = null;
+let current = null;
 // When what is known about the screen was seen.
 let seenAt = null;
 
@@ -35,61 +36,120 @@ async function signIn() {
 }
 
 function ask(path, options = {}) {
-  const headers = { Authorization: `Bearer ${sessionStorage.getItem(KEY)}` };
+  const headers = { Authorization: `Bearer ${sessionStorage.getItem(KEY)}`, ...options.headers };
   return fetch(path, { ...options, headers });
 }
 
-/** Reads an answer that never ends, and gives up when nothing comes any more. */
-async function read(path, signal, take) {
-  const stop = new AbortController();
-  signal?.addEventListener("abort", () => stop.abort());
-  let timer = setTimeout(() => stop.abort(), SILENCE);
+/** A late reply, even from a browser that ignored abort, belongs to its own run. */
+async function read(run, path, options, take) {
+  const { signal } = run.controller;
+  const timeout = () => setTimeout(() => interrupt(run), SILENCE);
+  let timer = timeout();
   try {
-    const answer = await ask(path, { signal: stop.signal });
+    const answer = await ask(path, { ...options, signal });
+    if (signal.aborted) return;
     if (answer.status === 401) isOver = true;
     if (!answer.ok) return;
+    if (path === "/live" && run.view) {
+      run.id = answer.headers.get("x-ohand-view");
+      if (!run.id) return;
+      show();
+      watch(run);
+    }
     const reader = answer.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done || signal.aborted) return;
       clearTimeout(timer);
-      timer = setTimeout(() => stop.abort(), SILENCE);
+      timer = timeout();
       take(value);
     }
   } finally {
     clearTimeout(timer);
-    stop.abort();
   }
 }
 
 // --- What happens ---
 
-async function follow() {
-  while (!isOver) {
-    let text = "";
-    const decoder = new TextDecoder();
-    try {
-      await read("/live", null, (data) => {
-        text += decoder.decode(data, { stream: true });
-        const lines = text.split("\n");
-        text = lines.pop();
-        const last = lines.findLast((line) => line);
-        if (last) {
-          now = JSON.parse(last);
-          const age = now.screen.age_ms;
-          seenAt = Number.isFinite(age) ? performance.now() - age : null;
-        }
-        isOpen = true;
-        show();
-      });
-    } catch {
-      // The server is gone or silent. Try again.
-    }
-    isOpen = false;
-    show();
-    if (!isOver) await wait(1000);
+/** Only the Start button calls this with true. Reconnect for activity and
+ * the owner's buttons, even when pictures have stopped. */
+async function follow(view = false) {
+  current?.controller.abort();
+  const run = { view, id: null, controller: new AbortController() };
+  current = run;
+  show();
+  let text = "";
+  const decoder = new TextDecoder();
+  try {
+    await read(run, "/live", { method: view ? "POST" : "GET" }, (data) => {
+      text += decoder.decode(data, { stream: true });
+      const lines = text.split("\n");
+      text = lines.pop();
+      const last = lines.findLast((line) => line);
+      if (!last) return;
+      now = JSON.parse(last);
+      const age = now.screen.age_ms;
+      seenAt = Number.isFinite(age) ? performance.now() - age : null;
+      isOpen = true;
+      if (view && (now.connected !== true || now.control !== "agent" || now.hidden === "taken")) stopViewing();
+      else show();
+    });
+  } catch {
+    // Lost or silent.
+  }
+  if (current !== run) return;
+  isOpen = false;
+  run.controller.abort();
+  clearPicture();
+  current = null;
+  show();
+  if (!isOver) {
+    await wait(1000);
+    if (!current) follow();
   }
 }
+
+function interrupt(run) {
+  if (current !== run) return;
+  if (run.view) stopViewing();
+  else run.controller.abort();
+}
+
+function clearPicture() {
+  const image = $("still");
+  if (image.src) URL.revokeObjectURL(image.src);
+  image.removeAttribute("src");
+  image.hidden = true;
+  const canvas = $("video");
+  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  canvas.hidden = false;
+}
+
+function stopViewing() {
+  if (!current?.view) return;
+  const focused = document.activeElement === $("stop");
+  current.controller.abort();
+  clearPicture();
+  current = null;
+  if (!isOver) follow();
+  else show();
+  // Holding Enter on Stop must not also start a new view.
+  if (focused) $("before-title").focus();
+}
+
+$("start").addEventListener("click", () => {
+  if ($("start").disabled || document.hidden || current?.view) return;
+  follow(true);
+  $("stop").focus();
+});
+$("stop").addEventListener("click", stopViewing);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") stopViewing();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopViewing();
+});
+window.addEventListener("pagehide", stopViewing);
 
 const isTaken = () => now?.control === "owner";
 
@@ -111,7 +171,7 @@ function words() {
             : T.maybe_held;
     return ["owner", T.mine, [detail, ...whatStopped()].filter(Boolean).join(" ")];
   }
-  if (now.question) return ["asking", T.asking, T.asking_next];
+  if (current?.id && now.question) return ["asking", T.asking, T.asking_next];
   const link = now.connected === false ? cutOff() : "";
   if (now.working) lastWork = performance.now();
   if (performance.now() - lastWork < PAUSE) return ["working", works(now.working ?? lastWho()), link];
@@ -159,15 +219,15 @@ function show() {
     showQuestion();
     showEvents();
     showMarks();
-    showPicture();
   }
+  showPicture();
 }
 
 /** What screen readers say, and the title of the window, which some of them also
  * read when it changes. Only for changes of control, trouble and the connection. */
 function speak(title, detail) {
   const isLive = isOpen && !isOver && now;
-  const isAgents = isLive && now.control === "agent" && !now.question;
+  const isAgents = isLive && now.control === "agent" && !(current?.id && now.question);
   const control = isAgents ? T.theirs : title;
   // What became of everything mostly follows in a moment.
   const isStopping = isLive && isTaken() && now.released === null;
@@ -190,9 +250,9 @@ function speak(title, detail) {
   say("say-held", held);
   // Nobody asked for the picture while agents only pass through an app. Its return is only
   // news for whoever heard that it was gone.
-  const shows = isAgents && now.has_picture;
+  const shows = isAgents && current?.id && now.has_picture;
   const back = $("say-picture").textContent && !now?.is_late ? T.picture_back : "";
-  say("say-picture", shows ? HIDDEN[now.hidden] ?? back : "", SHORT);
+  say("say-picture", shows ? HIDDEN[now.hidden] ?? back : "", shows ? SHORT : 0);
 }
 
 const coming = new Map();
@@ -258,6 +318,7 @@ function setText(id, text) {
 for (const what of ["take", "give"]) {
   $(what).addEventListener("click", async () => {
     if ($(what).ariaDisabled === "true") return;
+    if (what === "take") stopViewing();
     // Emptied first, so that the same words are read again.
     setText("error", "");
     let ok = false;
@@ -282,7 +343,7 @@ let asked = null;
 let allowFrom = 0;
 
 function showQuestion() {
-  const question = isOpen && !isTaken() ? now.question : null;
+  const question = isOpen && current?.id && !isTaken() ? now.question : null;
   $("question").hidden = !question;
   if (!question) {
     asked = null;
@@ -311,12 +372,17 @@ function showQuestion() {
 
 async function decide(allow) {
   const id = asked;
+  const run = current;
+  if (!id || !run?.id) return;
   try {
-    const answer = await ask("/answer", { method: "POST", body: JSON.stringify({ id, allow }) });
+    const answer = await ask("/answer", {
+      method: "POST", signal: run.controller.signal, body: JSON.stringify({ id, allow }),
+    });
     if (answer.ok) return;
   } catch {
     // Said below.
   }
+  if (run.controller.signal.aborted) return;
   $("error").hidden = false;
   setText("error", T.not_answered);
 }
@@ -459,12 +525,19 @@ const HIDDEN = {
 };
 
 function showPicture() {
-  const canShow = canPlay !== false || now.has_stills;
-  const none = isOver
-    ? T.closed
-    : now.has_picture && canShow
-      ? HIDDEN[now.hidden] ?? ""
-      : T.no_picture;
+  const viewing = Boolean(current?.view);
+  $("stop").hidden = $("phone").hidden = !viewing;
+  $("before").hidden = viewing;
+  setText("view-state", !viewing ? T.off : current.id ? T.viewing : T.starting);
+  const supported = now?.has_picture && canPlay !== null && (canPlay || now.has_stills);
+  $("start").disabled = viewing || !isOpen || isOver || !supported || now.connected !== true || now.control !== "agent";
+  const why = isOver ? T.closed : isTaken() ? T.taken : now && canPlay !== null && !supported ? T.no_picture : "";
+  setText("unavailable", why);
+  if (!viewing) {
+    $("late").hidden = $("note").hidden = true;
+    return;
+  }
+  const none = HIDDEN[now.hidden] ?? "";
   $("nothing").hidden = !none;
   setText("nothing", none);
   // It is behind these words then.
@@ -548,15 +621,14 @@ function draw(frame, screen) {
   frame.close();
 }
 
-async function play(signal) {
+async function play(run, headers) {
   let decoder = null;
   let codec = null;
   let count = 0;
   let screen = null;
-  const stop = new AbortController();
-  signal.addEventListener("abort", () => stop.abort());
+  const { signal } = run.controller;
   try {
-    await read("/video", stop.signal, frames((kind, data) => {
+    await read(run, "/video", { headers }, frames((kind, data) => {
       if (kind === 2) {
         const size = new DataView(data.buffer, data.byteOffset);
         screen = [size.getUint32(0), size.getUint32(4)];
@@ -566,7 +638,10 @@ async function play(signal) {
       const wanted = isKey ? codecOf(data) : codec;
       if (isKey && wanted && wanted !== codec) {
         codec = wanted;
-        decoder ??= new VideoDecoder({ output: (frame) => draw(frame, screen), error: () => stop.abort() });
+        decoder ??= new VideoDecoder({
+          output: (frame) => signal.aborted ? frame.close() : draw(frame, screen),
+          error: () => interrupt(run),
+        });
         decoder.configure({ codec, optimizeForLatency: true });
       }
       if (!codec) return;
@@ -578,36 +653,40 @@ async function play(signal) {
   }
 }
 
-async function showStill() {
-  const answer = await ask("/still");
-  if (!answer.ok) return;
-  const address = URL.createObjectURL(await answer.blob());
-  const image = $("still");
-  const before = image.src;
-  image.src = address;
-  image.hidden = false;
-  $("video").hidden = true;
-  await image.decode().catch(() => {});
-  if (before) URL.revokeObjectURL(before);
-}
-
-async function watch() {
-  canPlay = "VideoDecoder" in self && (await supports("hev1.1.6.L120.B0"));
-  while (!isOver) {
-    if (document.hidden || !isOpen || !now?.has_picture) {
-      await wait(300);
-      continue;
+async function watch(run) {
+  const headers = { "x-ohand-view": run.id };
+  const { signal } = run.controller;
+  try {
+    if (canPlay) {
+      await play(run, headers);
+      return;
     }
-    const hidden = new AbortController();
-    const check = () => document.hidden && hidden.abort();
-    document.addEventListener("visibilitychange", check);
-    try {
-      await (canPlay ? play(hidden.signal) : showStill());
-    } catch {
-      // Try again below.
+    while (!signal.aborted) {
+      const timer = setTimeout(() => interrupt(run), SILENCE);
+      try {
+        const answer = await ask("/still", { headers, signal });
+        if (signal.aborted) return;
+        if (answer.status === 401) isOver = true;
+        // A protected app or login can keep a still back.
+        if (!answer.ok && answer.status !== 404) return;
+        if (answer.ok) {
+          const blob = await answer.blob();
+          if (signal.aborted) return;
+          const image = $("still");
+          if (image.src) URL.revokeObjectURL(image.src);
+          image.src = URL.createObjectURL(blob);
+          image.hidden = false;
+          $("video").hidden = true;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      await wait(STILL);
     }
-    document.removeEventListener("visibilitychange", check);
-    await wait(canPlay ? 500 : STILL);
+  } catch {
+    // No automatic retry of a lost picture.
+  } finally {
+    if (current === run) stopViewing();
   }
 }
 
@@ -621,5 +700,6 @@ if (!isOver) {
   // Marks and the line also change while nothing new comes.
   setInterval(show, 250);
   follow();
-  watch();
+  canPlay = "VideoDecoder" in self && (await supports("hev1.1.6.L120.B0"));
+  show();
 }

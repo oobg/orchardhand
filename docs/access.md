@@ -248,9 +248,26 @@ what was said.
 ## Watch in a browser
 
 `ohand view` prints an address. Open it in a browser on the computer that runs `ohand serve`. The address works once and
-for 2 minutes.
+for 2 minutes. The page opens with activity and the buttons to take and return control. To see the picture, choose
+**Start viewing**. Anyone who can see this browser can see the screen, including the keyboard, the lock screen and
+notification banners, even from protected apps. The page gets no microphone audio. Starting the picture gives agents
+no new permissions.
 
-The page shows what agents do, what waits, and two buttons that take and return control. Requests of which nothing was
+**Stop viewing** is the first button while viewing. The page moves keyboard focus there and announces the viewing
+state. Press **Esc** with the page in focus to stop. This clears the picture on this page. Activity stays open and
+agents can keep working. To stop agents too, choose **Take control**.
+
+| Where you are | How to stop | Limit |
+| --- | --- | --- |
+| In another app on the computer | Run `ohand view --close` in a terminal to close every owner page and cancel unused addresses. | This leaves agents running. Esc only works inside the page. |
+| In another app on the iPhone | Use the [shortcut](#from-the-iphone) on the Action button if you set it up. Or run `ohand take` on the computer. | Taking control stops viewing and agents through this server. The shortcut requires the server and a connection. Check its reply. It cannot stop independently paired agents. |
+
+Changing apps on the iPhone can show the next app. Changing apps on the computer may leave the browser visible.
+When the browser reports the tab hidden, the picture stops. It also stops when you take control, when the page loses
+its stream or when the iPhone connection breaks. Only activity reconnects automatically. Choose **Start viewing** again
+after reconnecting, returning control, reloading or coming back to a hidden tab. Pictures already seen cannot be recalled.
+
+The page shows what agents do and what waits. Requests of which nothing was
 sent have a list of their own and are counted there. The red line around the screen
 moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
 
@@ -269,7 +286,7 @@ Nothing is shown only by a color or by something that moves:
 | The red line moves: an agent works | The title of the page says who, and the list below **Now** says what | `ohand events --speak` tells what an agent did, about a second after it ended |
 | The red line stands still: a question to you | The title, and the question with its buttons | The page moves to the question, so a screen reader reads it. `ohand serve` does not ask anything yet |
 | No red line: nobody works, or you have control | The title of the page | The page and `ohand events --speak`, only when control changes |
-| A gray picture: no connection to `ohand` | The title says so, and that the picture is old | The page, after 3 seconds |
+| The picture disappears | The header says screen viewing is off | The page announces the change and reports a lost connection to `ohand` after 3 seconds |
 | A circle: where something was tapped, open while it is sent | The list says the part of the screen, such as "Tap, top left", and "Sending" or "Sent" | Not where. `ohand events --speak` says "An agent tapped." |
 | A red entry: not sent, only in part, or unclear | The entry says that, and why when it is known | `ohand events --speak`, about a second later and without the reason |
 | A green entry: you took or gave control | The entry says that | The page and `ohand events --speak`, at once |
@@ -284,11 +301,13 @@ same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothin
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **The video of a real iPhone was tried in Chrome and Safari on a Mac**, with one iPhone 13 Pro Max, and not in other
-  browsers. `--fake` shows a pretend one.
+- Earlier video playback was tried in Chrome and Safari on a Mac with one iPhone 13 Pro Max. The start and stop
+  controls were tested with simulated replies only. No real iPhone or screen reader was used for those checks.
+  `--fake` shows a pretend iPhone.
 - When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
   address.
-- The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
+- Watching uses battery and data even while no agent works. Other pages and agent inputs can use the same screen stream.
+  Stopping this view does not close those connections.
 - While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
 - A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
   still picture every few seconds.
@@ -305,6 +324,10 @@ same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothin
   another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
   After another app came to the front, its picture starts about 3 seconds later than that.
 - `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
+
+The viewing rules above come from the owner requirements and this repository's local page, handover and screen
+stream. The server tests use a pretend iPhone. Run `node --test tests/view.mjs` for delayed replies and decoder output
+in a simulated browser.
 
 ## Protected apps
 
