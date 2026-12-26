@@ -18,7 +18,10 @@ use crate::{
     control::{Asks, Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
-    serve::shortcut::{self, Works},
+    serve::{
+        shortcut::{self, Works},
+        voice,
+    },
 };
 
 /// How much longer the rest may take once the main answer is there. What comes
@@ -50,6 +53,8 @@ pub struct Status {
     pub last_failure: Option<LastFailure>,
     /// `None` when the owner did not turn the shortcut on.
     pub shortcut: Option<Works>,
+    /// The same for asking by voice.
+    pub ask: Option<Works>,
     /// A newer `ohand`, as far as this one has heard.
     pub new_version: Option<String>,
 }
@@ -307,6 +312,12 @@ impl Status {
                 Some(why) => format!("Warning: {}", shortcut::closed(why)),
             });
         }
+        if let Some(ask) = &self.ask {
+            lines.push(match &ask.why_not {
+                None => "Asking by voice: works while this computer is on".into(),
+                Some(why) => format!("Warning: {}", voice::closed(why)),
+            });
+        }
         if let Some(version) = &self.new_version {
             lines.push(format!("New version: {version}. See `ohand update`"));
         }
@@ -400,6 +411,16 @@ impl Status {
             .extend(known.map(|(cause, _)| {
                 by_line(&format!("이제 이렇게 하세요. {}", cause.in_korean().1))
             }));
+        if let Some(ask) = &self.ask {
+            lines.push(match &ask.why_not {
+                None => "아이폰의 단축어에 말로 부탁할 수 있습니다.".into(),
+                Some(why) => format!(
+                    "주의하세요. 지금은 단축어에 말로 부탁할 수 없습니다. 멈추라는 말도 듣지 못하니 \
+                     단축어가 뭐라고 해도 믿지 마세요. {}",
+                    detail(why)
+                ),
+            });
+        }
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),

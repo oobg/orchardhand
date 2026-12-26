@@ -32,7 +32,8 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
-  back. It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
+  back. Before repeating an action, check whether it already worked. The iPhone may have acted before the connection broke.
+  It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
   long a real iPhone stays silent then is not measured yet. An iPhone that is only being prepared, as after a restart, is
   not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
@@ -50,7 +51,7 @@ listens on `127.0.0.1`, and has no tools for agents.
 3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
    This stops malicious web pages.
 4. **Login and permission.** See [Login and access control](access.md). `/take` accepts only the key of the shortcut, and
-   that key works nowhere else.
+   that key works nowhere else. `/ask` has [its own key](access.md#ask-by-voice), and only the iPhone reaches it.
 
 The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
 that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
@@ -85,6 +86,7 @@ not supported.
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
+| `iphone_next_request`, `iphone_answer_request` | get what the user [asked for by voice](guides/ask-by-voice.md#for-agents), and answer. Only for agents that the user chose with `ohand ask allow` |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 A tap at a point, and a scroll without `screen`, name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,

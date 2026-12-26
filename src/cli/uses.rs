@@ -64,6 +64,9 @@ pub struct Uses {
     /// The app had another version when it did not fit. Until it works again.
     #[serde(default)]
     updated: bool,
+    /// That other version. It counts from when a run works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newer: Option<Known>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,16 +165,28 @@ pub fn needs_version(dir: &Path, name: &str, steps: &[String], went: Went) -> bo
     history::is_on(dir) && uses.needs_version(went, now())
 }
 
+/// Also held while saving or removing a preset, and before the times lock when
+/// recording or forgetting a preset's time. Never held while asking the iPhone or owner.
+pub(super) fn lock(dir: &Path) -> Result<fs::File> {
+    saved::lock(dir, FOLDER)
+}
+
 /// Not when the owner turned the history off, because this is one too. `version` is `None`
-/// when nobody knows it.
+/// when nobody knows it. `is_saved`: whether the preset still has these steps. If not, nothing
+/// is written, because the record is about the ones of now.
 pub fn note(
     dir: &Path,
     name: &str,
     steps: &[String],
     went: Went,
     version: Option<&Version>,
+    is_saved: impl FnOnce() -> bool,
 ) -> Result<()> {
-    note_at(dir, name, steps, went, version, now())
+    let _lock = lock(dir)?;
+    match is_saved() {
+        true => note_at(dir, name, steps, went, version, now()),
+        false => Ok(()),
+    }
 }
 
 fn note_at(
@@ -182,7 +197,6 @@ fn note_at(
     version: Option<&Version>,
     now: u64,
 ) -> Result<()> {
-    let _lock = saved::lock(dir, FOLDER)?;
     if !history::is_on(dir) {
         return Ok(());
     }
@@ -196,6 +210,9 @@ fn note_at(
             uses.worked += 1;
             uses.differed = None;
             uses.updated = false;
+            if let Some(newer) = uses.newer.take() {
+                uses.version = Some(newer);
+            }
             // Without an answer it is not asked again and again either.
             let before = |uses: &Uses| uses.version.as_ref().and_then(|known| known.hash.clone());
             if version.is_some() || uses.needs_version(went, now) {
@@ -212,6 +229,10 @@ fn note_at(
             let other = version.and_then(Version::hash);
             if let (Some(before), Some(other)) = (before, other) {
                 uses.updated = *before != other;
+                uses.newer = uses.updated.then_some(Known {
+                    hash: Some(other),
+                    asked: now,
+                });
             }
             let times = uses.differed.map_or(0, |differed| differed.times);
             uses.differed = Some(Differed {
@@ -483,6 +504,19 @@ mod tests {
             assert_eq!(doubt(dir, "x", &[]), None);
             forget(dir, "x");
         }
+        // The version from when it did not fit counts, without another question.
+        let note = |went, version: Option<Version>| {
+            note_at(dir, "x", &[], went, version.as_ref(), DAY).unwrap();
+        };
+        note(Went::Worked, version("1"));
+        note(Went::Differed(1), version("2"));
+        note(Went::Worked, None);
+        note(Went::Differed(1), version("2"));
+        assert_eq!(doubt(dir, "x", &[]), None);
+        note(Went::Worked, None);
+        note(Went::Differed(1), version("3"));
+        assert_eq!(doubt(dir, "x", &[]), Some(Doubt::Updated));
+        forget(dir, "x");
         note_at(dir, "x", &[], Went::Worked, version("1.2").as_ref(), DAY).unwrap();
         let kept = fs::read_to_string(file(dir, "x")).unwrap();
         assert!(!kept.contains("1.2"), "{kept}");
@@ -548,14 +582,14 @@ mod tests {
     fn without_a_history_nothing_is_kept() {
         let store = temporary();
         let dir = store.dir();
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         assert!(file(dir, "x").exists());
         history::switch(dir, false).unwrap();
         assert!(!dir.join(FOLDER).exists());
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         assert!(!file(dir, "x").exists());
         history::switch(dir, true).unwrap();
-        note(dir, "x", &[], Went::Worked, None).unwrap();
+        note(dir, "x", &[], Went::Worked, None, || true).unwrap();
         history::clear(dir).unwrap();
         assert!(!dir.join(FOLDER).exists());
     }

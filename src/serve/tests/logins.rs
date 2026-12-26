@@ -820,6 +820,7 @@ async fn an_agent_with_an_entry_does_not_have_to_read_much_either() {
     let tools = list["tools"].as_array().unwrap();
     let size = |tool: &Value| tool.to_string().chars().count();
     let all: usize = tools.iter().map(size).sum();
+    println!("Tools with a login entry: {all} characters");
     assert!(all <= TOOLS_AT_MOST, "{all} characters");
 }
 

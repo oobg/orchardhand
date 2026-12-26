@@ -48,6 +48,7 @@ time all 60 times that `iphone_status` asked, which asks in the same way. Whethe
 | `next` | string or null | What to do. Several steps have numbers, and the easy ones come first |
 | `last_failure` | object or null | With a connection: the `code` of the last failure of the commands, and `at` in seconds since 1970. Only for the iPhone saved with `ohand use`. Failures of `ohand serve` are not in there |
 | `shortcut` | object or null | `null` when [the shortcut on the iPhone](../access.md#from-the-iphone) is off. Otherwise `works`, and `why_not` when it cannot take control |
+| `ask` | object or null | The same for the shortcut that [asks by voice](../guides/ask-by-voice.md) |
 | `new_version` | string or null | A [newer version](../cli.md#new-versions) of `ohand`, when one is known and `ohand update` is not off. `status` does not ask for it |
 
 `way` and `online` come from the `tailscale` command on this computer. Without it they are `null`.

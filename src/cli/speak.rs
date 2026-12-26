@@ -60,8 +60,8 @@ const TAKEN_OVER: Words = Words::new(
     "거절했습니다. 아이폰을 되찾은 상태입니다.",
 );
 const LOCKED: Words = Words::new(
-    "Refused. The iPhone is locked.",
-    "거절했습니다. 아이폰이 잠겨 있습니다.",
+    "Refused. The iPhone is locked. Unlock it to continue.",
+    "거절했습니다. 아이폰이 잠겨 있습니다. 계속하려면 직접 잠금을 푸세요.",
 );
 const IOS_ASKS: Words = Words::new(
     "Refused. Answer the question on the iPhone.",
@@ -76,7 +76,10 @@ const RETURNED: Words = Words::new(
     "You gave control back.",
     "에이전트가 다시 아이폰을 쓸 수 있습니다.",
 );
-const LOST: Words = Words::new("The connection is lost.", "연결이 끊겼습니다.");
+const LOST: Words = Words::new(
+    "No reply from the iPhone. Run ohand status.",
+    "아이폰에서 답이 없습니다. ohand status 명령을 실행하세요.",
+);
 const ASKED: Words = Words::new(
     "There is a question. Answer it in the terminal.",
     "질문이 있습니다. 터미널에서 답하세요.",

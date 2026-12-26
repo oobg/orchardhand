@@ -14,6 +14,7 @@
 use std::{
     fs, io,
     net::{IpAddr, SocketAddr},
+    path::Path,
     time::Duration,
 };
 
@@ -36,6 +37,7 @@ use super::{
     only, only_at,
     state::{Store, hash, same, secret},
     tailnet::{TailnetOnly, allow},
+    voice::{self, Voice},
     welcome::{self, ask},
 };
 use crate::{
@@ -54,6 +56,26 @@ const NAME: &str = "shortcut";
 
 /// Makes a key, which replaces the one before.
 pub fn turn_on(store: &Store) -> Result<String> {
+    make_key(store, FILE)
+}
+
+/// `false` when there was no key.
+pub fn turn_off(store: &Store) -> Result<bool> {
+    remove_key(store, FILE)
+}
+
+/// Whether there is a key. When in doubt, there is.
+pub fn is_on(store: &Store) -> bool {
+    has_key(store.dir(), FILE)
+}
+
+/// Whether a shortcut has a key, so that the Shortcuts app has to stay protected.
+pub fn needs_protection(dir: &Path) -> bool {
+    has_key(dir, FILE) || has_key(dir, voice::FILE)
+}
+
+/// Saves only the hash, in `file`.
+pub(super) fn make_key(store: &Store, file: &str) -> Result<String> {
     let key = secret();
     // Nobody can stop protecting the app in between.
     store.update(|state| {
@@ -61,29 +83,27 @@ pub fn turn_on(store: &Store) -> Result<String> {
             return Err(why::SHORTCUTS_OPEN.error(&[APP]));
         }
         store
-            .replace(FILE, hash(&key).as_bytes())
+            .replace(file, hash(&key).as_bytes())
             .map_err(|e| Error::Invalid(format!("cannot save the key: {e}")))
     })??;
     Ok(key)
 }
 
-/// `false` when there was no key.
-pub fn turn_off(store: &Store) -> Result<bool> {
+pub(super) fn remove_key(store: &Store, file: &str) -> Result<bool> {
     let _lock = store.lock(true)?;
-    match fs::remove_file(store.dir().join(FILE)) {
+    match fs::remove_file(store.dir().join(file)) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(Error::Invalid(format!("cannot remove the key: {e}"))),
     }
 }
 
-/// Whether there is a key. When in doubt, there is.
-pub fn is_on(store: &Store) -> bool {
-    !fs::exists(store.dir().join(FILE)).is_ok_and(|there| !there)
+pub(super) fn has_key(dir: &Path, file: &str) -> bool {
+    !fs::exists(dir.join(file)).is_ok_and(|there| !there)
 }
 
-fn is_key(store: &Store, given: &str) -> bool {
-    fs::read_to_string(store.dir().join(FILE)).is_ok_and(|key| same(&key, &hash(given)))
+pub(super) fn is_key(store: &Store, file: &str, given: &str) -> bool {
+    fs::read_to_string(store.dir().join(file)).is_ok_and(|key| same(&key, &hash(given)))
 }
 
 /// What the owner has to know when there is no [`Door`].
@@ -103,17 +123,19 @@ pub struct Works {
 
 impl Works {
     pub fn look(store: &Store) -> Option<Self> {
-        if !is_on(store) {
-            return None;
-        }
+        is_on(store).then(|| Self::at_the_door(store))
+    }
+
+    /// Whether the iPhone can reach the server for any shortcut.
+    pub fn at_the_door(store: &Store) -> Self {
         let why_not = match invite::look(store) {
             Ok(serving) => serving.shortcut.err(),
             Err(why) => Some(why),
         };
-        Some(Self {
+        Self {
             works: why_not.is_none(),
             why_not,
-        })
+        }
     }
 }
 
@@ -127,6 +149,8 @@ pub struct Door {
     /// Where other computers of the owner ask to be let in, with its addresses.
     asks: Option<(TailnetOnly, Vec<Site>)>,
     pub(super) look: ask::Look,
+    /// Hears what the owner asks for.
+    pub(super) voice: Option<Voice>,
 }
 
 impl Door {
@@ -192,6 +216,7 @@ impl Door {
             iphone,
             asks,
             look: ask::look,
+            voice: None,
             listener: TailnetOnly {
                 listener,
                 allow,
@@ -220,6 +245,11 @@ impl Door {
         let place = self.asks.as_ref().and_then(|(_, sites)| sites.last());
         let place = place.map(|site| site.0.clone());
         let app = routes(store.clone()).merge(welcome::routes(store.clone(), place));
+        // Only here, where nobody but the iPhone gets in.
+        let app = match self.voice {
+            Some(voice) => app.merge(voice::routes(voice)),
+            None => app,
+        };
         let app = only_at(self.sites, app);
         let asks = async {
             if let Some((listener, sites)) = self.asks {
@@ -243,7 +273,7 @@ async fn take(
     headers: HeaderMap,
 ) -> Response {
     let key = only(&headers, header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "));
-    if !key.is_some_and(|key| is_key(&store, key.trim())) {
+    if !key.is_some_and(|key| is_key(&store, FILE, key.trim())) {
         // Repeated ones are counted, and push out nothing important.
         let kind = journal::Kind::Other;
         journal::write(&store, kind, "-", NAME, "control.taken", "wrong_key");

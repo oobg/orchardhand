@@ -151,6 +151,7 @@ pub const MORE: &[More] = &[
             "next",
             "last_failure",
             "shortcut",
+            "ask",
             "new_version",
         ],
         examples: &["ohand status", "ohand status --json"],
@@ -1333,6 +1334,36 @@ pub const MORE: &[More] = &[
             "Only the owner runs this. It prints a key that can only take control, and it only works while the Shortcuts app is protected.",
         ],
         examples: &["ohand shortcut on", "ohand shortcut off"],
+        ..NONE
+    },
+    More {
+        command: "ask",
+        group: "For the owner: agents that use the MCP server",
+        notes: &[
+            "Needs `ohand serve`. A shortcut on the iPhone then sends what you say. The exact name of one of your presets runs it, and other requests go to the agents that you allowed. Nobody has tried it with a real iPhone yet.",
+            "Only the owner runs this. A request allows nothing: a preset with a step that asks a person is not run, and it only works while the Shortcuts app is protected.",
+        ],
+        examples: &["ohand ask on --copy", "ohand ask allow 1", "ohand ask off"],
+        ..NONE
+    },
+    More {
+        command: "ask on",
+        examples: &["ohand ask on --copy"],
+        ..NONE
+    },
+    More {
+        command: "ask off",
+        examples: &["ohand ask off"],
+        ..NONE
+    },
+    More {
+        command: "ask allow",
+        examples: &["ohand ask allow 1"],
+        ..NONE
+    },
+    More {
+        command: "ask deny",
+        examples: &["ohand ask deny 1"],
         ..NONE
     },
     More {
@@ -2552,7 +2583,7 @@ pub fn unknown(root: &clap::Command, word: &str) -> Error {
 }
 
 /// How many letters have to be added, removed, changed, or swapped with the next.
-pub(super) fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
     for i in 1..=a.len() {

@@ -19,12 +19,11 @@ use std::{
 };
 
 use clap::ValueEnum;
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::broadcast::{self, error::RecvError},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +42,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// How many notices wait for a slow listener.
 const KEPT: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 pub enum Kind {
     /// Another app came to the front
     #[serde(rename = "app.changed")]
@@ -77,20 +76,22 @@ pub enum Kind {
     #[serde(rename = "control.lost")]
     #[value(name = "control.lost")]
     Lost,
+    /// The owner asked for something by voice, and it waits for an agent
+    #[serde(rename = "request.waiting")]
+    #[value(name = "request.waiting")]
+    Asked,
     /// An invitation was used. For hooks only
     #[serde(rename = "invitation.used")]
     #[value(name = "invitation.used")]
-    #[schemars(skip)]
     Invited,
     /// A used invitation came again, and its agent was disconnected. For hooks only
     #[serde(rename = "invitation.reused")]
     #[value(name = "invitation.reused")]
-    #[schemars(skip)]
     Reused,
 }
 
 impl Kind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::AppChanged,
         Self::ScreenChanged,
         Self::OrientationChanged,
@@ -99,11 +100,12 @@ impl Kind {
         Self::Taken,
         Self::Returned,
         Self::Lost,
+        Self::Asked,
         Self::Invited,
         Self::Reused,
     ];
     /// What anyone can find out without the iPhone, or tells with [`Feed::tell`].
-    const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned];
+    const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned, Self::Asked];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -115,6 +117,7 @@ impl Kind {
             Self::Taken => "control.taken",
             Self::Returned => "control.returned",
             Self::Lost => "control.lost",
+            Self::Asked => "request.waiting",
             Self::Invited => "invitation.used",
             Self::Reused => "invitation.reused",
         }
@@ -128,7 +131,12 @@ impl Kind {
             | Self::OrientationChanged
             | Self::Locked
             | Self::ScreenState => true,
-            Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
+            Self::Taken
+            | Self::Returned
+            | Self::Lost
+            | Self::Asked
+            | Self::Invited
+            | Self::Reused => false,
         }
     }
 
@@ -154,7 +162,12 @@ impl Kind {
             Self::ScreenChanged => Some(Source::Screen),
             Self::OrientationChanged => Some(Source::Readings),
             Self::Lost => Some(Source::Link),
-            Self::ScreenState | Self::Taken | Self::Returned | Self::Invited | Self::Reused => None,
+            Self::ScreenState
+            | Self::Taken
+            | Self::Returned
+            | Self::Asked
+            | Self::Invited
+            | Self::Reused => None,
         }
     }
 }
@@ -384,6 +397,7 @@ impl From<Waited> for Told {
     }
 }
 
+const NO_SERVER: &str = "only agents and hooks of `ohand serve` are told about this";
 const ONLY_CONNECTED: &str = "only the process with the connection to the iPhone can tell";
 const FOR_HOOKS: &str = "only hooks are told about this";
 const MISSED: &str = "some events were missed";
@@ -407,6 +421,8 @@ pub struct Feed {
     known: &'static [Kind],
     senses: Arc<Mutex<Senses>>,
     last: Arc<Mutex<u64>>,
+    /// Until when a request of the owner waits. `None` where nobody can know.
+    requests: Arc<Mutex<Option<Option<Instant>>>>,
     out: broadcast::Sender<Notice>,
     /// The same for the hooks, in two parts. What often happens on the screen leaves the
     /// others their room.
@@ -423,6 +439,7 @@ impl Feed {
             known: Kind::KNOWN,
             senses: Arc::default(),
             last: Arc::default(),
+            requests: Arc::default(),
             out: broadcast::Sender::new(KEPT),
             rare: broadcast::Sender::new(KEPT),
             often: broadcast::Sender::new(KEPT),
@@ -520,6 +537,17 @@ impl Feed {
         self.out.receiver_count()
     }
 
+    /// Until when a request waits for an agent. After the first call, this can tell.
+    pub(crate) fn requests_until(&self, until: Option<Instant>) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        *requests = Some(until);
+    }
+
+    fn has_request(&self) -> Option<bool> {
+        let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.map(|until| until.is_some_and(|until| until > Instant::now()))
+    }
+
     /// Never waits for a listener.
     pub fn tell(&self, kind: Kind) {
         self.send(kind, |_| {});
@@ -609,6 +637,10 @@ impl Feed {
         let awaited = match kind {
             Kind::Taken => true,
             Kind::Returned => false,
+            Kind::Asked => {
+                let waits = self.has_request().ok_or(NO_SERVER)?;
+                return Ok(Some((waits, 0)));
+            }
             Kind::Locked => {
                 let senses = self.senses();
                 return Ok(Some((senses.fronts.is_live && senses.is_locked, 0)));

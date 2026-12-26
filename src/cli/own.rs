@@ -365,6 +365,11 @@ impl Own {
         Self { patience, ..self }
     }
 
+    /// Whether the preset with this name still is this one.
+    pub(super) fn is_saved(&self, dir: &Path, name: &str) -> bool {
+        Self::load(dir, name).is_ok_and(|now| now.app == self.app && now.lines == self.lines)
+    }
+
     pub(super) fn made_by(self, by: Option<By>) -> Self {
         Self { by, ..self }
     }
@@ -374,14 +379,36 @@ impl Own {
     }
 
     pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
+        self.replace(dir, name, None)
+    }
+
+    fn replace(&self, dir: &Path, name: &str, expected: Option<&Self>) -> Result<()> {
         self.check_keys()?;
+        let _lock = uses::lock(dir)?;
+        if expected.is_some_and(|old| !old.is_saved(dir, name)) {
+            return invalid("it was changed or removed in the meantime");
+        }
+        let same = self.is_saved(dir, name);
         let saved = Saved {
             version: VERSION,
             app: self.app.clone(),
             steps: self.lines.clone(),
             by: self.by.clone(),
         };
-        saved::replace(&file(dir, name), &saved)
+        saved::replace(&file(dir, name), &saved)?;
+        if !same {
+            forget_records(dir, name)?;
+        }
+        Ok(())
+    }
+
+    fn note_time(&self, dir: &Path, name: &str, began: &Began, took: Duration) -> Result<()> {
+        let _lock = uses::lock(dir)?;
+        if !self.is_saved(dir, name) {
+            return Ok(());
+        }
+        let steps = uses::hash(&self.lines);
+        tasks::note(dir, (Task::Preset, name), Some(&steps), began, took)
     }
 
     /// What it types into and taps, without what the owner may have changed: the names of the
@@ -406,7 +433,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    pub(super) fn blanks(&self) -> Vec<&str> {
+    pub(crate) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step
@@ -567,9 +594,14 @@ fn seen(dir: &Path, name: &str, own: &Own) -> uses::Seen {
     uses::seen(dir, name, &own.lines, saved_at(dir, name))
 }
 
+/// Whether it went on not fitting its app, so that only a person at a terminal may run it.
+pub(crate) fn is_doubted(dir: &Path, name: &str, own: &Own) -> bool {
+    uses::doubt(dir, name, &own.lines).is_some()
+}
+
 /// Whether agents may hear of it, if the owner chose that.
 pub(super) fn is_offered(dir: &Path, name: &str, own: &Own) -> bool {
-    !is_away(dir, name, own) && uses::doubt(dir, name, &own.lines).is_none()
+    !is_away(dir, name, own) && !is_doubted(dir, name, own)
 }
 
 /// What tells its steps from others. `None` without such a preset.
@@ -682,12 +714,18 @@ pub(super) fn exists(dir: &Path, name: &str) -> bool {
     file(dir, name).exists()
 }
 
+/// The caller holds the preset lock. An identical preset saved later starts fresh.
+fn forget_records(dir: &Path, name: &str) -> Result<()> {
+    uses::forget(dir, name);
+    tasks::forget_preset(dir, name)
+}
+
 /// Without a question.
 pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
+    let _lock = uses::lock(dir)?;
     fs::remove_file(file(dir, name))
         .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
-    uses::forget(dir, name);
-    tasks::forget_preset(dir, name)?;
+    forget_records(dir, name)?;
     // A new one with this name starts hidden.
     revealed::hide(dir, name)
 }
@@ -1153,12 +1191,9 @@ async fn go_through(
             if let Some(name) = &own.name {
                 let took = since.elapsed().saturating_sub(running.asked);
                 // A walk reads more, so its time says nothing about the others.
-                if answer.outcome == Ending::Sent && running.seen.is_none() {
-                    let steps = uses::hash(&own.lines);
-                    let task = (Task::Preset, name.as_str());
-                    if let Err(why) = tasks::note(dir, task, Some(&steps), &began, took) {
-                        complain!("warning: a time of {name} is missing in `ohand stats`: {why}");
-                    }
+                let is_task = answer.outcome == Ending::Sent && running.seen.is_none();
+                if is_task && let Err(why) = own.note_time(dir, name, &began, took) {
+                    complain!("warning: a time of {name} is missing in `ohand stats`: {why}");
                 }
                 running.note(name, &answer).await;
                 if let (Some(fix), Some(person)) = (running.fix, person) {
@@ -1183,11 +1218,13 @@ impl Running<'_> {
             None => Went::Tried,
         };
         let (dir, lines) = (self.asker.dir, &self.own.lines);
-        let version = match uses::needs_version(dir, name, lines, went) {
+        // Somebody may have changed or removed it while it ran.
+        let is_saved = || self.own.is_saved(dir, name);
+        let version = match is_saved() && uses::needs_version(dir, name, lines, went) {
             true => self.version().await,
             false => None,
         };
-        if let Err(why) = uses::note(dir, name, lines, went, version.as_ref()) {
+        if let Err(why) = uses::note(dir, name, lines, went, version.as_ref(), is_saved) {
             complain!("warning: cannot remember how {name} went: {why}");
         }
     }
@@ -1276,6 +1313,73 @@ mod tests {
     use super::*;
 
     const APP: &str = "com.example.notes";
+
+    #[test]
+    fn removing_a_preset_waits_for_its_record() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        let own = Own::read(APP, "tap --type button --name New").unwrap();
+        own.save(dir, "daily").unwrap();
+        uses::note(dir, "daily", &own.lines, Went::Worked, None, || {
+            assert!(own.is_saved(dir, "daily"));
+            // Try to remove it between the check and the write. The lock must refuse it.
+            assert!(delete(dir, "daily").is_err());
+            true
+        })
+        .unwrap();
+        assert!(seen(dir, "daily", &own).counts.contains("worked once"));
+        delete(dir, "daily").unwrap();
+        assert!(seen(dir, "daily", &own).counts.is_empty());
+    }
+
+    #[test]
+    fn changing_only_the_app_starts_a_new_record() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        let step = "tap --type button --name New";
+        let old = Own::read(APP, step).unwrap();
+        let new = Own::read("com.example.other", step).unwrap();
+        old.save(dir, "daily").unwrap();
+        uses::note(dir, "daily", &old.lines, Went::Worked, None, || {
+            assert!(old.is_saved(dir, "daily"));
+            assert!(new.save(dir, "daily").is_err());
+            true
+        })
+        .unwrap();
+        old.save(dir, "daily").unwrap();
+        assert!(seen(dir, "daily", &old).counts.contains("worked once"));
+        new.save(dir, "daily").unwrap();
+        assert!(seen(dir, "daily", &new).counts.is_empty());
+    }
+
+    #[test]
+    fn a_late_time_cannot_replace_the_time_of_new_steps() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        let pairing = dir.join("pairing.plist");
+        saved::write_private(&pairing, b"not a pairing").unwrap();
+        let address = Address::new("100.64.0.0".parse().unwrap(), 1, &pairing).unwrap();
+        address.save(dir).unwrap();
+        let began = Began::now(address);
+        let old = Own::read(APP, "tap --type button --name New").unwrap();
+        let new = Own::read(APP, "tap --type button --name Later").unwrap();
+        old.save(dir, "daily").unwrap();
+        assert!(old.is_saved(dir, "daily"));
+        new.save(dir, "daily").unwrap();
+        let note = |own: &Own| own.note_time(dir, "daily", &began, Duration::from_secs(1));
+        note(&new).unwrap();
+        // Even the check of the old steps must wait for the preset lock.
+        let lock = uses::lock(dir).unwrap();
+        assert!(note(&old).is_err());
+        drop(lock);
+        note(&old).unwrap();
+        let times = || tasks::list(dir, |name| steps_of(dir, name));
+        assert_eq!(times()[0].count, 1);
+        delete(dir, "daily").unwrap();
+        note(&new).unwrap();
+        new.save(dir, "daily").unwrap();
+        assert!(times().is_empty());
+    }
 
     #[test]
     fn a_step_names_a_thing_and_holds_no_text_and_no_place() {

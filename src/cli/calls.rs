@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Naming,
-    Powering, Reading, Say, Touch, TreeReading, watching::Film,
+    Powering, Reading, Say, Touch, TreeReading, Turning, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -154,6 +154,15 @@ impl<D: Device> Device for Measured<D> {
         Box::pin(async move {
             let _running = running;
             reading.await
+        })
+    }
+
+    fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        let running = self.calls.begin("ask orientation");
+        let answer = self.inner.ask_orientation(ready);
+        Box::pin(async move {
+            let _running = running;
+            answer.await
         })
     }
 

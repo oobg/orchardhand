@@ -305,6 +305,11 @@ for people who cannot.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
   say that it is upright (`orientation_unknown`).
+- **If the screen turns while getting ready**, a tap by name or element, a slider and a swipe with `--screen` check
+  the direction again before the first touch. The connection opens while the phone gets ready, but the question
+  goes out only once it is ready. If the iPhone no longer says it is upright, nothing is sent
+  (`not_sent`). The tool tries to read the screen again. A batch or preset stops at that named tap, even if the
+  screen turns back. A turn after the last check can still go unnoticed. Tested with a pretend iPhone only.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
@@ -319,6 +324,8 @@ for people who cannot.
   also says if the iPhone gave that point, or only the middle, which says nothing about what is on top. A button or a key is still tapped inside a much
   larger text field, inside the group around the keyboard, and over a part of a list that goes on off the screen. So are the
   bars of Safari over a web page, and the search field of Maps, with the buttons in its row, over the list of results.
+  On a Maps card without a search field, the title can span two buttons. The right-hand Close button
+  (`Close` or `닫기`) can be tapped by name there if only that heading covers it.
   A field for at most a few lines is tapped although a plain text lies in it, such as
   "Message" in a chat, because a text takes no taps. All of the text has to be inside the field.
 - If another app comes to the front in between, or the owner protects the app or takes control, nothing is tapped.
@@ -813,11 +820,12 @@ ohand do family "I am on my way"
 - **`ohand preset list` shows how each of your presets went:** how often it worked and when it was last used. A `!` marks one
   that did not fit the screen the last time, until it works again, and one that was not used for 30 days. `ohand preset show`
   says what to do. Nothing is changed or removed by itself. A step only counts as not fitting while the right app is in front
-  and the whole screen was read. `--walk` counts too.
+  and the whole screen was read. `--walk` counts too. Changing the app or steps starts the counts and times over.
+  A run only adds to them if that app and those steps are still saved under the same name.
 - **A preset that goes on not fitting is not trusted any more.** This happens when it did not fit 3 times in a row, or once
   after the app was updated. Then it only runs while a person is at the terminal, and says why. Without one it does nothing and
   says `needs_person`. Agents do not see its name. When it works once, it is trusted again, and agents see it if you let
-  them before. A preset that often worked asks as much as any other.
+  them before. From then on it has to fail 3 times again, until the next update. A preset that often worked asks as much as any other.
 - For this, `ohand` asks the iPhone for its list of apps after some runs: once a day when a preset worked, and when it stops
   fitting. It keeps only whether the version is the same as before. When the iPhone names no version, only the
   3 times count. An update alone changes nothing, because each step is compared with the screen anyway. While the history is

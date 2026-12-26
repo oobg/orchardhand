@@ -16,7 +16,7 @@ use common::{BANK, Fake, Folder, keep, ohand, program::write_program, run, termi
 use orchardhand::{
     cli::{listening, question},
     control::{
-        Front,
+        Fault, Front,
         tree::{RawElement, RawTree},
     },
     serve::{
@@ -159,6 +159,44 @@ async fn says_what_agents_do_through_the_server() {
     let said = said(&folder);
     for hidden in ["NAME", "iphone", "CONNECTION"] {
         assert!(!said.contains(hidden), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_or_silent_iphone_gets_a_first_step() {
+    for (language, locked, silent) in [
+        (
+            "--speak=en",
+            "Refused. The iPhone is locked. Unlock it to continue.",
+            "No reply from the iPhone. Run ohand status.",
+        ),
+        (
+            "--speak=ko",
+            "거절했습니다. 아이폰이 잠겨 있습니다. 계속하려면 직접 잠금을 푸세요.",
+            "아이폰에서 답이 없습니다. ohand status 명령을 실행하세요.",
+        ),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let mut command = listening_with(&folder, language);
+        let script = format!(
+            "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo 'Yuna  ko_KR  # x'; exit; fi\n\
+             for words; do :; done\necho \"$words\" >> '{}'\n",
+            folder.0.join("said").display()
+        );
+        for name in ["say", "spd-say"] {
+            write_program(&folder.0.join("bin").join(name), &script);
+        }
+        let _listener = Listener(command.spawn().unwrap());
+        phone.at().front = Front::Locked;
+        until_heard(&folder, locked, &["screen"]).await;
+        phone.at().front = Front::Home;
+        phone.at().no_front = Some(Fault::Slow);
+        assert!(!run(&folder, &["screen"]).await.status.success());
+        until_heard(&folder, silent, &["--version"]).await;
+        phone.at().no_front = None;
+        assert!(run(&folder, &["screen"]).await.status.success());
+        assert_eq!(said(&folder).lines().next(), Some(locked));
     }
 }
 

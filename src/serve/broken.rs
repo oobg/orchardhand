@@ -258,6 +258,28 @@ mod tests {
         said.iter().map(|words| words.line).collect()
     }
 
+    // A refusal and silence can each have several causes. Start with what is known.
+    fn first_steps(lost: &[Words], english: &str, korean: &str) {
+        assert_eq!(lines(lost), [Line::ConnectionLost]);
+        for (language, reason, step) in [
+            (
+                Language::English,
+                "The iPhone cannot be reached, and ohand keeps trying.",
+                english,
+            ),
+            (
+                Language::Korean,
+                "아이폰과 통신할 수 없습니다. ohand가 계속 시도합니다.",
+                korean,
+            ),
+        ] {
+            let said = lost[0].told_in(language, "ohand");
+            let mut lines = said.lines();
+            assert_eq!(lines.next().unwrap().trim_end(), reason);
+            assert_eq!(lines.next(), Some(step));
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn says_a_long_break_once_and_its_end_once() {
         let mut server = Server::new(Peer::Unknown);
@@ -272,11 +294,19 @@ mod tests {
         assert_eq!(server.becomes(Link::Connecting, 8).await, []);
         assert_eq!(server.told(), 0);
         let lost = server.becomes(down(REFUSED), 8).await;
-        assert_eq!(lines(&lost), [Line::ConnectionLost]);
+        first_steps(&lost, "1. Unlock the iPhone.", "1. 아이폰의 잠금을 푸세요.");
         assert_eq!(server.told(), 1);
         assert_eq!(server.becomes(Link::Connecting, 600).await, []);
         let back = server.becomes(Link::Up, 600).await;
         assert_eq!(lines(&back), [Line::ConnectionBack]);
+        assert_eq!(
+            back[0].told_in(Language::English, "ohand"),
+            "The iPhone is responding again. Before repeating an action, check whether it worked."
+        );
+        assert_eq!(
+            back[0].told_in(Language::Korean, "ohand"),
+            "아이폰이 다시 응답합니다. 같은 작업을 반복하기 전에 결과를 확인하세요."
+        );
         assert_eq!(server.told(), 0, "only the loss is an event");
     }
 
@@ -292,7 +322,12 @@ mod tests {
         assert_eq!(server.becomes(down(REFUSED), 4).await.len(), 1);
         assert_eq!(server.becomes(Link::Up, 1).await.len(), 1);
         assert_eq!(server.becomes(Link::Quiet, 58).await, []);
-        assert_eq!(server.becomes(Link::Quiet, 4).await.len(), 1);
+        let quiet = server.becomes(Link::Quiet, 4).await;
+        first_steps(
+            &quiet,
+            "1. Press the side button of the iPhone briefly once and unlock it.",
+            "1. 아이폰의 옆 버튼을 짧게 한 번 눌러 깨우고 잠금을 푸세요.",
+        );
         assert_eq!(server.told(), 2);
     }
 
@@ -303,8 +338,16 @@ mod tests {
         assert_eq!(server.becomes(down(REFUSED), 5).await, []);
         let asked = server.becomes(Link::Preparing(LOCKED.into()), 300).await;
         assert_eq!(lines(&asked), [Line::IphoneWaits]);
-        let korean = asked[0].told_in(Language::Korean, "ohand");
-        assert!(korean.contains(Cause::Locked.in_korean().1), "{korean}");
+        for (language, first) in [
+            (Language::English, "The iPhone is locked. Unlock the iPhone"),
+            (
+                Language::Korean,
+                "아이폰이 잠겨 있습니다. 아이폰의 잠금을 직접 푸세요.",
+            ),
+        ] {
+            let said = asked[0].told_in(language, "ohand");
+            assert!(said.contains(first), "{said}");
+        }
         assert_eq!(server.becomes(down("it stayed locked"), 300).await, []);
         let preparing = Link::Preparing(MOUNTING.into());
         assert_eq!(server.becomes(preparing.clone(), 300).await, []);
