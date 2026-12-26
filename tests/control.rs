@@ -150,6 +150,8 @@ struct Phone {
     times_armed: usize,
     /// How often only the keyboard was let go.
     unplugged: usize,
+    /// Letting go of only the keyboard does not work.
+    keeps_keys: bool,
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
@@ -794,10 +796,11 @@ impl Device for Line {
         (p.armed, p.has_keys) = (false, false);
     }
 
-    async fn unplug_keys(&mut self) {
+    async fn unplug_keys(&mut self) -> bool {
         let mut p = self.0.lock().unwrap();
-        p.has_keys = false;
         p.unplugged += 1;
+        p.has_keys = p.keeps_keys;
+        !p.keeps_keys
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -959,6 +962,7 @@ fn phone() -> Shared {
         has_keys: false,
         times_armed: 0,
         unplugged: 0,
+        keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,
@@ -6495,6 +6499,56 @@ async fn the_keyboard_goes_at_once_when_typing_without_a_picture_fails() {
     let report = control.type_text_and(text, Wait::Checked).await;
     assert_eq!(report.outcome, Outcome::Unknown);
     assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_after_a_text_in_a_batch_that_failed() {
+    // A step before it had the phone ready.
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert!(at(&phone).armed);
+    at(&phone).front_after_keys = Some(Front::Home);
+    let seen = control.capture().await.unwrap().id;
+    let batch = seen_steps(Some(seen), [enter("나", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_ne!(report.stopped.unwrap().report.outcome, Outcome::Sent);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
+
+    // Refused before its first key.
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    at(&phone).page = None;
+    let seen = control.capture().await.unwrap().id;
+    let batch = seen_steps(Some(seen), [enter("나", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped.unwrap().report.outcome, Outcome::NotSent);
+    assert!(!at(&phone).armed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_stays_open_after_a_key_that_failed() {
+    for wait in [Wait::Checked, Wait::Settled] {
+        let phone = phone();
+        let control = start(&phone);
+        at(&phone).broken = Some((0, Break::Refuse));
+        let report = control.press_key_and(key(Key::Down), wait).await;
+        assert_ne!(report.outcome, Outcome::Sent);
+        assert_eq!(at(&phone).times_armed, 1);
+        assert!(!at(&phone).armed && !at(&phone).has_keys, "{wait:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_is_closed_when_the_keyboard_does_not_go_away_alone() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    at(&phone).keeps_keys = true;
+    let batch = seen_steps(Some(seen), [enter("가", Field::Focused)]);
+    assert_eq!(control.batch(batch).await.stopped, None);
+    assert_eq!(written(&phone), "가");
+    assert!(at(&phone).unplugged > 0);
+    assert!(!at(&phone).armed && !at(&phone).has_keys);
 }
 
 /// The one on the screen comes back then, and is in what is read next.

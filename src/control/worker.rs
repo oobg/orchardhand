@@ -878,12 +878,24 @@ impl<C: Connect> Worker<C> {
         let is_gone = match &mut self.device {
             Some(device) if self.held.is_empty() => {
                 let gone = timeout(self.limits.call, device.unplug_keys()).await;
-                gone.is_ok()
+                gone.unwrap_or(false)
             }
             _ => false,
         };
         if !is_gone {
             self.release().await;
+        }
+    }
+
+    /// After a text or a key. What did not go through leaves nothing open.
+    async fn after_text(&mut self, result: &Result<Report, Reason>, is_shown: bool) {
+        let is_done = matches!(result, Ok(report) if report.outcome == Outcome::Sent);
+        if !is_done {
+            self.release().await;
+        } else if is_shown {
+            // The on-screen keyboard is hidden until then, and whoever looks next would
+            // see everything in another place.
+            self.show_keyboard().await;
         }
     }
 
@@ -1090,14 +1102,7 @@ impl<C: Connect> Worker<C> {
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait), None)).await;
                 let result = self.explain(result).await;
-                let is_done = matches!(&result, Ok(report) if report.outcome == Outcome::Sent);
-                if !is_done {
-                    self.release().await;
-                } else if after_keys(wait).is_shown() {
-                    // The on-screen keyboard is hidden until then, and whoever looks
-                    // next would see everything in another place.
-                    self.show_keyboard().await;
-                }
+                self.after_text(&result, after_keys(wait).is_shown()).await;
                 self.finish(result, tx).await;
             }
             Ask::PasswordField(expect, tx) => {
@@ -2955,21 +2960,22 @@ impl<C: Connect> Worker<C> {
             Key::Right => Stroke::RIGHT,
         };
         let expect = self.expected(press.expect)?;
-        let before = self.read_screen().await.ok();
-        self.uncovered(before.as_ref())?;
-        if let (Key::Return, Some(written)) = (press.key, &written) {
-            self.still_holds(written).await?;
-        }
         let result = async {
+            let before = self.read_screen().await.ok();
+            self.uncovered(before.as_ref())?;
+            if let (Key::Return, Some(written)) = (press.key, &written) {
+                self.still_holds(written).await?;
+            }
             let known = self.arm_keys(&expect).await?;
-            self.press_all(&expect, &[stroke], Some(known)).await
+            self.press_all(&expect, &[stroke], Some(known)).await?;
+            if after.is_shown() {
+                self.show_keyboard().await;
+            }
+            self.aftermath(&expect, before.as_ref(), after).await
         }
         .await;
-        if after.is_shown() {
-            self.show_keyboard().await;
-        }
-        result?;
-        self.aftermath(&expect, before.as_ref(), after).await
+        self.after_text(&result, false).await;
+        result
     }
 
     async fn go(&mut self, go: Go) -> Result<Report, Reason> {

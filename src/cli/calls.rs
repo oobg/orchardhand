@@ -205,9 +205,9 @@ impl<D: Device> Device for Measured<D> {
         self.inner.release().await;
     }
 
-    async fn unplug_keys(&mut self) {
+    async fn unplug_keys(&mut self) -> bool {
         let _running = self.calls.begin("let go of the keys");
-        self.inner.unplug_keys().await;
+        self.inner.unplug_keys().await
     }
 
     fn changes(&mut self) -> Option<Changes> {

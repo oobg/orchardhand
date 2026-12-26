@@ -717,8 +717,9 @@ impl Device for Fake {
         (state.ready, state.has_keys) = (false, false);
     }
 
-    async fn unplug_keys(&mut self) {
+    async fn unplug_keys(&mut self) -> bool {
         self.state().has_keys = false;
+        true
     }
 
     fn changes(&mut self) -> Option<Changes> {

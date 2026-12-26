@@ -303,9 +303,9 @@ impl<D: Device> Device for Timed<D> {
         self.inner.release().await;
     }
 
-    async fn unplug_keys(&mut self) {
+    async fn unplug_keys(&mut self) -> bool {
         let _running = self.clock.begin(Phase::Ready);
-        self.inner.unplug_keys().await;
+        self.inner.unplug_keys().await
     }
 
     fn changes(&mut self) -> Option<Changes> {

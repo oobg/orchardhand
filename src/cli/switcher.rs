@@ -563,9 +563,10 @@ impl<D: Device> Device for Watched<D> {
         self.watch.shown.keyboard_changes();
     }
 
-    async fn unplug_keys(&mut self) {
-        self.inner.unplug_keys().await;
+    async fn unplug_keys(&mut self) -> bool {
+        let is_gone = self.inner.unplug_keys().await;
         self.watch.shown.keyboard_changes();
+        is_gone
     }
 
     fn changes(&mut self) -> Option<Changes> {

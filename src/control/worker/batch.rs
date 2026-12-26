@@ -665,21 +665,24 @@ impl<C: Connect> Worker<C> {
                 field, ref into, ..
             } => {
                 let expect = run.expect()?;
-                if run.sent && field == Field::Read {
-                    self.wait_for_keyboard(&expect).await?;
-                }
                 let tapped = run.tapped.take();
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
-                let found = match field {
-                    Field::Focused => Some(
-                        self.find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
-                            .await?,
-                    ),
-                    _ => None,
-                };
-                let result = self.type_text(request, run.after(), found).await;
+                let result = async {
+                    if run.sent && field == Field::Read {
+                        self.wait_for_keyboard(&expect).await?;
+                    }
+                    let found = match field {
+                        Field::Focused => Some(
+                            self.find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
+                                .await?,
+                        ),
+                        _ => None,
+                    };
+                    self.type_text(request, run.after(), found).await
+                }
+                .await;
                 let result = self.explain(result).await;
-                self.show_keyboard().await;
+                self.after_text(&result, true).await;
                 result
             }
             Step::Scroll {

@@ -545,12 +545,13 @@ impl IPhone {
     }
 
     /// iOS hides its own keyboard until this one is gone. If removing it fails,
-    /// closing the connection has to do.
-    async fn unplug(&mut self) {
-        if let Some(mut k) = self.keyboard.take() {
-            let removing = k.client.remove_main_keyboard(&mut k.service);
-            let _ = timeout(Duration::from_secs(3), removing).await;
-        }
+    /// closing the connection has to do, and this is false.
+    async fn unplug(&mut self) -> bool {
+        let Some(mut k) = self.keyboard.take() else {
+            return true;
+        };
+        let removing = k.client.remove_main_keyboard(&mut k.service);
+        matches!(timeout(Duration::from_secs(3), removing).await, Ok(Ok(_)))
     }
 
     async fn try_capture(&mut self) -> Result<Vec<u8>, IdeviceError> {
@@ -1037,8 +1038,8 @@ impl Device for IPhone {
         end(self.stream.take(), self.listener.take()).await;
     }
 
-    async fn unplug_keys(&mut self) {
-        self.unplug().await;
+    async fn unplug_keys(&mut self) -> bool {
+        self.unplug().await
     }
 
     fn fronts(&mut self) -> Option<Fronts> {
