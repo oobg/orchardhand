@@ -22,7 +22,7 @@ use super::{
     calls::{Calls, Measured},
     devices::Found,
     links,
-    logins::{self, Went},
+    logins::{self, Went, screens},
     names, picture,
     reason::Code,
     rules::{NO_LINK, Policy, Rules},
@@ -2054,6 +2054,19 @@ impl Session {
         let program = self.vault.clone();
         let dir = self.rules.folder().to_owned();
         let allowed = logins::find(&dir, entry, self.login_for.as_ref().map(|by| &by.agent))?;
+        let by = self.login_for.as_ref().map(|by| by.agent.clone());
+        // An agent that may not use the app does not log in to it either.
+        let closed = match &by {
+            Some(_) => screens::closed_to(&dir, by.as_ref()),
+            None => Ok(Vec::new()),
+        };
+        let closed = closed.map_err(|e| Why::new(Code::RulesUnreadable, e.to_string()))?;
+        if closed
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(&allowed.app))
+        {
+            return Err(Why::new(Code::Protected, screens::CLOSED));
+        }
         self.recheck_switcher(timer).await;
         let front = self.front().await?;
         if front != Front::App(allowed.app.clone()) {
@@ -2106,8 +2119,14 @@ impl Session {
         if self.ending.is_cancelled() {
             return Err(ended());
         }
+        let unreadable = |e: crate::phone::Error| Why::new(Code::RulesUnreadable, e.to_string());
+        // Before the first key, so that it also holds when this process ends halfway.
+        let before = screens::close(&dir, &allowed.app, by.as_ref()).map_err(unreadable)?;
         // The owner may have taken it back meanwhile.
-        logins::begin(&dir, &allowed)?;
+        if let Err(why) = logins::begin(&dir, &allowed) {
+            screens::undo(&dir, before).map_err(unreadable)?;
+            return Err(why);
+        }
         if let Some(by) = &self.login_for {
             by.typing.cancel();
         }
@@ -2127,7 +2146,10 @@ impl Session {
             // It counts as cut off.
             Outcome::Unknown => None,
         };
-        let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        let mut noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        if went == Some(Went::Nowhere) {
+            noted = noted.and(screens::undo(&dir, before));
+        }
         if report.outcome != Outcome::NotSent && stopped.is_none() {
             // The login is not over yet. How it went is known, whatever ends this.
             tokio::select! {

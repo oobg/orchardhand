@@ -1,13 +1,19 @@
 //! Who may do what, checked for every request and again while it runs.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use super::{
     handover,
     journal::{self, Kind},
     state::{State, Store},
 };
-use crate::app_link::{self, Allowed, Refused};
+use crate::{
+    app_link::{self, Allowed, Refused},
+    cli::logins::{Agent, screens},
+};
 
 /// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +62,16 @@ pub trait Access: Send + Sync + 'static {
         Ok(BTreeSet::new())
     }
 
+    /// The apps that this agent may not use, because somebody else logged in to them.
+    fn closed_to(&self, _caller: &Caller) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Whether it is protected only because of that. See [`Theirs`].
+    fn is_closed(&self, _bundle_id: &str) -> bool {
+        false
+    }
+
     /// How often the owner took control, and whether the owner has it now.
     fn takes(&self) -> Result<(u64, bool), String>;
 
@@ -88,6 +104,104 @@ pub trait Access: Send + Sync + 'static {
     fn input_ended(&self) {}
 
     fn record(&self, caller: &Caller, action: &str, result: &str);
+}
+
+/// The rules for one agent. An app that somebody else logged in to is a protected one for it,
+/// so whatever keeps those apart keeps this apart too.
+pub struct Theirs {
+    all: Arc<dyn Access>,
+    caller: Caller,
+}
+
+impl Theirs {
+    pub fn of(all: Arc<dyn Access>, caller: &Caller) -> Self {
+        let caller = caller.clone();
+        Self { all, caller }
+    }
+
+    fn closed(&self) -> Result<Vec<String>, String> {
+        self.all.closed_to(&self.caller)
+    }
+
+    fn has(&self, bundle_id: &str) -> Result<bool, String> {
+        let closed = self.closed()?;
+        Ok(closed.iter().any(|app| app.eq_ignore_ascii_case(bundle_id)))
+    }
+}
+
+impl Access for Theirs {
+    fn permit(&self, caller: &Caller, need: Need) -> Result<(), String> {
+        self.all.permit(caller, need)
+    }
+
+    fn may_begin(
+        &self,
+        caller: &Caller,
+        needs: &[Need],
+        takes: u64,
+        kept_out: Option<&[String]>,
+    ) -> Result<(), String> {
+        self.all.may_begin(caller, needs, takes, kept_out)?;
+        check_kept_out(&self.closed()?, kept_out)
+    }
+
+    fn is_protected(&self, bundle_id: &str) -> Result<bool, String> {
+        Ok(self.all.is_protected(bundle_id)? || self.has(bundle_id)?)
+    }
+
+    fn may_open(&self, bundle_id: &str) -> Result<bool, String> {
+        Ok(self.all.may_open(bundle_id)? && !self.has(bundle_id)?)
+    }
+
+    fn protected(&self) -> Result<Vec<String>, String> {
+        let mut apps = self.all.protected()?;
+        apps.extend(self.closed()?);
+        Ok(apps)
+    }
+
+    fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
+        self.all.links()
+    }
+
+    fn closed_to(&self, caller: &Caller) -> Result<Vec<String>, String> {
+        self.all.closed_to(caller)
+    }
+
+    fn is_closed(&self, bundle_id: &str) -> bool {
+        self.all.is_protected(bundle_id) == Ok(false) && self.has(bundle_id) == Ok(true)
+    }
+
+    fn takes(&self) -> Result<(u64, bool), String> {
+        self.all.takes()
+    }
+
+    fn may(&self, caller: &Caller, need: Need) -> bool {
+        self.all.may(caller, need)
+    }
+
+    fn since(&self, connection: &str) -> Option<u64> {
+        self.all.since(connection)
+    }
+
+    fn ended(&self, connections: &HashSet<String>) -> Vec<String> {
+        self.all.ended(connections)
+    }
+
+    fn let_go(&self, take: u64, released: bool) {
+        self.all.let_go(take, released);
+    }
+
+    fn input_begins(&self) -> bool {
+        self.all.input_begins()
+    }
+
+    fn input_ended(&self) {
+        self.all.input_ended();
+    }
+
+    fn record(&self, caller: &Caller, action: &str, result: &str) {
+        self.all.record(caller, action, result);
+    }
 }
 
 impl Access for Store {
@@ -147,6 +261,12 @@ impl Access for Store {
 
     fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
         app_link::saved::read(self.dir())
+    }
+
+    fn closed_to(&self, caller: &Caller) -> Result<Vec<String>, String> {
+        let id = caller.connection.clone();
+        let agent = self.since(&id).map(|since| Agent { id, since });
+        screens::closed_to(self.dir(), agent.as_ref()).map_err(|_| REFUSED.into())
     }
 
     fn ended(&self, connections: &HashSet<String>) -> Vec<String> {

@@ -495,13 +495,16 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
-In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
 reasons for a failure are in English.
 
-**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
-is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
-time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, the
+commands go on as usual: pictures, readings and inputs. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
+others wait for their turn.
+
+**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. `ohand vault share
+com.example.shop` lets them use it again. [More about that](serve.md#logins).
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known

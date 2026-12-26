@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod heard;
+pub mod screens;
 
 const FILE: &str = "vault.json";
 const VERSION: u32 = 1;
@@ -466,11 +467,45 @@ pub fn describe(dir: &Path, language: Language) -> Result<String> {
         let whose = a.agent.as_ref().map(|agent| whose(state.as_ref(), agent));
         heard::listed(&plain(&a.entry), &a.app, whose.as_ref(), language)
     };
-    let lines: Vec<_> = saved.allowed.iter().map(line).collect();
-    Ok(match lines.is_empty() {
-        true => heard::none_listed(language).into(),
-        false => lines.join("\n"),
-    })
+    let mut lines: Vec<_> = saved.allowed.iter().map(line).collect();
+    if lines.is_empty() {
+        lines.push(heard::none_listed(language).into());
+    }
+    lines.extend(screens::all(dir)?.iter().map(|(app, by)| {
+        let whose = by.as_ref().map(|agent| whose(state.as_ref(), agent));
+        heard::closed(&plain(app), whose.as_ref(), language)
+    }));
+    Ok(lines.join("\n"))
+}
+
+/// Lets every agent see an app again after a login. Only a person at a terminal can.
+pub async fn share(
+    dir: &Path,
+    person: Option<&Person>,
+    app: &str,
+    language: Language,
+) -> Result<&'static str> {
+    let person = person.ok_or_else(|| {
+        Error::Invalid(
+            "only the owner lets every agent see an app again, at a terminal, because this asks a \
+             question"
+                .into(),
+        )
+    })?;
+    let all = screens::all(dir)?;
+    let Some((app, by)) = all.iter().find(|(id, _)| id.eq_ignore_ascii_case(app)) else {
+        return Err(Error::Invalid(heard::not_closed(language).into()));
+    };
+    let state = Store::open(dir).ok().and_then(|store| store.read().ok());
+    let by = by.as_ref().map(|agent| whose(state.as_ref(), agent));
+    let answer = person
+        .ask(heard::share(&plain(app), by.as_ref(), language))
+        .await;
+    if answer.as_deref().map(letter).as_deref() != Some("yes") {
+        return Err(Error::Invalid(heard::not_shared(language).into()));
+    }
+    screens::share(dir, app)?;
+    Ok(heard::shared(language))
 }
 
 /// Taking one back needs no question.

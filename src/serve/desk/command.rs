@@ -643,9 +643,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
 
     /// What a login of an agent changes for the requests after it.
     ///
-    /// Nothing is held back: from here on, every agent that may see the screen sees it as
-    /// before, also one without the entry. This is the place to change that, together with
-    /// the question of `ohand vault allow`.
+    /// Who may see the app from now on was written down before the first key, for commands
+    /// too: see [`crate::cli::logins::screens`].
     fn agent_logged_in(&mut self, agent: &Caller, outcome: Ending, has_left: bool) {
         if outcome == Ending::NotSent {
             return;

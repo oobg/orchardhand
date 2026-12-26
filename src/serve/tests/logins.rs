@@ -1172,3 +1172,284 @@ async fn the_page_says_why_a_picture_without_a_time_is_left_out() {
         () = look => {}
     }
 }
+
+// --- Who sees the app afterwards ---
+
+const MAPS_APP: &str = "com.apple.Maps";
+
+/// An agent that may see and control the iPhone, and has no entry.
+fn another(both: &Both) -> Tokens {
+    let resource = both.server.site.resource();
+    connect(&both.server.store, Rights::ALL, &resource).1
+}
+
+async fn call(both: &Both, who: &Tokens, tool: &str, arguments: Value) -> Value {
+    result(both.server.call_as(Some(&who.access), tool, arguments)).await
+}
+
+async fn goes_to(both: &Both, app: &str) {
+    both.server.phone.show(app_in_front(app));
+    // Any request asks what is in front now.
+    let _ = both.ask(Request::Screen).await;
+}
+
+/// Every way in which an agent could hear of the screen, or use it.
+fn ways() -> Vec<(&'static str, Value)> {
+    let batch = |steps: Value| json!({ "steps": steps });
+    vec![
+        ("iphone_screenshot", json!({})),
+        ("iphone_read_screen", json!({})),
+        ("iphone_read_screen", json!({ "goal": "log in" })),
+        (
+            "iphone_tap",
+            json!({ "name": "Password", "screen": "7f3a9c21-1" }),
+        ),
+        ("iphone_open_app", json!({ "app": APP })),
+        ("iphone_open_app", json!({ "app": MAPS_APP })),
+        ("iphone_batch", batch(json!([{ "action": "home" }]))),
+        (
+            "iphone_batch",
+            batch(
+                json!([{ "action": "wait_for_name", "name": "Password", "seconds": 0 }, { "action": "home" }]),
+            ),
+        ),
+        (
+            "iphone_batch",
+            batch(
+                json!([{ "action": "wait_for_app", "app": APP }, { "action": "picture" }, { "action": "home" }]),
+            ),
+        ),
+    ]
+}
+
+/// Nothing goes out, and the answer says why and what to do, and nothing of the screen.
+async fn assert_closed(both: &Both, who: &Tokens) {
+    let before = both.server.phone.actions();
+    for (tool, arguments) in ways() {
+        let answer = call(both, who, tool, arguments.clone()).await;
+        let said = answer.to_string();
+        assert!(
+            said.contains("ohand vault share"),
+            "{tool} {arguments}: {said}"
+        );
+        assert!(!said.contains("Password"), "{tool} {arguments}: {said}");
+        assert_eq!((images(&answer), &answer["isError"]), (0, &json!(true)));
+    }
+    let status = call(both, who, "iphone_status", json!({})).await;
+    let screen = &status["structuredContent"]["screen"];
+    assert_eq!(screen["app"], "hidden", "{status}");
+    assert_eq!(screen["keyboard"], "unknown", "{status}");
+    assert!(status.to_string().contains("ohand vault share"), "{status}");
+    assert!(!status.to_string().contains(APP), "{status}");
+    assert_eq!(both.server.phone.actions(), before);
+}
+
+async fn assert_open(both: &Both, who: &Tokens, text: &str) {
+    let picture = call(both, who, "iphone_screenshot", json!({})).await;
+    assert_eq!(images(&picture), 1, "{picture}");
+    let read = call(both, who, "iphone_read_screen", json!({})).await;
+    assert!(read.to_string().contains(text), "{read}");
+}
+
+/// Then nothing but the login itself keeps an app closed.
+fn protect_nothing(both: &Both) {
+    let store = &both.server.store;
+    store.update(|s| s.protected.clear()).unwrap();
+}
+
+async fn share(both: &Both, answer: &'static str) -> Result<&'static str> {
+    let person = logins::Person::new(Language::English, move |question| {
+        assert!(question.contains(APP), "{question}");
+        Box::pin(async move { Some(answer.into()) })
+    });
+    logins::share(&both.dir, Some(&person), APP, Language::English).await
+}
+
+#[tokio::test]
+async fn only_the_agent_that_logged_in_sees_the_app_afterwards() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    assert_open(&both, &other, "Password").await;
+    let opened = call(&both, &other, "iphone_open_app", open_app()).await;
+    assert_eq!(opened["structuredContent"]["outcome"], "sent", "{opened}");
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"], json!({ "outcome": "sent" }));
+
+    assert_closed(&both, &other).await;
+    // Its own steps from before are no preset either.
+    let draft = json!({ "name": "mine" });
+    let draft = call(&both, &other, "iphone_draft_skill", draft).await;
+    assert!(
+        draft["isError"] == true && !draft.to_string().contains(APP),
+        "{draft}"
+    );
+    assert_open(&both, &both.server.tokens, "Password").await;
+    // The owner's commands and page go on as before.
+    assert!(both.ask(Request::Screen).await.reason.is_none());
+    let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
+    let window = window_of(phone, store, both.desk.clone()).await;
+    both.ask(Request::Screen).await;
+    window.until(|now| now["hidden"].is_null()).await;
+    let mut video = window.get("/video").send().await.unwrap();
+    first_frame(&mut video).await;
+    assert_closed(&both, &other).await;
+    let list = logins::describe(&both.dir, Language::English).unwrap();
+    assert!(list.contains("is the only agent") && list.contains(&both.server.id));
+
+    // Another app is for everybody, and this one stays closed.
+    goes_to(&both, MAPS_APP).await;
+    assert_open(&both, &other, "Password").await;
+    let opened = call(&both, &other, "iphone_open_app", open_app()).await;
+    assert!(detail(&opened).contains("ohand vault share"), "{opened}");
+    goes_to(&both, APP).await;
+    assert_closed(&both, &other).await;
+
+    // Taking control and giving it back does not open it, and a no does not either.
+    both.server.store.update(|s| (s.take(), s.give())).unwrap();
+    assert_closed(&both, &other).await;
+    share(&both, "no").await.unwrap_err();
+    assert_closed(&both, &other).await;
+    share(&both, "yes").await.unwrap();
+    assert_open(&both, &other, "Password").await;
+    share(&both, "yes").await.unwrap_err();
+}
+
+#[tokio::test]
+async fn after_the_login_of_a_command_no_agent_sees_the_app() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+    assert_closed(&both, &both.server.tokens).await;
+    assert!(both.ask(Request::Screen).await.reason.is_none());
+}
+
+#[tokio::test]
+async fn it_is_written_down_before_the_first_key_and_undone_without_one() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    let closed = async || {
+        let caller = other_caller(&both, &other);
+        both.server.store.closed_to(&caller).unwrap()
+    };
+    slow_keys(&both.server.phone, KEY);
+    let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
+        in_use(&both.server.phone).await;
+        assert_eq!(closed().await, [APP.to_ascii_lowercase()]);
+        stop_the_login(&both).await;
+    });
+    // Some keys went out, so it stays.
+    assert_eq!(answer["structuredContent"]["outcome"], "unknown");
+    assert_closed(&both, &other).await;
+
+    // No key can go out here.
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    let mut without_keyboard = sign_in();
+    without_keyboard.elements.truncate(1);
+    both.server.phone.shows(without_keyboard);
+    detail(&agent_logs_in(&both).await);
+    assert!(both.server.phone.actions().is_empty());
+    assert_open(&both, &other, "Password").await;
+}
+
+fn other_caller(both: &Both, who: &Tokens) -> Caller {
+    let state = both.server.store.read().unwrap();
+    let is_mine = |id: &&String| **id != both.server.id;
+    let id = state.connections.keys().find(is_mine).unwrap().clone();
+    assert!(!who.access.is_empty());
+    Caller {
+        connection: id,
+        app: "Test".into(),
+    }
+}
+
+/// It could not look at the app, so it does not type into it either.
+#[tokio::test]
+async fn an_agent_does_not_log_in_to_an_app_that_is_closed_to_it() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    allow_as(&both.dir, "shop1", None, || {}).await.unwrap();
+    let mine = Request::Login {
+        entry: "shop1".into(),
+        submit: false,
+    };
+    assert_eq!(both.ask(mine).await.outcome, Ending::Sent);
+    // The owner allows it another try, which does not open the app.
+    let id = Some(&*both.server.id);
+    allow_as(&both.dir, "Shop", id, || {}).await.unwrap();
+    vault.asked.store(false, Ordering::SeqCst);
+    let typed = both.server.phone.actions().len();
+    let answer = agent_logs_in(&both).await;
+    assert!(detail(&answer).contains("ohand vault share"), "{answer}");
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    share(&both, "yes").await.unwrap();
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    assert_eq!(both.server.phone.actions().len(), typed + PASSWORD.len());
+}
+
+/// The app comes to the front while a batch of another agent waits.
+#[tokio::test]
+async fn a_batch_that_the_app_interrupts_shows_nothing_of_it() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    goes_to(&both, MAPS_APP).await;
+    both.server.phone.shows(RawTree {
+        app_name: Some("Maps".into()),
+        elements: Vec::new(),
+        ..sign_in()
+    });
+    assert_eq!(
+        images(&call(&both, &other, "iphone_screenshot", json!({})).await),
+        1
+    );
+    let steps = json!([
+        { "action": "wait_for_name", "name": "Password", "seconds": 10 },
+        { "action": "picture" },
+        { "action": "home" }
+    ]);
+    let batch = json!({ "steps": steps, "answer": "text" });
+    let phone = both.server.phone.clone();
+    both.server.phone.after_reading(move || {
+        phone.show(app_in_front(APP));
+        phone.shows(sign_in());
+    });
+    let answer = call(&both, &other, "iphone_batch", batch).await;
+    assert_eq!(both.server.phone.front_now(), app_in_front(APP), "{answer}");
+    assert_eq!(images(&answer), 0, "{answer}");
+    assert_eq!(answer["isError"], true, "{answer}");
+    let said = answer.to_string();
+    assert!(!said.contains("Password") && !said.contains(APP), "{said}");
+}
+
+/// Waiting for news tells an agent no more of the app than of a protected one.
+#[tokio::test]
+async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    agent_logs_in(&both).await;
+    both.ask(Request::Screen).await;
+    let tell = async |who: &Tokens, app: Option<&str>, seconds: u32| {
+        let before = both.server.feed.listeners();
+        let asked = json!({ "event": "screen.state", "seconds": seconds });
+        let (heard, ()) = tokio::join!(call(&both, who, "iphone_wait_event", asked), async {
+            wait_while!(both.server.feed.listeners() == before);
+            if let Some(app) = app {
+                goes_to(&both, app).await;
+            }
+            both.server.feed.tell(crate::notices::Kind::ScreenState);
+        });
+        heard["structuredContent"].to_string().contains("\"seq\"")
+    };
+    let mine = &both.server.tokens;
+    assert!(tell(mine, None, 30).await);
+    assert!(!tell(&other, None, 2).await);
+    // That another app is there now is news for everybody.
+    assert!(tell(&other, Some(MAPS_APP), 30).await);
+}

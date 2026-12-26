@@ -273,8 +273,17 @@ Then the agent opens the app, taps the password field and calls `iphone_login` w
 one empty password field, and never for Apple, money, browsers and password apps. It was only tried with a stand-in for
 `op` and a pretend iPhone.
 
-- **After the login nothing is held back.** Every agent that may see the screen can see how long the password is, or the
-  password itself when the app shows it, also an agent without this entry.
+- **After the login, only the agent that asked for it can use that app.** It can see how long the password is, or the
+  password itself when the app shows it. For every other agent the app is like a [protected](access.md#protected-apps) one: no
+  picture, no text, no input, and no way to open or leave it. They hear why, and that they can ask you.
+  - It begins with the first key, and also counts when the login ended halfway. If no key went out, nothing changes.
+  - With another app in front, all agents see that one. When the first app is in front again, it is closed again.
+  - **It ends only when you run `ohand vault share com.example.shop`** in a terminal. Logging out, `ohand give`, `ohand vault
+    remove`, a new start of the server and disconnecting the agent do not end it. `ohand vault list` shows these apps.
+  - **After a login by a command, no agent can use the app**, because none of them asked for it.
+  - An agent that may not use the app cannot log in to it either, also with an entry of its own.
+  - `ohand view` and the commands on this computer show the app as before. An agent that can run `ohand` here sees it too.
+  - `ohand` goes by the app that is in front. What the app shows elsewhere, such as in a notification, is not held back.
 - **Allow it only for an app that always logs in to the same service.** `ohand` checks the app and the field, but not
   where the app sends the password. If the server can be chosen in the app, an agent can choose another one.
 - **The entry belongs to one connection.** It ends when the agent is disconnected, and a new connection needs a new

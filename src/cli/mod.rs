@@ -622,7 +622,12 @@ pub enum VaultAction {
         #[arg(long, value_name = "ID")]
         agent: Option<String>,
     },
-    /// List the entries that are allowed
+    /// Let every agent use an app again after a login. Only for the owner, and it asks a question
+    Share {
+        /// The bundle ID of the app, from `ohand vault list`
+        app: String,
+    },
+    /// List the entries that are allowed, and the apps that not every agent may use after a login
     List,
     /// Take one back
     Remove {
@@ -1155,6 +1160,11 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                         language,
                     )
                     .await?
+                }
+                VaultAction::Share { app } => {
+                    logins::share(&dir, own::person().as_ref(), &app, language)
+                        .await?
+                        .into()
                 }
                 VaultAction::List => logins::describe(&dir, language)?,
                 VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),

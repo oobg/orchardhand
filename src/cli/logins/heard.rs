@@ -65,9 +65,7 @@ impl Asked<'_> {
                 "Allow this only for an app that always logs in to the same service. If the \
                  server can be chosen in the app, the password could go to another one."
                     .into(),
-                "The password can show on the iPhone afterwards. Then every agent that may see \
-                 the screen can see it, also one without this entry."
-                    .into(),
+                self.who_sees(language).into(),
                 format!("ohand gets it with {program}, and with no other program."),
             ],
             Korean => vec![
@@ -81,9 +79,7 @@ impl Asked<'_> {
                 "언제나 같은 서비스에 로그인하는 앱에만 허락하세요. 앱에서 서버를 고를 수 있으면 \
                  비밀번호가 다른 서버로 갈 수 있습니다."
                     .into(),
-                "입력한 뒤에는 아이폰 화면에 비밀번호가 보일 수 있습니다. 그러면 화면을 볼 수 있는 \
-                 에이전트는 이 항목을 허락받지 않았어도 모두 비밀번호를 볼 수 있습니다."
-                    .into(),
+                self.who_sees(language).into(),
                 format!("비밀번호는 {program} 프로그램으로만 가져옵니다."),
             ],
         };
@@ -160,6 +156,34 @@ impl Asked<'_> {
         }
     }
 
+    /// What the app shows after the login.
+    fn who_sees(&self, language: Language) -> &'static str {
+        match (language, self.agent.is_some()) {
+            (English, true) => {
+                "The password can show on the iPhone afterwards, and this agent can see it. Other \
+                 agents of `ohand serve` cannot use this app after the login, until you allow that \
+                 with `ohand vault share`. The page of `ohand view` and the commands on this \
+                 computer show it as before."
+            }
+            (English, false) => {
+                "The password can show on the iPhone afterwards, and whoever can run ohand here \
+                 can see it. Agents of `ohand serve` cannot use this app after the login, until you \
+                 allow that with `ohand vault share`."
+            }
+            (Korean, true) => {
+                "입력한 뒤에는 아이폰 화면에 비밀번호가 보일 수 있고, 이 에이전트는 그것을 볼 수 \
+                 있습니다. `ohand serve`에 연결한 다른 에이전트는 `ohand vault share` 명령으로 \
+                 허락할 때까지 로그인한 앱을 쓸 수 없습니다. `ohand view` 페이지와 이 컴퓨터의 \
+                 명령에는 전처럼 보입니다."
+            }
+            (Korean, false) => {
+                "입력한 뒤에는 아이폰 화면에 비밀번호가 보일 수 있고, 이 컴퓨터에서 ohand를 실행할 \
+                 수 있으면 누구나 그것을 볼 수 있습니다. `ohand serve`에 연결한 에이전트는 `ohand \
+                 vault share` 명령으로 허락할 때까지 로그인한 앱을 쓸 수 없습니다."
+            }
+        }
+    }
+
     /// So that the owner notices the wrong one.
     fn for_sites(&self, language: Language) -> String {
         const MOST: usize = 3;
@@ -231,6 +255,66 @@ pub(super) fn listed(name: &str, app: &str, whose: Option<&Whose>, language: Lan
     }
 }
 
+/// An app that not every agent may see after a login.
+pub(super) fn closed(app: &str, by: Option<&Whose>, language: Language) -> String {
+    let by = by.map(|by| by.told(language));
+    match (language, by) {
+        (English, None) => format!("After a login, no agent of `ohand serve` can use {app}."),
+        (English, Some(by)) => {
+            format!("After a login, {by} is the only agent of `ohand serve` that can use {app}.")
+        }
+        (Korean, None) => {
+            format!("로그인한 뒤라서 `ohand serve`에 연결한 에이전트는 {app} 앱을 쓸 수 없습니다.")
+        }
+        (Korean, Some(by)) => format!(
+            "로그인한 뒤라서 `ohand serve`에 연결한 에이전트 중에는 {by}만 {app} 앱을 쓸 수 있습니다."
+        ),
+    }
+}
+
+pub(super) fn share(app: &str, by: Option<&Whose>, language: Language) -> String {
+    let now = closed(app, by, language);
+    match language {
+        English => format!(
+            "{now}\nThis lets every agent use it again that may see the screen. It can still show the \
+             password or the account.\nTo allow it, type yes: "
+        ),
+        Korean => format!(
+            "{now}\n허락하면 화면을 볼 수 있는 에이전트는 모두 다시 쓸 수 있습니다. 화면에 아직 \
+             비밀번호나 계정이 보일 수 있습니다.\n허락하려면 영어로 yes를 입력하고 Return 키를 \
+             누르세요. "
+        ),
+    }
+}
+
+pub(super) fn shared(language: Language) -> &'static str {
+    match language {
+        English => "Every agent that may see the screen can use it again, until the next login.",
+        Korean => {
+            "이제 화면을 볼 수 있는 에이전트는 모두 다음 로그인 전까지 그 앱을 쓸 수 있습니다."
+        }
+    }
+}
+
+pub(super) fn not_shared(language: Language) -> &'static str {
+    match language {
+        English => "nothing was changed",
+        Korean => "아무것도 바꾸지 않았습니다.",
+    }
+}
+
+pub(super) fn not_closed(language: Language) -> &'static str {
+    match language {
+        English => {
+            "no login keeps agents out of an app with this bundle ID; `ohand vault list` lists them"
+        }
+        Korean => {
+            "로그인 때문에 에이전트가 쓸 수 없는 앱 중에 이 번들 ID는 없습니다. `ohand vault list` \
+             명령으로 볼 수 있습니다."
+        }
+    }
+}
+
 pub(super) fn none_listed(language: Language) -> &'static str {
     match language {
         English => "No entry is allowed.",
@@ -295,7 +379,11 @@ mod tests {
             }
             all.push(allowed("Mine", "com.example.shop", l));
             all.push(allowed_for_agent("Mine", "com.example.shop", l));
-            all.extend([none_listed(l), removed(l)].map(String::from));
+            all.extend([none_listed(l), removed(l), shared(l)].map(String::from));
+            for by in [None, Some(whose(true)), Some(whose(false))] {
+                all.push(closed("com.example.shop", by.as_ref(), l));
+                all.push(share("com.example.shop", by.as_ref(), l));
+            }
             all
         };
         let same = [
@@ -314,6 +402,8 @@ mod tests {
             "a1b2c3d4",
             "`ohand login`",
             "`ohand vault remove`",
+            "`ohand vault share`",
+            "`ohand serve`",
         ];
         for (english, korean) in all(English).iter().zip(all(Korean)) {
             for part in same {
@@ -340,6 +430,8 @@ mod tests {
             declined(Korean).into(),
             changed(Korean).into(),
             not_there(Korean).into(),
+            not_closed(Korean).into(),
+            not_shared(Korean).into(),
         ] {
             assert!(korean.ends_with('.'), "{korean}");
         }

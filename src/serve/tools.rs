@@ -28,7 +28,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    access::{Caller, DISCONNECTED},
+    access::{Access, Caller, DISCONNECTED},
     desk::{
         Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
     },
@@ -46,6 +46,7 @@ use crate::{
         answer::{Ending, Why},
         own::By,
         reason::Code,
+        rules::Rules,
         runs::{self, Agent, Kept, Run},
         screen_state::ScreenState,
         setup::words::{Line, Words},
@@ -1382,11 +1383,23 @@ impl Tools {
                 sleep(STILL_THERE).await;
             }
         };
+        // Somebody else may have logged in to an app, and what happens in there is not told.
+        let rules = Rules::in_folder(self.store.dir().to_owned());
+        let mut known = self.desk.screen_for(&rules, caller);
+        let is_news = || {
+            let learns = known.learns(&self.desk.screen_for(&rules, caller));
+            let sees_all = self
+                .store
+                .closed_to(caller)
+                .is_ok_and(|apps| apps.is_empty());
+            !event.is_about_the_screen() || sees_all || learns
+        };
+        let at_most = Duration::from_secs(seconds.into());
         let waited = tokio::select! {
             biased;
             () = left.cancelled() => return failed("the agent left"),
             () = disconnected => return failed(DISCONNECTED),
-            waited = self.feed.wait(event, Duration::from_secs(seconds.into())) => waited,
+            waited = self.feed.wait_for(event, at_most, is_news) => waited,
         };
         if !self.may_hear(caller, event) {
             return failed(DISCONNECTED);

@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Access, Hands, Kept, Move, Order, Run, Steps, check_protected};
+use super::{Access, CLOSED, Hands, Kept, Move, Order, Run, Steps, check_protected};
 use crate::{
     cli::{
         answer::{Keyboard, Press},
@@ -152,8 +152,13 @@ impl Hands<'_> {
         let none = Steps::default();
         let steps = self.tasks.of(run.caller, run.takes).unwrap_or(&none);
         if let Some(app) = steps.app() {
-            check_protected(&**self.access, std::slice::from_ref(&app))
-                .map_err(|_| "blocked: the user protects the app of these steps".to_owned())?;
+            check_protected(&**self.access, std::slice::from_ref(&app)).map_err(|_| {
+                let why = match self.access.is_closed(&app) {
+                    true => CLOSED,
+                    false => "blocked: the user protects the app of these steps",
+                };
+                why.to_owned()
+            })?;
             run.apps.borrow_mut().push(app);
         }
         steps.kept_so_far(HOW)
