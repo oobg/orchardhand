@@ -123,6 +123,10 @@ macro_rules! call {
     ($self:ident, $limit:expr, $method:ident($($arg:expr),*)) => {{
         let result = match $self.device.as_mut() {
             None => Err(Fault::Lost("not connected".into())),
+            // Whatever the code above forgot, a check only asks.
+            Some(_) if $self.reached.is_some() && stringify!($method) != "ask_front" => {
+                Err(Fault::Failed("a check sends nothing".into()))
+            }
             Some(device) => match timeout($limit, device.$method($($arg),*)).await {
                 Ok(result) => result,
                 Err(_) => Err(Fault::Slow),
@@ -368,6 +372,9 @@ pub(super) struct Worker<C: Connect> {
     /// When to try again to let go of it, and how often that failed.
     lift_at: Instant,
     lift_failures: u32,
+    /// Only during a [`Batch`] that is checked and not run: whether a step got as far as
+    /// sending something. Nothing is sent then.
+    reached: Option<bool>,
     /// Requests that did something and whose callers may not know it yet.
     unread: Vec<Arc<Turn>>,
     waiting: VecDeque<Job>,
@@ -519,6 +526,7 @@ impl<C: Connect> Worker<C> {
             held: Vec::new(),
             lift_at: now,
             lift_failures: 0,
+            reached: None,
             unread: Vec::new(),
             waiting: VecDeque::new(),
             failures: 0,
@@ -855,6 +863,9 @@ impl<C: Connect> Worker<C> {
     /// False when it took too long, so that something may still be open.
     async fn release(&mut self) -> bool {
         self.guard = None;
+        if self.reached.is_some() {
+            return true;
+        }
         // Letters come out apart when the keyboard goes away while the phone is
         // still writing them.
         if self.has_keyboard
@@ -936,6 +947,7 @@ impl<C: Connect> Worker<C> {
         self.named = None;
         self.keep_out = job.keep_out;
         self.permit = job.permit;
+        self.reached = None;
         self.agreed = None;
         self.halt = Halt::default();
         self.track = None;
@@ -1085,6 +1097,15 @@ impl<C: Connect> Worker<C> {
                 let found = self.find_password_field(&expect).await;
                 let _ = tx.send(found.map(drop).map_err(|e| self.why(e)));
             }
+            Ask::CheckPasswordField(expect, tx) => {
+                self.reached = Some(false);
+                let found = match self.has_keyboard {
+                    true => self.is_settled().map(|()| Some(super::Unsure::Keyboard)),
+                    false => self.find_password_field(&expect).await.map(|_| None),
+                };
+                self.reached = None;
+                let _ = tx.send(found.map_err(|e| self.why(e)));
+            }
             Ask::Password(expect, secret, submit, tx) => {
                 let result = Box::pin(self.type_password(&expect, secret, submit)).await;
                 let result = self.explain(result).await;
@@ -1094,6 +1115,12 @@ impl<C: Connect> Worker<C> {
             Ask::Batch(batch, tracks, tx) => {
                 self.tracks = tracks;
                 Box::pin(self.batch(batch, tx)).await;
+            }
+            Ask::CheckBatch(batch, looks, tx) => {
+                self.reached = Some(false);
+                let report = Box::pin(self.check_batch(batch, looks)).await;
+                self.reached = None;
+                let _ = tx.send(report);
             }
         }
         let turn = self.turn.take();
@@ -1275,9 +1302,25 @@ impl<C: Connect> Worker<C> {
     }
 
     /// The last question before something goes down. Lifting never comes here.
-    fn permitted(&self) -> Result<(), Reason> {
+    fn permitted(&mut self) -> Result<(), Reason> {
+        self.has_permit()?;
+        self.goes_out()
+    }
+
+    fn has_permit(&self) -> Result<(), Reason> {
         let permit = self.permit.as_ref();
         permit.map_or(Ok(()), |ask| ask().map_err(Reason::Refused))
+    }
+
+    /// Right before something is sent. This is where a check ends.
+    fn goes_out(&mut self) -> Result<(), Reason> {
+        match &mut self.reached {
+            None => Ok(()),
+            Some(reached) => {
+                *reached = true;
+                Err(Reason::Halted)
+            }
+        }
     }
 
     // --- Reading ---
@@ -1606,6 +1649,8 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn watch_screen(&mut self) -> Result<(), Reason> {
+        // It gets the iPhone ready for a touch.
+        self.goes_out()?;
         self.armed_at = Some(Instant::now());
         ask!(self, self.limits.open, arm(Input::Touch)).map_err(Reason::Phone)
     }
@@ -1990,6 +2035,9 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn prepare(&mut self, input: Input) -> Result<(), Reason> {
+        if self.reached.is_some() {
+            return Ok(());
+        }
         let was_armed = self.armed_at.is_some();
         let arming = Instant::now();
         self.armed_at = Some(arming);
@@ -2149,7 +2197,9 @@ impl<C: Connect> Worker<C> {
         let scene = changes.as_ref().map(|c| *c.borrow()).unwrap_or_default();
         let is_clear = self.is_clear(scene);
         let down = Instant::now();
-        self.last_down.send_replace(Some(down));
+        if self.reached.is_none() {
+            self.last_down.send_replace(Some(down));
+        }
         if self.tracks.batch.is_some() && self.batch_watch.is_none() {
             self.batch_watch = changes.clone().map(|c| (c, down, scene.is_still));
         }
@@ -3050,8 +3100,7 @@ impl<C: Connect> Worker<C> {
             not_locked(self.confirm().await?)?;
         }
         self.still_wanted()?;
-        self.armed_at = Some(Instant::now());
-        ask!(self, self.limits.open, arm(Input::Buttons)).map_err(Reason::Phone)?;
+        self.prepare(Input::Buttons).await?;
         let asked = Instant::now();
         let before = not_locked(self.confirm().await?)?;
         if asked.elapsed() > self.limits.fresh {
@@ -3626,8 +3675,9 @@ impl<C: Connect> Worker<C> {
             self.wait_until_still().await?;
         }
         let watched = is_under.then(|| self.watch());
-        self.permitted()?;
+        self.has_permit()?;
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
+        self.goes_out()?;
         self.may_send();
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
