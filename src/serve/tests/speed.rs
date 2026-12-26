@@ -4,6 +4,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 
 use super::{
     commands::{address, both, folder},
+    timing::Times,
     *,
 };
 use crate::{
@@ -29,7 +30,7 @@ const SLOW_LINK: Pace = Pace {
     settle: ms(400),
 };
 /// The same iPhone when it answers quickly.
-const FAST_LINK: Pace = Pace {
+pub(super) const FAST_LINK: Pace = Pace {
     front: ms(250),
     ready: ms(700),
     ..SLOW_LINK
@@ -115,41 +116,64 @@ const AT_ONCE: Pace = Pace {
 };
 
 #[tokio::test]
-async fn an_answer_says_where_the_time_went_and_nothing_else() {
+async fn an_answer_says_how_long_it_took_and_nothing_else() {
+    let server = start(Fake::at_pace(AT_ONCE)).await;
+    let is_total = |line: &Value| {
+        let line = line["text"].as_str().unwrap();
+        let ms = line
+            .strip_prefix("Time: ")
+            .and_then(|l| l.strip_suffix(" ms"));
+        ms.is_some_and(|ms| ms.parse::<u64>().is_ok())
+    };
+    let look = result(server.call("iphone_screenshot", json!({}))).await;
+    assert!(is_total(&look["content"][2]), "{}", look["content"][2]);
+    let status = result(server.call("iphone_status", json!({}))).await;
+    let line = status["content"].as_array().unwrap().last().unwrap();
+    assert!(is_total(line), "{line}");
+    let batch = result(server.call("iphone_batch", seven_taps(1, true))).await;
+    let time = batch["structuredContent"]["time"].as_object().unwrap();
+    assert!(time.len() == 1 && time["total"].is_u64(), "{time:?}");
+}
+
+#[tokio::test]
+async fn the_desk_knows_where_the_time_went() {
     let pace = Pace {
         front: ms(60),
         picture: ms(120),
         ..AT_ONCE
     };
-    let server = start(Fake::at_pace(pace)).await;
-    let look = result(server.call("iphone_screenshot", json!({}))).await;
-    let line = look["content"][2]["text"].as_str().unwrap();
-    assert!(
-        line.starts_with("Time: ") && line.contains("picture "),
-        "{line}"
-    );
-    let status = result(server.call("iphone_status", json!({}))).await;
-    let line = status["content"][1]["text"].as_str().unwrap();
-    assert!(
-        line.starts_with("Time: ") && line.contains("front "),
-        "{line}"
-    );
-
-    let batch = result(server.call("iphone_batch", seven_taps(1, true))).await;
-    let times = batch["structuredContent"]["time"].as_object().unwrap();
-    let of = |name: &str| times.get(name).map_or(0, |ms| ms.as_u64().unwrap());
-    assert!(of("front") >= 60 && of("picture") >= 120, "{times:?}");
+    let desk = desk_for(&Fake::at_pace(pace), Switch::default());
+    let look = desk.submit_timed(caller(), Order::Screenshot, None, None);
+    let (Answer::View(view), times) = look.await else {
+        panic!()
+    };
+    assert!(times.front >= 60 && times.picture >= 120, "{times:?}");
+    let tap = |i| Move::Tap {
+        at: Point::new(0.1 * f64::from(i), 0.8).unwrap(),
+        press: Press::Once,
+    };
+    let batch = Order::Batch {
+        steps: (1..=7).map(tap).collect(),
+        capture: Some(view.capture),
+        then: Then::Picture,
+    };
+    let (_, times) = desk.submit_timed(caller(), batch, None, None).await;
+    assert!(times.front >= 60 && times.picture >= 120, "{times:?}");
     // A finger is down for 50 ms.
-    assert!(of("input") >= 7 * 50 && of("wait") > 0, "{times:?}");
-    let parts: u64 = times
-        .iter()
-        .filter(|(k, _)| *k != "total")
-        .map(|(_, ms)| ms.as_u64().unwrap())
-        .sum();
-    assert!(
-        parts <= of("total") && parts * 10 > of("total") * 8,
-        "{times:?}"
-    );
+    assert!(times.input >= 7 * 50 && times.wait > 0, "{times:?}");
+    let Times {
+        total,
+        queue,
+        front,
+        ready,
+        input,
+        wait,
+        picture,
+        shrink,
+        other,
+    } = times;
+    let parts = queue + front + ready + input + wait + picture + shrink + other;
+    assert!(parts <= total && parts * 10 > total * 8, "{times:?}");
 }
 
 #[tokio::test]
@@ -170,6 +194,19 @@ async fn a_picture_is_small_enough_to_send_quickly() {
     let png = BASE64_STANDARD.decode(small).unwrap();
     let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     assert_eq!((number(16), number(20)), (402, 874));
+}
+
+/// Only then the desk looks at the rules for the last time.
+#[tokio::test]
+async fn the_desk_makes_pictures_smaller() {
+    let desk = desk_for(&Fake::at_pace(AT_ONCE), Switch::default());
+    let look = desk.submit_timed(caller(), Order::Screenshot, Some(960), None);
+    let (Answer::View(view), times) = look.await else {
+        panic!()
+    };
+    let number = |at: usize| u32::from_be_bytes(view.png[at..at + 4].try_into().unwrap());
+    assert_eq!((number(16), number(20)), (402, 874));
+    assert!(times.shrink > 0, "{times:?}");
 }
 
 /// What comes after an app was opened does not have to wait for it.
@@ -274,6 +311,16 @@ async fn asks_what_is_in_front_only_as_often_as_needed() {
     // Nobody has seen the screen since.
     let tap = json!({ "x": 0.5, "y": 0.5, "capture": capture + 1 });
     assert_eq!(server.outcome("iphone_tap", tap).await.0, "not_sent");
+}
+
+#[tokio::test]
+async fn a_reading_asks_what_is_in_front_only_by_itself() {
+    let server = start(keypad()).await;
+    server.look().await;
+    let before = server.phone.questions();
+    read_now(&server).await;
+    // Right before it and right after it.
+    assert_eq!(server.phone.questions() - before, 2);
 }
 
 /// The iPhone tells about another app much sooner than it answers.

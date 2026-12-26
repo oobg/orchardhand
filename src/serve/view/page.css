@@ -222,8 +222,8 @@ blockquote { font-style: italic; overflow-wrap: anywhere; max-height: 7em; overf
 #question #allow { color: var(--ink); background: transparent; box-shadow: inset 0 0 0 2px var(--quiet); }
 #left { font-variant-numeric: tabular-nums; }
 h2 { font-size: 16px; font-weight: 650; padding-bottom: 10px; }
-#empty, #note { color: var(--quiet); }
-#note { padding-top: 14px; font-size: 14px; }
+#empty, .note { color: var(--quiet); }
+.note { padding-top: 14px; font-size: 14px; }
 ol { list-style: none; padding: 0; }
 #now { padding-bottom: 28px; }
 #not-sent { padding-top: 28px; }

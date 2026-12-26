@@ -7,6 +7,10 @@
 
 use std::fmt;
 
+use zeroize::{DefaultIsZeroes, Zeroizing};
+
+use super::Reason;
+
 /// USB HID usages on the keyboard page. Apple lists them in `UIKeyboardHIDUsage`.
 const KEY_A: u8 = 0x04;
 const KEY_V: u8 = 0x19;
@@ -18,7 +22,7 @@ pub const LEFT_SHIFT: u8 = 0xE1;
 pub const LEFT_COMMAND: u8 = 0xE3;
 
 /// One key, pressed and let go while at most one modifier is held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stroke {
     pub modifier: Option<u8>,
     pub key: u8,
@@ -40,6 +44,9 @@ impl Stroke {
     /// Alone it writes nothing, but it cancels the capital that iOS puts at the
     /// start of a sentence.
     pub const SHIFT: Self = Self::plain(LEFT_SHIFT);
+    /// iOS corrects a word when the next one or Return comes, but not after the cursor has
+    /// moved in between.
+    const KEEP_WORD: [Self; 2] = [Self::LEFT, Self::RIGHT];
     pub const SELECT_ALL: Self = Self::with(LEFT_COMMAND, KEY_A);
     pub const PASTE: Self = Self::with(LEFT_COMMAND, KEY_V);
 
@@ -66,6 +73,9 @@ impl Stroke {
         }
     }
 }
+
+/// The strokes of a password are the password.
+impl DefaultIsZeroes for Stroke {}
 
 /// Which of the two keyboards the phone is using.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,12 +146,29 @@ impl fmt::Display for Refused {
 
 /// Plan the key presses for `text`, starting on the keyboard `start`.
 pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
+    plan_words(text, start, false)
+}
+
+/// The same, and with `keep` the cursor moves back and forth after each word that something
+/// follows. iOS leaves the last one alone until then.
+pub(super) fn plan_words(text: &str, start: Option<Layout>, keep: bool) -> Result<Plan, Refused> {
     let text = compose(text);
     let mut strokes = Vec::new();
     let mut refused = Vec::new();
     let mut layout = start;
     let mut unknown = false;
+    let mut has_letter = false;
+    let mut rest = text.chars();
     for (i, c) in text.chars().enumerate() {
+        rest.next();
+        let mut next = rest.clone();
+        let is_end = match next.next() {
+            None => false,
+            // As in `don't`.
+            Some('\'') if c.is_alphabetic() => !next.next().is_some_and(char::is_alphabetic),
+            Some(next) => !next.is_alphanumeric(),
+        };
+        has_letter = c.is_alphabetic() || has_letter && c.is_alphanumeric();
         let Some((needs, keys)) = keys_for(c) else {
             refused.push(i + 1);
             continue;
@@ -157,6 +184,9 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
             }
         }
         strokes.extend(keys);
+        if keep && has_letter && c.is_alphanumeric() && is_end {
+            strokes.extend(Stroke::KEEP_WORD);
+        }
     }
     if !refused.is_empty() {
         return Err(Refused::Characters(refused));
@@ -177,6 +207,45 @@ pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
     Ok(Plan { strokes, layout })
 }
 
+/// Whether these only write characters. The cursor may move away and back after a word, but an
+/// arrow key alone is no text.
+pub(super) fn is_text(strokes: &[Stroke]) -> bool {
+    let mut rest = strokes;
+    while let Some((first, others)) = rest.split_first() {
+        rest = match rest.strip_prefix(&Stroke::KEEP_WORD) {
+            Some(rest) => rest,
+            None if first.is_text() => others,
+            None => return false,
+        };
+    }
+    true
+}
+
+/// The keys for a password. The keyboard is never changed for it, because nobody could see
+/// whether that worked. No error says which character is the reason.
+pub(super) fn for_password(
+    secret: impl ExactSizeIterator<Item = char>,
+    keyboard: Option<Layout>,
+) -> Result<Zeroizing<Vec<Stroke>>, Reason> {
+    // With room for all, because a list that grows leaves a copy behind.
+    let mut strokes = Zeroizing::new(Vec::with_capacity(secret.len()));
+    let mut needs_english = false;
+    for c in secret {
+        let (key, shift) = english_key(c).ok_or(Reason::KeyboardUnknown)?;
+        needs_english |= is_only_english(c);
+        strokes.push(stroke(key, shift));
+    }
+    if needs_english && keyboard != Some(Layout::English) {
+        return Err(Reason::KeyboardUnknown);
+    }
+    Ok(strokes)
+}
+
+/// Letters depend on the keyboard. So do these four: Korean keyboards put ₩ there.
+fn is_only_english(c: char) -> bool {
+    c.is_ascii_alphabetic() || "`~\\|".contains(c)
+}
+
 /// The keys for one character and the keyboard they need, if it matters.
 fn keys_for(c: char) -> Option<(Option<Layout>, Vec<Stroke>)> {
     if let Some(letters) = split_syllable(c) {
@@ -192,8 +261,7 @@ fn keys_for(c: char) -> Option<(Option<Layout>, Vec<Stroke>)> {
         return Some((Some(Layout::Korean), vec![key]));
     }
     let (key, shift) = english_key(c)?;
-    // Letters depend on the keyboard. So do these four: Korean keyboards put ₩ there.
-    let needs = (c.is_ascii_alphabetic() || "`~\\|".contains(c)).then_some(Layout::English);
+    let needs = is_only_english(c).then_some(Layout::English);
     Some((needs, vec![stroke(key, shift)]))
 }
 
@@ -485,8 +553,12 @@ pub enum Verdict {
     Exact,
     /// Only spaces are missing. Positions count characters of the typed text from 0.
     MissingSpaces(Vec<usize>),
-    /// All there, but the iPhone or the app changed quotes, dots, dashes or capitals.
+    /// All there, but the iPhone or the app changed quotes, dots or dashes, or wrote the
+    /// first letter of a sentence as a capital.
     Restyled,
+    /// All there but for these words, which the iPhone or the app wrote in another way,
+    /// as auto-correction does. The first word of the typed text is 1.
+    OtherWords(Vec<usize>),
     /// The field changed, but to something else. Apps may format or hide text.
     Different,
     Unchanged,
@@ -509,7 +581,10 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
     };
     let (before, after, text) = (compose(before), compose(after), compose(text));
     if after == before && !text.is_empty() {
-        return if after.is_empty() {
+        return if after == text {
+            // Nobody can tell whether it was replaced by the same.
+            Verdict::NotCompared
+        } else if after.is_empty() {
             Verdict::Empty
         } else {
             Verdict::Unchanged
@@ -518,12 +593,15 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
     if after.is_empty() && !text.is_empty() {
         return Verdict::Empty;
     }
+    let mut all: Vec<_> = added(&before, &after).collect();
+    if all.is_empty() {
+        // A field like the address bar of a browser selects what it holds when it gets the
+        // keyboard, and the first letter replaces that.
+        all.push(&after);
+    }
     let mut missing = None;
-    for at in before.char_indices().map(|(i, _)| i).chain([before.len()]) {
-        let added = after
-            .strip_prefix(&before[..at])
-            .and_then(|rest| rest.strip_suffix(&before[at..]));
-        let Some(added) = added else { continue };
+    let mut changed: Option<Vec<usize>> = None;
+    for added in all {
         if added == text {
             return Verdict::Exact;
         }
@@ -531,16 +609,146 @@ pub fn judge(before: Option<&str>, after: Option<&str>, text: &str) -> Verdict {
             return Verdict::Restyled;
         }
         missing = missing.or_else(|| missing_spaces(added, &text));
+        if missing.is_none()
+            && let Some(words) = other_words(added, &text)
+            && changed.as_ref().is_none_or(|old| words.len() < old.len())
+        {
+            changed = Some(words);
+        }
     }
-    missing.map_or(Verdict::Different, Verdict::MissingSpaces)
+    // It may have replaced what was there, or some of its letters got lost.
+    if after == text {
+        return Verdict::NotCompared;
+    }
+    let changed = changed.map_or(Verdict::Different, Verdict::OtherWords);
+    missing.map_or(changed, Verdict::MissingSpaces)
 }
 
-/// Whether iOS made `got` out of `text` on its own: other quotes, dots, dashes or
-/// capitals. All letters in capitals mean Caps Lock instead.
+/// Whether iOS made `got` out of `text` on its own: other quotes, dots or dashes, or
+/// capitals where a sentence starts.
 fn is_restyled(got: &str, text: &str) -> bool {
     let (got, text) = (unstyled(got), unstyled(text));
-    let is_locked = got == got.to_uppercase();
-    got == text || !is_locked && got.to_lowercase() == text.to_lowercase()
+    let starts = sentence_starts(&text);
+    let is_same = |((i, got), text): ((usize, char), char)| {
+        got == text || starts.contains(&i) && got.to_lowercase().eq(text.to_lowercase())
+    };
+    got.chars().count() == text.chars().count()
+        && got.chars().enumerate().zip(text.chars()).all(is_same)
+}
+
+/// Whether only capitals, quotes, dots and dashes differ. All letters in capitals mean
+/// Caps Lock instead.
+fn has_other_capitals(got: &str, text: &str) -> bool {
+    let (got, text) = (unstyled(got), unstyled(text));
+    got == text || got != got.to_uppercase() && got.to_lowercase() == text.to_lowercase()
+}
+
+/// Where a sentence starts, counted in characters.
+fn sentence_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let (mut is_next, mut has_ended) = (true, false);
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            is_next |= has_ended || c == '\n';
+        } else if is_next && c.is_alphanumeric() {
+            starts.push(i);
+            is_next = false;
+        }
+        has_ended = matches!(c, '.' | '!' | '?');
+    }
+    starts
+}
+
+/// More comparisons than this would take too long.
+const MOST_COMPARED: usize = 1 << 22;
+
+/// The words of `text` that `got` has in another way, counted from 1. `None` when it is
+/// too different for that, or when words are missing or were added.
+fn other_words(got: &str, text: &str) -> Option<Vec<usize>> {
+    let (got, text) = (unstyled(got), unstyled(text));
+    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(Into::into).collect() };
+    let mut wanted = words(&text);
+    let got = words(&got);
+    // A capital at the start of a sentence is no other word.
+    let mut ended = true;
+    for word in &mut wanted {
+        let mut capital = word.chars();
+        let first = capital.next().map(char::to_uppercase);
+        let capital = first.into_iter().flatten().chain(capital).collect();
+        let is_end = word.ends_with(['.', '!', '?']);
+        if ended && got.contains(&capital) && !got.contains(word) {
+            *word = capital;
+        }
+        ended = is_end;
+    }
+    let (rows, columns) = (wanted.len() + 1, got.len() + 1);
+    if rows * columns > MOST_COMPARED {
+        return None;
+    }
+    // How many words the rest of both has in common.
+    let mut common = vec![0u32; rows * columns];
+    let at = |i: usize, j: usize| i * columns + j;
+    for i in (0..wanted.len()).rev() {
+        for j in (0..got.len()).rev() {
+            common[at(i, j)] = if wanted[i] == got[j] {
+                common[at(i + 1, j + 1)] + 1
+            } else {
+                common[at(i + 1, j)].max(common[at(i, j + 1)])
+            };
+        }
+    }
+    let mut changed = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < wanted.len() || j < got.len() {
+        let (from, got_from) = (i, j);
+        while (i < wanted.len() || j < got.len())
+            && !(i < wanted.len() && j < got.len() && wanted[i] == got[j])
+        {
+            let may_skip_got =
+                i == wanted.len() || j < got.len() && common[at(i, j + 1)] >= common[at(i + 1, j)];
+            if may_skip_got {
+                j += 1;
+            } else {
+                i += 1;
+            }
+        }
+        if (from, got_from) == (i, j) {
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        if !are_alike(&wanted[from..i].concat(), &got[got_from..j].concat())? {
+            return None;
+        }
+        changed.extend(from + 1..=i);
+    }
+    (!changed.is_empty()).then_some(changed)
+}
+
+/// Whether one may be a correction of the other: at most about half of it differs. All
+/// letters in capitals mean Caps Lock instead. `None` when there is too much to compare.
+fn are_alike(wanted: &str, got: &str) -> Option<bool> {
+    if wanted.is_empty() || got.is_empty() {
+        return Some(false);
+    }
+    let is_capital = |text: &str| text.chars().count() > 1 && text == text.to_uppercase();
+    if is_capital(got) && got != got.to_lowercase() && !is_capital(wanted) {
+        return Some(false);
+    }
+    let chars = |text: &str| -> Vec<char> { text.to_lowercase().chars().collect() };
+    let (wanted, got) = (chars(wanted), chars(got));
+    if wanted.len() * got.len() > MOST_COMPARED {
+        return None;
+    }
+    let mut last: Vec<usize> = (0..=got.len()).collect();
+    for (i, a) in wanted.iter().enumerate() {
+        let mut row = vec![i + 1];
+        for (j, b) in got.iter().enumerate() {
+            let same = last[j] + usize::from(a != b);
+            row.push(same.min(last[j + 1] + 1).min(row[j] + 1));
+        }
+        last = row;
+    }
+    Some(last[got.len()] <= wanted.len().div_ceil(2))
 }
 
 /// Undoes what iOS does to quotes, dots and dashes on its own.
@@ -591,7 +799,7 @@ pub(super) fn did_switch(
     let is_there = |added: &str| {
         // An app may already add the rest of a word.
         unstyled(added).starts_with(&unstyled(&text))
-            || is_restyled(added, &text)
+            || has_other_capitals(added, &text)
             || missing_spaces(added, &text).is_some()
     };
     // The letters are right too when they replaced everything that was there.
@@ -724,6 +932,29 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_moves_back_and_forth_after_each_word_with_letters() {
+        let keys = |text| {
+            let plan = plan_words(text, Some(Layout::English), true).unwrap();
+            let shown = plan.strokes.iter().filter_map(|s| match *s {
+                Stroke::SHIFT => None,
+                Stroke::LEFT => Some('<'),
+                Stroke::RIGHT => Some('>'),
+                Stroke::SWITCH => Some('^'),
+                s => english_char(s.key, false),
+            });
+            assert_eq!(play(&plan.strokes, Layout::English), text);
+            assert!(is_text(&plan.strokes));
+            shown.collect::<String>()
+        };
+        assert_eq!(keys("use grep, now"), "use<> grep<>, now");
+        assert_eq!(keys("7 a1 가b."), "7 a1<> ^rk^b<>.");
+        assert_eq!(keys("don't 'a' go "), "don't<> 'a<>' go<> ");
+        assert_eq!(keys("a-b -- 12. 3"), "a<>-b<> -- 12. 3");
+        assert!(!is_text(&[Stroke::LEFT]));
+        assert!(!is_text(&[Stroke::RIGHT, Stroke::LEFT]));
+    }
+
+    #[test]
     fn switches_only_when_letters_need_it() {
         assert_eq!(typed("1 더하기 2는?", Layout::English), "1 ^ejgkrl 2sms?");
         assert_eq!(typed("a1, b2! 가", Layout::English), "a1, b2! ^rk");
@@ -772,6 +1003,18 @@ mod tests {
         assert_eq!(judge(Some(""), Some(""), text), Verdict::Empty);
         assert_eq!(judge(Some("a"), Some("a"), text), Verdict::Unchanged);
         assert_eq!(judge(None, Some(text), text), Verdict::NotCompared);
+        // A selected address goes with the first letter.
+        let old = Some("example.com");
+        assert_eq!(judge(old, Some(text), text), Verdict::Exact);
+        assert_eq!(
+            judge(old, Some("1 더하기2는?"), text),
+            Verdict::MissingSpaces(vec![5])
+        );
+        assert_eq!(judge(old, Some("example.com 1"), text), Verdict::Different);
+        assert_eq!(judge(old, Some("example.org"), text), Verdict::Different);
+        // Replaced, or a letter that got lost.
+        assert_eq!(judge(Some("1"), Some(text), text), Verdict::NotCompared);
+        assert_eq!(judge(Some(text), Some(text), text), Verdict::NotCompared);
     }
 
     #[test]
@@ -820,6 +1063,38 @@ mod tests {
     fn quotes_and_dots_that_the_app_changed_are_not_wrong() {
         let judge = |after| judge(Some(""), Some(after), "\"a\" -- it's...");
         assert_eq!(judge("“a” — it’s…"), Verdict::Restyled);
-        assert_eq!(judge("“a” — its…"), Verdict::Different);
+        assert_eq!(judge("“a” — its…"), Verdict::OtherWords(vec![3]));
+    }
+
+    #[test]
+    fn words_that_were_corrected_are_counted() {
+        let words = |words: &[usize]| Verdict::OtherWords(words.to_vec());
+        for (text, got, verdict) in [
+            ("run ohand now", "run oh and now", words(&[2])),
+            ("use grep here", "use Greg here", words(&[2])),
+            ("and perl too", "and Perl too", words(&[2])),
+            ("use wifi", "use WiFi", words(&[2])),
+            ("ohand grep perl", "oh and Greg Perl", words(&[1, 2, 3])),
+            ("a teh b teh", "a the b teh", words(&[2])),
+            ("grep", "Greg", words(&[1])),
+            ("go. teh end", "Go. The end", words(&[2])),
+            // As iOS starts a sentence.
+            ("hello. how is it", "Hello. How is it", Verdict::Restyled),
+            ("hello grep", "Hello Greg", words(&[2])),
+            // Something is missing, was added, or is not a correction.
+            ("one two three", "one three", Verdict::Different),
+            ("one three", "one two three", Verdict::Different),
+            ("hello", "ㅗ디ㅣㅐ", Verdict::Different),
+            ("say hello", "say HELLO", Verdict::Different),
+            ("hello", "HELLO", Verdict::Different),
+            ("오늘 날씨", "오늘 날시", words(&[2])),
+        ] {
+            assert_eq!(judge(Some(""), Some(got), text), verdict, "{text}");
+            let around = |t: &str| format!("앞 {t} 뒤");
+            let seen = judge(Some("앞  뒤"), Some(&around(got)), text);
+            assert_eq!(seen, verdict, "{text} in the middle");
+        }
+        let long = "word ".repeat(3000);
+        assert_eq!(judge(Some(""), Some("other"), &long), Verdict::Different);
     }
 }

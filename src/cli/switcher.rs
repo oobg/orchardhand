@@ -17,7 +17,7 @@ use std::{
 
 use tokio::{
     sync::watch,
-    time::{Instant, sleep, sleep_until, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 use super::{
@@ -30,6 +30,7 @@ use crate::control::{
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
     Touch, TreeReading,
     tree::{RawTree, Tree},
+    watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -40,6 +41,9 @@ const CHANGE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 500
 /// Something small can move before the app covers the screen, such as a banner. So
 /// the time begins again with every change, but not longer than this.
 const LONGEST: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 5000 });
+/// How often to look at the owner's rules for whoever waits for news.
+const RULES: Duration = Duration::from_millis(200);
+const NOTES: Duration = Duration::from_millis(20);
 /// How often to look for another change meanwhile.
 const NOTICE: Duration = Duration::from_millis(100);
 /// How long the app switcher may take to open. Only a still screen shows when it
@@ -91,6 +95,27 @@ impl Memory {
             }
             Err(why) => ScreenState::nothing(Some(why)),
         }
+    }
+
+    /// Comes back as soon as something else is known than `last`. It asks the iPhone
+    /// nothing. The owner can change the rules without anything else happening.
+    pub(crate) async fn other_than(&self, last: &ScreenState, rules: &Rules) -> ScreenState {
+        let mut news = self.watch.shown.news();
+        loop {
+            let now = self.state(rules);
+            if !now.is_like(last) {
+                return now;
+            }
+            if let Ok(Ok(())) = timeout(RULES, news.changed()).await {
+                // One input notes several things.
+                sleep(NOTES).await;
+            }
+        }
+    }
+
+    /// See [`Shown::moved`].
+    pub(crate) async fn moved(&self, since: Instant) {
+        self.watch.shown.moved(since).await;
     }
 
     /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
@@ -418,6 +443,10 @@ impl<C: Connect> Connect for Watched<C> {
         });
         Ok(Watched::new(inner, self.watch.clone()))
     }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
+    }
 }
 
 impl<D: Device> Device for Watched<D> {
@@ -502,6 +531,10 @@ impl<D: Device> Device for Watched<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }
@@ -524,6 +557,13 @@ impl<D: Device> Device for Watched<D> {
         Ok(())
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        let result = self.inner.show().await;
+        self.watch.shown.keyboard_changes();
+        self.watch.shown.is_watched(self.inner.changes());
+        result
+    }
+
     async fn release(&mut self) {
         self.watch.shown.is_unwatched();
         self.inner.release().await;
@@ -532,6 +572,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
+    }
+
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
     }
 
     fn is_flickering(&mut self) -> bool {
@@ -565,6 +609,10 @@ impl<D: Device> Device for Watched<D> {
 
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {

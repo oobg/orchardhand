@@ -15,7 +15,7 @@ use super::{choices, written};
 use crate::{
     control::{
         Picker, Unpicked,
-        tree::{self, Element, Tree},
+        tree::{self, Element, Tree, ValueStatus},
     },
     risk,
 };
@@ -115,7 +115,7 @@ impl Named {
         self.name.is_empty() && is_field && self.number.is_none()
     }
 
-    fn fits(&self, element: &Element) -> bool {
+    pub(super) fn fits(&self, element: &Element) -> bool {
         if self.is_by_type() {
             return self.kind == Some(element.kind.into());
         }
@@ -150,6 +150,16 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// The point this far to the right of its middle and below it, all as fractions of the
+    /// screen. It can be outside of the screen.
+    pub fn beside(&self, tree: &Tree, by: (f64, f64)) -> Result<(f64, f64), Unclear> {
+        let at = self.find(tree)?.tap;
+        let (Some(at), Some((width, height))) = (at, size_of(tree)) else {
+            return Err(Unclear::NotTappable);
+        };
+        Ok((at.x / width + by.0, at.y / height + by.1))
+    }
+
     /// Its name and type have to be there. Only when several have them, the one that is
     /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
@@ -210,19 +220,51 @@ pub fn spot(tree: &Tree, app: &str, wanted: &Named) -> Result<Spot, Unclear> {
     }
 }
 
+/// A part of one app, from its top left to its bottom right corner, as fractions of the
+/// screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    /// A bundle ID.
+    pub app: String,
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+}
+
 /// What a tap is for.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Wanted {
     Named(Named),
     Spot(Spot),
+    /// Only when the tap goes to the one of these that belongs to the app.
+    Inside(Box<Wanted>, Vec<Bounds>),
 }
 
 impl Wanted {
-    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+    /// Without the part that it has to be in.
+    pub fn what(&self) -> &Self {
         match self {
-            Self::Named(named) => find(tree, named),
-            Self::Spot(spot) => spot.find(tree),
+            Self::Inside(wanted, _) => wanted.what(),
+            wanted => wanted,
         }
+    }
+
+    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+        let (wanted, bounds) = match self {
+            Self::Named(named) => return find(tree, named),
+            Self::Spot(spot) => return spot.find(tree),
+            Self::Inside(wanted, bounds) => (wanted, bounds),
+        };
+        let mut bounds = bounds.iter();
+        let here = bounds.find(|part| tree.app.bundle_id.as_ref() == Some(&part.app));
+        let here = here.ok_or(Unclear::NoZone)?;
+        let element = wanted.find(tree)?;
+        let (Some(at), Some((width, height))) = (element.tap, size_of(tree)) else {
+            return Err(Unclear::NotTappable);
+        };
+        let is_inside = (here.from.0..=here.to.0).contains(&(at.x / width))
+            && (here.from.1..=here.to.1).contains(&(at.y / height));
+        is_inside.then_some(element).ok_or(Unclear::Outside)
     }
 }
 
@@ -257,6 +299,13 @@ pub enum Unclear {
     NotTappable,
     /// Only in a batch, where nobody looks before it.
     Risky,
+    /// The same for a key with one digit, except in Calculator.
+    OfACode,
+    /// Only for a [`Spot`]: this is another app.
+    OtherApp,
+    /// Only for [`Wanted::Inside`]: this app has no such part, or it is not in there.
+    NoZone,
+    Outside,
 }
 
 impl Unclear {
@@ -289,10 +338,17 @@ impl fmt::Display for Unclear {
             ),
             Self::NoSuchNumber(count) => write!(f, "only {count} on the screen have this name"),
             Self::NotTappable => write!(f, "it is turned off or not on the screen"),
+            Self::OtherApp => write!(
+                f,
+                "the app in front is not the one that this place was saved for"
+            ),
+            Self::NoZone => write!(f, "the app in front has no zone with this name"),
+            Self::Outside => write!(f, "it is on the screen, but not in this zone"),
             Self::Risky => write!(
                 f,
                 "it may send something, or may not be undone, so a batch stops before it. Look at the screen first, and tap it in a request of its own"
             ),
+            Self::OfACode => f.write_str(choices::OF_A_CODE),
             Self::Ambiguous(choices) => {
                 write!(f, "several have this name, so choose one by its number:")?;
                 for choice in choices.iter().take(MOST_CHOICES) {
@@ -354,13 +410,25 @@ impl WhyNot {
 
 /// The same for a step of a batch. Nobody looks at the screen before that, so it
 /// refuses what a person would have to agree to in a preset.
-pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
+pub fn picker_for_batch(wanted: Wanted) -> (Picker, WhyNot) {
     let why = WhyNot::default();
     let kept = why.clone();
     let pick = Picker::new(move |tree| {
-        let found = find(tree, &wanted).and_then(|element| {
+        let is_other = |spot: &Spot| tree.app.bundle_id.as_ref() != Some(&spot.app);
+        let (name, found) = match wanted.what() {
+            Wanted::Spot(spot) if is_other(spot) => (&spot.name, Err(Unclear::OtherApp)),
+            Wanted::Spot(Spot { name, .. }) | Wanted::Named(Named { name, .. }) => {
+                (name, wanted.find(tree))
+            }
+            Wanted::Inside(..) => unreachable!("what() goes through these"),
+        };
+        let found = found.and_then(|element| {
+            let app = tree.app.bundle_id.as_deref();
+            if choices::may_be_of_a_code(app, choices::name_of(element)) {
+                return Err(Unclear::OfACode);
+            }
             // It can be written in another way on the screen.
-            let mut names = std::iter::once(&*wanted.name).chain(choices::labels_of(element));
+            let mut names = std::iter::once(&**name).chain(choices::labels_of(element));
             // A field that was chosen by its type may have a name that is not told.
             let is_withheld = element.withheld.contains(&"name");
             match is_withheld || names.any(|name| is_risky(tree, element, name)) {
@@ -369,7 +437,14 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
             }
         });
         found.map_err(|unclear| {
-            let is_final = matches!(unclear, Unclear::Risky | Unclear::NoName);
+            let is_final = matches!(
+                unclear,
+                Unclear::Risky
+                    | Unclear::OfACode
+                    | Unclear::NoName
+                    | Unclear::OtherApp
+                    | Unclear::NoZone
+            );
             *kept.lock() = Some(unclear);
             match is_final {
                 true => Unpicked::Never,
@@ -378,6 +453,38 @@ pub fn picker_for_batch(wanted: Named) -> (Picker, WhyNot) {
         })
     });
     (pick, why)
+}
+
+/// Only looks whether something like this is on the screen. There may be several, and it
+/// need not be something to tap.
+pub fn shown_for_batch(wanted: Named) -> (Picker, WhyNot) {
+    let why = WhyNot::default();
+    let kept = why.clone();
+    let pick = Picker::new(move |tree| {
+        shown(tree, &wanted).map(|e| e.id.clone()).map_err(|why| {
+            let is_final = matches!(why, Unclear::NoName | Unclear::NoApp);
+            *kept.lock() = Some(why);
+            match is_final {
+                true => Unpicked::Never,
+                false => Unpicked::NotYet,
+            }
+        })
+    });
+    (pick, why)
+}
+
+fn shown<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    let by_type = wanted.is_by_type();
+    if wanted.name.trim().is_empty() && !by_type {
+        return Err(Unclear::NoName);
+    }
+    check(tree)?;
+    let is_shown = |e: &&Element| e.tap.is_some() && wanted.fits(e);
+    let found = tree.elements.iter().find(is_shown);
+    found.ok_or(match by_type {
+        true => Unclear::NoField,
+        false => Unclear::NotFound,
+    })
 }
 
 /// Whether a batch leaves this to a request of its own.
@@ -393,6 +500,20 @@ fn is_risky(tree: &Tree, element: &Element, name: &str) -> bool {
     submits
         || risk::asks_on(name, &texts, &plain)
         || risk::ends_what_is_asked(name, &texts, &plain).is_some()
+}
+
+/// Whether this has to be read again right before the tap, even when the picture stayed
+/// still. A small change, such as another number, does not always show there.
+pub(crate) fn is_read_twice(tree: &Tree, element: &Element) -> bool {
+    let has_number = |text: &str| text.contains(char::is_numeric);
+    let (plain, dangerous) = choices::dangers(tree);
+    let around = [&plain[..], &dangerous].concat();
+    element.withheld.contains(&"name")
+        || element.value_status == ValueStatus::Withheld && !element.kind.is_field()
+        || choices::texts_of(element).any(has_number)
+        || !dangerous.is_empty() && !risk::only_leaves(choices::name_of(element), &around)
+        || choices::labels_of(element)
+            .any(|label| risk::is_vague(label) || is_risky(tree, element, label))
 }
 
 /// The field that a text of a batch is for.
@@ -422,12 +543,35 @@ pub(super) fn check(tree: &Tree) -> Result<(), Unclear> {
 
 /// The element, only when there is no doubt which one it is.
 pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> {
+    find_among(tree, wanted, |_| true)
+}
+
+/// Like [`find`], but only what `counts` has this name.
+pub(super) fn find_among<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
+    let element = only(tree, wanted, counts)?;
+    if element.tap.is_none() || element.enabled == Some(false) {
+        return Err(Unclear::NotTappable);
+    }
+    Ok(element)
+}
+
+/// The same, also when it cannot be tapped.
+fn only<'a>(
+    tree: &'a Tree,
+    wanted: &Named,
+    counts: impl Fn(&Element) -> bool,
+) -> Result<&'a Element, Unclear> {
     let by_type = wanted.is_by_type();
     if wanted.name.trim().is_empty() && !by_type {
         return Err(Unclear::NoName);
     }
     check(tree)?;
-    let found: Vec<&Element> = tree.elements.iter().filter(|e| wanted.fits(e)).collect();
+    let fits = |e: &&Element| wanted.fits(e) && counts(e);
+    let found: Vec<&Element> = tree.elements.iter().filter(fits).collect();
     let element = match (found.as_slice(), wanted.number) {
         ([], _) if by_type => return Err(Unclear::NoField),
         ([], _) => return Err(Unclear::NotFound),
@@ -446,10 +590,30 @@ pub fn find<'a>(tree: &'a Tree, wanted: &Named) -> Result<&'a Element, Unclear> 
             chosen.ok_or(Unclear::NoSuchNumber(several.len()))?
         }
     };
-    if element.tap.is_none() || element.enabled == Some(false) {
-        return Err(Unclear::NotTappable);
-    }
     Ok(element)
+}
+
+/// What an element says, only as far as anybody may see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Says {
+    pub kind: Kind,
+    pub value: Option<String>,
+    pub on: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+/// What this one says now. It need not be something to tap. `None` when its value is
+/// withheld, because then nobody hears whether it changes either.
+pub fn says(tree: &Tree, wanted: &Named) -> Result<Option<Says>, Unclear> {
+    let element = only(tree, wanted, |_| true)?;
+    let is_withheld = element.kind == tree::Kind::PasswordField
+        || element.value_status == tree::ValueStatus::Withheld;
+    Ok((!is_withheld).then(|| Says {
+        kind: element.kind.into(),
+        value: element.value.clone(),
+        on: element.on,
+        enabled: element.enabled,
+    }))
 }
 
 #[cfg(test)]
@@ -542,6 +706,14 @@ mod tests {
             assert_eq!(id(&named(name)), Err(Unclear::NotTappable), "{name}");
         }
         assert_eq!(id(&named(" ")), Err(Unclear::NoName));
+        // Waiting only asks whether it is there.
+        let shown = |name: &str| shown(&screen, &named(name)).map(|e| e.id.clone());
+        assert_eq!(shown("Save").unwrap(), "e3");
+        assert_eq!(shown("Send").unwrap(), "e6");
+        for name in ["Below", "save"] {
+            assert_eq!(shown(name), Err(Unclear::NotFound), "{name}");
+        }
+        assert_eq!(shown(" "), Err(Unclear::NoName));
 
         let several = id(&named("Save")).unwrap_err();
         assert!(

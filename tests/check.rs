@@ -1,7 +1,7 @@
 //! Checks made-up screens. No text here comes from a real app.
 
 use orchardhand::check::{
-    Language, Level, Refusal, Report, Rule, Why, check,
+    Format, Language, Level, Refusal, Report, Rule, Why, check,
     compare::{self, Comparison, Unlike},
 };
 use serde_json::{Value, json};
@@ -72,8 +72,10 @@ fn says_the_result_first_and_the_most_serious_first() {
          2. Possible problem. Button \"Less\" is small, 24 by 24 points. Apple's minimum is 28 by 28. Where: e6, without a place.\n\
          3. To confirm. 2 elements are called \"삭제\". Can they be told apart by ear? Where: e3, without a place; e4, without a place.\n\
          4. Recommendation. Button \"Help\" is small, 40 by 44 points. Apple recommends 44 by 44. Where: e2, without a place.\n\
-         Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n"
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n"
     );
 }
 
@@ -87,8 +89,9 @@ fn json_has_the_same_findings_without_sentences() {
             "format": "ohand.check", "version": 1, "screen_id": "7f3a-12",
             "captured_at": "2026-01-02T03:04:05Z",
             "app": { "name": "Shop", "bundle_id": APP },
-            "complete": true, "elements": 1, "controls": 1, "placed": 1,
-            "rules": ["no_name", "small_target", "same_name", "reading_order"],
+            "complete": true, "elements": 1, "controls": 1, "pictures": 0, "placed": 1,
+            "rules": ["no_name", "small_target", "same_name", "reading_order", "unclear_name", "picture_without_name",
+                "text_not_in_name", "state_not_told"],
             "screen": { "width": 390.0, "height": 844.0 },
             "findings": [
                 { "level": "problem", "rule": "no_name", "elements": found },
@@ -96,8 +99,8 @@ fn json_has_the_same_findings_without_sentences() {
             ],
             "not_judged": [],
             "not_checked": [
-                "contrast", "cut_off_text", "pictures_without_description",
-                "meaning_of_names", "elements_missing_from_tree",
+                "contrast", "cut_off_text", "unmarked_pictures",
+                "meaning_of_names", "elements_missing_from_tree", "states_only_shown", "focus_of_popups",
             ],
             "names_left_out": false, "warnings": []
         })
@@ -303,8 +306,10 @@ fn without_names_it_says_where_things_are() {
          Where: e2 at the top, 195 across and 100 down; e3 at the top, 195 across and 200 down.\n\
          4. Recommendation. Button is small, 40 by 40 points. Apple recommends 44 by 44. \
          Where: e1 at the top, 195 across and 0 down.\n\
-         Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n\
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n\
          Names are left out, because they can be private.\n"
     );
     let json: Value = serde_json::from_str(&report.json()).unwrap();
@@ -368,7 +373,12 @@ fn it_is_short_enough_to_listen_to() {
 /// An app that announces none of its buttons looks like this.
 #[test]
 fn nothing_found_does_not_sound_as_if_all_is_well() {
-    let text = |id| element(id, "text", json!("Hello"), 10.0, 10.0);
+    let text = |id| {
+        let mut text = element(id, "text", json!("Hello"), 10.0, 10.0);
+        // Not on the button.
+        text["frame"]["x"] = json!(100);
+        text
+    };
     let button = |id| element(id, "button", json!(id), 44.0, 44.0);
     let unknown = |id| element(id, "unknown", json!("x"), 44.0, 44.0);
     let key = |id| element(id, "key", json!(id), 30.0, 40.0);
@@ -379,8 +389,23 @@ fn nothing_found_does_not_sound_as_if_all_is_well() {
     };
     for (elements, said) in [
         (
-            vec![text("e1"), element("e2", "image", json!(""), 9.0, 9.0)],
+            vec![text("e1"), text("e2")],
             "2 elements. No buttons or fields found, so only the reading order was checked, and nothing was found there.",
+        ),
+        (
+            vec![
+                text("e1"),
+                element("e2", "image", json!("A red shoe"), 9.0, 9.0),
+            ],
+            "2 elements. No buttons or fields found, so only the reading order and the names of pictures were checked, and nothing was found there.",
+        ),
+        (
+            vec![element("e1", "image", json!("A red shoe"), 9.0, 9.0)],
+            "1 element. No buttons or fields found, so only the names of pictures were checked, and nothing was found there.",
+        ),
+        (
+            vec![element("e1", "image", Value::Null, 9.0, 9.0)],
+            "1 element. The only element was not judged.",
         ),
         (
             vec![text("e1"), unknown("e2")],
@@ -453,6 +478,141 @@ fn elements_that_differ_are_not_put_together() {
     let said = report.plain(Language::English);
     assert!(said.contains("1. Possible problem. 2 buttons are small, 20 by 20"));
     assert!(said.contains(" Where: e1, without a place; e5, without a place.\n"));
+}
+
+/// The name itself stays out, as it does for everything else.
+#[test]
+fn asks_about_a_name_that_says_nothing() {
+    let mut elements = vec![
+        element("e1", "button", json!("ic_close"), 44.0, 44.0),
+        element("e2", "button", json!("Button 3"), 50.0, 50.0),
+        element("e3", "link", json!("btn_more"), 44.0, 44.0),
+        element("e4", "button", json!("Close"), 44.0, 44.0),
+        // Neither the text of the app nor the keyboard of iOS.
+        element("e5", "text", json!("ic_open"), 44.0, 44.0),
+        element("e6", "key", json!("button"), 44.0, 44.0),
+        // It could be what somebody typed.
+        element("e7", "password_field", json!("img_02"), 44.0, 44.0),
+    ];
+    elements[0]["tap"] = json!({ "x": 350, "y": 80, "source": "device" });
+    let report = run(&tree(elements));
+    let one = |id| (Level::Confirm, Rule::UnclearName, vec![id]);
+    assert_eq!(found(&report), [one("e1"), one("e2"), one("e3")]);
+    let said = report.plain(Language::English);
+    assert!(
+        said.contains("1. To confirm. Button \"ic_close\" has a name that seems"),
+        "{said}"
+    );
+
+    let report = report.without_names();
+    let said = report.plain(Language::English);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 7 elements. 3 to confirm in 2 lines, 1 not fully judged.\n\
+             1. To confirm. 2 buttons have a name that seems to say nothing, like the name of a \
+             file or only \"button\". Is it clear by ear what they do? WCAG 2.4.6. \
+             Where: e1 at the top right, 350 across and 80 down; e2, without a place.\n\
+             2. To confirm. Link has a name that seems to say nothing, "
+        ),
+        "{said}"
+    );
+    for name in ["ic_close", "Button 3", "btn_more", "img_02"] {
+        assert!(!(said.clone() + &report.json()).contains(name), "{name}");
+    }
+}
+
+/// It can be there only for looks, so a person has to judge it.
+#[test]
+fn asks_about_a_picture_without_a_name() {
+    let at = |id, kind, name: Value, [x, y, width, height]: [i32; 4]| {
+        let mut new = element(id, kind, name, 0.0, 0.0);
+        new["frame"] = json!({ "x": x, "y": y, "width": width, "height": height });
+        new["tap"] = json!({ "x": x + width / 2, "y": y + height / 2, "source": "center" });
+        new
+    };
+    let mut hidden = at("e9", "image", Value::Null, [20, 700, 60, 60]);
+    hidden["withheld"] = json!(["name"]);
+    let report = run(&tree(vec![
+        at("e1", "image", json!(""), [20, 60, 350, 100]),
+        at("e2", "image", json!("\u{200b} "), [20, 200, 60, 60]),
+        at("e3", "image", json!("A red shoe"), [100, 200, 60, 60]),
+        at("e4", "image", json!("img_02"), [200, 200, 60, 60]),
+        // It is read together with its button, also when it is a little larger.
+        at("e5", "button", json!("Cart"), [20, 300, 60, 60]),
+        at("e6", "image", json!(""), [30, 299, 40, 40]),
+        // Only next to it.
+        at("e7", "image", json!(""), [70, 300, 60, 60]),
+        // The iPhone did not say that it has none.
+        at("e8", "image", Value::Null, [20, 500, 60, 60]),
+        hidden,
+    ]));
+    let one = |rule, id| (Level::Confirm, rule, vec![id]);
+    assert_eq!(
+        found(&report),
+        [
+            one(Rule::PictureWithoutName, "e1"),
+            one(Rule::PictureWithoutName, "e2"),
+            one(Rule::UnclearName, "e4"),
+            one(Rule::PictureWithoutName, "e7"),
+        ]
+    );
+    let whys = [
+        (Why::NameUnknown, vec!["e8"]),
+        (Why::NameWithheld, vec!["e9"]),
+    ];
+    assert_eq!((open(&report), report.pictures), (whys.to_vec(), 7));
+
+    let said = report.without_names().plain(Language::English);
+    assert!(
+        said.contains(
+            "1. To confirm. 3 pictures without a name. Hide those that are only for looks from \
+             screen readers. Give the others a name that says what they show. WCAG 1.1.1. \
+             Where: e1 at the top, 195 across and 110 down; "
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("Is it clear by ear what it shows? WCAG 2.4.6."),
+        "{said}"
+    );
+    let alone = tree(vec![element("e1", "image", json!(""), 60.0, 60.0)]);
+    let said = plain(&alone);
+    assert!(
+        said.starts_with(
+            "\"Shop\", 1 element. 1 to confirm. No buttons or fields found.\n\
+             1. To confirm. Picture without a name. If it is only for looks, hide it from screen \
+             readers. Otherwise give it a name that says what it shows. WCAG 1.1.1. "
+        ),
+        "{said}"
+    );
+}
+
+/// A report from before these rules can still be compared.
+#[test]
+fn new_rules_are_not_compared_with_an_older_report() {
+    let screen = tree(vec![element("e1", "button", json!("ic_close"), 44.0, 44.0)]);
+    let mut old: Value = serde_json::from_str(&run(&screen).json()).unwrap();
+    old["findings"] = json!([]);
+    // Neither did it count the pictures.
+    old.as_object_mut().unwrap().remove("pictures");
+    old["not_checked"] = json!(["contrast", "pictures_without_description"]);
+    let rules = old["rules"].as_array_mut().unwrap();
+    rules.truncate(4);
+    let old = compare::read(&old.to_string()).unwrap();
+    let it = compare::compare(old, run(&screen)).unwrap();
+    assert_eq!(
+        it.rules_not_compared,
+        [
+            Rule::UnclearName,
+            Rule::PictureWithoutName,
+            Rule::TextNotInName,
+            Rule::StateNotTold,
+        ]
+    );
+    assert!(it.new.is_empty());
+    let said = it.plain(Language::English);
+    let line = "Not compared, because only one report has them: names that say nothing, pictures without a name, names without the text that is shown, switches and sliders that do not say how they are set.\n";
+    assert!(said.contains(line), "{said}");
 }
 
 #[test]
@@ -1000,8 +1160,10 @@ fn says_what_is_new_still_there_and_not_found() {
          New can also mean that it was outside the screen or not judged before.\n\
          Not found any more can mean fixed, outside the screen, or not judged this time.\n\
          Things were matched by kind, size and place, because reports have no names. Compare the same screen in the same state.\n\
-         Not checked: contrast, cut-off text, pictures without a description, \
-         whether the names make sense, elements that a screen reader does not get.\n"
+         Not checked: contrast, cut-off text, pictures that the iPhone does not mark as pictures, \
+         whether names that look fine make sense, elements that a screen reader does not get, \
+         states that are only shown, such as selected or wrong, \
+         where a screen reader goes when something opens.\n"
     );
     let json: Value = serde_json::from_str(&it.json()).unwrap();
     assert_eq!(json["format"], "ohand.check_comparison");
@@ -1189,4 +1351,185 @@ fn a_saved_report_says_the_same() {
     let report = run(&tree(vec![text, other])).without_names();
     let saved = compare::read(&report.json()).unwrap();
     assert_eq!(saved, report);
+}
+
+#[test]
+fn asks_about_a_text_that_is_not_in_the_name() {
+    let at = |id: &str, kind: &str, name: &str, frame: [i32; 4]| {
+        let mut element = element(id, kind, json!(name), 0.0, 0.0);
+        let [x, y, width, height] = frame;
+        element["frame"] = json!({"x": x, "y": y, "width": width, "height": height});
+        element
+    };
+    let button = |name| at("e1", "button", name, [0, 100, 300, 60]);
+    let text = |id: &str, name, x| at(id, "text", name, [x, 110, 40, 20]);
+    let asks = |elements: Vec<Value>| {
+        let report = run(&tree(elements));
+        let found = found(&report).into_iter();
+        let found = found.filter(|(_, rule, _)| *rule == Rule::TextNotInName);
+        found.map(|(_, _, ids)| ids.join(" ")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        asks(vec![button("Go"), text("e2", "Checkout", 10)]),
+        ["e1 e2"]
+    );
+    // Upper case, spaces and more words are fine.
+    assert!(asks(vec![button("CHECK OUT now"), text("e2", "Checkout", 10)]).is_empty());
+    // A badge, a price, and what lies beside it.
+    for (shown, x) in [("3", 10), ("$5", 10), ("Checkout", 290)] {
+        assert!(
+            asks(vec![button("Go"), text("e2", shown, x)]).is_empty(),
+            "{shown}"
+        );
+    }
+    // A whole page, and a row with a button of its own.
+    let page = ["One", "Two", "Three", "Four"];
+    let ids = ["e2", "e3", "e4", "e5"];
+    let page = page.iter().zip(ids).map(|(name, id)| text(id, name, 10));
+    assert!(asks([button("Close")].into_iter().chain(page).collect()).is_empty());
+    let inner = at("e3", "button", "Buy", [200, 100, 60, 60]);
+    assert!(asks(vec![button("Go"), text("e2", "Checkout", 10), inner]).is_empty());
+    // What nobody knows is no finding.
+    let mut nameless = button("");
+    nameless["name"] = Value::Null;
+    assert!(asks(vec![nameless, text("e2", "Checkout", 10)]).is_empty());
+
+    let screen = tree(vec![button("Go"), text("e2", "Checkout", 10)]);
+    let line = "To confirm. Button \"Go\" has the text \"Checkout\" on it that is not in its name. \
+        Somebody who says to the iPhone what they see may not reach it. WCAG 2.5.3. \
+        Where: e1, without a place. The text is e2, without a place.";
+    assert!(plain(&screen).contains(line), "{}", plain(&screen));
+    let private = run(&screen).without_names().plain(Language::English);
+    assert!(
+        !private.contains("Checkout") && !private.contains("Go\""),
+        "{private}"
+    );
+}
+
+#[test]
+fn asks_about_a_switch_that_does_not_say_how_it_is_set() {
+    let with = |kind: &str, status: &str, bits: Value| {
+        let mut element = element("e1", kind, json!("Sound"), 60.0, 60.0);
+        element["value_status"] = json!(status);
+        element["raw"] = json!({ "bits": bits });
+        let report = run(&tree(vec![element]));
+        found(&report)
+            .iter()
+            .any(|(level, rule, _)| *rule == Rule::StateNotTold && *level == Level::Confirm)
+    };
+    assert!(with("switch", "absent", json!([0, 53])));
+    assert!(with("unknown", "absent", json!([12])));
+    assert!(!with("switch", "read", json!([0, 53])));
+    assert!(!with("unknown", "withheld", json!([12])));
+    // Nobody expects one of a button.
+    assert!(!with("button", "absent", json!([0])));
+}
+
+/// One of each kind of thing that can be found.
+fn everything() -> Value {
+    let mut app = tree(vec![
+        element("e1", "button", json!("Secret plan"), 20.0, 60.0),
+        element("e2", "button", json!(""), 60.0, 60.0),
+        element("e3", "button", json!("Same"), 60.0, 60.0),
+        element("e4", "button", json!("Same"), 60.0, 60.0),
+        element("e5", "button", json!("ic_close"), 60.0, 60.0),
+        element("e6", "image", json!(""), 60.0, 60.0),
+        element("e7", "switch", json!("Wi-Fi"), 60.0, 60.0),
+    ]);
+    // One on a button would be read with it.
+    app["elements"][5]["frame"]["x"] = json!(100);
+    app["app"]["name"] = json!("<b>`Shop`</b> & more");
+    app
+}
+
+#[test]
+fn a_file_for_people_says_what_happens_and_how_to_fix_it() {
+    let report = run(&everything());
+    let rules: Vec<_> = found(&report).iter().map(|(_, rule, _)| *rule).collect();
+    for rule in [
+        Rule::NoName,
+        Rule::SmallTarget,
+        Rule::SameName,
+        Rule::UnclearName,
+        Rule::PictureWithoutName,
+        Rule::StateNotTold,
+    ] {
+        assert!(rules.contains(&rule), "{rule:?} in {rules:?}");
+    }
+    let file = |format| report.file(format, Language::English);
+    let entries = {
+        let text = file(Format::Text);
+        let starts = |line: &&str| line.starts_with(|c: char| c.is_ascii_digit());
+        text.lines().filter(starts).count()
+    };
+    assert!(entries >= 6, "{entries}");
+    for format in [Format::Text, Format::Html, Format::Bug] {
+        let text = file(format);
+        for part in [
+            "Where",
+            "What happens to a person",
+            "How to fix it",
+            "Does a person have to judge it",
+            "Yes. A program cannot tell whether this is a problem.",
+            "https://www.w3.org/WAI/WCAG22/Understanding/name-role-value.html",
+            "Not checked: contrast",
+            "Automatic checks find only a part of the problems.",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        let judged = text.matches("What happens to a person").count();
+        let expected = if format == Format::Html { 1 } else { entries };
+        assert_eq!(judged, expected, "{text}");
+        let problem = text.find("Possible problem").unwrap();
+        assert!(problem < text.find("To confirm").unwrap(), "{text}");
+        // Not even when the report itself still has them.
+        for name in ["Secret plan", "Same", "ic_close", "Wi-Fi"] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+    }
+    let html = file(Format::Html);
+    assert!(
+        html.contains("&lt;b&gt;") && !html.contains("<b>"),
+        "{html}"
+    );
+    assert_eq!(html.matches("<th scope=\"row\">").count(), entries);
+    assert_eq!(html.matches("<th scope=\"col\">").count(), 7);
+    let cells = html.matches("<td>").count();
+    assert_eq!(cells, entries * 6, "{html}");
+    let bug = file(Format::Bug);
+    assert!(bug.contains("- App: `\"<b>'Shop'</b> & more\"`\n"), "{bug}");
+    assert!(bug.contains("1. Open the app"), "{bug}");
+    assert!(compare::read(&file(Format::Json)).is_ok());
+}
+
+#[test]
+fn a_file_for_people_lists_every_place_and_does_not_sound_as_if_all_is_well() {
+    let ids = ["e1", "e2", "e3", "e4", "e5"];
+    let many = ids.map(|id| element(id, "button", json!(""), 60.0, 60.0));
+    let text = run(&tree(many.to_vec())).file(Format::Text, Language::English);
+    assert!(
+        ids.iter().all(|id| text.contains(&format!("{id}, "))),
+        "{text}"
+    );
+    assert!(!text.contains("more."), "{text}");
+
+    let fine = element("e1", "button", json!("Buy"), 60.0, 60.0);
+    let fine = run(&tree(vec![fine]));
+    let html = fine.file(Format::Html, Language::English);
+    assert!(!html.contains("<table>"), "{html}");
+    assert!(html.contains("can still be hard to use"), "{html}");
+}
+
+#[test]
+fn the_name_of_a_file_says_what_goes_into_it() {
+    for (ending, format) in [
+        (Some("txt"), Format::Text),
+        (Some("HTML"), Format::Html),
+        (Some("md"), Format::Bug),
+        (Some("json"), Format::Json),
+        (Some("report"), Format::Json),
+        (None, Format::Json),
+    ] {
+        assert_eq!(Format::of(ending), format, "{ending:?}");
+    }
 }

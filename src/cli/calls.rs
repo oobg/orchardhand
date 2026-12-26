@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::times::Observer;
 use crate::control::{
     Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
-    Reading, Say, Touch, TreeReading,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// More than this in one request would only fill the screen.
@@ -122,6 +122,10 @@ impl<C: Connect> Connect for Measured<C> {
         let inner = self.inner.connect(say).await?;
         Ok(Measured::new(inner, self.calls.clone()))
     }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
+    }
 }
 
 impl<D: Device> Device for Measured<D> {
@@ -159,6 +163,10 @@ impl<D: Device> Device for Measured<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }
@@ -187,6 +195,10 @@ impl<D: Device> Device for Measured<D> {
         launched
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.inner.show().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let _running = self.calls.begin("get ready");
         self.inner.arm(input).await
@@ -201,6 +213,10 @@ impl<D: Device> Device for Measured<D> {
         let changes = self.inner.changes();
         self.calls.observer().changes(changes.as_ref());
         changes
+    }
+
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
     }
 
     fn is_flickering(&mut self) -> bool {
@@ -227,6 +243,10 @@ impl<D: Device> Device for Measured<D> {
 
     fn fronts(&mut self) -> Option<Fronts> {
         self.inner.fronts()
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {

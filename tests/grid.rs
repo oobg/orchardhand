@@ -4,23 +4,13 @@ mod common;
 
 use std::{process::Output, time::Duration};
 
-use common::{BANK, Fake, Folder, keep, run, text};
-use orchardhand::control::{Front, Touch};
+use common::{BANK, Fake, Folder, keep, run, screen, text};
+use orchardhand::control::{
+    Front, Touch,
+    tree::{Orientation, RawElement, RawTree},
+};
 
 const LONG: Duration = Duration::from_secs(600);
-
-/// A gray screen that can be read as a picture.
-fn screen(gray: u8) -> Vec<u8> {
-    let (width, height) = (600, 1300);
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, width, height);
-    encoder.set_color(png::ColorType::Grayscale);
-    let mut writer = encoder.write_header().unwrap();
-    let data = vec![gray; (width * height) as usize];
-    writer.write_image_data(&data).unwrap();
-    writer.finish().unwrap();
-    png
-}
 
 struct Setup {
     folder: Folder,
@@ -191,4 +181,247 @@ async fn without_its_grid_no_picture_is_handed_out() {
     let out = on.run("grid screen --image FILE").await;
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     on.refuses("grid tap H12", "old_capture").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swipe_stays_in_the_zone_of_the_app_in_front() {
+    let on = Setup::new().await;
+    let no_zone = on.run("zone set feed B6:O30").await;
+    assert!(!no_zone.status.success());
+    on.sends("grid screen --image FILE --size 10").await;
+    on.sends("zone set feed C5:F16").await;
+    on.sends("swipe up --in feed").await;
+    let (left, right) = (2.0 / 10.0, 6.0 / 10.0);
+    let (top, bottom) = (4.0 / 22.0, 16.0 / 22.0);
+    let ends = on.ends();
+    let [(x, from), (same, to)] = ends[..] else {
+        panic!("{ends:?}");
+    };
+    assert!(
+        (x - (left + right) / 2.0).abs() < 0.001 && x == same,
+        "{ends:?}"
+    );
+    assert!(top < to && to < from && from < bottom, "{ends:?}");
+    on.phone.at().touches.clear();
+    on.sends("screen --image FILE").await;
+    on.sends("swipe down --in feed").await;
+    assert!(
+        is_near(&on.ends(), &[(x, to), (x, from)]),
+        "{:?}",
+        on.ends()
+    );
+
+    // Another app has none.
+    on.phone.at().front = Front::App("com.example.other".into());
+    on.sends("screen --image FILE").await;
+    on.refuses("swipe up --in feed", "wrong_app").await;
+    // Its own can have the same name.
+    on.sends("grid screen --image FILE --size 10").await;
+    on.sends("zone set feed A1:J2").await;
+    on.refuses("swipe up --in feed", "invalid").await;
+    let list = on.sends("zone list").await;
+    assert_eq!(list.lines().count(), 2, "{list}");
+    assert!(
+        list.contains("feed  com.example.other  0-100% across, 0-9% down"),
+        "{list}"
+    );
+    on.sends("zone remove feed --app com.example.other").await;
+    assert_eq!(on.sends("zone list").await.lines().count(), 1);
+
+    for bad in [
+        "zone set feed C5",
+        "zone set feed C5:Z9",
+        "zone set feed C5:F16 --size 16",
+        "swipe up --in other",
+        "swipe 0.5 0.7 0.5 0.3 --in feed",
+        "swipe up --in feed --time 1",
+    ] {
+        let before = on.phone.taps();
+        assert!(!on.run(bad).await.status.success(), "{bad}");
+        assert_eq!(on.phone.taps(), before, "{bad}");
+    }
+    // The Home Screen is no app.
+    on.phone.at().front = Front::Home;
+    on.sends("grid screen --image FILE").await;
+    assert!(!on.run("zone set feed C5:F16").await.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swipe_in_a_zone_needs_a_picture_and_the_rules() {
+    let on = Setup::new().await;
+    on.sends("grid screen --image FILE").await;
+    on.sends("zone set feed B6:O30").await;
+    on.sends("swipe up --in feed").await;
+    on.refuses("swipe up --in feed", "no_capture").await;
+    on.sends("screen --image FILE").await;
+    on.folder.rules(true);
+    on.refuses("swipe up --in feed", "taken_over").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_touches_a_part_that_is_off_limits() {
+    let on = Setup::new().await;
+    let button = |name: &str, y: f64| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    on.phone.at().tree = Some(RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Shop".into()),
+        elements: vec![button("More", 180.0), button("Red", 580.0)],
+        has_ended: true,
+        ..RawTree::default()
+    });
+    on.sends("grid screen --image FILE --size 10").await;
+    // Between 64% and 82% of the way down.
+    on.sends("zone set buy A15:J18 --off-limits").await;
+    on.sends("point set shop.red --name Red").await;
+    on.sends("point set shop.more --name More").await;
+    let list = on.sends("zone list").await;
+    assert!(list.trim_end().ends_with(", off limits"), "{list}");
+    let look = "grid screen --image FILE --size 10";
+    for line in [
+        "tap 0.5 0.75",
+        "tap 0.5 0.75 --double",
+        "tap 0.5 0.75 --hold 1",
+        "grid tap E16",
+        "grid tap E16 --double",
+        "grid swipe E20 E10",
+        "swipe 0.5 0.9 0.5 0.3",
+        // Quick enough that it is never sent from a point inside.
+        "swipe 0.5 0.95 0.5 0.05 --time 0.05",
+        "swipe 0.5 0.9 0.5 0.3 --time 2 --hold 1",
+        "swipe 0.1 0.9 0.9 0.6",
+        "swipe up",
+        "swipe up --in buy",
+        "tap --name Red",
+        "tap @shop.red",
+        "tap @shop.more+(0,0.5)",
+    ] {
+        on.sends(look).await;
+        on.refuses(line, "off_limits").await;
+    }
+    // Everything else still works.
+    for line in [
+        "tap 0.5 0.5",
+        "swipe 0.5 0.6 0.5 0.3",
+        "tap --name More",
+        "tap @shop.more",
+        "tap @shop.more+(0,0.2)",
+    ] {
+        on.sends(look).await;
+        on.sends(line).await;
+    }
+    // A run stops there.
+    let steps = on.folder.0.join("steps.txt");
+    for lines in [
+        "tap 0.5 0.2\ntap 0.5 0.75\ntap 0.5 0.3\n",
+        "tap @shop.more\ntap @shop.red\ntap @shop.more\n",
+    ] {
+        std::fs::write(&steps, lines).unwrap();
+        on.sends(look).await;
+        let before = on.phone.taps();
+        let out = run(&on.folder, &["run", steps.to_str().unwrap(), "--json"]).await;
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["reason"]["code"], "off_limits", "{said}");
+        assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    }
+    // Nobody at a terminal says that it may go.
+    for line in ["zone remove buy", "zone set buy A1:B2"] {
+        assert!(!on.run(line).await.status.success(), "{line}");
+    }
+    on.sends(look).await;
+    on.refuses("tap 0.5 0.75", "off_limits").await;
+    // It belongs to one app.
+    on.phone.at().front = Front::App("com.example.other".into());
+    on.sends(look).await;
+    on.sends("tap 0.5 0.75").await;
+    // Whether something is off limits is not known then.
+    std::fs::write(on.folder.0.join("zones.json"), "{").unwrap();
+    on.sends(look).await;
+    on.refuses("tap 0.5 0.5", "refused").await;
+    on.phone.at().front = Front::Home;
+    on.sends("screen --image FILE").await;
+    on.refuses("tap 0.5 0.5", "refused").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tap_by_name_can_be_limited_to_a_zone() {
+    const OTHER: &str = "com.example.other";
+    let on = Setup::new().await;
+    let button = |name: &str, y: f64| RawElement {
+        name: Some(name.into()),
+        frame: Some([175.0, y, 40.0, 40.0]),
+        traits: Some(1),
+        ..RawElement::default()
+    };
+    let page = |elements| RawTree {
+        size: Some((390.0, 800.0)),
+        orientation: Some(Orientation::Portrait),
+        app_name: Some("Shop".into()),
+        elements,
+        has_ended: true,
+        ..RawTree::default()
+    };
+    let (top, low) = (button("Open", 180.0), button("Close", 580.0));
+    on.phone.at().tree = Some(page(vec![top.clone(), low.clone()]));
+    on.sends("grid screen --image FILE --size 10").await;
+    // Between 64% and 82% of the way down.
+    on.sends("zone set feed A15:J18").await;
+    on.sends("point set shop.open --name Open").await;
+    on.sends("point set shop.close --name Close").await;
+
+    for line in ["tap --name Close --in feed", "tap @shop.close --in feed"] {
+        on.sends(line).await;
+        assert_eq!(on.ends().last(), Some(&(0.5, 0.75)), "{line}");
+    }
+    for line in ["tap --name Open --in feed", "tap @shop.open --in feed"] {
+        on.refuses(line, "outside_zone").await;
+    }
+    // It does not choose one of several.
+    on.phone.at().tree = Some(page(vec![top.clone(), button("Open", 580.0)]));
+    on.refuses("tap --name Open --in feed", "ambiguous").await;
+    on.sends("tap --name Open --number 2 --in feed").await;
+    on.refuses("tap --name Open --number 1 --in feed", "outside_zone")
+        .await;
+    on.phone.at().tree = Some(page(vec![top, low]));
+
+    // The same in a run, which stops there.
+    let file = on.folder.0.join("steps.txt");
+    let steps = async |lines: &str| {
+        std::fs::write(&file, lines).unwrap();
+        run(&on.folder, &["run", file.to_str().unwrap(), "--json"]).await
+    };
+    for name in ["--name Open", "@shop.open"] {
+        let before = on.phone.taps();
+        let lines = format!("tap --name Close --in feed\ntap {name} --in feed\ntap --name Close");
+        let out = steps(&lines).await;
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["reason"]["code"], "outside_zone", "{said}");
+        assert_eq!((&said["done"], on.phone.taps()), (&1.into(), before + 1));
+    }
+
+    // What makes no sense is refused before anything is asked.
+    let before = on.phone.taps();
+    for bad in [
+        "tap 0.5 0.75 --in feed",
+        "tap @screen.center --in feed",
+        "tap @shop.close+(0,0.01) --in feed",
+        "tap --name Close --in other",
+    ] {
+        assert!(!on.run(bad).await.status.success(), "{bad}");
+        assert!(!steps(bad).await.status.success(), "{bad}");
+    }
+    assert_eq!(on.phone.taps(), before);
+
+    // It belongs to one app.
+    on.phone.at().front = Front::App(OTHER.into());
+    on.refuses("tap --name Close --in feed", "wrong_app").await;
+    let out = steps("tap --name Close --in feed").await;
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"]["code"], "wrong_app", "{said}");
+    assert_eq!(on.phone.taps(), before);
 }

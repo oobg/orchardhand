@@ -4,11 +4,31 @@
 use super::{typing::check_length, *};
 use crate::control::{
     Picker,
-    tree::{Focus, FocusedField, Tapped},
+    tree::{Focus, FocusedField, Rest, Tapped},
 };
 
 /// The field that has the keyboard, and which keyboard is up.
 pub(super) type Ready = (FocusedField, Option<Layout>);
+
+/// The field for a text, and the reading that it is from.
+pub(super) struct Found {
+    pub(super) ready: Ready,
+    /// The screen still has to say the same once our keyboard is connected.
+    pub(super) first: Option<First>,
+}
+
+/// A complete reading before the keyboard is connected. The screen was the one that the
+/// caller has read.
+pub(super) struct First {
+    pub(super) how: Read,
+    pub(super) rest: Rest,
+}
+
+/// Our keyboard is connected, or the screen is another one.
+pub(super) enum Armed {
+    Ready(Instant, Option<FocusedField>),
+    Moved(Box<Report>),
+}
 
 /// The most to wait until the field shows the text. After an empty screen, one reading
 /// took almost 3 seconds.
@@ -22,6 +42,8 @@ const FAILURES: usize = 2;
 /// The most keys after the first change of the keyboard, before a look whether it
 /// did change.
 const FIRST_LETTERS: usize = 6;
+/// So many letters or digits of a text tell a field that has moved from another one.
+const SAYS_ENOUGH: usize = 3;
 
 /// The keys for a text and the keyboard they start on.
 #[derive(Clone)]
@@ -29,11 +51,13 @@ pub(super) struct Planned {
     pub(super) strokes: Vec<Stroke>,
     pub(super) start: Option<Layout>,
     pub(super) end: Option<Layout>,
+    method: Method,
 }
 
 impl Planned {
-    pub(super) fn new(text: &str, start: Option<Layout>) -> Result<Self, Reason> {
-        let plan = keys::plan(text, start).map_err(|e| match e {
+    pub(super) fn new(text: &str, start: Option<Layout>, method: Method) -> Result<Self, Reason> {
+        let keep = method == Method::KeepWords;
+        let plan = keys::plan_words(text, start, keep).map_err(|e| match e {
             keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
             e => Reason::CannotType(e),
         })?;
@@ -41,6 +65,7 @@ impl Planned {
             strokes: plan.strokes,
             start,
             end: plan.layout,
+            method,
         })
     }
 
@@ -58,14 +83,60 @@ impl Planned {
         let is_switch = |s: &Stroke| *s == Stroke::SWITCH;
         let first = self.strokes.iter().position(is_switch)?;
         let after = &self.strokes[first + 1..];
-        // iOS may correct a word once a space follows it.
-        let is_end = |s: &Stroke| is_switch(s) || *s == Stroke::SPACE;
+        // iOS may correct a word once a space follows it, and the cursor has to stay behind
+        // the letters in case they are deleted again.
+        let is_end = |s: &Stroke| is_switch(s) || [Stroke::SPACE, Stroke::LEFT].contains(s);
         let next = after.iter().position(is_end).unwrap_or(after.len());
         Some((first, first + 1 + next.min(FIRST_LETTERS)))
     }
 }
 
+/// Whether a field holds the text, but for some words, signs or spaces that the app or iOS
+/// changed.
+fn is_corrected(before: &str, value: &str, text: &str) -> bool {
+    use Verdict::*;
+    let verdict = keys::judge(Some(before), Some(value), text);
+    matches!(verdict, Exact | Restyled | OtherWords(_) | MissingSpaces(_))
+}
+
+/// Whether the text replaced what the field held, as in an address bar.
+fn is_new_alone(value: &str, text: &str) -> bool {
+    matches!(
+        keys::judge(Some(""), Some(value), text),
+        Verdict::Exact | Verdict::Restyled
+    )
+}
+
+/// What a field held when its text was checked. It never leaves the control module.
+pub(super) struct Written {
+    field: FocusedField,
+    value: String,
+    /// The text went into a field that already held something.
+    pub(super) is_added: bool,
+}
+
 impl<C: Connect> Worker<C> {
+    /// Before Return, right after a text: an app may have completed it since. When the field
+    /// cannot be read, what the caller saw has to do, as after anything else.
+    pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
+        let reading = self.start_reading(true)?;
+        let Some(tree) = self.wait_for_tree(reading).await? else {
+            return Ok(());
+        };
+        match tree.focus() {
+            Focus::Password => Err(Reason::SecureField),
+            Focus::Field(now)
+                if now.is_same_field(&written.field) || now.is_only_one_like(&written.field) =>
+            {
+                match now.value == written.value {
+                    true => Ok(()),
+                    false => Err(Reason::ChangedSince),
+                }
+            }
+            Focus::Field(_) | Focus::Unclear => Ok(()),
+        }
+    }
+
     /// Wait for a field that has the keyboard and can take the text. While another
     /// one than `tapped` has it, the tap before has not worked. `into` chooses the one
     /// that has to have it.
@@ -77,14 +148,13 @@ impl<C: Connect> Worker<C> {
         into: Option<&Picker>,
     ) -> Result<Ready, Reason> {
         self.may_show()?;
-        // While keys come from a computer, the on-screen keyboard hides.
-        self.release().await;
+        self.show_keyboard().await;
         let until = Instant::now() + self.limits.settle;
         let mut failures = 0;
         loop {
             self.go_on()?;
-            let reading = self.start_reading()?;
-            let Some(tree) = self.wait_for_tree(reading).await? else {
+            // One reading says it all: the field, its keyboard and its identifier.
+            let Some(tree) = self.read_with_identifiers().await? else {
                 failures += 1;
                 if failures >= FAILURES {
                     self.check_front(expect).await?;
@@ -103,13 +173,15 @@ impl<C: Connect> Worker<C> {
                 })
             });
             let has_twin = tapped.is_some_and(|tapped| tapped.has_twin(&tree));
+            let has_ids = tree.has_ids;
             let found = tree.ready_field().and_then(|(field, keyboard)| {
                 if !is_chosen || has_twin || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
-                Planned::new(text, keyboard).map(|_| (field, keyboard))
+                Planned::new(text, keyboard, Method::Keys).map(|_| (field, keyboard))
             });
             match found {
+                Ok(ready) if has_ids => return Ok(ready),
                 Ok(ready) => match self.with_identifier(ready).await? {
                     Some(ready) => return Ok(ready),
                     None if Instant::now() >= until => return Err(Reason::FieldUnclear),
@@ -125,18 +197,17 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Only the identifier of some fields says that they are for a password, and it comes
-    /// late, so this reads once more. `None` when another field has the keyboard by now.
+    /// Only the identifier of some fields says that they are for a password, so a reading
+    /// without identifiers is not enough. `None` when another field has the keyboard by
+    /// now.
     async fn with_identifier(&mut self, (field, keyboard): Ready) -> Result<Option<Ready>, Reason> {
-        let mut tree = self.read_with_identifiers().await?;
-        if !tree.has_ids {
-            tree = self.read_with_identifiers().await?;
-        }
+        let tree = self.read_with_identifiers().await?;
+        let tree = tree.ok_or(Reason::KeyboardUnknown)?;
         let has_ids = tree.has_ids;
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
-            Focus::Field(now) if now.is_same_field(&field) => match now.is_for_a_secret() {
-                Some(false) if has_ids => Ok(Some((field, keyboard))),
+            Focus::Field(now) if now.is_still(&field) => match now.is_for_a_secret() {
+                Some(false) if has_ids => Ok(Some((field.identified_by(now), keyboard))),
                 Some(true) => Err(Reason::SecureField),
                 _ => Err(Reason::FieldUnclear),
             },
@@ -144,11 +215,18 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn read_with_identifiers(&mut self) -> Result<RawTree, Reason> {
+    async fn read_with_identifiers(&mut self) -> Result<Option<RawTree>, Reason> {
         let lost = || Reason::Phone(Fault::Lost("not connected".into()));
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
-        let tree = self.wait_for_tree(reading).await?;
-        tree.ok_or(Reason::KeyboardUnknown)
+        self.wait_for_tree(reading).await
+    }
+
+    /// The keyboard on the screen hides while ours is connected. Without ours, there is
+    /// nothing to wait for, and getting ready again would take seconds.
+    pub(super) async fn show_keyboard(&mut self) {
+        if self.has_keyboard {
+            self.release().await;
+        }
     }
 
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
@@ -159,12 +237,12 @@ impl<C: Connect> Worker<C> {
         is_later: bool,
     ) -> Result<FocusedField, Reason> {
         self.may_show()?;
-        self.release().await;
+        self.show_keyboard().await;
         if is_later {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
-        let reading = self.start_reading()?;
-        match self.wait_for_filled(reading).await? {
+        let reading = self.start_reading(true)?;
+        match self.wait_for_filled(reading, true).await? {
             Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
             _ => Err(Reason::KeyboardUnknown),
         }
@@ -178,12 +256,40 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         let (known, field) = self.arm_and_look(expect).await?;
         let missing = match field {
-            Some(field) if field.is_same_field(wanted) => return Ok((known, Some(field))),
+            Some(field) if field.is_still(wanted) => return Ok((known, Some(field))),
             Some(_) => Reason::FieldChanged,
             None => Reason::NoField,
         };
         self.release().await;
         Err(missing)
+    }
+
+    /// [`Self::arm_for`], when the whole screen still has to say what it said in `first`. The
+    /// keyboard on it is gone by then. Where anything else is different or missing, one more
+    /// reading without ours tells whether only the keyboard did that.
+    pub(super) async fn arm_on_same(
+        &mut self,
+        expect: &Expect,
+        wanted: &FocusedField,
+        first: &First,
+    ) -> Result<Armed, Reason> {
+        let (known, tree) = self.arm_and_read(expect, false).await?;
+        let is_same = tree.as_ref().and_then(RawTree::rest).as_ref() == Some(&first.rest);
+        match self.field_of(tree).await? {
+            Some(field)
+                if is_same && field.is_for_a_secret() == Some(false) && field.is_still(wanted) =>
+            {
+                return Ok(Armed::Ready(known, Some(field.before_typing())));
+            }
+            _ => self.release().await,
+        };
+        let (shown, raw) = self.read_to_type(&first.how, expect).await?;
+        if raw.rest().as_ref() != Some(&first.rest) {
+            let moved = self.moved(&first.how, shown).await?;
+            return Ok(Armed::Moved(Box::new(moved)));
+        }
+        let (known, field) = self.arm_for(expect, wanted).await?;
+        Ok(Armed::Ready(known, field))
     }
 
     /// Connect the keyboard and see where its letters will go, both at once. Gives a
@@ -192,23 +298,38 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        let (known, tree) = self.arm_and_read(expect, true).await?;
+        let field = self.field_of(tree).await?;
+        Ok((known, field.map(FocusedField::before_typing)))
+    }
+
+    async fn arm_and_read(
+        &mut self,
+        expect: &Expect,
+        quick: bool,
+    ) -> Result<(Instant, Option<RawTree>), Reason> {
         self.still_wanted()?;
         self.may_show()?;
-        let reading = self.start_reading()?;
+        let reading = self.start_reading(quick)?;
         let known = self.arm_keys(expect).await?;
-        let tree = self.wait_for_filled(reading).await?;
+        Ok((known, self.wait_for_filled(reading, quick).await?))
+    }
+
+    /// The field with the cursor. Lets the keyboard go when it is for a password.
+    async fn field_of(&mut self, tree: Option<RawTree>) -> Result<Option<FocusedField>, Reason> {
         match tree.map(RawTree::focus) {
-            Some(Focus::Field(field)) => Ok((known, Some(field.before_typing()))),
+            Some(Focus::Field(field)) => Ok(Some(field)),
             Some(Focus::Password) => {
                 self.release().await;
                 Err(Reason::SecureField)
             }
-            Some(Focus::Unclear) | None => Ok((known, None)),
+            Some(Focus::Unclear) | None => Ok(None),
         }
     }
 
     /// Type and see that the field shows it. Gives how the field compares and the
     /// keyboard that is up at the end. A field that holds something else stays as it is.
+    /// Leaves in `written` what it holds then.
     pub(super) async fn type_checked(
         &mut self,
         expect: &Expect,
@@ -228,7 +349,7 @@ impl<C: Connect> Worker<C> {
             let begun = &planned.strokes[..until];
             self.press_all(expect, begun, known.take()).await?;
             let so_far = keys::play(begun, start);
-            let Some(value) = self.wait_for_text(field, &so_far).await? else {
+            let Some(value) = self.wait_for_text(field, &so_far, false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match keys::did_switch(&field.value, &value, begun, first, start) {
@@ -249,7 +370,7 @@ impl<C: Connect> Worker<C> {
                     self.caps_switches = Some(up != start);
                     let right = keys::play(&begun[..first], start);
                     let missing = text.strip_prefix(&*right).ok_or(Reason::NotConfirmed)?;
-                    let again = Planned::new(missing, Some(up))?;
+                    let again = Planned::new(missing, Some(up), planned.method)?;
                     (rest, end) = (again.strokes, again.end);
                 }
                 None => return Ok((Verdict::Different, None)),
@@ -258,16 +379,23 @@ impl<C: Connect> Worker<C> {
         if !rest.is_empty() {
             self.press_text(expect, &rest, known.take()).await?;
         }
-        let seen = self.wait_for_text(field, &text).await?;
+        let seen = self.wait_for_text(field, &text, true).await?;
         let seen = seen.as_deref();
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
             return Ok((Verdict::NotCompared, end));
         };
         let mut verdict = keys::judge(Some(&field.value), Some(value), &text);
-        if verdict == Verdict::Different && field.may_hold_a_hint() {
+        let is_new = value != field.value;
+        if verdict == Verdict::NotCompared && field.may_hold_a_hint() && is_new {
             verdict = keys::judge(Some(""), Some(value), &text);
         }
         let end = end.filter(|_| !verdict.is_other());
+        let had_more = !field.value.trim().is_empty() && !is_new_alone(value, &text);
+        self.written = Some(Written {
+            is_added: had_more && matches!(verdict, Verdict::Exact | Verdict::Restyled),
+            field: field.clone(),
+            value: value.to_owned(),
+        });
         Ok((verdict, end))
     }
 
@@ -298,7 +426,7 @@ impl<C: Connect> Worker<C> {
         let up = self.keyboard_on_screen().await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
-        match self.wait_until(field, |_| true).await? {
+        match self.wait_until(field, |_| true, |_| false).await? {
             Some(_) => Ok(up),
             None => Err(Reason::NotConfirmed),
         }
@@ -330,7 +458,7 @@ impl<C: Connect> Worker<C> {
             self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
-            let Some(value) = self.wait_until(field, is_done).await? else {
+            let Some(value) = self.wait_until(field, is_done, |_| false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match find(&value) {
@@ -345,37 +473,56 @@ impl<C: Connect> Worker<C> {
         Ok(true)
     }
 
+    /// What the app shows below a text can move its field. Then what it holds has to show
+    /// that it is still the same one: all of the text, or at the end, when nothing else
+    /// goes out, also one with a few corrections.
     async fn wait_for_text(
         &mut self,
         field: &FocusedField,
         text: &str,
+        is_end: bool,
     ) -> Result<Option<String>, Reason> {
+        // Without a name, what it held may have been a hint, which the first letter takes away.
+        let is_hint = |value: &str| field.may_hold_a_hint() && value != field.value;
+        // The first letter may have replaced what was there.
         let is_done = |value: &str| {
-            keys::holds(&field.value, value, text)
-                || field.may_hold_a_hint() && value != field.value && keys::holds("", value, text)
+            keys::holds(&field.value, value, text) || value != field.value && value == text
         };
-        self.wait_until(field, is_done).await
+        let is_nearly = |value: &str| {
+            is_corrected(&field.value, value, text)
+                || is_hint(value) && is_corrected("", value, text)
+        };
+        let says_enough = text.chars().filter(|c| c.is_alphanumeric()).count() >= SAYS_ENOUGH;
+        let is_ours = |value: &str| says_enough && (is_done(value) || is_end && is_nearly(value));
+        self.wait_until(field, is_done, is_ours).await
     }
 
     /// Read the field until it is as wanted or stays the same. Gives what it holds,
-    /// or `None` when it cannot be read.
+    /// or `None` when it cannot be read. A field that has moved has to be `is_ours` by
+    /// then; the last letters may still be on their way.
     async fn wait_until(
         &mut self,
         field: &FocusedField,
         is_done: impl Fn(&str) -> bool,
+        is_ours: impl Fn(&str) -> bool,
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
+        let mut is_another = false;
         loop {
             let started = Instant::now();
-            let reading = self.start_reading()?;
+            let reading = self.start_reading(true)?;
             match self.wait_for_tree(reading).await?.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
-                Some(Focus::Field(now)) if !now.is_same_field(field) => {
+                Some(Focus::Field(now))
+                    if !now.is_same_field(field) && !now.may_have_moved_from(field) =>
+                {
                     return Err(Reason::FieldChanged);
                 }
                 Some(Focus::Field(now)) => {
-                    if is_done(&now.value) {
+                    let is_same = now.is_same_field(field) || now.is_only_one_like(field);
+                    is_another = !is_same && !is_ours(&now.value);
+                    if !is_another && is_done(&now.value) {
                         return Ok(Some(now.value));
                     }
                     let is_still = same.as_ref().is_some_and(|(value, _)| *value == now.value);
@@ -384,6 +531,9 @@ impl<C: Connect> Worker<C> {
                     } else if let Some((value, _)) =
                         same.take_if(|(_, since)| started >= *since + SETTLES)
                     {
+                        if is_another {
+                            return Err(Reason::FieldChanged);
+                        }
                         return Ok(Some(value));
                     }
                 }
@@ -391,34 +541,46 @@ impl<C: Connect> Worker<C> {
                 Some(Focus::Unclear) | None => same = None,
             }
             if Instant::now() >= until {
-                return Ok(None);
+                return if is_another {
+                    Err(Reason::FieldChanged)
+                } else {
+                    Ok(None)
+                };
             }
             self.hold(NOTICE).await?;
         }
     }
 
-    fn start_reading(&mut self) -> Result<TreeReading, Reason> {
+    /// The kind and the value come early, the identifiers later. With `quick`, nobody waits
+    /// for those.
+    fn start_reading(&mut self, quick: bool) -> Result<TreeReading, Reason> {
         let lost = || Reason::Phone(Fault::Lost("not connected".into()));
-        // The kind and the value come early, the identifiers later.
-        Ok(self.device.as_mut().ok_or_else(lost)?.read_tree(true))
+        Ok(self.device.as_mut().ok_or_else(lost)?.read_tree(quick))
     }
 
     /// Reads again while the phone gives an empty screen.
-    async fn wait_for_filled(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+    async fn wait_for_filled(
+        &mut self,
+        reading: TreeReading,
+        quick: bool,
+    ) -> Result<Option<RawTree>, Reason> {
         let mut tree = self.wait_for_tree(reading).await?;
         for _ in 0..EMPTY {
             if !tree.as_ref().is_some_and(|tree| tree.elements.is_empty()) {
                 break;
             }
             self.hold(NOTICE).await?;
-            let reading = self.start_reading()?;
+            let reading = self.start_reading(quick)?;
             tree = self.wait_for_tree(reading).await?;
         }
         Ok(tree)
     }
 
     /// `None` when the phone does not show it.
-    async fn wait_for_tree(&mut self, reading: TreeReading) -> Result<Option<RawTree>, Reason> {
+    pub(super) async fn wait_for_tree(
+        &mut self,
+        reading: TreeReading,
+    ) -> Result<Option<RawTree>, Reason> {
         let over = over(self.turn.clone(), self.closing.clone());
         let result = tokio::select! {
             biased;

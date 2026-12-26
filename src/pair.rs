@@ -1,21 +1,29 @@
 //! Pair an iPhone without a cable. Since iOS 27, the iPhone looks for computers
 //! on its Wi-Fi and its owner types a code that the computer shows.
 
+pub mod far;
+mod link;
+pub mod near;
+#[cfg(test)]
+mod passed_on;
+
 use std::{
     cell::Cell,
+    fmt,
     future::pending,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
 
 use idevice::{
-    IdeviceError,
+    IdeviceError, ReadWrite,
     remote_pairing::{
         PAIRABLE_HOST_SERVICE_TYPE, PairableHost, PairableHostInfo, RpPairingFile, RpPairingSocket,
         errors::RemotePairingError,
     },
 };
 use mdns_sd::{IfKind, IfPredicate, ServiceDaemon, ServiceInfo};
+use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Notify,
@@ -31,6 +39,9 @@ use crate::{
 /// What the iPhone calls this computer. Everyone on the Wi-Fi can see it, so it
 /// is not the computer's own name.
 const NAME: &str = "orchardhand";
+/// The same for an agent on another computer, so that the owner can tell which pairing to
+/// remove on the iPhone. It is only shown: every pairing has an identifier of its own.
+pub(crate) const AGENT_NAME: &str = "orchardhand agent";
 /// iOS only expects Macs here.
 const MODEL: &str = "Mac17,7";
 /// How every message of the pairing starts.
@@ -93,7 +104,7 @@ const PATIENT: Limits = Limits {
 };
 
 /// What happens while this computer waits for an iPhone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// The iPhone can find this computer from now on.
     Listening,
@@ -115,7 +126,27 @@ pub enum Event {
     /// An iPhone connected but got no code.
     NotStarted,
     /// The same, with the library's own words, which do not name the iPhone.
+    #[serde(skip)]
     CannotStart(String),
+}
+
+/// Without the digits, so that they get into no log.
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Listening => "Listening",
+            Self::Came => "Came",
+            Self::Code(_) => "Code(..)",
+            Self::WrongCode => "WrongCode",
+            Self::Again => "Again",
+            Self::WrongCodes(pause) => return write!(f, "WrongCodes({pause:?})"),
+            Self::GoesOn => "GoesOn",
+            Self::TooOld => "TooOld",
+            Self::Ended => "Ended",
+            Self::NotStarted => "NotStarted",
+            Self::CannotStart(why) => return write!(f, "CannotStart({why:?})"),
+        })
+    }
 }
 
 /// Nobody came before the time was up.
@@ -187,7 +218,9 @@ async fn wait(limits: &Limits, leave: &Notify, tell: &dyn Fn(Event)) -> Result<P
         .await
         .map_err(|e| Error::Connect(format!("cannot listen on this computer: {e}")))?;
     let port = listener.local_addr().map_err(cannot_announce)?.port();
-    let announced = Announced::start(PAIRABLE_HOST_SERVICE_TYPE, &host, &pairing.identifier, port)
+    let id = &pairing.identifier;
+    let records = host.mdns_txt_records(id);
+    let announced = Announced::start(PAIRABLE_HOST_SERVICE_TYPE, &records, id, port)
         .map_err(cannot_announce)?;
 
     tell(Event::Listening);
@@ -205,7 +238,12 @@ fn cannot_announce(e: impl std::fmt::Display) -> Error {
 struct Announced(ServiceDaemon);
 
 impl Announced {
-    fn start(service: &str, host: &PairableHostInfo, id: &str, port: u16) -> mdns_sd::Result<Self> {
+    fn start(
+        service: &str,
+        records: &[(String, String)],
+        id: &str,
+        port: u16,
+    ) -> mdns_sd::Result<Self> {
         let announced = Self(ServiceDaemon::new()?);
         let daemon = &announced.0;
         // Apple's name is longer than the 15 characters that are usual.
@@ -214,15 +252,8 @@ impl Announced {
         daemon.enable_interface(IfKind::Predicate(IfPredicate::new(|interface| {
             is_local_network(interface.ip())
         })))?;
-        let service = ServiceInfo::new(
-            service,
-            id,
-            &format!("{id}.local."),
-            "",
-            port,
-            &host.mdns_txt_records(id)[..],
-        )?
-        .enable_addr_auto();
+        let service = ServiceInfo::new(service, id, &format!("{id}.local."), "", port, records)?
+            .enable_addr_auto();
         daemon.register(service)?;
         Ok(announced)
     }
@@ -251,9 +282,35 @@ fn is_local_network(ip: std::net::IpAddr) -> bool {
     !ip.is_loopback() && !(a == 100 && (64..128).contains(&b))
 }
 
+/// Where iPhones that want to pair come from.
+trait Door {
+    type Stream: ReadWrite;
+    /// Tells devices apart.
+    type Who: Copy + PartialEq;
+
+    async fn next(&self) -> (Self::Stream, Self::Who);
+
+    /// Whether it says what only an iPhone would, within this time.
+    async fn is_iphone(&self, stream: &Self::Stream, limit: Duration) -> bool;
+}
+
+impl Door for TcpListener {
+    type Stream = TcpStream;
+    type Who = IpAddr;
+
+    async fn next(&self) -> (TcpStream, IpAddr) {
+        let (stream, from) = next(self).await;
+        (stream, from.ip())
+    }
+
+    async fn is_iphone(&self, stream: &TcpStream, limit: Duration) -> bool {
+        is_iphone(stream, limit).await
+    }
+}
+
 /// Wait for one iPhone to finish pairing.
-async fn accept(
-    listener: &TcpListener,
+async fn accept<D: Door>(
+    door: &D,
     host: &PairableHostInfo,
     mut pairing: RpPairingFile,
     tell: &dyn Fn(Event),
@@ -269,8 +326,8 @@ async fn accept(
     };
     let next_iphone = async || {
         loop {
-            let (stream, from) = next(listener).await;
-            if is_iphone(&stream, limits.first_word).await {
+            let (stream, from) = door.next().await;
+            if door.is_iphone(&stream, limits.first_word).await {
                 return (stream, from);
             }
         }
@@ -338,9 +395,9 @@ async fn accept(
                     }
                 }
             };
-            let may_begin_anew = |other: IpAddr| {
+            let may_begin_anew = |other: D::Who| {
                 let shown = shown.get().map(|at| at.elapsed());
-                !is_paired.get() && limits.makes_room(other == from.ip(), came.elapsed(), shown)
+                !is_paired.get() && limits.makes_room(other == from, came.elapsed(), shown)
             };
             let done = tokio::select! {
                 // First, so that a wrong code counts although the iPhone is back already.
@@ -351,7 +408,7 @@ async fn accept(
                     sleep(limits.rest).await;
                     continue;
                 }
-                connection = same_again(listener, &may_begin_anew, limits) => {
+                connection = same_again(door, &may_begin_anew, limits) => {
                     again = Some(connection);
                     if shown.get().is_some() {
                         tell(Event::Again);
@@ -421,16 +478,16 @@ async fn next(listener: &TcpListener) -> (TcpStream, SocketAddr) {
 /// Only one iPhone at a time. The others are turned away, so that nobody else can end
 /// a pairing. But the same one may have lost its first connection
 /// without a word, and its owner chose this computer again.
-async fn same_again(
-    listener: &TcpListener,
-    may_begin_anew: &dyn Fn(IpAddr) -> bool,
+async fn same_again<D: Door>(
+    door: &D,
+    may_begin_anew: &dyn Fn(D::Who) -> bool,
     limits: &Limits,
-) -> (TcpStream, SocketAddr) {
+) -> (D::Stream, D::Who) {
     loop {
-        let (stream, from) = next(listener).await;
-        if may_begin_anew(from.ip())
-            && is_iphone(&stream, limits.first_word).await
-            && may_begin_anew(from.ip())
+        let (stream, from) = door.next().await;
+        if may_begin_anew(from)
+            && door.is_iphone(&stream, limits.first_word).await
+            && may_begin_anew(from)
         {
             return (stream, from);
         }
@@ -491,8 +548,8 @@ mod tests {
 
     /// What an iPhone does when its owner chooses this computer. Written from the
     /// library's side for computers.
-    struct FakeIPhone {
-        socket: RpPairingSocket<TcpStream>,
+    pub(super) struct FakeIPhone {
+        pub(super) socket: RpPairingSocket<TcpStream>,
         sent: usize,
         /// Its public key, as it sends it.
         key: Vec<u8>,
@@ -502,16 +559,16 @@ mod tests {
     const KEY: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
     impl FakeIPhone {
-        async fn choose_computer(port: u16) -> Self {
+        pub(super) async fn choose_computer(port: u16) -> Self {
             Self::connect(port).await.ask_for_a_code().await
         }
 
-        async fn ask_for_a_code(mut self) -> Self {
+        pub(super) async fn ask_for_a_code(mut self) -> Self {
             self.send_parts(&[(0, &[0]), (STATE, &[1])]).await;
             self
         }
 
-        async fn connect(port: u16) -> Self {
+        pub(super) async fn connect(port: u16) -> Self {
             let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let socket = RpPairingSocket::new(stream);
             let key = B64.decode(KEY).unwrap();
@@ -529,7 +586,7 @@ mod tests {
             phone
         }
 
-        async fn send(&mut self, value: serde_json::Value) {
+        pub(super) async fn send(&mut self, value: serde_json::Value) {
             self.socket.send_plain(value, self.sent).await.unwrap();
             self.sent += 1;
         }
@@ -563,7 +620,7 @@ mod tests {
         }
 
         /// Whether the computer took the code.
-        async fn type_code(&mut self, code: &str) -> bool {
+        pub(super) async fn type_code(&mut self, code: &str) -> bool {
             let challenge = self.receive().await;
             let salt = self.part(&challenge, 2).await;
             let key = self.part(&challenge, 3).await;
@@ -684,7 +741,7 @@ mod tests {
         (result, events.into_inner())
     }
 
-    fn wrong(code: &str) -> &'static str {
+    pub(super) fn wrong(code: &str) -> &'static str {
         if code == "000000" { "000001" } else { "000000" }
     }
 
@@ -1056,7 +1113,7 @@ mod tests {
         let host = PairableHostInfo::generate(NAME, MODEL);
         let id = Uuid::new_v4().to_string();
         let service = "_ohand-pairing-self-test._tcp.local.";
-        let announced = Announced::start(service, &host, &id, 9).unwrap();
+        let announced = Announced::start(service, &host.mdns_txt_records(&id), &id, 9).unwrap();
         sleep(Duration::from_secs(8)).await;
         announced.stop().await;
     }

@@ -290,9 +290,25 @@ async fn a_code_cannot_be_guessed_and_ends_after_a_while() {
     }
     assert_eq!(home.log_in(&text.replace("\\n", "\n")).await.0, 200);
 
-    let code = home.begin();
-    home.server.store.wait(WELCOME_LIFE);
-    assert_eq!(home.send("/invite", &code).await.0, 403);
+    // Whether the server ended it already does not matter.
+    let store = &home.server.store;
+    for is_ended in [false, true] {
+        let code = home.begin();
+        store.wait(WELCOME_LIFE);
+        if is_ended {
+            store.update(|s| s.lapse(store.now())).unwrap();
+            assert_eq!(home.step(), Step::Over);
+        }
+        let (status, late) = home.send("/invite", &code).await;
+        // The server may end it before this comes, so both answers are right at first.
+        let is_refused = status == 403 && !is_ended;
+        let says_over = status == 200 && late["step"] == "over";
+        assert!(is_refused || says_over, "{status}, ended: {is_ended}");
+        assert_eq!(late["text"], Value::Null, "ended: {is_ended}");
+        // One that was made would go on for longer than this waits.
+        home.is_over().await;
+        assert!(!home.is_taken(), "agents go on");
+    }
 
     // The command is gone, and the server ends it.
     let code = home.begin();
@@ -637,9 +653,10 @@ async fn nobody_can_bother_the_owner() {
     let (_, left) = home.asks().await;
     let shown = async || home.send("/step", &code).await.1["asks"].clone();
     let before = shown().await;
-    home.server.store.wait(119);
+    // The time that really passes counts too.
+    home.server.store.wait(90);
     assert_eq!(shown().await, before);
-    home.server.store.wait(1);
+    home.server.store.wait(30);
     assert_eq!(shown().await, Value::Null);
     let late = home.decides(&code, &before["id"], true).await.1;
     assert_eq!(late["done"], false);
@@ -882,10 +899,11 @@ async fn pressing_return_opens_the_page_and_the_rest_comes_by_itself() {
     );
     assert!(!said.contains('█') && !said.contains("http"), "{said}");
     assert_eq!(someone.count(Line::NotOpen), 0);
-    let first = &someone.lines_said.lock().unwrap()[..4];
+    let first = &someone.lines_said.lock().unwrap()[..5];
     let expected = [
         Line::MayBoth,
         Line::OthersWait,
+        Line::MustReach,
         Line::PressReturn,
         Line::OtherWays,
     ];
@@ -1008,6 +1026,8 @@ async fn shows_only_what_was_asked_for() {
         assert!(someone.said().contains("m, y, hyphen, m, a, c, colon, "));
         types.send("q").unwrap();
         someone.hears(Line::QrBelow).await;
+        types.send("ㅗ").unwrap();
+        someone.hears(Line::MoreWays).await;
         types.send("x").unwrap();
         wait_while!(someone.count(Line::OtherWays) < 2);
         assert!(someone.said().contains('█'));

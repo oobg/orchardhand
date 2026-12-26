@@ -1,4 +1,4 @@
-//! `ohand events --speak` with a pretend iPhone and a stand-in for the voice. The
+//! What `ohand` says aloud, with a pretend iPhone and a stand-in for the voice. The
 //! real one cannot be found from here, so these tests make no sound.
 #![cfg(unix)]
 
@@ -8,12 +8,22 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
 use common::{BANK, Fake, Folder, keep, ohand, run, text};
-use orchardhand::control::Front;
+use orchardhand::{
+    control::{
+        Front,
+        tree::{RawElement, RawTree},
+    },
+    serve::{
+        handover,
+        journal::{self, Kind},
+        state::Store,
+    },
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -28,12 +38,16 @@ impl Drop for Listener {
 
 /// With only this folder in the way to programs.
 fn listening(folder: &Folder) -> Command {
+    listening_with(folder, "--speak")
+}
+
+fn listening_with(folder: &Folder, speak: &str) -> Command {
     let bin = folder.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let mut command = ohand(folder);
     command
         .env("PATH", &bin)
-        .args(["events", "--speak"])
+        .args(["events", speak])
         .stdout(Stdio::null());
     command
 }
@@ -57,6 +71,17 @@ fn listen_to(folder: &Folder, rest: &str, warnings: &Path) -> Listener {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
     }
     Listener(command.spawn().unwrap())
+}
+
+/// Speaks until there is a file called `end`. When a test ends in any other way, nobody
+/// stops the voice, so it also ends with the folder, and after about half a minute.
+fn speaks_long(folder: &Folder) -> String {
+    format!(
+        "cd '{}' || exit\necho $$ > voice\nleft=600\n\
+         while [ -e voice ] && [ ! -e end ] && [ $left -gt 0 ]\n\
+         do left=$((left - 1)); /bin/sleep 0.05; done",
+        folder.0.display()
+    )
 }
 
 fn said(folder: &Folder) -> String {
@@ -95,16 +120,53 @@ async fn says_the_end_of_commands_refusals_and_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn says_what_agents_do_through_the_server() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let _serving = handover::serve(&store).unwrap();
+    let _listener = listen(&folder, "");
+    let until = Instant::now() + Duration::from_secs(20);
+    // The first ones can come before it listens.
+    while !said(&folder).contains("tapped") {
+        assert!(Instant::now() < until, "{}", said(&folder));
+        journal::write(
+            &store,
+            Kind::Action,
+            "CONNECTION",
+            "NAME",
+            "iphone_tap",
+            "sent",
+        );
+        journal::write(
+            &store,
+            Kind::Other,
+            "id",
+            "NAME",
+            "iphone_read_screen",
+            "ok",
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    journal::write(
+        &store,
+        Kind::Other,
+        "CONNECTION",
+        "NAME",
+        "iphone_tap",
+        "not_sent",
+    );
+    until_heard(&folder, "was not sent.", &["--version"]).await;
+    let said = said(&folder);
+    for hidden in ["NAME", "iphone", "CONNECTION"] {
+        assert!(!said.contains(hidden), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_command_waits_for_the_voice() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    // It speaks until this file is there.
-    let end = folder.0.join("end");
-    let speaks = format!(
-        "while [ ! -e '{}' ]; do /bin/sleep 0.05; done",
-        end.display()
-    );
-    let _listener = listen(&folder, &speaks);
+    let _listener = listen(&folder, &speaks_long(&folder));
     // "Done.", or "Working." on a slow computer. It says nothing else before the end.
     until_heard(&folder, ".", &["home"]).await;
     for args in [["home"], ["take"]] {
@@ -116,9 +178,38 @@ async fn no_command_waits_for_the_voice() {
     let warned = fs::read_to_string(folder.0.join("warnings")).unwrap();
     assert_eq!(warned, "", "the commands ended first");
     // Control is told next, at once or after the sentence that cannot be cut.
-    fs::write(&end, "").unwrap();
+    fs::write(folder.0.join("end"), "").unwrap();
     until_heard(&folder, "You have control.", &["--version"]).await;
     assert_eq!(said(&folder).lines().count(), 2, "{}", said(&folder));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_voice_stays_after_a_test() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let listener = listen(&folder, &speaks_long(&folder));
+    until_heard(&folder, ".", &["home"]).await;
+    // Written right after the words.
+    let mut voice = String::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !voice.ends_with('\n') {
+        assert!(Instant::now() < until, "there is no voice");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        voice = fs::read_to_string(folder.0.join("voice")).unwrap_or_default();
+    }
+    let is_there = || {
+        let ps = Command::new("/bin/ps").args(["-p", voice.trim()]).output();
+        ps.unwrap().status.success()
+    };
+    // Killed, so it cannot stop the voice.
+    drop(listener);
+    assert!(is_there());
+    drop(folder);
+    let until = Instant::now() + Duration::from_secs(10);
+    while is_there() {
+        assert!(Instant::now() < until, "the voice still runs");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -134,6 +225,50 @@ async fn a_broken_voice_is_told_once() {
     assert_eq!(warned.matches("does not work").count(), 1, "{warned}");
 }
 
+/// The printed lines stay as they are for programs.
+#[tokio::test(flavor = "multi_thread")]
+async fn speaks_korean_when_asked_and_english_without_such_a_voice() {
+    let speaks = async |voices: &str, wanted: &str| {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
+        let mut command = listening_with(&folder, "--speak=ko");
+        let bin = folder.0.join("bin");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo '{voices}'; exit; fi\n\
+             echo \"$*\" >> '{}'\n",
+            folder.0.join("said").display()
+        );
+        for name in ["say", "spd-say"] {
+            let file = bin.join(name);
+            fs::write(&file, &script).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (warnings, printed) = (folder.0.join("warnings"), folder.0.join("printed"));
+        command
+            .stderr(fs::File::create(&warnings).unwrap())
+            .stdout(fs::File::create(&printed).unwrap());
+        let _listener = Listener(command.spawn().unwrap());
+        until_heard(&folder, wanted, &["home"]).await;
+        let printed = fs::read_to_string(printed).unwrap();
+        assert!(printed.is_ascii() && !printed.is_empty(), "{printed}");
+        (said(&folder), fs::read_to_string(warnings).unwrap())
+    };
+    let (said, warned) = speaks("Yuna  ko_KR  # x", "했습니다.").await;
+    assert!(
+        said.contains("-v Yuna") || said.contains("--language ko"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("one.") && warned.is_empty(),
+        "{said} {warned}"
+    );
+    if cfg!(target_os = "macos") {
+        let (said, warned) = speaks("Samantha  en_US  # x", "one.").await;
+        assert!(!said.contains("했습니다"), "{said}");
+        assert_eq!(warned.matches("no Korean").count(), 1, "{warned}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn says_which_voice_is_missing() {
     let folder = Folder::new();
@@ -143,4 +278,100 @@ async fn says_which_voice_is_missing() {
     assert_eq!(out.status.code(), Some(1));
     let said = text(&out.stderr);
     assert!(said.contains("no voice for --speak"), "{said}");
+}
+
+/// Reads the screen aloud, and gives what it printed and what the voice was given: the
+/// arguments in `<>`, and its input.
+async fn reads_aloud(folder: &Folder, summary: &str, voice: &str) -> (Output, String) {
+    let bin = folder.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$2\" = '?' ]; then echo 'Yuna  ko_KR  # x'; exit; fi\n\
+         {{ for words; do echo \"<$words>\"; done\n\
+         while IFS= read -r line; do echo \"$line\"; done; echo \"$line\"; }} >> '{}'\n{voice}\n",
+        folder.0.join("said").display()
+    );
+    for name in ["say", "spd-say"] {
+        let file = bin.join(name);
+        fs::write(&file, &script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut command = ohand(folder);
+    command
+        .env("PATH", &bin)
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(["screen", summary, "--speak"]);
+    let out = tokio::task::spawn_blocking(move || command.output().unwrap());
+    (out.await.unwrap(), said(folder))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_is_read_aloud() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, said) = reads_aloud(&folder, "--summary", "").await;
+    let printed = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(printed.contains("Its number is"), "{printed}");
+    assert!(said.contains("The app is \"Notes\"."), "{said}");
+    assert!(said.contains("button \"Save\""), "{said}");
+    assert!(!said.contains("Its number is"), "{said}");
+    assert!(!said.contains("ko") && !said.contains("Yuna"), "{said}");
+    // Only for the ear.
+    assert!(said.contains("Text ends, "), "{said}");
+    let begins = said.matches("App text, ").count();
+    assert_eq!(said.matches("Text ends, ").count(), begins, "{said}");
+    assert!(!printed.contains("pp text, "), "{printed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_korean_summary_gets_a_korean_voice() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, said) = reads_aloud(&folder, "--summary=ko", "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(said.contains("앱은 \"Notes\"입니다."), "{said}");
+    assert!(said.contains("글 끝, "), "{said}");
+    assert!(said.contains("<Yuna>") || said.contains("<ko>"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_reach_the_voice_only_as_words() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(RawTree {
+        app_name: Some("--output [[volm 0]] $HOME".into()),
+        elements: vec![RawElement::default()],
+        ..RawTree::default()
+    });
+    let (_, said) = reads_aloud(&folder, "--summary", "").await;
+    assert!(
+        said.contains("The app is \"--output   volm 0   $HOME\"."),
+        "{said}"
+    );
+    assert!(!said.contains("<--output"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_said_when_the_screen_was_not_read() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().front = Front::App(BANK.into());
+    let (out, said) = reads_aloud(&folder, "--summary", "").await;
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        said.contains("The screen was not read. You protect this app."),
+        "{said}"
+    );
+    assert!(!said.contains(BANK) && !said.contains("Save"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_that_was_not_said_is_a_failure() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let (out, _) = reads_aloud(&folder, "--summary", "exit 1").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("The app is"));
+    assert!(text(&out.stderr).contains("does not work"));
 }

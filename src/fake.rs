@@ -8,16 +8,17 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::{
     control::{
         App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
-        Listing, Reading, Say, Scene, Touch, TreeReading,
-        tree::{RawElement, RawTree, Unread},
+        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        tree::{Orientation, RawElement, RawTree, Unread},
+        watching::{Film, VideoFrame, Viewer},
     },
     phone::Point,
-    serve::view::{Frame, Screen},
+    serve::view::Screen,
 };
 
 const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -107,14 +108,25 @@ struct State {
     /// Something shows for a moment during the next picture.
     flashes: bool,
     actions: Vec<String>,
+    /// When the last key or touch went down.
+    acted: Option<std::time::Instant>,
     /// When the Home button went down.
     homes: Vec<std::time::Instant>,
+    /// See [`Fake::has_an_app_with_a_dot`].
+    dotted: bool,
+    /// How often it was asked for its apps.
+    listings: usize,
     connections: usize,
+    power: Power,
     looks: usize,
     /// How often it began to get ready.
     preparations: usize,
     is_preparing: bool,
     ready: bool,
+    /// The screen stream is open for people who watch, and how often that was asked for.
+    streams: bool,
+    shown: usize,
+    film: Film,
     finger: bool,
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
@@ -123,9 +135,12 @@ struct State {
     screen: watch::Sender<Scene>,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
+    /// Its video does not say when a picture was made.
+    is_undated: bool,
     /// Happen once.
     before_input: Option<Then>,
     during_input: Option<Then>,
+    at_question: Option<(usize, Then)>,
     after_reading: Option<Then>,
 }
 
@@ -134,10 +149,13 @@ impl State {
         if self.is_dark { DARK } else { LIGHT }
     }
 
-    fn frame(&self) -> Frame {
-        Frame {
+    fn frame(&self) -> VideoFrame {
+        let now = tokio::time::Instant::now();
+        VideoFrame {
             is_key: true,
             data: self.picture().0.into(),
+            came: now,
+            made: (!self.is_undated).then_some(now),
         }
     }
 
@@ -146,6 +164,7 @@ impl State {
             self.screen.send_replace(Scene {
                 is_still: self.trouble != Trouble::Playing,
                 changed: Some(tokio::time::Instant::now()),
+                ..Scene::default()
             });
         }
     }
@@ -168,22 +187,32 @@ impl Default for Fake {
             tree: None,
             flashes: false,
             actions: Vec::new(),
+            acted: None,
             homes: Vec::new(),
+            dotted: false,
+            listings: 0,
             connections: 0,
+            power: Power::default(),
             looks: 0,
             preparations: 0,
             is_preparing: false,
             ready: false,
+            streams: false,
+            shown: 0,
+            film: Film::default(),
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
             heard: None,
+            is_undated: false,
             before_input: None,
             during_input: None,
+            at_question: None,
             after_reading: None,
         })))
     }
@@ -241,7 +270,8 @@ impl Fake {
     fn moves(&self) {
         let (pace, screen) = {
             let state = self.state();
-            (state.pace, state.screen.clone())
+            let moves = state.trouble != Trouble::Frozen;
+            (state.pace.filter(|_| moves), state.screen.clone())
         };
         let Some(pace) = pace else { return };
         tokio::spawn(async move {
@@ -250,6 +280,7 @@ impl Fake {
             screen.send_replace(Scene {
                 is_still: false,
                 changed: Some(at),
+                ..Scene::default()
             });
             tokio::time::sleep(pace.settle).await;
             screen.send_if_modified(|scene| {
@@ -268,6 +299,32 @@ impl Fake {
     /// Whether it was made ready for touches or keys and not released since.
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// Whether its screen stream is open for people who watch.
+    pub fn streams(&self) -> bool {
+        self.state().streams
+    }
+
+    /// How often it was asked to open that or to leave it open.
+    pub fn shown(&self) -> usize {
+        self.state().shown
+    }
+
+    /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
+    /// the iPhone refuses to open that.
+    pub fn has_an_app_with_a_dot(&self) {
+        self.state().dotted = true;
+    }
+
+    /// How often it was asked for its apps.
+    pub fn listings(&self) -> usize {
+        self.state().listings
+    }
+
+    /// When the last of [`Self::actions`] began.
+    pub fn acted(&self) -> Option<std::time::Instant> {
+        self.state().acted
     }
 
     /// When each press of the Home button arrived.
@@ -291,12 +348,20 @@ impl Fake {
         state.finger || !state.keys.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn front_now(&self) -> Front {
+        self.state().front.clone()
+    }
+
+    pub fn power(&self, power: Power) {
+        self.state().power = power;
+    }
+
     pub fn show(&self, front: Front) {
         self.state().front = front;
     }
 
     /// From now on it tells on its own what is in front, like a real one.
-    #[cfg(test)]
     pub fn tells(&self) {
         self.state().heard = Some(watch::Sender::new(None));
         let phone = Arc::downgrade(&self.0);
@@ -309,7 +374,6 @@ impl Fake {
         });
     }
 
-    #[cfg(test)]
     fn tell(&self) {
         let state = self.state();
         let Some(heard) = &state.heard else {
@@ -338,10 +402,21 @@ impl Fake {
         self.state().during_input = Some(Box::new(act));
     }
 
+    /// Does this once, when it is asked for the app in front for this time, from 1.
+    #[cfg(test)]
+    pub fn at_question(&self, number: usize, act: impl FnOnce() + Send + 'static) {
+        self.state().at_question = Some((number, Box::new(act)));
+    }
+
     /// Does this once, when the next list of elements was read and is about to arrive.
     #[cfg(test)]
     pub fn after_reading(&self, act: impl FnOnce() + Send + 'static) {
         self.state().after_reading = Some(Box::new(act));
+    }
+
+    #[cfg(test)]
+    pub fn leaves_out_times(&self, is_undated: bool) {
+        self.state().is_undated = is_undated;
     }
 
     #[cfg(test)]
@@ -373,6 +448,7 @@ impl Fake {
         let trouble = {
             let mut state = self.state();
             state.actions.push(action);
+            state.acted = Some(std::time::Instant::now());
             match state.trouble {
                 Trouble::LaterSilence if state.actions.len() > 1 => Trouble::Silence,
                 trouble => trouble,
@@ -455,6 +531,7 @@ fn elements(quick: bool) -> RawTree {
     };
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![
             element("Pick", None, 100.0, 1),
@@ -472,19 +549,28 @@ fn elements(quick: bool) -> RawTree {
 
 impl Screen for Fake {
     /// Like a real one, it sends frames even when nothing changes.
-    fn watch(&self) -> broadcast::Receiver<Frame> {
-        let (frames, watching) = broadcast::channel(4);
+    fn watch(&self) -> Viewer {
+        let film = Film::default();
+        let viewer = film.watch();
         let fake = self.clone();
         tokio::spawn(async move {
-            loop {
-                let frame = fake.state().frame();
-                if frames.send(frame).is_err() {
-                    break; // nobody watches any more
-                }
+            while film.is_watched() {
+                film.show(fake.state().frame());
                 tokio::time::sleep(FRAME).await;
             }
         });
-        watching
+        viewer
+    }
+
+    /// Every frame is one.
+    fn wants_key(&self) {}
+
+    fn fronts(&self) -> Option<Fronts> {
+        let is_telling = self.state().heard.is_some();
+        if !is_telling {
+            self.tells();
+        }
+        self.state().heard.as_ref().map(watch::Sender::subscribe)
     }
 
     fn still(&self) -> Option<Vec<u8>> {
@@ -503,14 +589,30 @@ impl Connect for Fake {
         }
         Ok(self.clone())
     }
+
+    fn film(&self) -> Option<Film> {
+        Some(self.state().film.clone())
+    }
 }
 
 impl Device for Fake {
+    fn ask_power(&mut self) -> Powering {
+        let power = self.state().power;
+        Box::pin(async move { power })
+    }
+
     fn ask_front(&mut self) -> Asking {
         let (pace, asking) = {
             let mut state = self.state();
             state.questions += 1;
-            (state.pace, state.asking.clone())
+            let questions = state.questions;
+            let then = state.at_question.take_if(|(at, _)| *at == questions);
+            let found = (state.pace, state.asking.clone());
+            drop(state);
+            if let Some((_, then)) = then {
+                then();
+            }
+            found
         };
         let Some(pace) = pace else {
             let front = self.state().front.clone();
@@ -559,6 +661,8 @@ impl Device for Fake {
         })
     }
 
+    async fn clear(&mut self) {}
+
     async fn finish(&mut self) {}
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
@@ -583,15 +687,19 @@ impl Device for Fake {
     }
 
     fn apps(&mut self) -> Listing {
+        self.state().listings += 1;
         let is_silent = self.state().trouble == Trouble::Apps;
         let app = |name: &str, bundle_id: &str| App {
             name: name.into(),
             bundle_id: bundle_id.into(),
         };
-        let apps = vec![
+        let mut apps = vec![
             app("Orchard", "com.example.orchard"),
             app("Passwords", "com.apple.Passwords"),
         ];
+        if self.state().dotted {
+            apps.push(app("Example.com", "com.example.dotted"));
+        }
         Box::pin(async move {
             if is_silent {
                 std::future::pending::<()>().await;
@@ -602,10 +710,17 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         self.before_action()?;
+        if self.state().dotted && app.app == "Example.com" {
+            return Err(Fault::Failed("the iPhone refused to open the app".into()));
+        }
         if self.state().trouble == Trouble::Apps {
             std::future::pending::<()>().await;
         }
-        self.act(format!("open {}", app.app)).await?;
+        let link = app
+            .link
+            .as_ref()
+            .map_or(String::new(), |url| format!(" {url}"));
+        self.act(format!("open {}{link}", app.app)).await?;
         self.takes(|pace| pace.launch).await;
         let mut state = self.state();
         if state.front != Front::Hidden {
@@ -642,8 +757,16 @@ impl Device for Fake {
         Ok(())
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        let mut state = self.state();
+        (state.ready, state.streams) = (false, true);
+        state.shown += 1;
+        Ok(())
+    }
+
     async fn release(&mut self) {
-        self.state().ready = false;
+        let mut state = self.state();
+        (state.ready, state.streams) = (false, false);
     }
 
     fn changes(&mut self) -> Option<Changes> {
@@ -657,6 +780,10 @@ impl Device for Fake {
     fn fronts(&mut self) -> Option<Fronts> {
         let state = self.state();
         state.heard.as_ref().map(watch::Sender::subscribe)
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        false
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -689,13 +816,30 @@ impl Device for Fake {
                 self.act(place("down", at)).await
             }
             Touch::Move(_) => Ok(()),
-            Touch::Up(at) => {
+            Touch::Several(fingers) if fingers.are_down => {
+                let is_down = std::mem::replace(&mut self.state().finger, true);
+                if !is_down {
+                    for at in fingers.at() {
+                        self.act(place("down", *at)).await?;
+                    }
+                }
+                Ok(())
+            }
+            Touch::Up(_) | Touch::Several(_) => {
                 if self.state().trouble == Trouble::Lift {
                     std::future::pending::<()>().await;
                 }
                 let mut state = self.state();
                 state.finger = false;
-                state.actions.push(place("up", at));
+                match touch {
+                    Touch::Several(fingers) => {
+                        let ups = fingers.at().iter().map(|at| place("up", *at));
+                        state.actions.extend(ups);
+                    }
+                    Touch::Down(at) | Touch::Move(at) | Touch::Up(at) => {
+                        state.actions.push(place("up", at));
+                    }
+                }
                 state.is_dark = !state.is_dark;
                 drop(state);
                 self.moves();
@@ -711,7 +855,10 @@ impl Device for Fake {
                 // It writes nothing on its own.
                 return Ok(());
             }
-            self.act(format!("key {usage}")).await
+            self.takes(|pace| pace.touch).await;
+            self.act(format!("key {usage}")).await?;
+            self.moves();
+            Ok(())
         } else {
             self.state().keys.remove(&usage);
             Ok(())

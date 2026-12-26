@@ -17,7 +17,8 @@ ohand invite                                     # in another terminal: a text f
 
 [`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
 
-The server prints its address, such as `https://100.64.0.1:7717/mcp`. Give the text from `ohand invite` to your agent.
+The server says what you can do next, and last its address, such as `https://100.64.0.1:7717/mcp`. In a terminal it speaks
+English or Korean, like the computer. [`ohand certificate`](access.md#https) shows the fingerprint of the certificate. Give the text from `ohand invite` to your agent.
 It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
@@ -30,6 +31,10 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
+  back. It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
+  long a real iPhone stays silent then is not measured yet. An iPhone that is only being prepared, as after a restart, is
+  not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
 ## Who can connect
@@ -68,32 +73,34 @@ not supported.
 
 | Tool | What it does |
 | --- | --- |
-| `iphone_status` | says whether the iPhone can be controlled, and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
+| `iphone_status` | says whether the iPhone can be controlled, [what would stop a task](#before-a-task-that-nobody-watches), and [what was last known about its screen](reference/state.md#for-agents). That is no capture |
 | `iphone_names` | lists [short names](#short-names-and-presets) for apps, and presets |
 | `iphone_screenshot` | takes a picture and gives it a number, the capture |
-| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section) |
-| `iphone_tap` | taps, double-taps or presses for one second, at a point or [by name](#tap-by-name) |
+| `iphone_read_screen` | lists the [texts and buttons](cli.md#read-the-screen) on the screen. The lines have no numbers like `[e5]`, because no tool takes one. It is no capture. `"ids": true` works like `--ids`, and `outline` and `section` [like there](cli.md#section-by-section). `"sizes": true` adds the width and height of everything in points. `choices` gives a [short list](#short-lists), and `"summary": "en"` or `"ko"` [a few sentences](cli.md#in-a-few-sentences) for a user who does not see the screen |
+| `iphone_tap` | taps, double-taps or presses for one second, at a point, [by name](#tap-by-name) or by a number from a [short list](#short-lists) |
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
-| `iphone_open_app` | opens an app by its bundle ID, exact name or short name |
+| `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
+| `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
+| `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
 | `iphone_wait_event` | [waits until something happens](reference/events.md#wait-and-hooks), at most 45 seconds, also while you have control |
 
 A tap at a point, a scroll and text name the capture the agent decided on. It must be the agent's newest one, less than 60 seconds old,
 and the same app must still be in front. Each capture is good for one input. Any input, also from another agent, and
 `ohand take` make earlier captures invalid. A screenshot by another agent does not. Most actions answer with a new
-capture. `iphone_batch` with `"show": false` skips it, which is faster when the agent does not need to look.
+capture. `"answer": "nothing"` skips it, which is faster when the agent does not need to look.
 
-`iphone_open_app`, `iphone_tap` and `iphone_enter_text` answer with what `answer` says: `"picture"` (the default), `"text"` or
-`"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
+`iphone_open_app`, `iphone_tap`, `iphone_scroll`, `iphone_enter_text` and `iphone_batch` answer with what `answer` says: `"picture"` (the default), `"text"`,
+`"choices"` (a [short list](#short-lists)) or `"nothing"`. The text is the one of `iphone_read_screen`, by the same rules and with the number of the screen, so a
 [tap by name](#tap-by-name) can follow without another request. It is read when the screen is still, or after a second.
-When a tap or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
+When a tap, scroll or text brought another app to the front, the answer has no text and says so. A point still needs a capture.
 
 `"small": true` on any action with a picture gives one with a third of the iPhone's width and height, not half. It is less
 than half as much to send, which helps on a slow connection. Small text may be hard to read.
 
 With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
-none of a screen that keeps moving, such as a film. The answer then says why. Text from the screen follows the same rule.
+none of a screen that keeps moving, such as a film. The answer then says why, and that the agent can try again. Text from the screen follows the same rule.
 Of a screen that keeps moving it has what two readings in a row had in common, and says `changing_parts_left_out` when
 something is missing. While nothing watches the screen, text is read twice and only what is the same is given, which is no
 sure proof that nothing else was there.
@@ -118,6 +125,23 @@ The agent needs both permissions, because the answer says what is on the screen.
 do not show the name. After an action that may have arrived, or after the owner had control, reading the whole screen
 with `iphone_read_screen` is enough before the next tap by name.
 
+### Short lists
+
+For agents that should read little:
+
+1. `iphone_read_screen` with `{ "choices": "find a recipe" }` lists at most 12 things that can be tapped now, with
+   numbers.
+2. `iphone_tap` with `{ "pick": 1, "screen": "7f3a9c21-12", "answer": "choices" }` taps the first and answers with the
+   next list instead of a picture. `goal` says what that one is for. Without it, the goal stays the same.
+   A goal has at most 200 characters.
+
+`"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app`, `iphone_scroll` and `iphone_enter_text`.
+
+The [rules of `ohand choices` and `ohand pick`](cli.md#short-choices) apply. A number marked with `!` is refused. If the
+screen says something else by then, nothing is tapped, and the answer has a new list. Each agent can only use the numbers
+that it got itself. A list does not count as having looked at the screen, so after the owner had control the agent reads
+the whole screen first.
+
 If `ohand recents` left the [app switcher](cli.md) open before the server started, there is no picture and no input on
 one until an agent opens an app. The first picture then comes after 2 seconds or more, once the screen has changed and
 is still. If it never changes, open another app.
@@ -134,9 +158,23 @@ An action reports its `outcome`.
 | Value | Meaning | Safe to try again |
 | --- | --- | --- |
 | `sent` | handed to the iPhone, which does not confirm the effect. Look at the screen | - |
-| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look, and correct the text |
+| `partly_sent` | for text: letters went out, but the field does not hold all of the text, or something else. `detail` says more | no. Look. If all of the text is there, go on. If not, correct only what is different |
 | `not_sent` | nothing happened on the iPhone | yes |
 | `unknown` | it may have happened, for example because the connection was lost or you took control | look first |
+
+When a tap, scroll or text was `sent` and the screen looks the same as when the agent last looked, `detail` says so.
+Then the action may have done nothing. This compares a picture with the picture before, and after a tap or scroll also a text with
+the text before, and only when nobody sent another input in between. A text does not show everything, such as the number
+on Calculator's display. A clock that went on makes two pictures different, so an answer
+without this sentence does not mean that something happened. After a tap `detail` can also say that nothing on the screen
+moved within a second.
+
+A batch says it when all of its steps were done, at least one of them was a tap, scroll or text, and the screen at the
+end looks the same. Steps can also be meant to end where they began, so the agent has to judge that itself. A batch does
+not say that nothing moved.
+
+iOS may correct words after they were typed, such as names and commands. Agents are told to look at the text before they
+send it.
 
 If you took control, the answer also has `"reason": "taken_over"`.
 
@@ -145,31 +183,43 @@ dropped and a started one is finished. If you take control, disconnect the agent
 the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
 say that it may still be pressed.
 
-Each agent can have 4 requests waiting or running, and all agents together 32.
+Each agent can have 4 requests waiting or running, and all agents together 32. A request whose turn does not come within
+a minute is given up: an action answers `not_sent`, and nothing of it goes out later. This also counts for your own
+commands while the server runs, except for turning the screen off.
 
 Turning the screen off is not available here yet.
 
-### Where the time goes
+### Before a task that nobody watches
 
-Every answer says how long it took, in milliseconds. Actions have it in `time`, the others in a line of text. It never
-says what was tapped, typed or shown.
+An agent that runs a task on its own can call `iphone_status` first. It asks the iPhone only what is in front and for the
+battery. It does not wake, unlock or tap anything, and does not ask for the list of apps. `iphone` in the answer has the
+facts of `ohand status`, but never an address, a name of a device or an account. What nobody could tell is `unknown`.
 
-| Part | What it is |
+| Field | What it says |
 | --- | --- |
-| `total` | from the arrival of the request until the answer was ready. What the agent measures beyond that is the network |
-| `queue` | waiting for other requests |
-| `front` | asking the iPhone which app is in front |
-| `ready` | getting the iPhone ready for touches or keys |
-| `input` | touches, keys and opening an app |
-| `wait` | pauses, for example between two taps |
-| `picture`, `shrink` | taking a picture, and making it smaller |
-| `other` | anything else, such as the list of apps |
+| `connected` | whether the server reaches the iPhone |
+| `way`, `online` | `direct`, `relay` or `proxy`, and whether Tailscale says that the iPhone is online |
+| `locked`, `battery`, `charging` | the battery is in percent |
+| `developer_mode`, `developer_image` | what every input needs |
+| `answered_ms_ago` | how long ago the iPhone last answered this server anything |
+| `stops` | what would stop a task: `unreachable`, `locked`, `ios_asks`, `low_battery`, `developer_mode_off`, `developer_image_missing` |
+| `cause` | why it cannot be controlled, with one step for you in `next` |
 
-Opening an app also gets the iPhone ready for what comes next, at the same time. So it can take part in `ready`, and the
-sign that the screen is shared appears on the iPhone when an app opens.
+`low_battery` means at most 20 percent, unless the iPhone says that it is charging. A lock can still come later, so an empty
+`stops` is no promise.
 
-A part that took no time is left out. When two things happen at once, only one of them counts. Most of the time usually
-goes into `front`: on a slow connection the iPhone needs a second for each answer.
+### How long it took
+
+Every answer says how long it took, in milliseconds, from the arrival of the request until the answer was ready. Actions
+have it in `time.total`, the others in a line of text. What the agent measures beyond that is the network.
+
+For `iphone_batch`, `step_ms` also has the time of each step in order. The rounds of a step that was repeated count together,
+and quick taps overlap. `null` is a step that did not begin, or whose end is not known.
+
+To see where the time goes, use the same command with `--timing` in a terminal, such as `ohand tap --name OK --timing`.
+Most of it usually goes into asking which app is in front: on a slow connection the iPhone needs a second for each answer.
+Opening an app also gets the iPhone ready for what comes next, at the same time. So the sign that the screen is shared
+appears on the iPhone when an app opens.
 
 ## Short names and presets
 
@@ -178,6 +228,14 @@ The [short names](cli.md#short-names) from `ohand alias` also work for agents, w
 on after you change a name.
 
 - Agents cannot run a preset yet. You run it with `ohand do`.
+- **They see none of [your own presets](cli.md#your-own-presets) until you choose it** for each one, with
+  `ohand preset reveal NAME` in the terminal. Then every agent that you let in sees its name, its app and how many values it
+  takes, and so does the service behind the agent. It does not see the steps. `ohand preset hide NAME` takes it back for the next
+  request, but an agent may remember what it saw.
+- They do not see a preset that was [put away](cli.md#your-own-presets), until it is back in the list.
+- The choice stays when you change the steps. It ends when you remove the preset or save it for another app.
+- An agent that makes a draft with the name of a preset that it cannot see does not hear about that preset. You choose then
+  which of the two to remove.
 - It leaves out what you [protect](access.md#protected-apps), and names for commands, because those can hold text that
   you type.
 - It also leaves out a name that stands for the name of an app instead of a bundle ID, because nobody can tell then
@@ -185,9 +243,25 @@ on after you change a name.
 
 This was only tried with a pretend iPhone.
 
+## Notes about an app
+
+An agent gets [your notes](cli.md#notes-about-an-app) about an app with the first answer that shows this app or says that it was opened.
+
+- **Each agent gets the notes of an app at most once in 12 hours**, so they cost little, and a new chat over the same
+  connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
+  begins again.
+- They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
+- It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
+- An agent does not hear that you have notes for other apps.
+
+**Only tried with a pretend iPhone.**
+
 ## Several steps at once
 
-`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for keypads and other screens the agent knows.
+`iphone_batch` takes 1 to 20 steps and at most 45 seconds. Use it for the keys of Calculator and other screens the agent knows.
+Outside of Calculator, a key with one digit is not tapped by its name, because it may belong to a passcode or a payment. Ask
+the person who has the iPhone to tap it.
 
 ```json
 {
@@ -204,18 +278,52 @@ This was only tried with a pretend iPhone.
 | --- | --- |
 | `tap`, `scroll` | the same as the single tools. The batch then needs `capture`. `tap` takes `x` and `y`, `name` with an optional `type`, or only the `type` of a field without a name |
 | `type` | types into the field that the step before it tapped, or into the one with this `name`. The batch then needs `capture` |
-| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one |
+| `open_app`, `home`, `back` | goes to an app, the Home Screen or the app before this one. `open_app` takes a `link` too |
 | `wait_for_app` | goes on as soon as this app is in front, and stops if it is not in time |
+| `wait_for_name` | goes on as soon as something with this `name`, `type` or both is on the screen, and stops after `seconds`: 5 unless given, at most 10. With 0 it only checks |
+| `if_name` | looks whether something with this `name`, `type` or both is on the screen, and does the steps in `then` or those in `else` |
+| `repeat_until_name` | does its `steps` again and again, such as a scroll, until something with this `name`, `type` or both is on the screen |
 | `pause` | waits up to 10 seconds, for example until an app has drawn itself |
 | `picture` | takes a picture to look at afterwards, at most 3 |
 
-A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another batch of this agent with the same
-name waits or runs. [`ohand runs`](cli.md#routines-that-run-by-the-clock) lists these runs.
+```json
+{ "action": "if_name", "name": "Not now", "then": [{ "action": "tap", "name": "Not now" }] }
+```
 
-The answer has a picture of the end, unless `show` is false. Only that one counts as a look for the next input.
+`if_name` looks once. With `seconds`, at most 10, it waits that long before the name counts as missing. If it is not clear what is on
+the screen, the batch stops and does neither. Each of its steps is checked like any other, and none of them can be another
+`if_name`. It counts as one step, followed by those of `then` and then those of `else`. `left_out` in the answer has the numbers
+of the steps that were not done. If nothing at all had to be done, the outcome is `not_sent` without a `stopped`.
+A `type` needs its tap in the same row of steps.
+
+```json
+{ "action": "repeat_until_name", "name": "Privacy", "steps": [{ "action": "scroll", "direction": "down" }] }
+```
+
+`repeat_until_name` looks before each round, by the same rules. It does at most `times` rounds (5 unless given, up to 10), and none
+begins after `seconds` (20 unless given, up to 40). The batch stops there when the name has not come up. `repeated` in the answer says how many whole rounds
+there were. Its steps only tap by name and take no picture. `done` counts each of them once.
+
+A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another run with the same name waits or
+runs. With `once_per`, such as `"12h"`, nothing is sent either when a run with this name may have done something in that
+time. It can be up to 30 days. These are the names and the rules of
+[`ohand run --name --once-per`](cli.md#routines-that-run-by-the-clock), so your runs, those of this agent and those of
+other agents all count. The agent hears that a run was not its own, but not whose it was. `reason` says why nothing was
+sent:
+
+| `reason` | Meaning |
+| --- | --- |
+| `already_running` | a run with this name waits or runs |
+| `already_done` | it was sent in this time, so there is nothing to do |
+| `run_unclear` | it ended in `unknown` or `partial`, so it may have done something. Look on the iPhone at what the routine changes, and at `ohand runs`. When it is still needed, the agent can send it without `once_per` |
+
+A batch that is refused, for example because you have control, does not use up its name.
+
+The answer has a picture of the end, or what `answer` says. Only that picture counts as a look for the next input at a point.
 
 - **It ends at the first step that fails**, and also at the lock screen or an app that is not expected. `done` counts the
-  finished steps, and `stopped` names the next one with its outcome and the reason. Nothing is repeated or taken back.
+  finished steps, and `stopped` names the next one with its outcome and the reason. `more_uncertain` there says how many
+  quick taps right after it may have reached the iPhone too. Nothing is repeated or taken back.
 - `outcome` can also be `partly_sent`: the first steps were done, or only a part of a text. Nothing after the step in
   `stopped` reached the iPhone.
 - `type` waits until the field that was tapped has the cursor and the keyboard is on the screen, and stops when they do not
@@ -237,6 +345,9 @@ The answer has a picture of the end, unless `show` is false. Only that one count
   at `No` beside a question about keeping or saving something, and at keys that send a text, such as `return`. `Search` is allowed.
   No list knows every name, and a button can have only the name of a picture, such as `arrow.up`. Those are tapped. For a button that opens a field, give `type` the `name` of that field.
   This was only tried with a pretend iPhone.
+- `wait_for_name` reads the screen again and again, by the rules of a tap by name: the same permissions, only in the app
+  that is expected, and never in a protected one. It also counts a button that is turned off, and does not mind if several have the name. This was only tried
+  with a pretend iPhone.
 - The activity log has one entry for each batch, with the number of steps that were done.
 
 ## Install
@@ -251,6 +362,8 @@ scripts/install.sh --autostart               # needs an iPhone saved with ohand 
 scripts/install.sh --remove-autostart
 scripts/install.sh --uninstall
 ```
+
+On Windows, write `powershell -ExecutionPolicy Bypass -File` before each of these when it refuses to run scripts:
 
 ```powershell
 scripts\install.ps1

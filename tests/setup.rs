@@ -21,7 +21,9 @@ use orchardhand::{
             self, News, World,
             words::{Language, Line, Words},
         },
+        versions,
         way::{Iphone, Tailnet},
+        zones::{Area, Zone, Zones},
     },
     pair::{Event, NOBODY, TOO_MANY},
     phone::{Error, Result},
@@ -454,14 +456,17 @@ async fn goes_on_by_itself_from_nothing_to_the_end() {
         world.lines(),
         [
             Line::Hello,
+            Line::LooksForNew,
             Line::TailscaleMissing,
             Line::Noticing,
             Line::TailscaleOff,
             Line::NoIphone,
             Line::Offline,
             Line::SameWifi,
+            Line::OpenMenu,
             Line::Choose,
             Line::PasscodeOnIphone,
+            Line::NotThere,
             Line::Digits,
             Line::Paired,
             Line::NotTyped,
@@ -494,16 +499,20 @@ async fn return_says_the_present_thing_again() {
         .replace([5, 10, 5, 15, 10].map(seconds).into());
     assert!(world.run(&folder).await);
     let said = world.said.borrow();
-    let said: Vec<_> = said[1..]
+    let said: Vec<_> = said[2..]
         .iter()
         .map(|w| w.told_in(Language::English, "ohand"))
         .collect();
     let begins = [
         "Now pair",
         "On the iPhone, open",
+        "In the list of other devices",
         "If the iPhone asks for its passcode",
+        "If a menu or the button is not there",
+        "If there is no list of devices",
         "Now pair",
         "On the iPhone, open",
+        "In the list of other devices",
         "If the iPhone asks for its passcode",
         "Type these six digits on the iPhone: 1, 1, 1, 1, 1, 1.",
         "The digits are 1, 1, 1, 1, 1, 1.",
@@ -689,8 +698,42 @@ async fn gives_hints_while_no_iphone_comes() {
     world.cable.replace([false, true, true].into());
     assert!(world.run(&folder).await);
     let after = [Line::Trust, Line::CableAgain, Line::Shown];
-    assert_eq!(world.lines()[7..10], after, "{:?}", world.lines());
+    assert_eq!(world.lines()[10..13], after, "{:?}", world.lines());
     assert_eq!(world.cable.borrow().len(), 1, "it is asked no more");
+}
+
+/// Nobody who finds no button should have to wait for the hints.
+#[tokio::test(start_paused = true)]
+async fn return_says_at_once_what_helps_before_there_are_digits() {
+    let folder = Folder::new();
+    let code = Event::Code("123456".into());
+    let world = Pretend::ready().there().during_the_pairing([(30, code)]);
+    world.presses.replace([5, 5, 5, 5].map(seconds).into());
+    // Long before its time.
+    world.cable.replace([true].into());
+    assert!(world.run(&folder).await);
+    let steps = [
+        Line::SameWifi,
+        Line::OpenMenu,
+        Line::Choose,
+        Line::PasscodeOnIphone,
+    ];
+    let mut expected = steps.to_vec();
+    expected.push(Line::NotThere);
+    expected.push(Line::DeveloperModeFirst);
+    expected.extend(steps);
+    expected.push(Line::DeveloperModeMissing);
+    expected.extend(steps);
+    let lines = world.lines();
+    assert_eq!(lines[2..2 + expected.len()], expected);
+    for line in [
+        Line::DeveloperModeFirst,
+        Line::DeveloperModeMissing,
+        Line::Shown,
+        Line::OtherWifi,
+    ] {
+        assert_eq!(world.count(line), 1, "{line:?}");
+    }
 }
 
 /// Someone may need longer than any limit.
@@ -700,7 +743,19 @@ async fn waits_for_a_pairing_until_it_is_stopped() {
     world.pairing_fails.set(true);
     assert!(!world.run(&folder).await);
     assert_eq!(world.pairs.get(), 1);
-    assert_eq!(world.lines().len(), 7, "{:?}", world.lines());
+    assert_eq!(world.lines().len(), 10, "{:?}", world.lines());
+}
+
+#[tokio::test(start_paused = true)]
+async fn says_that_it_looks_for_new_versions_only_while_it_does() {
+    for on in [true, false] {
+        let folder = Folder::new();
+        versions::switch(&folder.0, on).unwrap();
+        let world = Pretend::ready().there();
+        world.pairing_fails.set(true);
+        assert!(!world.run(&folder).await);
+        assert_eq!(world.count(Line::LooksForNew), usize::from(on));
+    }
 }
 
 /// A sleeping iPhone is asked less and less often, but never given up.
@@ -778,6 +833,7 @@ async fn reminds_once_and_then_stays_quiet() {
     assert!(!world.run(&folder).await);
     let lines = [
         Line::Hello,
+        Line::LooksForNew,
         Line::Offline,
         Line::Noticing,
         Line::StillWaiting,
@@ -1122,6 +1178,30 @@ async fn a_new_address_needs_no_new_pairing() {
     assert!(now.pairing_file.ends_with("mine.plist"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_new_address_names_the_parts_that_are_off_limits_only_at_the_old_one() {
+    let folder = Folder::new();
+    save(&folder, SECOND);
+    let area = Area {
+        left: 0.1,
+        top: 0.1,
+        right: 0.2,
+        bottom: 0.2,
+        is_off_limits: true,
+    };
+    let app = "com.example.shop".into();
+    let old = saved(&folder);
+    Zones::change(&folder.0, |zones| {
+        zones.add(&old, "buy", Zone { app, area })
+    })
+    .unwrap();
+    let world = Pretend::ready();
+    assert!(world.run(&folder).await);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert_eq!(world.count(Line::ZonesLeftBehind), 1);
+    assert!(world.heard("buy in com.example.shop"), "{:?}", world.said);
+}
+
 #[tokio::test]
 async fn what_was_measured_goes_when_another_address_is_saved() {
     let folder = Folder::new();
@@ -1268,6 +1348,19 @@ async fn a_saved_iphone_stays_the_one() {
     let world = Pretend::new(Tailnet::Off);
     assert!(world.run(&folder).await);
     assert!(saved(&folder) == proxied);
+}
+
+/// Without a Tailscale command, only the iPhone shows that Tailscale is on again.
+#[tokio::test(start_paused = true)]
+async fn goes_on_when_tailscale_is_on_again_but_has_no_command() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend::new(Tailnet::Unknown)
+        .there()
+        .refuse("not_connected", "Tailscale is not running here");
+    assert!(world.run(&folder).await);
+    assert!(world.heard("Tailscale is off on this computer"));
+    assert_eq!(world.looks.get(), 2);
 }
 
 #[tokio::test(start_paused = true)]

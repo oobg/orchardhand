@@ -26,7 +26,7 @@ use subtle::ConstantTimeEq;
 
 use super::{invite, journal, private, shortcut};
 use crate::{
-    cli::way::Computer,
+    cli::{way::Computer, why},
     phone::{Error, Result},
 };
 
@@ -68,11 +68,18 @@ const ASKING: usize = 60;
 const NEW_CLIENTS_FROM_ONE_DEVICE: usize = 10;
 const MAX_CLIENTS: usize = 100;
 
+/// The only app that agents may open while it is protected, see [`State::guide`].
+pub const SETTINGS: &str = "com.apple.Preferences";
+
+pub(crate) fn is_guided(guided: &BTreeSet<String>, bundle_id: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case(SETTINGS) && has(guided, bundle_id)
+}
+
 /// Apps that are protected until the owner removes them.
-const RECOMMENDED: &[&str] = &[
+pub(crate) const RECOMMENDED: &[&str] = &[
     // Passwords and settings
     "com.apple.Passwords",
-    "com.apple.Preferences",
+    SETTINGS,
     "com.1password.1password",
     "com.8bit.bitwarden",
     "com.dashlane.dashlanephonefinal",
@@ -161,6 +168,20 @@ impl Rights {
             (true, false) => "see the screen",
             (false, true) => "control the iPhone: tap, scroll, type, open apps",
             (false, false) => "nothing",
+        }
+    }
+
+    /// The end of a sentence about an app.
+    pub fn in_korean(self) -> &'static str {
+        match (self.read, self.control) {
+            (true, true) => {
+                "화면을 보고 조작할 수 있습니다. 누르기, 넘기기, 글자 입력, 앱 열기를 할 수 있습니다"
+            }
+            (true, false) => "화면을 볼 수 있습니다",
+            (false, true) => {
+                "아이폰을 조작할 수 있습니다. 누르기, 넘기기, 글자 입력, 앱 열기를 할 수 있습니다"
+            }
+            (false, false) => "아무것도 할 수 없습니다",
         }
     }
 
@@ -442,6 +463,10 @@ pub struct State {
     #[serde(default, skip_serializing, rename = "trust_captures")]
     _trust_captures: IgnoredAny,
     pub protected: BTreeSet<String>,
+    /// Protected apps that agents may still open for the owner. They only get what
+    /// [`crate::guide`] tells. Older versions do not know it, so it is only there when needed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    guided: BTreeSet<String>,
     /// Goes up when the owner disconnects everyone. Whatever was approved before
     /// is worth nothing then.
     generation: u64,
@@ -472,6 +497,7 @@ impl Default for State {
             counted: BTreeSet::new(),
             _trust_captures: IgnoredAny,
             protected: RECOMMENDED.iter().map(|id| (*id).to_owned()).collect(),
+            guided: BTreeSet::new(),
             generation: 0,
             asking: BTreeMap::new(),
             invitations: BTreeMap::new(),
@@ -482,6 +508,17 @@ impl Default for State {
             elsewhere: BTreeMap::new(),
         }
     }
+}
+
+/// iOS does not tell capital letters in a bundle ID apart.
+pub fn has(apps: &BTreeSet<String>, bundle_id: &str) -> bool {
+    apps.iter().any(|id| id.eq_ignore_ascii_case(bundle_id))
+}
+
+fn remove(apps: &mut BTreeSet<String>, bundle_id: &str) -> bool {
+    let before = apps.len();
+    apps.retain(|id| !id.eq_ignore_ascii_case(bundle_id));
+    before != apps.len()
 }
 
 /// What it means for the agents that were connected.
@@ -554,16 +591,40 @@ impl State {
         is_found
     }
 
-    fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
+    /// Also those for other iPhones.
+    pub fn all_connections(&self) -> impl Iterator<Item = (&String, &Connection)> {
         self.connections
             .iter()
             .chain(self.elsewhere.values().flatten())
     }
 
     pub fn is_protected(&self, bundle_id: &str) -> bool {
-        self.protected
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+        has(&self.protected, bundle_id)
+    }
+
+    /// Whether agents may open it. For a protected app that is all they may do, and it is
+    /// only possible for Settings, whatever the file says.
+    pub fn may_open(&self, bundle_id: &str) -> bool {
+        !self.is_protected(bundle_id) || is_guided(&self.guided, bundle_id)
+    }
+
+    /// Agents can do nothing with it from now on, not even open it.
+    pub fn protect(&mut self, bundle_id: String) {
+        remove(&mut self.guided, &bundle_id);
+        self.protected.insert(bundle_id);
+    }
+
+    /// Agents may open it for the owner from now on, and nothing else.
+    pub fn guide(&mut self, bundle_id: &str) {
+        self.unprotect(bundle_id);
+        self.protected.insert(bundle_id.to_owned());
+        self.guided.insert(bundle_id.to_owned());
+    }
+
+    /// `false` when it was not protected.
+    pub fn unprotect(&mut self, bundle_id: &str) -> bool {
+        remove(&mut self.guided, bundle_id);
+        remove(&mut self.protected, bundle_id)
     }
 
     /// Whether the owner has control.
@@ -1181,7 +1242,7 @@ pub fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-pub(super) fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("this computer has no source of randomness");
     bytes
@@ -1244,11 +1305,9 @@ impl Marks {
             let mark = dir.join(Self::FOLDER).join(name);
             match fs::remove_file(&mark) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(Error::Invalid(format!(
-                        "you still have control, because {} cannot be deleted: {e}. Delete it \
-                         yourself, and run `ohand give` again",
-                        mark.display()
-                    )));
+                    return Err(
+                        why::MARK_STAYS.error(&[&mark.display().to_string(), &e.to_string()])
+                    );
                 }
                 _ => {}
             }
@@ -1422,11 +1481,19 @@ impl Store {
     pub(super) fn take(&self) -> Result<Taken> {
         let had_control = self.read().is_ok_and(|state| state.is_taken());
         match self.update_within(TAKING, |state| state.take()) {
-            Ok(_) => Ok(Taken {
-                count: self.read().ok().map(|state| state.takes()),
-                is_new: !had_control,
-                trouble: None,
-            }),
+            Ok((takes, is_new)) => {
+                let is_new = is_new && !had_control;
+                Ok(Taken {
+                    count: self.read().ok().map(|state| state.takes()),
+                    is_new,
+                    // Not what is read afterwards: the owner may have taken it since.
+                    known: is_new.then(|| Known {
+                        marks: Marks::default(),
+                        takes,
+                    }),
+                    trouble: None,
+                })
+            }
             Err(why) => self.take_by_mark(why),
         }
     }
@@ -1439,6 +1506,7 @@ impl Store {
         Ok(Taken {
             count: self.read().ok().map(|state| state.takes()),
             is_new: !had_control,
+            known: None,
             trouble: Some(why),
         })
     }
@@ -1465,13 +1533,7 @@ impl Store {
             state.count(&known.marks);
             Some(state.give())
         })?;
-        let again = || {
-            Error::Invalid(
-                "you took control again meanwhile, so you still have it. Run `ohand give` once \
-                 more to return it"
-                    .into(),
-            )
-        };
+        let again = || why::TAKEN_AGAIN.error(&[]);
         let given = given.ok_or_else(again)?;
         known.marks.remove(&self.dir)?;
         if self.marks()?.are_there() {
@@ -1543,7 +1605,7 @@ impl Store {
         self.dir.join(STATE)
     }
 
-    fn load_locked(&self, lock: &fs::File) -> Result<State> {
+    pub(super) fn load_locked(&self, lock: &fs::File) -> Result<State> {
         self.parse(self.whole_locked(lock, STATE))
     }
 
@@ -1593,6 +1655,9 @@ impl Store {
 pub(super) struct Taken {
     pub count: Option<u64>,
     pub is_new: bool,
+    /// Only this take, to return it. `None` when the owner had control already, or when
+    /// only a mark says that they have it.
+    pub known: Option<Known>,
     pub trouble: Option<Error>,
 }
 
@@ -1632,6 +1697,17 @@ mod tests {
             until: APPROVAL_LIFE,
             given: None,
         }
+    }
+
+    #[test]
+    fn only_settings_can_be_opened_while_it_is_protected() {
+        let mut state = State::default();
+        for app in [SETTINGS, "com.apple.Passwords"] {
+            state.guide(app);
+        }
+        let state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(state.is_protected(SETTINGS) && state.may_open("com.apple.preferences"));
+        assert!(!state.may_open("com.apple.Passwords"));
     }
 
     #[test]

@@ -3,13 +3,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Reading, Say,
-    Touch, TreeReading,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
+    Reading, Say, Touch, TreeReading, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -20,44 +19,42 @@ enum Phase {
     Picture,
     Ready,
     Front,
+    Shrink,
     Other,
 }
 
-/// Milliseconds. The parts add up to the total, apart from rounding.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+/// Milliseconds. The parts add up to the total, apart from rounding. An agent only gets the
+/// total, because nothing it does depends on the parts.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Times {
     /// From the arrival of the request until its answer was ready. The rest of what
     /// you measure is the network.
     pub total: u64,
     /// Until it was its turn.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub queue: u64,
     /// Asking the iPhone which app is in front.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub front: u64,
     /// Getting the iPhone ready for touches or keys.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub ready: u64,
     /// Touches, keys and opening apps.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub input: u64,
     /// Pauses, such as between two taps or until the screen is still.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub wait: u64,
     /// Taking pictures.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub picture: u64,
     /// Making pictures smaller.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip)]
     pub shrink: u64,
-    /// Everything else that the iPhone was asked, such as its list of apps.
-    #[serde(skip_serializing_if = "is_zero")]
+    /// Everything else that the iPhone was asked: mostly reading the screen, also to see where
+    /// text goes, and the list of apps.
+    #[serde(skip)]
     pub other: u64,
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
-fn is_zero(ms: &u64) -> bool {
-    *ms == 0
 }
 
 fn ms(time: Duration) -> u64 {
@@ -65,30 +62,14 @@ fn ms(time: Duration) -> u64 {
 }
 
 impl Times {
-    /// Adds what came after the work on the iPhone.
-    pub fn finish(&mut self, shrink: Duration, total: Duration) {
-        self.shrink = ms(shrink);
+    /// Until the answer was ready for the agent.
+    pub fn finish(&mut self, total: Duration) {
         self.total = ms(total);
     }
 
     /// For answers that are only text.
     pub fn line(&self) -> String {
-        let parts = [
-            ("queue", self.queue),
-            ("front", self.front),
-            ("ready", self.ready),
-            ("input", self.input),
-            ("wait", self.wait),
-            ("picture", self.picture),
-            ("shrink", self.shrink),
-            ("other", self.other),
-        ];
-        let parts = parts.iter().filter(|(_, ms)| *ms > 0);
-        let parts: Vec<_> = parts.map(|(name, ms)| format!("{name} {ms}")).collect();
-        match parts.as_slice() {
-            [] => format!("Time: {} ms", self.total),
-            parts => format!("Time: {} ms ({})", self.total, parts.join(", ")),
-        }
+        format!("Time: {} ms", self.total)
     }
 }
 
@@ -98,6 +79,8 @@ struct Log {
     is_on: bool,
     spans: Vec<(Phase, Instant, Instant)>,
     launched: Option<Instant>,
+    /// When the iPhone last answered, also between requests.
+    answered: Option<Instant>,
 }
 
 /// Hears from [`Timed`] what the iPhone is asked to do.
@@ -113,6 +96,7 @@ impl Clock {
     pub fn start(&self) {
         *self.log() = Log {
             is_on: true,
+            answered: self.answered(),
             ..Log::default()
         };
     }
@@ -120,6 +104,18 @@ impl Clock {
     /// When this request last opened an app.
     pub fn launched(&self) -> Option<Instant> {
         self.log().launched
+    }
+
+    /// When the iPhone last answered anything, for whomever it was asked.
+    pub fn answered(&self) -> Option<Instant> {
+        self.log().answered
+    }
+
+    fn hears<T>(&self, answer: Result<T, Fault>) -> Result<T, Fault> {
+        if answer.is_ok() {
+            self.log().answered = Some(Instant::now());
+        }
+        answer
     }
 
     /// Ends the request that came at `came` and had its turn at `began`.
@@ -130,6 +126,11 @@ impl Clock {
             std::mem::take(&mut log.spans)
         };
         split(came, began, Instant::now(), &spans)
+    }
+
+    /// Pictures are being made smaller until what this gives is dropped.
+    pub fn shrinking(&self) -> impl Drop + use<> {
+        self.begin(Phase::Shrink)
     }
 
     fn begin(&self, phase: Phase) -> Running {
@@ -172,14 +173,14 @@ fn split(
         .collect();
     edges.sort_unstable();
     edges.dedup();
-    let mut sums = [Duration::ZERO; 6];
+    let mut sums = [Duration::ZERO; 7];
     for edge in edges.windows(2) {
         let (from, to) = (edge[0], edge[1]);
         let running = spans.iter().filter(|(_, a, b)| *a <= from && *b >= to);
         let phase = running.map(|(phase, ..)| *phase).min();
-        sums[phase.map_or(5, |phase| phase as usize)] += to - from;
+        sums[phase.map_or(6, |phase| phase as usize)] += to - from;
     }
-    let [input, picture, ready, front, other, wait] = sums.map(ms);
+    let [input, picture, ready, front, shrink, other, wait] = sums.map(ms);
     Times {
         total: ms(end - came),
         queue: ms(began - came),
@@ -188,7 +189,7 @@ fn split(
         input,
         wait,
         picture,
-        shrink: 0,
+        shrink,
         other,
     }
 }
@@ -224,6 +225,10 @@ impl<C: Connect> Connect for Timed<C> {
         let inner = self.inner.connect(say).await?;
         Ok(Timed::new(inner, self.clock.clone()))
     }
+
+    fn film(&self) -> Option<Film> {
+        self.inner.film()
+    }
 }
 
 impl<D: Device> Device for Timed<D> {
@@ -231,9 +236,14 @@ impl<D: Device> Device for Timed<D> {
         let answer = self.inner.ask_front();
         let running = self.clock.begin(Phase::Front);
         Box::pin(async move {
-            let _running = running;
-            answer.await
+            let running = running;
+            running.clock.hears(answer.await)
         })
+    }
+
+    /// Nobody waits for it, so it takes no time.
+    fn ask_power(&mut self) -> Powering {
+        self.inner.ask_power()
     }
 
     fn read(&mut self) -> Reading {
@@ -254,13 +264,17 @@ impl<D: Device> Device for Timed<D> {
         })
     }
 
+    async fn clear(&mut self) {
+        self.inner.clear().await;
+    }
+
     async fn finish(&mut self) {
         self.inner.finish().await;
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
         let _running = self.clock.begin(Phase::Picture);
-        self.inner.capture().await
+        self.clock.hears(self.inner.capture().await)
     }
 
     fn apps(&mut self) -> Listing {
@@ -279,6 +293,10 @@ impl<D: Device> Device for Timed<D> {
         result
     }
 
+    async fn show(&mut self) -> Result<(), Fault> {
+        self.inner.show().await
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let _running = self.clock.begin(Phase::Ready);
         self.inner.arm(input).await
@@ -293,6 +311,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.changes()
     }
 
+    fn works(&mut self, is_busy: bool) {
+        self.inner.works(is_busy);
+    }
+
     fn is_flickering(&mut self) -> bool {
         self.inner.is_flickering()
     }
@@ -304,7 +326,7 @@ impl<D: Device> Device for Timed<D> {
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         self.hold();
         let result = self.inner.touch(touch).await;
-        if matches!(touch, Touch::Up(_)) {
+        if touch.is_up() {
             self.held = None;
         }
         result
@@ -317,6 +339,10 @@ impl<D: Device> Device for Timed<D> {
             self.held = None;
         }
         result
+    }
+
+    fn is_reading_stuck(&self) -> bool {
+        self.inner.is_reading_stuck()
     }
 
     fn has_emoji_keyboard(&self) -> bool {
@@ -365,6 +391,7 @@ mod tests {
             (Phase::Input, at(800), at(850)),
             (Phase::Front, at(840), at(900)),
             (Phase::Picture, at(900), at(1400)),
+            (Phase::Shrink, at(1420), at(1490)),
         ];
         let times = split(came, at(100), at(1500), &spans);
         let expected = Times {
@@ -373,15 +400,17 @@ mod tests {
             front: 50 + 200 + 50,
             ready: 300,
             input: 50,
-            wait: 50 + 100 + 100,
+            wait: 50 + 100 + 20 + 10,
             picture: 500,
-            shrink: 0,
+            shrink: 70,
             other: 0,
         };
         assert_eq!(times, expected);
+        // An agent only gets the total.
+        assert_eq!(times.line(), "Time: 1500 ms");
         assert_eq!(
-            times.line(),
-            "Time: 1500 ms (queue 100, front 300, ready 300, input 50, wait 250, picture 500)"
+            serde_json::json!(times),
+            serde_json::json!({ "total": 1500 })
         );
         assert_eq!(Times::default().line(), "Time: 0 ms");
     }

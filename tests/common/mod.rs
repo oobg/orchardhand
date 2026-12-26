@@ -42,6 +42,8 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    /// What the question about the app in front gets instead of an answer.
+    pub no_front: Option<Fault>,
     pub power: Power,
     /// How long it takes to say that.
     pub power_time: Duration,
@@ -79,16 +81,22 @@ pub struct Phone {
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
+    /// What the app does whenever a finger was lifted.
+    pub on_lift: Option<OnLift>,
     pub keys: usize,
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
     pub launched: Vec<String>,
     /// Names of more apps that are installed.
     pub others: Vec<String>,
+    /// It refuses to open an app that is not in the list.
+    pub knows_its_apps: bool,
     /// Opening an app does nothing until the Home button is pressed.
     pub stuck: bool,
     /// The iPhone refuses to open an app.
     pub refuses: bool,
+    /// It does so once the Home button was pressed.
+    pub refuses_after_home: bool,
     /// The Home button does nothing.
     pub ignores_home: bool,
     /// How long after it was asked for another app covers the screen. `None` when
@@ -107,13 +115,24 @@ pub struct Phone {
     changes: watch::Sender<Scene>,
 }
 
+pub type OnLift = Box<dyn FnMut(&mut Phone) + Send>;
+
 impl Phone {
+    fn more_apps(&self) -> Vec<App> {
+        let app = |(name, n): (&String, usize)| App {
+            name: name.clone(),
+            bundle_id: format!("com.example.other{n}"),
+        };
+        self.others.iter().zip(1..).map(app).collect()
+    }
+
     /// From now on something on the screen always moves.
     pub fn moves(&mut self) {
         self.reacts = false;
         self.changes.send_replace(Scene {
             is_still: false,
             changed: None,
+            ..Scene::default()
         });
     }
 
@@ -122,6 +141,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: false,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 
@@ -129,6 +149,7 @@ impl Phone {
         self.changes.send_replace(Scene {
             is_still: true,
             changed: Some(Instant::now()),
+            ..Scene::default()
         });
     }
 }
@@ -142,6 +163,7 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            no_front: None,
             power: Power::default(),
             power_time: Duration::ZERO,
             front_time: Duration::ZERO,
@@ -165,12 +187,15 @@ impl Fake {
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
+            on_lift: None,
             keys: 0,
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
+            knows_its_apps: false,
             stuck: false,
             refuses: false,
+            refuses_after_home: false,
             ignores_home: false,
             covers_after: Some(Duration::ZERO),
             banner_after: None,
@@ -181,6 +206,7 @@ impl Fake {
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
+                ..Scene::default()
             }),
         })))
     }
@@ -218,6 +244,7 @@ impl Fake {
                 phone.changes.send_replace(Scene {
                     is_still: false,
                     changed: Some(Instant::now()),
+                    ..Scene::default()
                 });
             } else if phone.changes.borrow().is_still {
                 phone.stops_moving();
@@ -242,7 +269,7 @@ impl Fake {
 
     /// Whether a finger is still down.
     pub fn is_held(&self) -> bool {
-        !matches!(self.at().touches.last(), None | Some(Touch::Up(_)))
+        self.at().touches.last().is_some_and(|touch| !touch.is_up())
     }
 }
 
@@ -296,11 +323,12 @@ impl Device for Fake {
     fn ask_front(&mut self) -> Asking {
         let (front, time) = {
             let phone = self.at();
-            (phone.front.clone(), phone.front_time)
+            let front = phone.no_front.clone().map_or(Ok(phone.front.clone()), Err);
+            (front, phone.front_time)
         };
         Box::pin(async move {
             sleep(time).await;
-            Ok(front)
+            front
         })
     }
 
@@ -343,6 +371,7 @@ impl Device for Fake {
                         phone.changes.send_replace(Scene {
                             is_still: true,
                             changed: Some(Instant::now()),
+                            ..Scene::default()
                         });
                         for frame in tree.elements.iter_mut().filter_map(|e| e.frame.as_mut()) {
                             frame[1] += phone.trees as f64;
@@ -353,6 +382,8 @@ impl Device for Fake {
             }
         })
     }
+
+    async fn clear(&mut self) {}
 
     async fn finish(&mut self) {}
 
@@ -376,10 +407,7 @@ impl Device for Fake {
             name: name.into(),
             bundle_id: id.into(),
         };
-        let others = self.at().others.clone();
-        let mut apps: Vec<App> = (others.iter().zip(1..))
-            .map(|(name, n)| app(name, &format!("com.example.other{n}")))
-            .collect();
+        let mut apps = self.at().more_apps();
         apps.extend([
             app("Notes", APP),
             app("Bank", BANK),
@@ -400,7 +428,10 @@ impl Device for Fake {
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         let mut phone = self.at();
-        if phone.refuses {
+        let is_there = |id: &str| {
+            [APP, BANK].contains(&id) || phone.more_apps().iter().any(|a| a.bundle_id == id)
+        };
+        if phone.refuses || phone.knows_its_apps && !is_there(&app.app) {
             return Err(Fault::Failed("refused".into()));
         }
         phone.launched.push(app.app.clone());
@@ -432,11 +463,17 @@ impl Device for Fake {
             if std::mem::take(&mut phone.breaks) {
                 return Err(Fault::Lost("cut".into()));
             }
-            if phone.keeps_finger && matches!(touch, Touch::Up(_)) {
+            if phone.keeps_finger && touch.is_up() {
                 return Err(Fault::Failed("no answer".into()));
             }
             phone.touches.push(touch);
-            if phone.reacts && matches!(touch, Touch::Up(_)) {
+            if touch.is_up()
+                && let Some(mut on_lift) = phone.on_lift.take()
+            {
+                on_lift(&mut phone);
+                phone.on_lift = Some(on_lift);
+            }
+            if phone.reacts && touch.is_up() {
                 let changes = phone.changes.clone();
                 // As fast as a real one.
                 tokio::spawn(async move {
@@ -444,6 +481,7 @@ impl Device for Fake {
                     changes.send_replace(Scene {
                         is_still: true,
                         changed: Some(Instant::now()),
+                        ..Scene::default()
                     });
                 });
             }
@@ -478,6 +516,10 @@ impl Device for Fake {
         None
     }
 
+    fn is_reading_stuck(&self) -> bool {
+        false
+    }
+
     fn has_emoji_keyboard(&self) -> bool {
         false
     }
@@ -489,6 +531,7 @@ impl Device for Fake {
             Button::Home if down && !phone.ignores_home => {
                 phone.front = Front::Home;
                 phone.stuck = false;
+                phone.refuses |= phone.refuses_after_home;
                 drop(phone);
                 self.cover();
             }
@@ -527,12 +570,27 @@ impl Folder {
             state.take();
         }
         state.protected = apps.iter().map(|id| (*id).to_owned()).collect();
-        let text = serde_json::to_vec(&state).unwrap();
-        // Renamed into place, as `ohand` does it.
-        let new = self.0.join("state.new");
-        std::fs::write(&new, text).unwrap();
-        std::fs::rename(new, self.0.join("state.json")).unwrap();
+        self.write(&state);
     }
+
+    /// Agents may open this one and read a part of it.
+    pub fn guide(&self, app: &str) {
+        let mut state = orchardhand::serve::state::State::default();
+        state.guide(app);
+        self.write(&state);
+    }
+
+    fn write(&self, state: &orchardhand::serve::state::State) {
+        write_state(&self.0, state);
+    }
+}
+
+/// Renamed into place, as `ohand` does it. A process that runs could read half of a file
+/// that is written directly.
+pub fn write_state(dir: &std::path::Path, state: &orchardhand::serve::state::State) {
+    let new = dir.join("state.new");
+    std::fs::write(&new, serde_json::to_vec(state).unwrap()).unwrap();
+    std::fs::rename(new, dir.join("state.json")).unwrap();
 }
 
 /// Writes a pairing file for an iPhone that does not exist.
@@ -554,6 +612,7 @@ pub fn ohand(folder: &Folder) -> std::process::Command {
     for name in [
         "OHAND_HOST",
         "OHAND_PAIRING_FILE",
+        "OHAND_PLAIN",
         "OHAND_PROXY",
         "OHAND_RUNNER",
     ] {
@@ -622,4 +681,17 @@ pub async fn run(folder: &Folder, args: &[&str]) -> Output {
 
 pub fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
+}
+
+/// A gray screen that can be read as a picture.
+pub fn screen(gray: u8) -> Vec<u8> {
+    let (width, height) = (600, 1300);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let data = vec![gray; (width * height) as usize];
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    png
 }

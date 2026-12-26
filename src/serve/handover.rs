@@ -22,10 +22,11 @@ use uuid::Uuid;
 use super::{
     invite, journal, private,
     state::{Keys, Known, Marks, Rights, STATE, State, Store, Taken},
+    view,
 };
 use crate::{
     aloud::warn,
-    cli::setup::words::Line,
+    cli::{setup::words::Line, why},
     phone::{Error, Result},
 };
 
@@ -60,6 +61,9 @@ pub struct Take {
     /// Why the settings could not be changed. The owner has control all the same, and
     /// cannot return it before that is solved.
     pub trouble: Option<Error>,
+    /// Returns only this take. `None` when the owner had control already, or when the
+    /// settings could not be changed.
+    pub returns: Option<Returns>,
     /// The answer that was there before.
     earlier: Option<Uuid>,
 }
@@ -112,7 +116,7 @@ pub fn serve(store: &Store) -> Result<Running> {
         let state = store.lock(true)?;
         match file.try_lock() {
             Ok(()) => {
-                for old in [FILE, invite::FILE] {
+                for old in [FILE, invite::FILE, view::FILE] {
                     forget(store, old)?;
                 }
                 return Ok(Running(file));
@@ -330,11 +334,11 @@ pub(super) fn take_to_invite(
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) if begin.elapsed() < INVITING => sleep(POLL),
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(Error::Invalid(format!(
-                    "nobody was invited, because another program keeps {} locked. End it and try \
-                     again",
-                    store.dir().join(INVITING_LOCK).display()
-                )));
+                return Err(why::INVITING_LOCKED.error(&[&store
+                    .dir()
+                    .join(INVITING_LOCK)
+                    .display()
+                    .to_string()]));
             }
             Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
@@ -344,6 +348,7 @@ pub(super) fn take_to_invite(
     let taken = Taken {
         count: Some(count),
         is_new,
+        known: None,
         trouble: None,
     };
     Ok(Inviting {
@@ -386,6 +391,7 @@ fn note(store: &Store, from: &str, earlier: Option<Uuid>, taken: Taken) -> Take 
     Take {
         count: taken.count.unwrap_or_default(),
         trouble: taken.trouble,
+        returns: taken.known.map(Returns),
         earlier,
     }
 }
@@ -398,6 +404,10 @@ const BETWEEN: Duration = Duration::from_millis(30);
 /// Whether the owner has control. `None` when that cannot be read. When there is no
 /// state, commands go on with the defaults.
 fn has_control(dir: &Path) -> Option<bool> {
+    has_control_after(dir, || sleep(BETWEEN))
+}
+
+fn has_control_after(dir: &Path, mut pause: impl FnMut()) -> Option<bool> {
     let look = || {
         let is_marked = Marks::read(dir).ok()?.are_there();
         let state = match fs::read(dir.join(STATE)) {
@@ -412,7 +422,7 @@ fn has_control(dir: &Path) -> Option<bool> {
         if known.is_some() {
             return known;
         }
-        sleep(BETWEEN);
+        pause();
     }
     look()
 }
@@ -461,6 +471,15 @@ fn given(store: &Store, known: &Known) -> Result<bool> {
         owner_did(store, "control.returned", "ok");
     }
     Ok(given)
+}
+
+/// Returns only the control that one take gave the owner, and none that they take later.
+pub struct Returns(Known);
+
+impl Returns {
+    pub fn give(&self, store: &Store) -> Result<bool> {
+        given(store, &self.0)
+    }
 }
 
 /// Notes in the activity log what the owner changed.
@@ -529,13 +548,14 @@ mod tests {
         let state = fs::read(&file).unwrap();
         fs::write(&file, "{").unwrap();
         assert!(is_blocked(store.dir()));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                sleep(BETWEEN * 3);
+        let mut looks = 1;
+        let known = has_control_after(store.dir(), || {
+            looks += 1;
+            if looks == LOOKS {
                 fs::write(&file, &state).unwrap();
-            });
-            assert!(!is_blocked(store.dir()));
+            }
         });
+        assert_eq!((known, looks), (Some(false), LOOKS));
         fs::remove_file(&file).unwrap();
         assert!(!is_blocked(store.dir()));
         assert_eq!(has_control(store.dir()), Some(false));
@@ -543,6 +563,26 @@ mod tests {
         fs::create_dir(&marks).unwrap();
         fs::write(marks.join("one"), "").unwrap();
         assert_eq!(has_control(store.dir()), Some(true));
+    }
+
+    #[test]
+    fn a_take_returns_nothing_that_the_owner_took() {
+        let store = super::super::state::temporary();
+        let is_taken = || store.read().unwrap().is_taken();
+        let returns = take(&store).unwrap().returns.unwrap();
+        assert!(returns.give(&store).unwrap());
+        assert!(!is_taken());
+        // The owner takes it a moment later, or had it a moment before.
+        let returns = take(&store).unwrap().returns.unwrap();
+        assert!(take(&store).unwrap().returns.is_none());
+        assert!(returns.give(&store).is_err());
+        assert!(is_taken());
+        give(&store).unwrap();
+        // The same when their take could not change the settings.
+        let returns = take(&store).unwrap().returns.unwrap();
+        store.take_by_mark(Error::Invalid("busy".into())).unwrap();
+        assert!(returns.give(&store).is_err());
+        assert!(is_taken());
     }
 
     #[cfg(unix)]

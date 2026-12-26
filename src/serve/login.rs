@@ -46,7 +46,7 @@ use super::{
 use crate::{
     aloud::warn,
     cli::{
-        setup::words::{Line, Words},
+        setup::words::{Language, Line, Words},
         way,
     },
     notices::{Feed, Kind as Notable},
@@ -615,11 +615,11 @@ impl Login {
             });
         if !is_followed {
             let name = name.to_owned();
-            let tell = move |from: String| {
-                warn(Words::with(Line::InvitationUsed, &from), || {
+            let tell = move |from: String, words: Words| {
+                warn(words, || {
                     say!(
                         "The invitation for {name:?} was used from {from}. If that was not your \
-                         agent, run `ohand connections` and `ohand disconnect <ID>`."
+                         agent, run `ohand connections` and `ohand disconnect <number>`."
                     );
                 });
             };
@@ -628,10 +628,12 @@ impl Login {
             if crate::aloud::is_quiet() || std::io::stdout().is_terminal() {
                 tokio::spawn(async move {
                     let from = way::devices(&[device]).await.remove(0);
-                    tell(from.to_string());
+                    let words = Words::of(Line::InvitationUsed, |language| from.told_in(language));
+                    tell(from.to_string(), words);
                 });
             } else {
-                tell(device.to_string());
+                let from = device.to_string();
+                tell(from.clone(), Words::with(Line::InvitationUsed, from));
             }
         }
         self.feed.tell(Notable::Invited);
@@ -1008,7 +1010,12 @@ fn show(page: &Page, id: &str) -> Response {
     let host = page.redirect.host_str().unwrap_or_default();
     let warnings: String = clients::warnings(&page.client.id, &page.redirect)
         .iter()
-        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .map(|warning| {
+            format!(
+                "<p class=\"note\">{}</p>",
+                escape(&warning.told_in(Language::English))
+            )
+        })
         .collect();
     let id = escape(id);
     let body = format!(
@@ -1059,7 +1066,12 @@ fn show_invitation(page: &Page, id: &str, why: Option<&str>) -> Response {
     });
     let warnings: String = clients::warnings(&page.client.id, &page.redirect)
         .iter()
-        .map(|warning| format!("<p class=\"note\">{}</p>", escape(warning)))
+        .map(|warning| {
+            format!(
+                "<p class=\"note\">{}</p>",
+                escape(&warning.told_in(Language::English))
+            )
+        })
         .collect();
     let body = format!(
         "<h1>Use an invitation for “{name}”</h1>{why}\

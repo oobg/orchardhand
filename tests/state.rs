@@ -2,14 +2,18 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{process::Stdio, time::Duration};
 
-use common::{APP, BANK, Fake, Folder, keep, run, save, text};
+use common::{APP, BANK, Fake, Folder, keep, ohand, run, save, text};
 use orchardhand::control::{
     Front,
     tree::{RawElement, RawTree},
 };
 use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::timeout,
+};
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -110,9 +114,9 @@ async fn an_input_ends_what_was_read() {
 async fn it_is_not_sure_when_a_change_can_go_unnoticed() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
-    // The screen is watched from the first input on.
-    let opened = run(&folder, &["open", "com.example.web"]).await;
-    assert!(opened.status.success());
+    // The screen is watched from the first press or touch on.
+    let pressed = run(&folder, &["home"]).await;
+    assert!(pressed.status.success(), "{}", text(&pressed.stderr));
     for flickers in [false, true, false] {
         phone.at().flickers = flickers;
         assert!(run(&folder, &["screen"]).await.status.success());
@@ -200,6 +204,76 @@ async fn after_the_owner_had_control_it_starts_anew() {
     assert_eq!(now["at"], "unknown");
     assert!(run(&folder, &["screen"]).await.status.success());
     assert_eq!(state(&folder).await["app"], APP);
+}
+
+/// Without asking the iPhone, over every connection, and without keeping one open.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_watches_hears_what_changes() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    save(&folder);
+    let mut watching = tokio::process::Command::from(ohand(&folder));
+    watching.args(["state", "--watch", "--json"]);
+    watching.stdin(Stdio::null()).stdout(Stdio::piped());
+    let mut watching = watching.kill_on_drop(true).spawn().unwrap();
+    let mut lines = BufReader::new(watching.stdout.take().unwrap()).lines();
+    let mut next = async || {
+        let line = timeout(Duration::from_secs(20), lines.next_line()).await;
+        let line = line.expect("nothing came").unwrap().expect("it ended");
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(parts(&next().await), unknown().each_ref());
+
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(screen("Notes", &[]));
+    assert!(run(&folder, &["screen"]).await.status.success());
+    let read = phone.at().trees;
+    let mut now = next().await;
+    // The app may be told before the rest.
+    while now["covered_by"] == "unknown" {
+        now = next().await;
+    }
+    assert_eq!((&now["app"], &now["keyboard"]), (&json!(APP), &json!(null)));
+
+    phone.at().front = Front::App(BANK.into());
+    run(&folder, &["screen"]).await;
+    let hidden = next().await;
+    assert_eq!(
+        (&hidden["app"], &hidden["at"]),
+        (&json!("hidden"), &json!("unknown"))
+    );
+    run(&folder, &["take"]).await;
+    assert_eq!(next().await["reason"]["code"], "taken_over");
+    run(&folder, &["give"]).await;
+    assert_eq!(parts(&next().await), unknown().each_ref());
+    assert_eq!(phone.at().trees, read);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_only_watches_keeps_no_connection_open() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, Duration::from_secs(1)).await;
+    let watching = run(&folder, &["state", "--watch"]);
+    let ended = async { timeout(Duration::from_secs(20), keeping).await };
+    tokio::select! {
+        _ = watching => panic!("it stopped watching"),
+        ended = ended => ended.expect("it goes on").unwrap().unwrap(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_can_wait_for_news_about_the_screen() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let wait = ["wait", "screen.state", "--timeout", "20", "--json"];
+    let (told, ()) = tokio::join!(run(&folder, &wait), async {
+        // Nobody can tell from outside when it waits.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        run(&folder, &["screen"]).await;
+    });
+    let told: Value = serde_json::from_slice(&told.stdout).unwrap();
+    assert_eq!(told["outcome"], "came", "{told}");
+    // It leaves the control of whoever makes it.
+    assert!(!told.to_string().contains(APP));
 }
 
 /// Also with a keyboard on the screen, because that needs another part of the reading.

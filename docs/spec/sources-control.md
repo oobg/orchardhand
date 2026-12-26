@@ -11,7 +11,7 @@
 | The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
 | `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
 | [idevice](https://github.com/jkcoxson/idevice) 49e95846 | Touch reports, making and removing a virtual keyboard, listing and opening apps, captures, asking for the running processes, reading lockdown values, checking and mounting the image, how errors of the image service are converted (`lib.rs`), that dropping a stream closes it in the background (its library `jktcp`), showing the Developer Mode menu (`amfi.rs`), the note that input only works with a screen stream, the English key codes and the drag interval in `tools/src/hid.rs` |
-| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays |
+| jktcp 0.1.8 | A service connection breaks after 5 retransmissions, and the tunnel stays. Its task does what it is told one after the other and writes the end of a service to the tunnel before its next answer (`handle.rs`, `adapter.rs`) |
 
 The layout of the 2-set Korean keyboard and the arithmetic of Unicode Hangul syllables come from general knowledge of public standards (KS X 5002, Unicode section 3.12). Tests check them against `dkssud` → `안녕` ("hello") and `wifi` → `쟈랴` (no word) from the observations.
 
@@ -23,8 +23,8 @@ Tested on 2026-12-24 with one iPhone, a Korean and an English keyboard, over Tai
 
 | Test | Result |
 |---|---|
-| `runningProcesses` 응답 | `foregroundRunning`과 `bundleIdentifier`가 있음. 홈 화면에서도 `SpringBoard`, `AccessibilityUIServer`, `InputUI`가 앞에 있다고 나옴. 위젯이 있는 홈 화면에서는 `WidgetRenderer_Default`(`com.apple.chrono.WidgetRenderer-Default`)도 나옴(iPhone 13 Pro Max에서 확인) |
-| `IndigoHidClient`로 보낸 키 | 화면이 한글 자판이어도 영문이 들어감. 키 간격을 늘리거나 지구본 키로 자판을 바꿔도 같음 |
+| The answer of `runningProcesses` | It has `foregroundRunning` and `bundleIdentifier`. On the Home Screen too, `SpringBoard`, `AccessibilityUIServer` and `InputUI` are said to be in front. On a Home Screen with widgets, `WidgetRenderer_Default` (`com.apple.chrono.WidgetRenderer-Default`) is there too (seen on an iPhone 13 Pro Max) |
+| Keys sent with `IndigoHidClient` | English letters go in, even when the screen shows the Korean keyboard. Longer gaps between the keys, or changing the keyboard with the globe key, made no difference |
 | A virtual keyboard made with `create_main_keyboard` | Types with the chosen keyboard. While it is attached, the keyboard on the screen is gone, so the text field moves |
 | A space pressed within about 1 second after Control-space | Lost several times. Letters are not lost. A space pressed 2.5 seconds later is not lost |
 | `까닭 앉아 ㅋㅋ Wi-Fi 1+2=3! 값` ("reason, sit, haha, Wi-Fi 1+2=3! price"), `1 더하기 2는? ab 한글` ("what is 1 plus 2? ab Hangul") | Entered once each, and exact |
@@ -191,54 +191,54 @@ Taps in a batch are only reported up to `sent`, because in a quick row nobody ca
 
 ## How often the app in front is checked
 
-### 아이폰이 알려 주는 방식
+### When the iPhone tells it
 
-입력을 준비하면 연결 하나를 열어 아이폰이 보내는 앱 바뀜 알림을 듣습니다. 입력 중에 다른 앱이 앞에 왔다는 알림이 오면 그 자리에서 멈춥니다. 서비스 이름, 연결 순서, `deviceSetAppMonitoringEnabled:`, `hostAppStateChanged:`, `deviceApiVersion`은 [화면 읽기 규격](screen-reading-protocol.md) 3, 5, 6절에서 왔습니다.
+Preparing an input opens one connection that listens to what the iPhone sends when the app changes. If it says during an input that another app came to the front, the input stops right there. The name of the service, the order of connecting, `deviceSetAppMonitoringEnabled:`, `hostAppStateChanged:` and `deviceApiVersion` come from sections 3, 5 and 6 of the [reading protocol](screen-reading-protocol.md).
 
-- 알림은 바뀐 것만 알려 줍니다. 처음에 무엇이 앞에 있는지는 프로세스 목록으로 압니다.
-- `state`가 8이면 앞에 있는 것으로 봅니다. 아이폰 두 대에서 본 값입니다. 첫 아이폰에서는 앱 사이를 오간 25번 가운데 화면이 자리 잡은 20번 모두 프로세스 목록과 답이 같았고, 알림이 늘 먼저 왔습니다.
-- 0.25초마다 `deviceApiVersion`을 물어 연결이 살아 있는지 확인합니다. 이 답은 연결이 살아 있다는 것만 말하고, 앱이 그대로라는 증거는 아닙니다. 알림이 늦게 올 수 있기 때문입니다. 잠금은 알림에 없어서 이때 함께 묻습니다.
-- 마지막 확인이 1초보다 오래되면 입력을 멈추고 다시 묻습니다. 3초 동안 답이 없으면 듣기를 끝내고, 아래의 묻는 방식으로 돌아갑니다. 서비스가 없는 폰도 같습니다.
-- 알림이 빠졌을 때를 대비해 5초마다 프로세스 목록과 맞춰 봅니다. 입력이 방금 물어 받은 목록이 있으면 그것을 쓰고, 입력이 묻고 있거나 답을 받은 지 2초가 안 됐으면 기다립니다. 연결한 뒤 처음 받는 목록도 같고, 그 목록은 2초 뒤에 한 번 더 맞춰 봅니다. 목록이 5초 안에 오지 않으면 듣기를 끝내고 아래의 묻는 방식으로 돌아갑니다. 다만 알림이 켜진 뒤에 물은 목록만 씁니다. 목록 하나에 1~3초가 걸려서, 따로 받으면 입력의 물음이 그만큼 줄을 섰습니다.
-- 무엇이 앞에 있는지 분명하지 않으면(예: 두 앱이 함께) 멈추지 않고 프로세스 목록으로 다시 묻습니다.
-- 입력 준비를 끝내면(마지막 요청 뒤 30초, 또는 오너가 조작권을 가져갈 때) 알림도 끕니다.
+- The news only tells what changed. What is in front at the beginning comes from the process list.
+- A `state` of 8 counts as being in front. This value was seen on two iPhones. On the first one, in 25 moves between apps, the screen settled 20 times. All 20 times the process list said the same, and the news always came first.
+- Every 0.25 seconds it asks for `deviceApiVersion` to see whether the connection is alive. The answer says only that, and does not prove that the app is still the same, because news can come late. News does not tell about locking, so that is asked at the same time.
+- If the last such check is older than 1 second, the input stops and asks again. Without an answer for 3 seconds, listening ends and the way of asking below is used. The same goes for an iPhone without this service.
+- In case news is lost, it is compared with the process list every 5 seconds. If an input has just received a list, that one is used. If an input is asking, or got its answer less than 2 seconds ago, the comparison waits. The same goes for the first list after connecting, and that one is compared once more 2 seconds later. If a list does not come within 5 seconds, listening ends and the way of asking below is used. Only a list that was asked for after the news was turned on counts. One list takes 1 to 3 seconds, so fetching it separately made the questions of the input wait that much longer.
+- If it is not clear what is in front, for example two apps at once, the input does not stop but asks again with the process list.
+- When the preparation of inputs ends (30 seconds after the last request, or when the owner takes control), the news is turned off too.
 
-글을 넣는 도중에 홈 화면으로 보내, 그 뒤로 나간 키를 세었습니다. 6번씩 재서 알림이 없을 때는 10~61개(평균 28개), 알림을 쓸 때는 6~26개(평균 13개)였습니다. 알림이 없을 때의 61개는 아이폰의 목록이 바뀐 앱을 늦게 보여 준 것으로 짐작합니다.
+While text was going in, the iPhone was sent to the Home Screen, and the keys that still went out after that were counted. Measured 6 times each, it was 10 to 61 keys without the news (28 on average) and 6 to 26 with it (13 on average). The 61 without the news are probably because the list of the iPhone showed the new app late.
 
-### 물어보는 방식
+### When it has to ask
 
-알림이 얼마나 늦는지는 iPhone 13 Pro Max(iOS 27.2.1)에서 명령을 보낸 때부터 20번씩 쟀습니다.
+How late the news comes was measured 20 times each on an iPhone 13 Pro Max (iOS 27.2.1), from the moment the command was sent.
 
-| 바뀜 | 첫 알림 | 마지막 알림 |
+| Change | First news | Last news |
 | --- | --- | --- |
-| 앱에서 다른 앱 | 0.26~0.41초 | 1.05~1.14초 |
-| 홈 화면에서 앱 | 0.18~0.35초 | 같음 |
-| 앱에서 홈 화면 | 0.47~0.72초, 연결한 직후 한 번 1.66초 | 1.15~1.2초, 연결한 직후 한 번 2.38초 |
-| 앱 전환 화면에서 홈 화면 | 0.46~0.73초 | 2.6~2.82초 |
+| From an app to another app | 0.26 to 0.41 s | 1.05 to 1.14 s |
+| From the Home Screen to an app | 0.18 to 0.35 s | The same |
+| From an app to the Home Screen | 0.47 to 0.72 s, and 1.66 s once right after connecting | 1.15 to 1.2 s, and 2.38 s once right after connecting |
+| From the app switcher to the Home Screen | 0.46 to 0.73 s | 2.6 to 2.82 s |
 
-그래서 이렇게 판단합니다.
+So it decides like this:
 
-- 다른 앱이 왔다는 알림은 바로 믿고 멈춥니다. 알림이 없다는 것은 2초 전까지의 일에만 증거가 됩니다. 글자를 칠 때는 1초 전까지로 봅니다. 다만 연결의 첫 알림을 쓴 뒤 5초 동안은 글자도 2초입니다. 이보다 늦은 알림은 잡지 못합니다.
-- 첫 알림부터 1.5초 동안 새 알림이 없을 때까지는 바뀌는 중으로 봅니다. 한 번 바뀔 때 알림 사이가 0.8초까지 벌어졌습니다. 그동안 온 것은 증거로 쓰지 않고 아이폰에 묻습니다.
-- 입력 전에는 화면이 2초 넘게 멈춰 있었고 알림도 없었으면 묻지 않습니다. 그 밖에는 묻습니다.
-- 부른 쪽이 앞 앱을 물을 때와, 막을 앱(`keep_out`)이 있을 때 화면 글과 사진을 내주기 전에는 늘 아이폰에 묻습니다. 알림이 없다는 것은 여기서 쓰지 않습니다.
-- 입력한 뒤와 묶음 안에서는 바로 묻고, 그 답과 2초가 지난 알림 가운데 먼저 온 것을 씁니다.
+- News that another app came is believed at once, and the input stops. No news only proves something about the time up to 2 seconds ago, and up to 1 second ago while typing letters. For 5 seconds after the first news of a connection was used, it is 2 seconds for letters too. News that is later than this is not caught.
+- From the first news until there was no more for 1.5 seconds, the app counts as changing. Within one change, up to 0.8 seconds passed between two pieces of news. What comes during that time is not used as proof, and the iPhone is asked.
+- Before an input, nothing is asked if the screen stood still for more than 2 seconds and there was no news either. Otherwise it asks.
+- When the caller asks for the app in front, and before texts or pictures of the screen are given out while there are apps to keep out (`keep_out`), the iPhone is always asked. That there was no news is not used here.
+- After an input and within a batch it asks at once, and uses what comes first: that answer, or the news once 2 seconds have passed.
 
-글자를 넣는 동안에는 맞는 앱이었다고 밝혀진 때 뒤로 키를 30개까지만 보내고, 넘으면 누른 키 없이 기다립니다. 알림이 1초 안에 온다고 볼 수 있을 때는 3초마다 한 번만 묻습니다. 그 밖에는 앞에 있는 앱도 0.1초마다 묻습니다. 3초 넘게 걸린 답은 치지 않으며, 두 번 이어지면 멈춥니다.
+While typing, at most 30 keys are sent after the last moment at which the right app was proven to be in front. After that it waits with no key pressed. While news can be expected within 1 second, it asks only once every 3 seconds. Otherwise the app in front is asked for every 0.1 seconds too. An answer that took more than 3 seconds does not count, and after two of them in a row the input stops.
 
-같은 아이폰의 계산기와 메모에서 번갈아 잰 시간의 중앙값입니다. 글은 매번 새로 연결해서 넣었고, Mac의 부하는 13~24였습니다. 알림 없이 섞인 글을 넣은 세 번 가운데 두 번만 27과 31이었습니다. 섞인 글은 한글, 영어, 기호 221자이고 자판을 8번 바꿉니다.
+These are medians of times measured on the same iPhone, taking turns between the two ways, in Calculator and Notes. Each text went in over a new connection, and the load of the Mac was 13 to 24. Only in two of the three runs with mixed text and without the news was it 27 and 31. The mixed text has 221 characters in Korean, English and signs, and changes the keyboard 8 times.
 
-| 일 | 잰 횟수 | 알림 없이 | 알림을 쓸 때 |
+| Task | Times measured | Without the news | With the news |
 | --- | --- | --- | --- |
-| 누르기 하나(`seen`까지) | 48번씩 | 1.2초 | 1.2초 |
-| 누르기 9번 묶음 | 6번씩 | 7.1초 | 6.8초 |
-| 한글 두 글자 | 5번씩 | 5.6초 | 5.8초 |
-| 한글 23자 | 5번씩 | 8.1초 | 8.4초 |
-| 섞인 글 221자 | 3번씩 | 35.9초(34.5~47.5) | 32.7초(30.1~32.7) |
+| One tap (until `seen`) | 48 each | 1.2 s | 1.2 s |
+| A batch of 9 taps | 6 each | 7.1 s | 6.8 s |
+| 2 Korean characters | 5 each | 5.6 s | 5.8 s |
+| 23 Korean characters | 5 each | 8.1 s | 8.4 s |
+| Mixed text of 221 characters | 3 each | 35.9 s (34.5 to 47.5) | 32.7 s (30.1 to 32.7) |
 
-섞인 글에서 앱 확인을 기다린 시간은 4~5초입니다. 나머지는 거의 키와 자판 바꾸기입니다. 짧은 글은 연결한 직후라서 알림이 아직 증거가 되지 못해, 알림이 없을 때와 똑같이 묻습니다.
+With the mixed text, 4 to 5 seconds went into waiting for the check of the app. Almost all of the rest is keys and changes of the keyboard. A short text comes right after connecting, when the news does not prove anything yet, so it asks just as often as without the news.
 
-아이폰은 앞 앱을 묻는 물음에 한 번에 하나씩만 답합니다. 그래서 다음 물음은 앞의 것이 끝날 때까지 기다리고, 답이 얼마나 오래됐는지는 그 물음이 실제로 나간 때부터 셉니다.
+The iPhone answers only one question about the app in front at a time. So the next question waits until the one before has ended, and the age of an answer counts from when its question really went out.
 
 No more than 8 keys that the iPhone has not written yet are sent ahead. The iPhone takes 18 to 36 ms per key, so by calculation the letters that still appear after a stop are done within 0.3 seconds. This was not measured on a real iPhone.
 
@@ -268,13 +268,14 @@ The second tap has to go out within 250 ms after the first, but over a relayed c
 
 On one iPhone (iOS 27.2.1), listing and opening apps stopped getting answers, also over new connections, while the app in front, captures and input still worked. It began after two connections had been open for a moment and one of them was closed while it read the list of apps. Whether that was the cause is not known. Restarting the iPhone fixed it, once. ([#94](https://github.com/oobg/orchardhand/issues/94))
 
-- When a list or an open gets no answer within `Limits::open`, the module asks once what is in front. If that is answered and the iPhone is not locked, the reason is `AppsSilent`. An app that came to the front after all does not count.
+- The list is read with `AppServiceClient::stream_apps` of idevice (`core_device/app_service.rs`), up to its end. On an iPhone 13 (iOS 27.2.1), `list_apps` with the same options got no answer in 30 seconds, and the stream gave 83 apps in 0.3 seconds.
+- When an open gets no answer within `Limits::open`, the module asks once what is in front. If that is answered and the iPhone is not locked, the reason is `AppsSilent`. For a list it is `AppsUnlisted`, and opening by bundle ID is still tried. An app that came to the front after all does not count.
 - `Control::are_apps_silent` remembers it until anything about apps is answered, or until there is a new connection.
 - A list of apps is not cut off when its caller leaves, the time runs out, or the owner stops everything. It goes on in the background, and the next request joins it. Nobody waits for it when stopping or taking control.
 - `Control::close` cancels it once it has taken 2 seconds in all, before the connection is closed. A new connection in place of a silent one also begins only after it was cancelled.
 - After 3 minutes without an end, or when an app was opened meanwhile and it has taken longer than `Limits::open`, the next request cancels it and begins again.
 
-All of this was only tested with a pretend iPhone. A process that is killed closes its connection without waiting.
+Apart from the stream, all of this was only tested with a pretend iPhone. A process that is killed closes its connection without waiting.
 
 ## Moving between apps
 
@@ -292,25 +293,25 @@ Because swiping along the edge does not work, going back opens the last app that
 
 Home, back, the app switcher and opening an app also work after an earlier input ended as unknown, because they do the same whatever is in front. Quitting and reopening an app is left out, because the app can lose its contents. Reaching the Home Screen alone does not count as proof that Control Center is closed.
 
-앱 전환 화면이 떠 있어도 앞에 있는 앱의 값이 그대로라서, 묶음에서 앱 전환 다음에는 앱 열기나 홈, 뒤로만 받습니다. 그 전에 본 캡처는 쓰지 못합니다. 막아 둔 앱이 있으면 앱 전환 화면의 그림을 주지 않습니다. 막은 앱의 카드가 보일 수 있기 때문입니다. 홈으로 가거나 다른 앱이 앞에 올 때까지 앱 전환 화면이 떠 있다고 봅니다. 앱 전환 화면을 연 바로 그 앱을 다시 열면, 화면이 바뀐 것을 본 뒤에만 닫혔다고 봅니다.
+The value for the app in front stays the same while the app switcher is open. So in a batch, only opening an app, Home or back may follow the app switcher, and captures from before cannot be used. If there are apps to keep out, no picture of the app switcher is given out, because the card of such an app could be on it. The app switcher counts as open until the iPhone goes to the Home Screen or another app comes to the front. If the app from which it was opened is opened again, it only counts as closed once the screen was seen to change.
 
-홈을 뜻하는 누름 사이에는 0.6초를 둡니다. 더 빠르면 iOS가 두 번 누르기로 보고 앱 전환 화면을 엽니다. 0.12초 사이에서는 열리는 것을 봤고, 0.6초는 추정입니다.
+Between two presses that mean Home there are 0.6 seconds. If they come faster, iOS takes them for a double press and opens the app switcher. This was seen with 0.12 seconds in between. The 0.6 seconds are a guess.
 
 With touches prepared, the keyboard on the screen stayed visible.
 
 ## Pictures while some apps are kept out
 
-앞에 있는 앱의 답은 사진 앞뒤의 순간만 알려 줍니다. 그래서 막을 앱(`keep_out`)이 있으면, 처음 물은 때부터 사진 뒤 답까지(적어도 사진 뒤 300ms) 화면 스트림이 한 번도 움직이지 않았을 때만 사진을 내줍니다. 움직이는 화면은 1초까지 멈추기를 기다리고, 세 번까지 해 본 뒤 거절합니다. 스트림이 없거나 도중에 끊겨도 거절합니다.
+The answer about the app in front only covers the moments before and after a picture. So if there are apps to keep out (`keep_out`), a picture is only given out if the screen stream did not move once from the first question until the answer after the picture, and for at least 300 ms after the picture. It waits up to 1 second for a moving screen to stop, and refuses after three tries. It also refuses if there is no stream or if it breaks in between.
 
-움직이는 화면도, 아이폰이 앱 바뀜을 알려 주는 동안에는 줍니다. 사진 2초 전부터 2초 뒤까지 연결이 살아 있었고 새 알림이 없었을 때만입니다. 나간 사진은 되돌릴 수 없어서 다른 곳의 두 배로 잡았습니다.
+A picture of a moving screen is given out too while the iPhone tells about changes of the app. This needs a connection that was alive, and no news, from 2 seconds before the picture until 2 seconds after it. A picture that is out cannot be taken back, so this is twice as long as elsewhere.
 
 Limits that remain:
 
 - The stream only shows the size of the frames. A small change, or one that falls together with a key frame, can be missed.
 - `Control::capture` takes no apps to keep out. A picture taken separately before an input does not have this check, so the caller has to check the app in front.
-- 300ms와 1초는 실기기에서 정한 값이 아닙니다.
-- 오너가 손으로 앱 전환 화면을 열면 알림이 오지 않습니다. 이때는 다른 앱의 카드가 사진에 보일 수 있습니다.
-- 막을 앱의 화면 속 화면(PiP)이 다른 앱 위에서 움직일 때도 사진이 나갈 것으로 짐작합니다. 실제 폰에서 확인하지 않았습니다.
+- The 300 ms and the 1 second were not chosen from tests on a real iPhone.
+- If the owner opens the app switcher by hand, no news comes. Cards of other apps can be on the picture then.
+- A picture probably also goes out when picture in picture of an app to keep out moves on top of another app. This was not checked on a real iPhone.
 
 If only the process that draws web pages is in front and no app, the answer is unknown and not the Home Screen.
 
@@ -336,9 +337,9 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 ## To check on a real iPhone
 
 - Whether the Developer Mode menu shows on an iPhone that was never connected to a computer, and whether it can be reached away from the Wi-Fi after pairing.
-- 누름이나 떼기 신호가 시간 안에 끝나지 않으면 그 서비스 연결을 버리고 새 연결로 떼기를 보냅니다. iOS가 이 떼기를 받아 손가락을 떼는지 확인합니다. 취소를 바로 듣게 되어 이 경우가 더 자주 생길 수 있습니다.
-- 알림의 `state` 값과 늦는 시간이 다른 아이폰에서도 같은지 확인합니다.
-- 앞에 있는 앱을 확인하는 시간이 줄었는지와, 두 번 누르기가 되는지 확인합니다.
+- If a press or a lift is not done in time, that connection to the service is dropped and a lift is sent on a new one. Check whether iOS takes this lift and raises the finger. Since cancelling is heard at once now, this may happen more often.
+- Whether the `state` values and the delay of the news are the same on other iPhones.
+- Whether checking the app in front takes less time now, and whether double taps work.
 - Whether mounting the image waits for the unlock on a locked iPhone.
 - Whether the second press of Home and the new way back work, and whether pressing Home closes an open Control Center.
 - Whether iOS accepts a lift sent on a new connection, and whether it lifts the finger by itself when the connection breaks.

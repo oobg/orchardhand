@@ -25,12 +25,13 @@ use super::{Front, Layout, Reason};
 use crate::{
     check::{comparable, is_hidden},
     phone::Point,
+    vault,
 };
 
 const FORMAT: &str = "ohand.tree";
 const VERSION: u32 = 1;
 const UNCONFIRMED: &str = "cleanup_unconfirmed";
-const LEFT_OUT: &str = "changing_parts_left_out";
+pub(crate) const LEFT_OUT: &str = "changing_parts_left_out";
 /// More than this many elements are left out, and the tree says so.
 const MOST_ELEMENTS: usize = 3000;
 /// The short text cuts names and values after this many characters.
@@ -139,8 +140,26 @@ pub(super) enum Focus {
     Unclear,
 }
 
-/// What it holds is only to compare. It never leaves the control module.
+/// A field that the iPhone itself marks as one for a password. What it holds is left out.
 #[derive(PartialEq)]
+pub(super) struct PasswordField {
+    name: Option<String>,
+    /// Left edge and width. The keyboard may move the rest.
+    across: [f64; 2],
+    /// Whether it holds something, and never what.
+    pub(super) is_filled: bool,
+}
+
+impl PasswordField {
+    /// Whether this is the same one after some keys. A button that comes with the first letter
+    /// can make it narrower.
+    pub(super) fn is_same(&self, before: &Self) -> bool {
+        (&self.name, self.across[0]) == (&before.name, before.across[0])
+    }
+}
+
+/// What it holds is only to compare. It never leaves the control module.
+#[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
     kind: Kind,
     name: Option<String>,
@@ -152,6 +171,8 @@ pub(super) struct FocusedField {
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
     is_odd: bool,
+    /// It has a name, and no other field on its screen has the same.
+    is_only_one: bool,
 }
 
 /// The field that the tap before a text was on.
@@ -179,6 +200,7 @@ impl Tapped {
             value: String::new(),
             is_hint: false,
             is_odd: false,
+            is_only_one: false,
         };
         match field.is_for_a_secret() {
             Some(true) => return Err(Reason::SecureField),
@@ -195,7 +217,7 @@ impl Tapped {
     pub(super) fn is(&self, now: &FocusedField) -> bool {
         match self.by_name {
             true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
-            false => now.is_tapped(&self.field),
+            false => now.is_tapped(&self.field) || now.is_only_one_like(&self.field),
         }
     }
 
@@ -243,6 +265,28 @@ impl FocusedField {
         (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
     }
 
+    /// Whether this is the only field with this name, as the other one was on its screen.
+    /// Then it may be anywhere: the keyboard moves the address bar of Safari and makes it
+    /// narrower.
+    pub(super) fn is_only_one_like(&self, other: &Self) -> bool {
+        let is_like = (self.kind, &self.name) == (other.kind, &other.name);
+        is_like && self.is_only_one && other.is_only_one
+    }
+
+    /// The same before anything was typed, so it has to hold the same too.
+    pub(super) fn is_still(&self, other: &Self) -> bool {
+        let value = |field: &Self| match field.is_hint {
+            true => String::new(),
+            false => field.value.clone(),
+        };
+        self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
+    }
+
+    /// The same, but it may be anywhere on the screen.
+    pub(super) fn may_have_moved_from(&self, other: &Self) -> bool {
+        (self.kind, &self.name) == (other.kind, &other.name)
+    }
+
     /// Whether this one, which has the keyboard now, is the one that was tapped. A field
     /// for a search gets narrower when "Cancel" appears beside it.
     pub(super) fn is_tapped(&self, tapped: &Self) -> bool {
@@ -273,6 +317,59 @@ impl FocusedField {
     }
 }
 
+impl FocusedField {
+    /// With the identifier of a later reading of the same field.
+    pub(super) fn identified_by(self, later: Self) -> Self {
+        Self {
+            identifier: later.identifier,
+            ..self
+        }
+    }
+
+    /// Whether it may suggest how a text goes on, as for a search, an address or somebody to
+    /// write to. `None` when nobody here can tell.
+    pub(super) fn may_suggest(&self) -> Option<bool> {
+        if self.kind == Kind::SearchField {
+            return Some(true);
+        }
+        let name = self.name.as_deref().filter(|name| says_a_purpose(name))?;
+        let mut says = [Some(name), self.identifier.as_deref()]
+            .into_iter()
+            .flatten();
+        if says.any(names_suggestions) {
+            return Some(true);
+        }
+        let is_plain = self.kind == Kind::TextField && !self.is_odd;
+        (is_plain && !crate::risk::has_foreign_letters(name)).then_some(false)
+    }
+}
+
+/// Going by its name or identifier, in English and Korean.
+fn names_suggestions(text: &str) -> bool {
+    const PARTS: [&str; 15] = [
+        "address",
+        "search",
+        "website",
+        "webpage",
+        "email",
+        "recipient",
+        "location",
+        "주소",
+        "검색",
+        "웹사이트",
+        "링크",
+        "이메일",
+        "받는사람",
+        "받는이",
+        "수신",
+    ];
+    const WORDS: [&str; 7] = ["url", "uri", "web", "link", "to", "cc", "bcc"];
+    let letters = without_signs(&text.to_lowercase());
+    // `Add to note` is no field for a name.
+    let is_whole = |word: &str| WORDS.contains(&word) && (word.len() > 2 || letters == word);
+    PARTS.iter().any(|part| letters.contains(part)) || words(text).any(|word| is_whole(&word))
+}
+
 impl From<RawElement> for FocusedField {
     fn from(field: RawElement) -> Self {
         let value = field.value.unwrap_or_default();
@@ -283,6 +380,7 @@ impl From<RawElement> for FocusedField {
             identifier: field.identifier,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
             is_odd: field.is_odd,
+            is_only_one: false,
             value,
         }
     }
@@ -296,7 +394,106 @@ impl std::fmt::Debug for FocusedField {
     }
 }
 
+/// What a screen says beside the keyboard on it, and where its cursor is. There is no text
+/// in it, but it also tells when something changed that callers do not get.
+#[derive(PartialEq)]
+pub(super) struct Rest {
+    app: Option<String>,
+    says: Vec<u64>,
+    cursor: usize,
+}
+
 impl RawTree {
+    /// The same without what only a complete reading has.
+    pub(super) fn without_identifiers(&self) -> Self {
+        let mut tree = self.clone();
+        tree.has_ids = false;
+        tree.elements.iter_mut().for_each(|e| e.identifier = None);
+        tree
+    }
+
+    /// A name or an identifier came in a form that is not known.
+    pub(super) fn is_odd(&self) -> bool {
+        self.elements.iter().any(|e| e.is_odd)
+    }
+
+    /// What it says without the keyboard, which hides while keys come from a computer and
+    /// moves the rest. `None` when the reading is not complete or has no one cursor.
+    pub(super) fn rest(&self) -> Option<Rest> {
+        if self.has_gaps || !self.has_ids {
+            return None;
+        }
+        let kind = |e: &RawElement| Kind::of(e.traits.unwrap_or_default());
+        let keyboard = self.places_of_keyboard();
+        let is_beside = |i: &usize| !keyboard.contains(i);
+        let beside: Vec<_> = (0..self.elements.len()).filter(is_beside).collect();
+        let beside = beside.into_iter().map(|i| &self.elements[i]);
+        let is_focused =
+            |e: &RawElement| e.traits.unwrap_or_default() & FOCUSED != 0 && kind(e).is_field();
+        let mut focused = beside.clone().enumerate().filter(|(_, e)| is_focused(e));
+        let (Some((cursor, _)), None) = (focused.next(), focused.next()) else {
+            return None;
+        };
+        let says = |e: &RawElement| sealed(kind(e), e.name.as_deref(), e.value.as_deref());
+        Some(Rest {
+            app: self.app_name.clone(),
+            says: beside.map(says).collect(),
+            cursor,
+        })
+    }
+
+    /// Where the keyboard is in the list: the nameless frame at the bottom of the screen
+    /// with keys in it, those keys, and the words that it suggests right above. Nothing
+    /// when that is not certain, such as for the keys of an app.
+    fn places_of_keyboard(&self) -> Vec<usize> {
+        /// Rounding in what the phone gives.
+        const ABOUT: f64 = 1.0;
+        let kind = |i: usize| Kind::of(self.elements[i].traits.unwrap_or_default());
+        let is_empty = |text: &Option<String>| text.as_deref().is_none_or(str::is_empty);
+        let Some((width, height)) = self.size else {
+            return Vec::new();
+        };
+        let all = 0..self.elements.len();
+        let keys_in = |[x, y, w, h]: [f64; 4]| -> Vec<usize> {
+            let is_in = |&i: &usize| {
+                kind(i) == Kind::Key
+                    && self.elements[i].frame.is_some_and(|[kx, ky, kw, kh]| {
+                        kx >= x - ABOUT
+                            && ky >= y - ABOUT
+                            && kx + kw <= x + w + ABOUT
+                            && ky + kh <= y + h + ABOUT
+                    })
+            };
+            all.clone().filter(is_in).collect()
+        };
+        let mut boards = all.clone().filter_map(|i| {
+            let e = &self.elements[i];
+            let frame @ [_, y, w, h] = e.frame?;
+            let is_one = kind(i) == Kind::Unknown
+                && is_empty(&e.name)
+                && is_empty(&e.value)
+                && w >= width - ABOUT
+                && y + h >= height - ABOUT;
+            let keys = keys_in(frame);
+            (is_one && !keys.is_empty()).then_some((i, y, keys))
+        });
+        let (Some((board, top, keys)), None) = (boards.next(), boards.next()) else {
+            return Vec::new();
+        };
+        let first = keys[0].min(board);
+        let is_suggested = |&i: &usize| {
+            let e = &self.elements[i];
+            let ends = e.frame.map(|[_, y, _, h]| y + h);
+            kind(i) == Kind::Button
+                && is_empty(&e.identifier)
+                && ends.is_some_and(|ends| (ends - top).abs() <= ABOUT)
+        };
+        let mut places: Vec<_> = (0..first).rev().take_while(is_suggested).collect();
+        places.push(board);
+        places.extend(keys);
+        places
+    }
+
     /// Where letters go, and the keyboard that is up, when no caller has looked. So
     /// everything has to be certain that a caller would see in a picture.
     pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
@@ -336,7 +533,8 @@ impl RawTree {
         let (Some(field), None) = (hit.next(), hit.next()) else {
             return Err(Reason::FieldUnclear);
         };
-        let field = FocusedField::from(field.clone());
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
         let fields = self
             .elements
             .iter()
@@ -348,20 +546,101 @@ impl RawTree {
         }
     }
 
+    /// Whether a name belongs to one field only. What did not arrive may have another.
+    fn has_one_like(&self, field: &FocusedField) -> bool {
+        let is_like = |e: &&RawElement| {
+            Kind::of(e.traits.unwrap_or_default()) == field.kind && e.name == field.name
+        };
+        let has_name = field.name.as_deref().is_some_and(|name| !name.is_empty());
+        has_name && !self.has_gaps && self.elements.iter().filter(is_like).count() == 1
+    }
+
     pub(super) fn focus(self) -> Focus {
-        let is_focused = |e: &RawElement| {
+        let is_focused = |e: &&RawElement| {
             let traits = e.traits.unwrap_or_default();
             traits & FOCUSED != 0 && Kind::of(traits).is_field()
         };
-        let mut focused: Vec<_> = self.elements.into_iter().filter(is_focused).collect();
-        let (Some(field), true) = (focused.pop(), focused.is_empty()) else {
+        let mut focused = self.elements.iter().filter(is_focused);
+        let (Some(field), None) = (focused.next(), focused.next()) else {
             return Focus::Unclear;
         };
         let kind = Kind::of(field.traits.unwrap_or_default());
         if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
             return Focus::Password;
         }
-        Focus::Field(field.into())
+        let mut field = FocusedField::from(field.clone());
+        field.is_only_one = self.has_one_like(&field);
+        Focus::Field(field)
+    }
+
+    /// The one empty password field of an app, if a password may go into it and it has the
+    /// cursor. When anything is not certain, there is none.
+    pub(super) fn password_field(&self) -> Result<PasswordField, Reason> {
+        let field = self.password_field_with_keys()?;
+        if field.is_filled {
+            return Err(Reason::PasswordField(
+                "the password field may hold something already; empty it first",
+            ));
+        }
+        Ok(field)
+    }
+
+    /// The same once keys went out, so it may hold something.
+    pub(super) fn password_field_with_keys(&self) -> Result<PasswordField, Reason> {
+        let not = |why| Err(Reason::PasswordField(why));
+        if self.elements.is_empty() {
+            return Err(Reason::KeyboardUnknown);
+        }
+        if !names_an_app(self.app_name.as_deref()) {
+            return Err(Reason::CoveredBySystem);
+        }
+        if self.orientation == Some(Orientation::Landscape) {
+            return Err(Reason::Landscape);
+        }
+        if let Some(why) = self.app_name.as_deref().and_then(vault::refuses_name) {
+            return Err(Reason::NoPasswordHere(why));
+        }
+        let mut says = (self.elements.iter()).flat_map(|e| [&e.name, &e.value, &e.identifier]);
+        if says.any(|text| text.as_deref().is_some_and(vault::names_apple_account)) {
+            return Err(Reason::NoPasswordHere(
+                "the screen is about the Apple account, and its password is never typed",
+            ));
+        }
+        if self.has_gaps {
+            return Err(Reason::Incomplete);
+        }
+        let traits = |e: &RawElement| e.traits.unwrap_or_default();
+        let is_password = |e: &&RawElement| Kind::of(traits(e)) == Kind::PasswordField;
+        let mut fields = self.elements.iter().filter(is_password);
+        let (first, second) = (fields.next(), fields.next());
+        let Some(field) = first else {
+            return not("no field on the screen says that it is for a password");
+        };
+        if second.is_some() {
+            return not("there is more than one password field on the screen");
+        }
+        if traits(field) & WEB != 0 {
+            return Err(Reason::NoPasswordHere(
+                "the password field is on a web page, and nobody can tell for certain which site asks",
+            ));
+        }
+        let is_focused =
+            |e: &&RawElement| traits(e) & FOCUSED != 0 && Kind::of(traits(e)).is_field();
+        let mut focused = self.elements.iter().filter(is_focused);
+        if !focused.next().is_some_and(|e| std::ptr::eq(e, field)) || focused.next().is_some() {
+            return not("the password field does not have the cursor; tap it first");
+        }
+        // An empty one may give its name.
+        let holds = field.value.as_deref().unwrap_or_default();
+        let is_filled = !holds.is_empty() && field.name.as_deref() != Some(holds);
+        let Some([x, _, width, _]) = field.frame else {
+            return Err(Reason::Incomplete);
+        };
+        Ok(PasswordField {
+            name: field.name.clone(),
+            across: [x, width],
+            is_filled,
+        })
     }
 
     /// Whether a keyboard is on the screen.
@@ -381,6 +660,56 @@ impl RawTree {
             })
         })
     }
+
+    /// The same for a password, which nobody can check afterwards. So the letters have to be in
+    /// the places of an English keyboard, and keys with other letters are refused.
+    pub(super) fn keyboard_for_password(&self) -> Result<Option<Layout>, Reason> {
+        let keyboard = self.keyboard();
+        let letters = self.letter_keys();
+        match keyboard {
+            Some(Layout::English) if !is_qwerty(&letters) => Err(Reason::KeyboardUnknown),
+            None if !letters.is_empty() => Err(Reason::KeyboardUnknown),
+            known => Ok(known),
+        }
+    }
+
+    /// Every key on the screen with one letter, and where it is.
+    fn letter_keys(&self) -> Vec<(char, Option<[f64; 4]>)> {
+        let is_key = |e: &&RawElement| Kind::of(e.traits.unwrap_or_default()) == Kind::Key;
+        let letter = |e: &RawElement| {
+            let mut chars = e.name.as_deref()?.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_alphabetic() => Some((c.to_ascii_lowercase(), e.frame)),
+                _ => None,
+            }
+        };
+        let keys = self.elements.iter().filter(is_key);
+        keys.filter_map(letter).collect()
+    }
+}
+
+/// Whether these are the letters of an English keyboard: each once, in its row and in order.
+fn is_qwerty(keys: &[(char, Option<[f64; 4]>)]) -> bool {
+    let mut above = f64::NEG_INFINITY;
+    let mut count = 0;
+    for row in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
+        let mut left = f64::NEG_INFINITY;
+        let mut lowest = above;
+        for letter in row.chars() {
+            let mut same = keys.iter().filter(|(c, _)| *c == letter);
+            let (Some((_, Some([x, y, ..]))), None) = (same.next(), same.next()) else {
+                return false;
+            };
+            if *x <= left || *y <= above {
+                return false;
+            }
+            left = *x;
+            lowest = lowest.max(*y);
+            count += 1;
+        }
+        above = lowest;
+    }
+    count == keys.len()
 }
 
 /// What a reading says about the screen as a whole, without anything that is on it.
@@ -427,7 +756,7 @@ impl Tree {
             return None;
         }
         let keys = || self.elements.iter().filter(|e| e.kind == Kind::Key);
-        let has_all = self.has_all_elements() && !self.warnings.contains(&LEFT_OUT);
+        let has_all = self.has_everything();
         let layout = Layout::with_keys(|letter| {
             let mut names = keys().filter_map(|e| e.name.as_deref());
             names.any(|name| name.eq_ignore_ascii_case(letter))
@@ -495,6 +824,10 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    /// What was in front all the time while this was read, as the phone said right before
+    /// and after. `None` when that changed.
+    #[serde(skip)]
+    pub front: Option<Front>,
     #[serde(skip)]
     pub told: Told,
 }
@@ -544,6 +877,10 @@ pub struct Element {
     /// that is withheld here, or a password from elsewhere on the screen.
     pub withheld: Vec<&'static str>,
     pub raw: Bits,
+    /// How far along a slider is, from 0 to 100. Only for moving it, because the value
+    /// of what has no known type is withheld.
+    #[serde(skip)]
+    pub(crate) percent: Option<f64>,
     /// Made by [`sealed`], also of what is hidden from callers.
     #[serde(skip)]
     says: u64,
@@ -583,7 +920,96 @@ pub struct Frame {
     pub height: f64,
 }
 
+/// What is in the same place as something to tap. It says nothing of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overlap {
+    pub kind: Kind,
+    /// X, y, width and height in whole points.
+    pub frame: [i32; 4],
+    /// Where the tap would have gone.
+    pub aim: Aim,
+}
+
+/// What the iPhone says of the point to tap in an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    /// A point of its own.
+    Own,
+    /// Only the middle, which it may give for any element. So it does not say that nothing
+    /// is over it.
+    Middle,
+    /// None that lies in the element, so the middle was used.
+    Missing,
+}
+
+impl Aim {
+    fn of(element: &Element, tap: Place) -> Self {
+        if tap.source == Source::Center {
+            return Self::Missing;
+        }
+        let is_middle = |frame: Frame| {
+            let x = frame.x + frame.width / 2.0;
+            let y = frame.y + frame.height / 2.0;
+            (tap.x - x).abs() <= ROUNDING && (tap.y - y).abs() <= ROUNDING
+        };
+        match element.frame.is_some_and(is_middle) {
+            true => Self::Middle,
+            false => Self::Own,
+        }
+    }
+}
+
+impl std::fmt::Display for Overlap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, width, height] = self.frame;
+        write!(
+            f,
+            "{} at {x},{y}, {width} wide and {height} high. {}",
+            self.kind,
+            match self.aim {
+                Aim::Own => "The point that the iPhone gives for the tap is in there too",
+                Aim::Middle => "For the tap, the iPhone only gives the middle",
+                Aim::Missing => "The iPhone gives no point for the tap",
+            }
+        )
+    }
+}
+
+/// A field is under a button only if it is this many times as large.
+const LARGER: f64 = 2.0;
+/// A field for a few lines is at most this high. A question of an app does not fit into it.
+const LOW: f64 = 120.0;
+/// So many keys make a keyboard.
+const KEYBOARD: usize = 10;
+/// The most points above the first row of keys.
+const SUGGESTIONS: f64 = 80.0;
+/// So many points of a list have to be off the screen. An effect may go a little over it.
+const CUT_OFF: f64 = 20.0;
+/// Its pages scroll below its own bars, and cannot come over them. In another app, a page
+/// may lie over the buttons of the app.
+const SAFARI: &str = "com.apple.mobilesafari";
+/// Frames may miss each other by so many points. On an iPhone, the last row of keys ended a
+/// third of a point below what is around all keys.
+const ROUNDING: f64 = 1.0;
+
 impl Frame {
+    fn area(self) -> f64 {
+        self.width * self.height
+    }
+
+    /// Whether all of `other` is in it, but for [`ROUNDING`].
+    fn holds(self, other: Self) -> bool {
+        self.x <= other.x + ROUNDING
+            && self.y <= other.y + ROUNDING
+            && other.x + other.width <= self.x + self.width + ROUNDING
+            && other.y + other.height <= self.y + self.height + ROUNDING
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "it is only shown")]
+    fn rounded(self) -> [i32; 4] {
+        [self.x, self.y, self.width, self.height].map(|n| n.round() as i32)
+    }
+
     fn has(&self, place: Place) -> bool {
         (self.x..=self.x + self.width).contains(&place.x)
             && (self.y..=self.y + self.height).contains(&place.y)
@@ -625,6 +1051,27 @@ impl fmt::Debug for RawTree {
         f.debug_struct("RawTree")
             .field("elements", &self.elements.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl Element {
+    /// Whether this is only a text, and all of it lies in this low field. An app can write
+    /// there what the field is for, and such a text takes no taps.
+    fn is_hint_in(&self, field: &Self) -> bool {
+        let is_open = matches!(field.kind, Kind::TextField | Kind::SearchField);
+        let (Some(text), Some(around)) = (self.frame, field.frame) else {
+            return false;
+        };
+        self.kind == Kind::Text
+            && is_open
+            && self.is_web() == field.is_web()
+            && around.height <= LOW
+            && around.holds(text)
+    }
+
+    /// Whether it is a part of a web page.
+    fn is_web(&self) -> bool {
+        self.raw.bits.iter().any(|bit| 1 << bit == WEB)
     }
 }
 
@@ -680,7 +1127,7 @@ fn next_screen() -> String {
 
 impl Tree {
     /// `front` is what was in front both before and after the reading.
-    pub(super) fn new(raw: RawTree, quick: bool, front: Option<&Front>) -> Self {
+    pub(crate) fn new(raw: RawTree, quick: bool, front: Option<&Front>) -> Self {
         let mut missing = Vec::new();
         let mut not_requested = Vec::new();
         if quick {
@@ -711,6 +1158,7 @@ impl Tree {
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
+            front: front.cloned(),
             told: Told::default(),
             format: FORMAT,
             version: VERSION,
@@ -745,6 +1193,11 @@ impl Tree {
         !self.missing.contains(&"elements")
     }
 
+    /// Also nothing was left out because it was changing.
+    pub(crate) fn has_everything(&self) -> bool {
+        self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
+    }
+
     /// Keeps only what an earlier reading also had, and says whether that was all.
     pub(super) fn keep_shared(&mut self, earlier: &Self) -> bool {
         let all = self.elements.len();
@@ -765,6 +1218,23 @@ impl Tree {
         false
     }
 
+    /// Leaves everything else out, and says so. `keep` may change what stays.
+    pub(crate) fn keep_only(&mut self, why: &'static str, keep: impl FnMut(&mut Element) -> bool) {
+        self.elements.retain_mut(keep);
+        for element in &mut self.elements {
+            // It could be one that was left out.
+            element.parent = None;
+        }
+        self.warnings.push(why);
+    }
+
+    /// Gives the elements that are left the references of a screen with nothing else on it.
+    pub(crate) fn number_again(&mut self) {
+        for (element, number) in self.elements.iter_mut().zip(1..) {
+            element.id = format!("e{number}");
+        }
+    }
+
     /// The phone confirmed that it stopped reading its screen.
     pub(super) fn has_ended(&self) -> bool {
         !self.warnings.contains(&UNCONFIRMED)
@@ -775,6 +1245,13 @@ impl Tree {
     /// still said that the app below was in front.
     pub(crate) fn is_of_an_app(&self) -> bool {
         names_an_app(self.app.name.as_deref())
+    }
+
+    /// Whether this shows the list of open apps. On a phone, everything on it had this
+    /// trait, also in a quick reading. An app, the Home Screen and Control Center did not.
+    pub(super) fn is_app_list(&self) -> bool {
+        let is_card = |e: &Element| e.raw.bits.iter().any(|bit| 1 << bit == CARD);
+        !self.is_of_an_app() && self.elements.iter().any(is_card)
     }
 
     /// Whether [`Control::tap_read`](super::Control::tap_read) takes this for the same
@@ -799,12 +1276,23 @@ impl Tree {
         Says(self.elements.iter().map(shows).collect())
     }
 
+    /// Where the only element with the cursor is in the list.
+    pub(super) fn cursor(&self) -> Option<usize> {
+        let mut with = self.elements.iter().enumerate();
+        let mut with = with.by_ref().filter(|(_, e)| e.focused == Some(true));
+        match (with.next(), with.next()) {
+            (Some((place, _)), None) => Some(place),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_quick(&self) -> bool {
         self.not_requested.contains(&"identifier")
     }
 
-    /// Where to tap this element. The list does not say what is on top, so nothing
-    /// else may be there, not even something that may be under it.
+    /// Where to tap this element: the point that the iPhone gives for it, or the middle. The
+    /// list does not say what is on top, so nothing else may be at that point, but for what is
+    /// [`Self::is_under`] it and for its [`hint`](Element::is_hint_in). No other point is tried instead.
     pub fn point_of(&self, element: &Element) -> Result<Point, Reason> {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
@@ -818,11 +1306,77 @@ impl Tree {
             None => return Err(Reason::OrientationUnknown),
             _ => return Err(Reason::Landscape),
         }
-        let mut others = self.elements.iter().filter(|e| e.id != element.id);
-        if others.any(|e| e.frame.is_some_and(|frame| frame.has(tap))) {
-            return Err(Reason::Covered);
+        let over = self.elements.iter().find(|e| {
+            let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
+            is_there && !self.is_under(e, element) && !e.is_hint_in(element)
+        });
+        if let Some(over) = over {
+            return Err(Reason::Overlapped(Overlap {
+                kind: over.kind,
+                frame: over.frame.map(Frame::rounded).unwrap_or_default(),
+                aim: Aim::of(element, tap),
+            }));
         }
         Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
+    }
+
+    /// Whether `other` is surely below something that is tapped, although both are in the
+    /// same place.
+    fn is_under(&self, other: &Element, tapped: &Element) -> bool {
+        let is_in_safari = self.app.bundle_id.as_deref() == Some(SAFARI);
+        if is_in_safari && other.is_web() && !tapped.is_web() {
+            return true;
+        }
+        let is_control = matches!(tapped.kind, Kind::Button | Kind::Key);
+        let (Some(below), Some(above)) = (other.frame, tapped.frame) else {
+            return false;
+        };
+        if !is_control || !below.holds(above) {
+            return false;
+        }
+        match other.kind {
+            // A bar lies over a long text, and a button to clear it lies in a field. Under a
+            // field, no one could reach them.
+            Kind::TextField | Kind::SearchField => below.area() >= LARGER * above.area(),
+            // What groups the keys of the keyboard, or a part of a list that was scrolled
+            // under a bar.
+            Kind::Unknown => self.is_keyboard(other, below) || self.is_cut_off(below, above),
+            _ => false,
+        }
+    }
+
+    /// Whether this is a part of a list, narrower than the screen, that goes on above it or
+    /// below it, while the button is all on the screen.
+    fn is_cut_off(&self, part: Frame, button: Frame) -> bool {
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return false;
+        };
+        let goes_on_above = part.y <= -CUT_OFF;
+        let goes_on_below = part.y + part.height >= height + CUT_OFF;
+        let is_on_screen = button.y >= 0.0 && button.y + button.height <= height;
+        is_on_screen && part.width < width && goes_on_above != goes_on_below
+    }
+
+    /// Whether this has no text of its own, and is around all keys and nothing else but
+    /// a few buttons.
+    fn is_keyboard(&self, group: &Element, frame: Frame) -> bool {
+        let is_empty = |text: &Option<String>| text.as_deref().is_none_or(str::is_empty);
+        let is_nameless = is_empty(&group.name) && is_empty(&group.value);
+        if !is_nameless || !group.withheld.is_empty() || group.value_status != ValueStatus::Absent {
+            return false;
+        }
+        let mut keys = 0;
+        let mut top = f64::INFINITY;
+        for key in self.elements.iter().filter(|e| e.kind == Kind::Key) {
+            let Some(key) = key.frame.filter(|key| frame.holds(*key)) else {
+                return false;
+            };
+            keys += 1;
+            top = top.min(key.y);
+        }
+        // Something larger is not only for the keys. There can be a row of suggestions above
+        // them.
+        keys >= KEYBOARD && top - frame.y <= SUGGESTIONS
     }
 
     pub fn json(&self) -> String {
@@ -878,6 +1432,12 @@ impl Element {
             && (self.on, self.enabled) == (old.on, old.enabled)
     }
 
+    /// Whether it is of the same type and in the same place, whatever it is called.
+    pub(super) fn is_placed_like(&self, old: &Self) -> bool {
+        (self.kind, self.frame, self.tap, self.enabled)
+            == (old.kind, old.frame, old.tap, old.enabled)
+    }
+
     /// Also gives the value if it is surely a password or a code. It must not leave
     /// this module.
     fn new(
@@ -902,6 +1462,9 @@ impl Element {
             _ => false,
         };
         let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
+        let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
+        let percent = raw.value.as_deref().filter(|_| is_slider);
+        let percent = percent.and_then(percent_of);
         let (value, value_status, secret) = shown(kind, is_private, raw.value);
         let mut element = Self {
             id: format!("e{number}"),
@@ -933,6 +1496,7 @@ impl Element {
             raw: Bits {
                 bits: (0..u64::BITS).filter(|b| traits >> b & 1 != 0).collect(),
             },
+            percent,
             says,
         };
         let secret = secret.filter(|secret| {
@@ -975,8 +1539,7 @@ impl Element {
 
     fn line(&self) -> String {
         let name = self.name.as_deref().unwrap_or_default();
-        let kind = serde_json::to_value(self.kind).unwrap_or_default();
-        let kind = kind.as_str().unwrap_or("unknown");
+        let kind = self.kind;
         let mut line = format!("[{}] {kind} {}", self.id, quoted(name));
         if self.withheld.contains(&"name") {
             line += " name=withheld";
@@ -1031,9 +1594,38 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
+/// Languages put the sign before or after the number, some with a space between.
+fn percent_of(text: &str) -> Option<f64> {
+    let is_left_out = |c: &char| c.is_whitespace() || is_hidden(*c);
+    let text: String = text.nfkc().filter(|c| !is_left_out(c)).collect();
+    let signs = ['%', '٪'];
+    let number = text
+        .strip_prefix(signs)
+        .or_else(|| text.strip_suffix(signs))?;
+    let is_part = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    // With three digits after it, the sign may stand between thousands.
+    let mut parts = number.splitn(2, ['.', ',']);
+    if !parts.next().is_some_and(is_part)
+        || parts.next().is_some_and(|p| !is_part(p) || p.len() > 2)
+    {
+        return None;
+    }
+    let number: f64 = number.replace(',', ".").parse().ok()?;
+    (0.0..=100.0).contains(&number).then_some(number)
+}
+
 const DISABLED: u64 = 1 << 8;
+const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
 const WEB: u64 = 1 << 17;
+const CARD: u64 = 1 << 62;
+
+/// As in the JSON.
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.serialize(f)
+    }
+}
 
 impl Kind {
     pub(crate) fn is_field(self) -> bool {
@@ -1286,8 +1878,12 @@ fn says_a_purpose(name: &str) -> bool {
     };
     let mut rest = without_signs(&same).replace(char::is_numeric, "");
     // `Enter text here` is made of nothing else.
-    while let Some(word) = NO_PURPOSE.iter().find(|word| rest.starts_with(**word)) {
-        rest.drain(..word.len());
+    let longest = |rest: &str| {
+        let begins = NO_PURPOSE.iter().filter(|word| rest.starts_with(**word));
+        begins.map(|word| word.len()).max()
+    };
+    while let Some(length) = longest(&rest) {
+        rest.drain(..length);
     }
     let mut rest = rest.chars();
     match (rest.next(), rest.next()) {
@@ -1297,7 +1893,7 @@ fn says_a_purpose(name: &str) -> bool {
     }
 }
 
-/// Longer ones before those that they begin with.
+/// The longest one that fits counts, so their order does not matter.
 const NO_PURPOSE: [&str; 52] = [
     "uitextfield",
     "uitextview",
@@ -1718,7 +2314,300 @@ mod tests {
         Tree::new(raw(elements), false, None)
     }
 
+    const BUTTON: u32 = 0;
+    const KEY: u32 = 5;
+    const FIELD: u32 = 18;
+
+    /// Whether the last of these can be tapped on the screen of an iPhone 13 Pro Max.
+    fn taps_last(elements: Vec<RawElement>) -> Result<(), Reason> {
+        let tree = Tree::new(
+            RawTree {
+                size: Some((428.0, 926.0)),
+                orientation: Some(Orientation::Portrait),
+                ..raw(elements)
+            },
+            false,
+            None,
+        );
+        tree.point_of(tree.elements.last().unwrap()).map(|_| ())
+    }
+
+    fn placed(bits: &[u32], name: Option<&str>, frame: [f64; 4]) -> RawElement {
+        RawElement {
+            frame: Some(frame),
+            ..element(bits, name, None)
+        }
+    }
+
+    fn keyboard(top: f64) -> Vec<RawElement> {
+        let key = |i: u32| {
+            let (x, y) = (f64::from(i % 10) * 42.0, f64::from(i / 10) * 54.0);
+            placed(&[KEY], Some("a"), [x, top + y, 40.0, 50.0])
+        };
+        (0..30).map(key).collect()
+    }
+
+    /// As a real iPhone gave a note, with the keyboard on the screen and without.
+    fn note(has_keyboard: bool) -> RawTree {
+        let below = if has_keyboard { 528.0 } else { 855.0 };
+        let mut elements = vec![
+            placed(&[BUTTON], Some("완료"), [368.0, 51.0, 36.0, 36.0]),
+            placed(&[FIELD, 21], Some("메모"), [0.0, 0.0, 428.0, below + 51.0]),
+            placed(&[BUTTON], Some("포맷"), [13.0, below, 48.0, 38.0]),
+        ];
+        if has_keyboard {
+            elements.push(placed(&[BUTTON], Some("I"), [0.0, 579.0, 143.0, 44.0]));
+            elements.push(placed(&[BUTTON], Some("The"), [143.0, 579.0, 143.0, 44.0]));
+            elements.extend(keyboard(630.0));
+            elements.push(placed(&[], None, [0.0, 623.0, 428.0, 303.0]));
+            elements.push(placed(&[KEY], Some("받아쓰기"), [346.0, 858.0, 80.0, 68.0]));
+        }
+        RawTree {
+            size: Some((428.0, 926.0)),
+            app_name: Some("메모".into()),
+            elements,
+            has_ids: true,
+            ..RawTree::default()
+        }
+    }
+
+    #[test]
+    fn a_screen_is_the_same_without_its_keyboard() {
+        let rest = |tree: &RawTree| tree.rest().unwrap();
+        assert!(rest(&note(true)) == rest(&note(false)));
+        let changed = |change: &dyn Fn(&mut RawTree)| {
+            let mut tree = note(false);
+            change(&mut tree);
+            rest(&note(true)) != rest(&tree)
+        };
+        let new = |name: &str| placed(&[BUTTON], Some(name), [0.0, 579.0, 143.0, 44.0]);
+        assert!(changed(&|tree| tree.elements.push(new("I"))));
+        assert!(changed(&|tree| tree.elements.swap(0, 2)));
+        assert!(changed(&|tree| tree.elements[1].value = Some("a".into())));
+        assert!(changed(&|tree| tree.elements[2].traits = Some(1 << 6)));
+        assert!(changed(&|tree| tree.app_name = Some("전화".into())));
+        // The keys of an app stay, and so does what a finger-wide gap divides from the rest.
+        let mut keypad = note(false);
+        keypad.elements.extend(keyboard(300.0));
+        assert!(rest(&keypad) != rest(&note(false)));
+        let mut apart = note(true);
+        apart.elements[2].frame = Some([13.0, 541.0, 48.0, 38.0]);
+        assert!(rest(&apart) == rest(&note(false)));
+        for change in [
+            (|tree| tree.has_gaps = true) as fn(&mut RawTree),
+            |tree| tree.has_ids = false,
+            |tree| tree.elements[1].traits = Some(1 << FIELD),
+            |tree| tree.elements[2].traits = Some(1 << FIELD | FOCUSED),
+        ] {
+            let mut tree = note(false);
+            change(&mut tree);
+            assert!(tree.rest().is_none());
+        }
+    }
+
+    #[test]
+    fn what_is_surely_on_top_can_be_tapped() {
+        let back = || placed(&[BUTTON], Some("뒤로"), [20.0, 51.0, 44.0, 36.0]);
+        let note = |bits: &[u32]| placed(bits, None, [0.0, 0.0, 428.0, 926.0]);
+        // A note goes on below the bar at the top.
+        assert_eq!(taps_last(vec![note(&[FIELD]), back()]), Ok(()));
+        // Anything else of that size may be in front of everything.
+        for bits in [&[][..], &[BUTTON], &[6]] {
+            let what = taps_last(vec![note(bits), back()]).unwrap_err();
+            let Reason::Overlapped(what) = what else {
+                panic!("{what:?}")
+            };
+            assert_eq!(what.frame, [0, 0, 428, 926]);
+        }
+        // A field that is hardly larger may lie over the button.
+        let small = placed(&[FIELD], None, [16.0, 47.0, 52.0, 44.0]);
+        assert!(taps_last(vec![small, back()]).is_err());
+        // A text is not tapped for what is under it.
+        let text = placed(&[6], Some("뒤로"), [20.0, 51.0, 44.0, 36.0]);
+        assert!(taps_last(vec![note(&[FIELD]), text]).is_err());
+    }
+
+    #[test]
+    fn a_key_can_be_tapped_in_the_group_around_the_keyboard() {
+        let enter = || placed(&[BUTTON], Some("Return"), [320.0, 801.0, 106.0, 50.0]);
+        let with = |group: RawElement| {
+            let mut all = keyboard(640.0);
+            all.extend([group, enter()]);
+            taps_last(all)
+        };
+        let around = [0.0, 622.0, 428.0, 304.0];
+        assert_eq!(with(placed(&[], None, around)), Ok(()));
+        // As on an iPhone, where the key for the next keyboard ended a little below it.
+        let next = |height| {
+            let mut all = keyboard(630.0);
+            all.push(placed(&[], None, [0.0, 623.0, 428.0, 303.0]));
+            all.push(placed(&[KEY], Some("Next"), [2.4, 857.9, 79.8, height]));
+            all.push(enter());
+            taps_last(all)
+        };
+        assert_eq!(next(68.4), Ok(()));
+        assert!(next(72.0).is_err());
+        // Not something with a name, or that covers the app too, or only some keys.
+        for (name, frame) in [
+            (Some("닫기"), around),
+            (None, [0.0, 0.0, 428.0, 926.0]),
+            (None, [0.0, 700.0, 428.0, 226.0]),
+        ] {
+            assert!(with(placed(&[], name, frame)).is_err(), "{frame:?}");
+        }
+        assert!(taps_last(vec![placed(&[], None, around), enter()]).is_err());
+    }
+
+    /// As measured on a page that goes on below the bar at the bottom.
+    #[test]
+    fn a_web_page_is_below_the_bars_of_safari_and_nowhere_else() {
+        const WEB: u32 = 17;
+        let page = || placed(&[BUTTON, WEB], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
+        let bar = |bits: &[u32]| placed(bits, Some("Address"), [168.0, 858.0, 92.0, 20.3]);
+        let taps = |app: Option<&str>, elements: Vec<RawElement>| {
+            let raw = RawTree {
+                size: Some((428.0, 926.0)),
+                orientation: Some(Orientation::Portrait),
+                ..raw(elements)
+            };
+            let front = app.map(|app| Front::App(app.into()));
+            let tree = Tree::new(raw, false, front.as_ref());
+            tree.point_of(tree.elements.last().unwrap()).is_ok()
+        };
+        for bits in [[FIELD], [BUTTON]] {
+            assert!(taps(Some(SAFARI), vec![page(), bar(&bits)]));
+            assert!(!taps(Some("com.example.browser"), vec![page(), bar(&bits)]));
+        }
+        // Not what is on the page itself, also when it looks like a bar, and nothing else of
+        // Safari.
+        assert!(!taps(Some(SAFARI), vec![page(), bar(&[BUTTON, WEB])]));
+        assert!(!taps(Some(SAFARI), vec![page(), bar(&[FIELD, WEB])]));
+        // Only the iPhone says that it is Safari, and here it did not.
+        assert!(!taps(None, vec![page(), bar(&[FIELD])]));
+        let below = placed(&[BUTTON, WEB], Some("Ask"), [16.0, 836.0, 396.0, 64.0]);
+        assert!(!taps(Some(SAFARI), vec![bar(&[BUTTON]), below]));
+        let own = placed(&[BUTTON], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
+        assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
+    }
+
+    #[test]
+    fn a_field_can_be_tapped_under_a_text_that_lies_in_it() {
+        const TEXT: u32 = 6;
+        const WEB: u32 = 17;
+        let around = [60.0, 860.0, 300.0, 40.0];
+        let taps = |over: RawElement, field: RawElement| taps_last(vec![over, field]);
+        let field = || placed(&[FIELD], None, around);
+        let text = |frame| placed(&[TEXT], Some("Message"), frame);
+        let inside = [72.0, 868.0, 230.0, 24.0];
+        assert_eq!(taps(text(inside), field()), Ok(()));
+        assert_eq!(taps(text(around), field()), Ok(()));
+        // Not a text that goes on outside of the field.
+        for frame in [[72.0, 868.0, 340.0, 24.0], [72.0, 800.0, 230.0, 92.0]] {
+            assert!(taps(text(frame), field()).is_err(), "{frame:?}");
+        }
+        // Not what can take the tap, or what nobody knows, or a page over the app.
+        for bits in [
+            &[BUTTON][..],
+            &[BUTTON, TEXT],
+            &[1],
+            &[FIELD],
+            &[],
+            &[TEXT, WEB],
+        ] {
+            let over = placed(bits, Some("Message"), inside);
+            assert!(taps(over, field()).is_err(), "{bits:?}");
+        }
+        // A question of an app fits into a high field, and its text says nothing about what
+        // else is there.
+        let high = placed(&[FIELD], None, [0.0, 100.0, 428.0, 700.0]);
+        assert!(taps(text([100.0, 430.0, 228.0, 40.0]), high).is_err());
+        // Only for a field.
+        assert!(taps(text(inside), placed(&[BUTTON], None, around)).is_err());
+    }
+
+    /// As measured in the list of tabs in Safari.
+    #[test]
+    fn a_button_of_a_bar_can_be_tapped_over_a_list_that_goes_on_off_the_screen() {
+        let search = || placed(&[BUTTON], Some("검색"), [24.0, 51.0, 36.0, 36.0]);
+        let tab = |frame| taps_last(vec![placed(&[], Some("탭"), frame), search()]);
+        assert_eq!(tab([16.0, -76.0, 190.0, 291.0]), Ok(()));
+        for frame in [
+            // All on the screen, or as wide as it, or larger than it.
+            [16.0, 40.0, 190.0, 291.0],
+            [0.0, -76.0, 428.0, 291.0],
+            [16.0, -76.0, 190.0, 1100.0],
+        ] {
+            assert!(tab(frame).is_err(), "{frame:?}");
+        }
+        let two = placed(&[BUTTON], Some("완료"), [26.0, 51.0, 36.0, 36.0]);
+        assert!(taps_last(vec![two, search()]).is_err());
+    }
+
+    #[test]
+    fn only_the_point_of_the_tap_has_to_be_free() {
+        let two = |point: Option<[f64; 2]>| {
+            let below = RawElement {
+                point,
+                ..placed(&[BUTTON], Some("Tab"), [16.0, 40.0, 190.0, 200.0])
+            };
+            taps_last(vec![
+                placed(&[BUTTON], Some("Bar"), [0.0, 100.0, 428.0, 80.0]),
+                below,
+            ])
+        };
+        // Away from the bar, although their frames overlap.
+        assert_eq!(two(Some([111.0, 220.0])), Ok(()));
+        for (point, aim) in [
+            (Some([111.0, 110.0]), Aim::Own),
+            (Some([111.0, 140.4]), Aim::Middle),
+            (Some([0.0, 0.0]), Aim::Missing),
+            (None, Aim::Missing),
+        ] {
+            let Err(Reason::Overlapped(what)) = two(point) else {
+                panic!("{point:?}")
+            };
+            assert_eq!((what.frame, what.aim), ([0, 100, 428, 80], aim));
+        }
+    }
+
     /// The part of the document's first example that has to come out the same.
+    #[test]
+    fn a_percentage_is_read_as_languages_write_it() {
+        for (text, percent) in [
+            ("40%", 40.0),
+            ("40 %", 40.0),
+            ("40\u{a0}%", 40.0),
+            ("%40", 40.0),
+            ("% 40", 40.0),
+            ("\u{200f}40\u{66a}", 40.0),
+            ("40％", 40.0),
+            ("0%", 0.0),
+            ("100%", 100.0),
+            ("37.5%", 37.5),
+            ("37,5 %", 37.5),
+        ] {
+            assert_eq!(percent_of(text), Some(percent), "{text}");
+        }
+        for text in [
+            "",
+            "%",
+            "40",
+            "%40%",
+            "101%",
+            "-1%",
+            "1,000%",
+            "1.2.3%",
+            ".5%",
+            "5.%",
+            "about 40%",
+            "40% of 3",
+            "NaN%",
+            "1e1%",
+        ] {
+            assert_eq!(percent_of(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn the_settings_example_of_the_format_comes_out_as_written() {
         // Git may have written the file with the line ends of Windows.
@@ -2028,6 +2917,7 @@ mod tests {
             "Field 2",
             "Type something",
             "Tap to edit",
+            "Edit box",
             "Write here",
             "Add text",
             "UITextField",

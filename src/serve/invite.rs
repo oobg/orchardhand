@@ -11,7 +11,10 @@ use super::{
     login::{INVITATION, INVITED, Site},
     state::{INVITATION_LIFE, Invitation, Rights, Store, hash, secret},
 };
-use crate::phone::{Error, Result};
+use crate::{
+    cli::why,
+    phone::{Error, Result},
+};
 
 pub(super) const FILE: &str = "serving.json";
 
@@ -69,21 +72,27 @@ pub fn serving(store: &Store) -> Option<Serving> {
     look(store).ok()
 }
 
+/// When the server that runs wrote where it is. `None` before that.
+pub fn noted(store: &Store) -> Option<std::time::SystemTime> {
+    let file = std::fs::metadata(store.dir().join(FILE)).ok()?;
+    file.modified().ok()
+}
+
 /// The server that runs, or why there is none that this program can talk about.
-pub fn look(store: &Store) -> std::result::Result<Serving, &'static str> {
-    const NONE: &str = "`ohand serve` is not running. Start it first";
+pub fn look(store: &Store) -> std::result::Result<Serving, String> {
+    let none = why::NO_SERVER.text(&[]);
     // No other server can start in between.
-    let _lock = store.lock(false).map_err(|_| NONE)?;
+    let _lock = store.lock(false).map_err(|_| none.clone())?;
     if !handover::is_served(store) {
-        return Err(NONE);
+        return Err(none);
     }
-    let starting = "`ohand serve` is still starting. Try again in a moment";
+    let starting = || why::SERVER_STARTS.text(&[]);
     // A server deletes what the last one wrote, before anything else.
-    let data = std::fs::read(store.dir().join(FILE)).map_err(|_| starting)?;
+    let data = std::fs::read(store.dir().join(FILE)).map_err(|_| starting())?;
     let serving = serde_json::from_slice(&data).ok();
     serving
         .filter(|serving: &Serving| !serving.addresses.is_empty())
-        .ok_or("`ohand serve` runs, but another version of it. Stop it and start it again")
+        .ok_or_else(|| why::OTHER_SERVER.text(&[]))
 }
 
 /// It has no `Debug`, because the text is a secret.
@@ -105,7 +114,7 @@ pub fn invite_to(
     rights: Rights,
 ) -> Result<Message> {
     let now = store.now();
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     if iphone.is_some_and(|iphone| iphone != serving.iphone) {
         return Err(another_iphone());
     }
@@ -133,19 +142,11 @@ pub fn invite_to(
 }
 
 pub(super) fn another_server() -> Error {
-    Error::Invalid(
-        "nobody was invited, because `ohand serve` just started for another iPhone. Try again"
-            .into(),
-    )
+    why::SERVER_CHANGED.error(&[])
 }
 
 pub fn another_iphone() -> Error {
-    Error::Invalid(
-        "`ohand serve` runs for another iPhone than the saved one. Stop it and try again. If it \
-         starts at login with its own --host or --fake, those arguments were kept. Install the \
-         autostart again with the ones you want"
-            .into(),
-    )
+    why::OTHER_IPHONE.error(&[])
 }
 
 /// The text, and the hash of its invitation, which is worth nothing yet. `starts`: the
@@ -231,9 +232,21 @@ fn text(
          (umask 077; d=$(mktemp -d) && curl -sS{trust} {site}/token -o \"$d/login.json\" -w '%{{http_code}} %{{filename_effective}}' --data @- <<'END'\n\
          grant_type={INVITATION}&client_id={INVITED}&pre-authorized_code={code}\n\
          END\n)\n\n\
+         That is for a POSIX shell such as sh. Without one, send the line that begins with \
+         grant_type as the body of a POST to {site}/token, with \"Content-Type: \
+         application/x-www-form-urlencoded\", and save the answer to a file \
+         that only you can read.\n\n\
          It worked if this shows 200, and then the file with your tokens. If not, that file says \
          why. Do not run it again after a 200, because an invitation that comes back ends the login.\n",
         next()
+    );
+    let port = site.rsplit_once(':').map_or("443", |(_, port)| port);
+    let _ = write!(
+        text,
+        "\nIf nothing answers at this address, stop and tell me. The computer you run on has to be \
+         in my Tailscale network, or have a proxy into it (curl takes one with --proxy), and the \
+         access rules there have to let you reach port {port} of this address. Do not look for \
+         another way in. More: https://github.com/oobg/orchardhand/blob/main/docs/guides/cloud-agent.md\n"
     );
     let _ = write!(
         text,
@@ -243,9 +256,12 @@ fn text(
     let _ = write!(
         text,
         "\n{}. Send MCP requests to the address with the header \"Authorization: Bearer \
-         <access_token>\". Without an MCP app, POST JSON-RPC such as tools/list, with \
+         <access_token>\". Without an MCP app, POST JSON-RPC with \
          \"Content-Type: application/json\" and \"Accept: application/json, \
-         text/event-stream\". The token lasts one hour. Before that, get new tokens from {site}/token with \
+         text/event-stream\". The answer is in the line that begins with \"data: \". tools/list says \
+         what each tool takes, and this calls one: \
+         {{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"iphone_status\",\"arguments\":{{}}}}}}. \
+         A picture comes as a PNG in base64, so save it to a file to look at it. The token lasts one hour. Before that, get new tokens from {site}/token with \
          grant_type=refresh_token, client_id={INVITED} and refresh_token=<refresh_token>. Both \
          tokens change each time, so save both.\n",
         next()

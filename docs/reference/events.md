@@ -1,11 +1,12 @@
 # Events
 
-There are three ways to hear what happens, besides the Rust module:
+There are four ways to hear what happens, besides the Rust module:
 
 | Way | For |
 | --- | --- |
 | `ohand events` | Watching everything in a terminal |
 | `ohand wait <event>`, or `iphone_wait_event` over MCP | Waiting for one thing instead of asking again and again |
+| `ohand wait --name <name>` | Waiting until [one element on the screen](#one-element) changes |
 | `ohand hook add <event> -- <program>` | Running a program every time |
 
 ## Wait and hooks
@@ -16,8 +17,12 @@ There are three ways to hear what happens, besides the Rust module:
 | `control.returned` | The owner gave control back | Yes |
 | `invitation.used` | An agent logged in with an [invitation](../access.md#invite-an-agent). Only for hooks | Yes |
 | `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
+| `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
-| `control.lost` | The connection to the iPhone was lost | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | Only by `ohand serve`, for its agents and for hooks. `ohand wait` [not yet](https://github.com/oobg/orchardhand/issues/75) |
+
+`iphone_wait_event` only lists the events that `ohand` notices today and that are not only for hooks. Asking for another one
+is answered at once with `unknown` and the reason.
 
 ```sh
 ohand wait control.returned --timeout 300
@@ -63,6 +68,48 @@ A hook gets the event as one line of JSON on its standard input:
   `ohand wait` for the first two events needs neither.
 
 While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+
+## One element
+
+```sh
+ohand wait --name Wi-Fi --value on --timeout 300
+```
+
+This waits until what has exactly this name in `ohand screen` changes. It sends no input, and other commands and agents use the iPhone
+meanwhile. For example, the owner turns on a switch by hand, and your script goes on after that.
+
+- `--type switch` narrows it down, and `--number 2` takes the second one with this name. A `search_field` or a `text_field` needs no name.
+- `--value on` or `off` is for a switch. For everything else, give exactly the value that `ohand screen` shows. Other changes do
+  not end the wait then.
+- Without `--value`, another value, another state of a switch, or turning grey counts as a change. Moving on the screen does not.
+
+| Outcome | Meaning | Exit code |
+| --- | --- | --- |
+| `changed` | It changed, or has the value now | 0 |
+| `already` | It had the value from the start | 0 |
+| `timed_out` | No change was noticed in this time | 6 |
+| `left` | Another app is in front, or the element is not on the screen any more. It may have changed before that | 4 |
+| `stopped` | Something else ended the wait, and `reason` says what | 1 |
+
+- `ohand take`, a protected app and the lock screen end it as `stopped`. Control that came back meanwhile does not change that.
+- It has to be on the screen when the wait begins. Otherwise the outcome is `stopped` with `not_found`.
+- **A withheld value stays withheld.** For a password, or anything else that shows `value=withheld`, the outcome is `stopped` with
+  `withheld`. Nobody is told whether it changes. Sliders are among these.
+- The answer never has the name or the value.
+- **In Settings, only the known switches can be waited for**, by the names that `ohand` has for them, once you
+  [opened it for agents](../access.md#protected-apps). For everything else there the outcome is `stopped` with `not_found`,
+  whether it is on the screen or not.
+- **It can notice a change late.** An iPhone gets slow when its screen is read often. So it looks again
+  after 2 seconds, then after longer pauses. In the first 5 minutes no pause is longer than 10 seconds, so your script
+  goes on at most about 10 seconds after you turn on a switch. After that the pauses grow to 2 minutes. There is a last
+  look at the end.
+- When the iPhone tells that its screen moved, the next look can come sooner, but not before half of the pause is over. It
+  only tells this for a while after an input or a picture.
+- While `ohand serve` runs, `ohand activity` lists every look as `wait`.
+- What changes and changes back between two looks is missed.
+- Agents of `ohand serve` have no tool for this yet.
+
+**How it was tested:** only with a pretend iPhone.
 
 ## Taps and batches
 
@@ -115,7 +162,7 @@ As JSON, one event looks like this. The values are made up.
 | `command.partial` | The first steps were sent, and the rest was not |
 | `command.unclear` | Nobody knows if it arrived |
 
-`reason` is a [code](results.md). `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
+`reason` is a code. `ohand help results` lists them all. `input`, `state` and `app` are null. What agents do through `ohand serve` is not in here.
 
 ## Spoken
 
@@ -126,6 +173,9 @@ ohand events --speak
 The computer says "Working", "Done", "Partly done", "Failed", "Unclear", "Refused" with a reason, and who has control. It never says the
 name of an app or typed text.
 
+- In a terminal it speaks Korean when the computer is set to Korean, and else English. `--speak=ko` and `--speak=en`
+  choose. What it prints stays English, and so does `--json`.
+- Without a Korean voice it says so once in the terminal and speaks English. On Linux it cannot know that.
 - Commands never wait for the voice.
 - What ends within a second, or while the voice still speaks, is told together, like "3 done."
 - A refusal and a change of control cut in at once. The same refusal is not repeated within 5 seconds.
@@ -134,7 +184,10 @@ name of an app or typed text.
 - When the voice does not work, a warning comes once in the terminal.
 - It is off unless you ask for it, and ends with Control-C or when the connection is closed.
 - It uses `say` on macOS, `spd-say` or `espeak` on Linux, and the voice of Windows.
-- While `ohand serve` runs, it only says who has control.
+- While `ohand serve` runs, it says who has control and what agents do, like "An agent tapped." or "Agents typed 3 times."
+  It never says the name of an agent or an app, typed text or anything from the screen. It does not tell when an agent
+  looks at the screen. It says when something was not sent, and when a finger may still be down.
+  This comes from the activity log, after each action has ended.
 
 **How it was tested:** only with a pretend iPhone and a stand-in for the voice, without sound. Not yet with a real voice.
 

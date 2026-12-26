@@ -39,7 +39,25 @@ LOG="$HOME/Library/Logs/orchardhand.log"
 UNIT=orchardhand.service
 UNIT_FILE="$CONFIG/systemd/user/$UNIT"
 
-die() { echo "error: $*" >&2; exit 1; }
+# Only the owner of a Korean computer hears Korean, and only in a terminal. Everyone
+# else, such as `ohand update`, gets English. The same as in src/cli/setup/words.rs.
+is_korean() {
+  local name
+  [ -t 1 ] && [ -t 2 ] || return 1
+  name=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
+  if [ -z "$name" ] && [ -x /usr/bin/defaults ]; then
+    name=$(/usr/bin/defaults read -g AppleLanguages 2>/dev/null | awk -F'"' 'NF > 1 && !n++ { print $2 }') || true
+  fi
+  [[ "$name" == [Kk][Oo] || "$name" == [Kk][Oo][-_.@]* ]]
+}
+if is_korean; then KOREAN=yes; else KOREAN=no; fi
+# say ENGLISH KOREAN
+say() { if [ "$KOREAN" = yes ]; then echo "$2"; else echo "$1"; fi; }
+# die ENGLISH [KOREAN]
+die() {
+  if [ "$KOREAN" = yes ] && [ $# -gt 1 ]; then echo "오류: $2" >&2; else echo "error: $1" >&2; fi
+  exit 1
+}
 usage() {
   if [ -f "$SCRIPT" ]; then
     sed -n '4,13p' "$SCRIPT" | cut -c3-
@@ -62,12 +80,20 @@ is_ours() {
     grep -qxF "$1 $(checksum "$2") $2" "$RECORD"
 }
 
-# record KIND [FILE]: remember FILE, or forget what was remembered.
-record() {
+# Writes everything that is recorded except for KIND into a new file, and prints its name.
+others() {
   local new
+  set -e # not inherited where the output is used
   mkdir -p "$(dirname "$RECORD")"
   new=$(mktemp "$RECORD.XXXXXX")
   if [ -f "$RECORD" ]; then sed "/^$1 /d" "$RECORD" > "$new"; fi
+  echo "$new"
+}
+
+# record KIND [FILE]: remember FILE, or forget what was remembered.
+record() {
+  local new
+  new=$(others "$1")
   if [ $# -gt 1 ]; then echo "$1 $(checksum "$2") $2" >> "$new"; fi
   if [ -s "$new" ]; then
     mv -f "$new" "$RECORD"
@@ -152,7 +178,7 @@ path_hint() {
   dir=$(printf %q "$BIN_DIR")
   # shellcheck disable=SC2088 # to be read, and for the shell of the owner
   case "${SHELL##*/}" in
-    fish) echo "To run it by name, copy this line:"; echo "  fish_add_path $dir"; return ;;
+    fish) say "To run it by name, copy this line:" "이름만으로 실행하려면 이 줄을 복사해서 실행하세요."; echo "  fish_add_path $dir"; return ;;
     zsh) file='~/.zshrc' ;;
     bash)
       file='~/.bashrc'
@@ -162,9 +188,10 @@ path_hint() {
         if [ ! -e "$HOME/.bash_profile" ] && [ -e "$HOME/.profile" ]; then file='~/.profile'; fi
       fi
       ;;
-    *) echo "To run it by name, add $BIN_DIR to your PATH."; return ;;
+    *) say "To run it by name, add $BIN_DIR to your PATH." "이름만으로 실행하려면 PATH에 이 폴더를 넣으세요. $BIN_DIR"; return ;;
   esac
-  echo "To run it by name, copy this line, and then open a new terminal:"
+  say "To run it by name, copy this line, and then open a new terminal:" \
+    "이름만으로 실행하려면 이 줄을 복사해서 실행하고 터미널을 새로 여세요."
   # Begins with an empty line, because the file may not end with one.
   # shellcheck disable=SC2016 # $PATH is for later
   printf "  printf '\\\\n%%s\\\\n' %s >> %s\n" "$(quoted "export PATH=$dir:\"\$PATH\"")" "$file"
@@ -185,7 +212,8 @@ target() {
   case "$cpu" in
     arm64 | aarch64) cpu=aarch64 ;;
     x86_64 | amd64) cpu=x86_64 ;;
-    *) die "there is no download for $cpu. Build it from a checkout" ;;
+    *) die "there is no download for $cpu. Build it from a checkout" \
+      "이 컴퓨터($cpu)에서 쓸 수 있는 파일이 없습니다. 소스 코드를 받아서 직접 빌드하세요." ;;
   esac
   if [ "$OS" = macos ]; then echo "$cpu-apple-darwin"; else echo "$cpu-unknown-linux-gnu"; fi
 }
@@ -193,10 +221,12 @@ target() {
 # fetch NAME: into the folder $work.
 fetch() {
   if [[ "$DOWNLOADS" == /* ]]; then
-    cp "$DOWNLOADS/$1" "$work/$1" || die "there is no $1 in $DOWNLOADS"
+    cp "$DOWNLOADS/$1" "$work/$1" ||
+      die "there is no $1 in $DOWNLOADS" "$DOWNLOADS 폴더에 $1 파일이 없습니다."
   else
     curl -fsSL --proto '=https' --tlsv1.2 --retry 2 -o "$work/$1" "$DOWNLOADS/$1" ||
-      die "could not download $DOWNLOADS/$1. There may be no release yet"
+      die "could not download $DOWNLOADS/$1. There may be no release yet" \
+        "내려받지 못했습니다. 인터넷 연결을 확인하고 다시 하세요. 아직 나온 버전이 없을 수도 있습니다. 주소: $DOWNLOADS/$1"
   fi
 }
 
@@ -210,12 +240,29 @@ download() {
   [[ "$DOWNLOADS" == /* || "$DOWNLOADS" == https://* ]] ||
     die "OHAND_DOWNLOADS must be a full path or begin with https://"
   file="ohand-$(target).tar.gz"
-  echo "Getting $file"
+  say "Getting $file" "ohand를 내려받고 있습니다."
   fetch SHA256SUMS
   fetch "$file"
   grep -qxF "$(sha256 "$work/$file")  $file" "$work/SHA256SUMS" ||
-    die "$file does not have the checksum of the release, so it was not used"
+    die "$file does not have the checksum of the release, so it was not used" \
+      "내려받은 파일의 체크섬이 맞지 않아서 쓰지 않았고, 아무것도 설치하지 않았습니다. 다시 하세요."
   tar -xzf "$work/$file" -C "$work" ohand
+}
+
+# --- Building ---------------------------------------------------------------
+
+# Runs next to the build, and ends with this script however that ends.
+still_building() {
+  local seconds=0 clear=''
+  # The line of cargo about its progress stands there.
+  [ "${TERM:-dumb}" = dumb ] || clear=$'\r\033[K'
+  while sleep 1 && kill -0 $$ 2>/dev/null; do
+    seconds=$((seconds + 1))
+    if [ $((seconds % 30)) = 0 ]; then
+      printf %s "$clear"
+      say "Still building." "아직 빌드하고 있습니다."
+    fi
+  done
 }
 
 # --- Autostart on macOS: a launchd agent ------------------------------------
@@ -260,7 +307,7 @@ macos_start() {
 }
 
 macos_remove() { rm -f "$PLIST"; }
-macos_hint() { echo "Its messages are in $LOG"; }
+macos_hint() { say "Its messages are in $LOG" "남긴 말은 이 파일에 있습니다. $LOG"; }
 
 # --- Autostart on Linux: a systemd user service -----------------------------
 
@@ -315,8 +362,10 @@ linux_remove() {
 }
 
 linux_hint() {
-  echo "Its messages: journalctl --user -u $UNIT"
-  echo "It stops when you log out. To keep it running on a server: loginctl enable-linger"
+  say "Its messages: journalctl --user -u $UNIT" \
+    "남긴 말은 이 명령으로 볼 수 있습니다. journalctl --user -u $UNIT"
+  say "It stops when you log out. To keep it running on a server: loginctl enable-linger" \
+    "로그아웃하면 멈춥니다. 서버에서 계속 실행하려면 이 명령을 실행하세요. loginctl enable-linger"
 }
 
 # -----------------------------------------------------------------------------
@@ -324,15 +373,20 @@ linux_hint() {
 case "$(uname -s)" in
   Darwin) OS=macos AUTOSTART=$PLIST LOOK='ls -lde' ;;
   Linux) OS=linux AUTOSTART=$UNIT_FILE LOOK='ls -ld' ;;
-  *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" ;;
+  *) die "this script is for macOS and Linux. On Windows use scripts/install.ps1" \
+    "이 스크립트는 macOS와 Linux에서만 쓸 수 있습니다. Windows에서는 scripts/install.ps1을 쓰세요." ;;
 esac
 [ -z "${SUDO_USER:-}" ] || die "run this without sudo: it installs for the current user only"
 
-action=install from='' autostart=keep download=no given=no setup=yes check=no
+# What `ohand update` uses: --replaces FILE goes on only when this script installed that
+# program, and --has-autostart fails when it does not start at login.
+action=install replaces='' from='' autostart=keep download=no given=no setup=yes check=no
 serve_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift ;;
+    --replaces) [ $# -ge 2 ] || usage; replaces=$2; shift ;;
+    --has-autostart) action=has_autostart ;;
     --download) download=yes ;;
     --autostart) autostart=on ;;
     --no-autostart) autostart=off ;;
@@ -351,6 +405,11 @@ for arg in ${serve_args[@]+"${serve_args[@]}"}; do
   [[ "$arg" != *$'\n'* ]] || die "an argument contains a line break"
 done
 
+if [ "$action" = has_autostart ]; then
+  is_ours autostart "$AUTOSTART" || die "ohand does not start at login"
+  exit
+fi
+
 if [ "$action" = remove_autostart ]; then
   [ "$check" = no ] || usage
   if is_ours autostart "$AUTOSTART"; then
@@ -367,6 +426,10 @@ if [ "$action" = remove_autostart ]; then
 fi
 
 installed=$(recorded program)
+if [ -n "$replaces" ]; then
+  [ -n "$installed" ] && [ "$installed" -ef "$replaces" ] ||
+    die "$replaces was not installed by this script"
+fi
 BIN_DIR=${OHAND_INSTALL_DIR:-}
 if [ -z "$BIN_DIR" ]; then
   if [ -n "$installed" ]; then BIN_DIR=$(dirname "$installed"); else BIN_DIR=$(usual_folder); fi
@@ -436,8 +499,8 @@ if [ "$check" = yes ]; then
   [ "$autostart" = keep ] || can_make "$AUTOSTART"
   exit
 fi
-new='' work=''
-trap 'rm -rf "$new" "$work"' EXIT
+new='' work='' old='' noted=''
+trap 'rm -rf "$new" "$work" "$old" "$noted"' EXIT
 repo=''
 if [ -f "$SCRIPT" ]; then repo=$(cd "$(dirname "$SCRIPT")/.." && pwd); fi
 grep -qsxF 'name = "orchardhand"' "$repo/Cargo.toml" || download=yes
@@ -447,9 +510,22 @@ if [ -z "$from" ] && [ "$download" = yes ]; then
   from="$work/ohand"
 elif [ -z "$from" ]; then
   command -v cargo >/dev/null ||
-    die "building needs Rust (https://rustup.rs). To install a built ohand use --download"
-  cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"
-  from="$repo/target/release/ohand"
+    die "building needs Rust (https://rustup.rs). To install a built ohand use --download" \
+      "빌드에 필요한 Rust가 없습니다. https://rustup.rs 에서 받아 설치한 뒤 다시 하세요. 이미 빌드된 ohand를 받으려면 --download를 붙이세요."
+  still=''
+  if [ -t 1 ]; then
+    say "Building ohand. This can take several minutes." "ohand를 빌드합니다. 몇 분 걸릴 수 있습니다."
+    still_building &
+    still=$!
+    disown "$still" # or Bash says that it was ended
+  fi
+  # With a target in the settings of cargo, it goes to a folder of its own.
+  built=$(cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target" \
+    --message-format=json-render-diagnostics |
+    sed -nE 's|.*"executable":".*/target/(([^/"]+/)?release/ohand)".*|\1|p')
+  [ -z "$still" ] || kill "$still" 2>/dev/null || true
+  [ -n "$built" ] || die "cargo did not say where it put ohand"
+  from="$repo/target/$built"
 fi
 [ -f "$from" ] || die "there is no file $from"
 
@@ -460,15 +536,33 @@ mkdir -p "$BIN_DIR"
 new=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
 cp "$from" "$new"
 chmod 755 "$new"
-is_ohand "$new" || die "$(basename "$from") does not run on this computer. Build it from a checkout instead"
+is_ohand "$new" || die "$(basename "$from") does not run on this computer. Build it from a checkout instead" \
+  "$(basename "$from") 파일은 이 컴퓨터에서 실행되지 않습니다. 소스 코드를 받아서 직접 빌드하세요."
 if [ "$autostart" = on ]; then
   # Finds mistakes now instead of in a log at the next login.
   "$new" serve ${serve_args[@]+"${serve_args[@]}"} --help >/dev/null ||
     die "ohand serve does not accept these arguments"
 fi
+# Without a record nothing could replace or remove it later. So that is written before, and
+# when it cannot get its place, the old version comes back.
+noted=$(others program)
+echo "program $(checksum "$new") $BIN" >> "$noted"
+if [ -e "$BIN" ]; then
+  old=$(mktemp "$BIN_DIR/.ohand.XXXXXX")
+  cp -p "$BIN" "$old"
+fi
 mv -f "$new" "$BIN"
-record program "$BIN"
-echo "Installed $("$BIN" --version) as $BIN"
+if ! mv -f "$noted" "$RECORD"; then
+  if [ -z "$old" ]; then
+    rm -f "$BIN"
+  elif ! mv -f "$old" "$BIN"; then
+    kept=$old old=''
+    die "cannot write $RECORD. The version before is in $kept"
+  fi
+  die "nothing was installed, because this cannot write $RECORD"
+fi
+version=$("$BIN" --version)
+say "Installed $version as $BIN" "$version 버전을 설치했습니다. 파일은 여기에 있습니다. $BIN"
 
 case "$autostart" in
   on)
@@ -480,7 +574,8 @@ esac
 if is_ours autostart "$AUTOSTART"; then
   "${OS}_stop"
   "${OS}_start"
-  echo "ohand serve starts at login and is starting now."
+  say "ohand serve starts at login and is starting now." \
+    "ohand serve를 지금 시작합니다. 앞으로는 로그인할 때마다 저절로 시작합니다."
   "${OS}_hint"
 fi
 

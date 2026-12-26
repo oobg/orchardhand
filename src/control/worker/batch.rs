@@ -1,10 +1,10 @@
 //! Runs the steps of a [`Batch`] with the same rules as single requests.
 
-use std::sync::PoisonError;
+use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked,
+    Batch, BatchReport, Condition, Next, Picker, Step, Stopped, Unpicked, batch_begun,
     event::Evidence, tree::Tapped,
 };
 
@@ -17,9 +17,83 @@ enum Chosen {
     NoText(Reason),
 }
 
+/// Whether the screen has what a [`Picker`] looks for.
+enum Seen {
+    There(Front),
+    /// Surely not.
+    Missing,
+    /// Another reading may tell.
+    Unclear(Reason),
+}
+
+/// What is known about the steps before one, whichever of them were done.
+#[derive(Clone, Copy, Default)]
+struct Path {
+    sent: bool,
+    in_switcher: bool,
+    has_moved: bool,
+    last: LastInput,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LastInput {
+    #[default]
+    None,
+    /// The step before it in the same row.
+    Tap,
+    Other,
+}
+
+impl Path {
+    /// At the start or end of a row of steps that may be left out.
+    fn apart(self) -> Self {
+        let last = match self.last {
+            LastInput::None => LastInput::None,
+            _ => LastInput::Other,
+        };
+        Self { last, ..self }
+    }
+
+    fn or(self, other: Self) -> Self {
+        let last = match (self.last, other.last) {
+            (LastInput::None, LastInput::None) => LastInput::None,
+            _ => LastInput::Other,
+        };
+        Self {
+            sent: self.sent || other.sent,
+            in_switcher: self.in_switcher || other.in_switcher,
+            has_moved: self.has_moved || other.has_moved,
+            last,
+        }
+    }
+}
+
+/// The two rows of steps of a [`Step::If`], or the one of a [`Step::Until`] with an empty
+/// one after it.
+struct Rows {
+    /// Where the second one starts.
+    other: usize,
+    end: usize,
+    before: Path,
+    after_first: Path,
+}
+
+/// The [`Step::Until`] that is not over yet.
+struct Turns {
+    /// Where it is, and where its steps end.
+    at: usize,
+    end: usize,
+    since: Instant,
+    rounds: u32,
+    /// How its steps ended in the last round.
+    last: Vec<Report>,
+}
+
 /// What earlier steps leave for later ones.
 pub(super) struct Run {
     pub expect: Option<Expect>,
+    /// The number of the step, from 0.
+    at: usize,
     pub last: bool,
     /// The last step shows the screen to the caller.
     pub show: bool,
@@ -30,9 +104,40 @@ pub(super) struct Run {
     pub before_text: bool,
     /// The field that such a tap was on.
     pub tapped: Option<Tapped>,
+    /// What the last [`Step::If`] or [`Step::Until`] saw.
+    holds: Option<bool>,
+    turns: Option<Turns>,
+    /// Set when all steps are taps on points of one reading.
+    pub ground: Option<Ground>,
+    gate: Option<Arc<dyn Gate>>,
+}
+
+/// The reading that the points of a row of taps come from.
+#[derive(Clone, Copy)]
+pub(super) struct Ground {
+    /// When it began.
+    pub read: Instant,
+    /// When the right app was surely in front.
+    pub known: Instant,
 }
 
 impl Run {
+    pub fn on(ground: Ground, expect: Expect) -> Self {
+        Self {
+            expect: Some(expect),
+            at: 0,
+            last: true,
+            show: false,
+            sent: false,
+            before_text: false,
+            tapped: None,
+            holds: None,
+            turns: None,
+            ground: Some(ground),
+            gate: None,
+        }
+    }
+
     pub fn expect(&self) -> Result<Expect, Reason> {
         self.expect.clone().ok_or(Reason::NoExpectedApp)
     }
@@ -49,7 +154,8 @@ impl Run {
 impl<C: Connect> Worker<C> {
     pub(super) async fn batch(&mut self, mut batch: Batch, tx: oneshot::Sender<BatchReport>) {
         let time = batch.time.unwrap_or(self.limits.batch);
-        self.deadline = Instant::now() + time;
+        let began = Instant::now();
+        self.deadline = began + time;
         self.name(batch.seen);
         self.keep_out = std::mem::take(&mut batch.keep_out);
         self.halt = batch.halt.clone();
@@ -58,22 +164,19 @@ impl<C: Connect> Worker<C> {
                 .expect
                 .clone()
                 .or_else(|| self.last_app.clone().map(Expect::App)),
+            at: 0,
             last: false,
             show: batch.show,
             sent: false,
             before_text: false,
             tapped: None,
+            holds: None,
+            turns: None,
+            ground: None,
+            gate: batch.gate.clone(),
         };
-        let mut report = BatchReport {
-            input: self.tracks.batch.as_ref().map(|track| track.input),
-            done: Vec::new(),
-            stopped: None,
-            change: Change::NotCompared,
-            front: None,
-            screen: None,
-            capture: None,
-            not_shown: None,
-        };
+        let input = self.tracks.batch.as_ref().map(|track| track.input);
+        let mut report = batch_begun(input);
         if let Err((step, reason)) = self.check_steps(&batch.steps, time) {
             report.stopped = Some(Stopped {
                 step,
@@ -85,17 +188,45 @@ impl<C: Connect> Worker<C> {
         }
         let count = batch.steps.len();
         let mut i = 0;
-        while i < count && report.stopped.is_none() {
-            let quick = self.quick_steps(&batch.steps[i..]);
+        let mut left_out: Range<usize> = 0..0;
+        while report.stopped.is_none() {
+            if let Some(turns) = run.turns.as_mut().filter(|turns| turns.end == i) {
+                // Look again. Each step only has one track.
+                turns.rounds += 1;
+                turns.last = report.done.split_off(turns.at + 1);
+                report.done.pop();
+                let tracks = self.tracks.steps.iter_mut();
+                let again = tracks.take(turns.end).skip(turns.at);
+                again.for_each(|track| *track = None);
+                i = turns.at;
+            }
+            if i >= count {
+                break;
+            }
+            if left_out.contains(&i) {
+                let step = Report::new(Outcome::NotSent, Some(Reason::LeftOut));
+                if let Some(gate) = &batch.gate {
+                    gate.after(i, &step);
+                }
+                report.done.push(step);
+                i += 1;
+                continue;
+            }
+            // What comes after steps that are left out does not follow on this one.
+            let row_ends = [Some(left_out.start), run.turns.as_ref().map(|t| t.end)];
+            let row_ends = row_ends.into_iter().flatten().filter(|at| *at > i);
+            let end = row_ends.min().unwrap_or(count);
+            let quick = self.quick_steps(&batch.steps[i..end]);
             if quick > 1 {
-                run.last = i + quick == count;
+                run.last = i + quick == count && run.turns.is_none();
                 // Boxed, because the futures of all steps together are large.
                 Box::pin(self.quick(&mut batch, (i, i + quick), &mut run, &mut report)).await;
                 i = report.done.len();
                 continue;
             }
-            run.last = i + 1 == count;
-            run.before_text = needs_field(&batch.steps[i + 1..]);
+            run.last = i + 1 == count && run.turns.is_none();
+            run.before_text = needs_field(&batch.steps[i + 1..end]);
+            run.at = i;
             let mut step = batch.steps[i].clone();
             self.start_input();
             self.track = self.tracks.steps.get(i).cloned().flatten();
@@ -112,6 +243,27 @@ impl<C: Connect> Worker<C> {
                 gate.after(i, &step);
             }
             run.sent |= self.touched;
+            let mut again = Vec::new();
+            match (&batch.steps[i], run.holds.take()) {
+                (Step::If { then, other, .. }, Some(holds)) => {
+                    let middle = i + 1 + then;
+                    left_out = match holds {
+                        true => middle..middle + other,
+                        false => i + 1..middle,
+                    };
+                }
+                (Step::Until { body, .. }, Some(true)) => {
+                    let turns = run.turns.take().filter(|turns| turns.rounds > 0);
+                    match turns {
+                        Some(turns) => {
+                            report.rounds.push((i, turns.rounds));
+                            again = turns.last;
+                        }
+                        None => left_out = i + 1..i + 1 + body,
+                    }
+                }
+                _ => {}
+            }
             if goes_on(&step) {
                 report.done.push(step);
             } else {
@@ -122,8 +274,18 @@ impl<C: Connect> Worker<C> {
                 });
             }
             i += 1;
+            for step in again {
+                if let Some(gate) = &batch.gate {
+                    gate.after(i, &step);
+                }
+                report.done.push(step);
+                i += 1;
+            }
         }
-        self.end_tracks(&mut report, run.sent).await;
+        if let Some(turns) = run.turns.take().filter(|turns| turns.rounds > 0) {
+            report.rounds.push((turns.at, turns.rounds));
+        }
+        self.end_tracks(&mut report, began, run.sent).await;
         if batch.show {
             if let Err(reason) = self.show_now(&mut report, run.sent).await {
                 report.screen = None;
@@ -143,7 +305,12 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tell how the batch ended, and the taps that it did not finish.
-    async fn end_tracks(&mut self, report: &mut BatchReport, sent: bool) {
+    pub(super) async fn end_tracks(
+        &mut self,
+        report: &mut BatchReport,
+        began: Instant,
+        sent: bool,
+    ) {
         self.track = None;
         let tracks = std::mem::take(&mut self.tracks);
         if let Some(stopped) = &report.stopped {
@@ -166,7 +333,9 @@ impl<C: Connect> Worker<C> {
         if let Some(stopped) = stopped.filter(|s| s.outcome == Outcome::Unknown) {
             track.ended(stopped);
         } else {
-            let last_up = self.last_up.filter(|at| *at <= up).unwrap_or(up);
+            // Only of a finger in this batch.
+            let last_up = self.last_up.filter(|at| (began..=up).contains(at));
+            let last_up = last_up.unwrap_or(up);
             let reason = stopped.and_then(|s| s.reason.as_ref());
             track.sent(last_up, reason.map(ToString::to_string));
         }
@@ -192,7 +361,8 @@ impl<C: Connect> Worker<C> {
             biased;
             () = over => Change::NotCompared,
             change = timeout(left, change) => match change {
-                Ok(Ok(_)) => Change::Changed,
+                // Otherwise it may be from something before the first tap.
+                Ok(Ok(_)) if was_still => Change::Changed,
                 Err(_) if was_still => Change::Same,
                 _ => Change::NotCompared,
             },
@@ -206,11 +376,61 @@ impl<C: Connect> Worker<C> {
             let why = format!("a batch has between 1 and {most} steps");
             return Err((0, Reason::Invalid(why)));
         }
-        let mut sent = false;
-        let mut in_switcher = false;
-        let mut last_input: Option<&Step> = None;
-        let mut has_moved = false;
+        let mut path = Path::default();
+        let mut rows: Option<Rows> = None;
         for (i, step) in steps.iter().enumerate() {
+            if let Some(rows) = rows.as_mut().filter(|rows| rows.other == i) {
+                rows.after_first = std::mem::replace(&mut path, rows.before);
+            }
+            if let Some(rows) = rows.take_if(|rows| rows.end == i) {
+                path = path.or(rows.after_first);
+            }
+            let row_end = match &rows {
+                Some(rows) if i < rows.other => rows.other,
+                Some(rows) => rows.end,
+                None => steps.len(),
+            };
+            if let Step::If { then, other, .. } = step {
+                let end = i + 1 + then + other;
+                if rows.is_some() || then + other == 0 || end > steps.len() {
+                    let why = "the steps of a condition come right after it, and none of them can be another condition";
+                    return Err((i, Reason::Invalid(why.into())));
+                }
+                path = path.apart();
+                rows = Some(Rows {
+                    other: i + 1 + then,
+                    end,
+                    before: path,
+                    after_first: path,
+                });
+            }
+            if let Step::Until { times, body, .. } = step {
+                let end = i + 1 + body;
+                let inside = steps.get(i + 1..end).unwrap_or_default();
+                let has_switcher = |s: &Step| matches!(s, Step::Go(Go::Recents));
+                if rows.is_some()
+                    || inside.is_empty()
+                    || *times == 0
+                    || inside.iter().any(has_switcher)
+                {
+                    let why = "the steps to repeat come right after their condition. None of them can be another condition or open the app switcher";
+                    return Err((i, Reason::Invalid(why.into())));
+                }
+                // Each step can also come after all of them.
+                let before = Path {
+                    sent: true,
+                    has_moved: path.has_moved || inside.iter().any(is_for_focused),
+                    last: LastInput::Other,
+                    ..path
+                };
+                path = before;
+                rows = Some(Rows {
+                    other: end,
+                    end,
+                    before,
+                    after_first: before,
+                });
+            }
             // A look during the batch does not count, because the caller has not
             // seen it. Leaving an app needs none.
             let is_harmless = match step {
@@ -221,30 +441,34 @@ impl<C: Connect> Worker<C> {
                 return Err((i, Reason::LookFirst));
             }
             let leaves = matches!(step, Step::Open(_) | Step::Go(_));
-            if in_switcher && !leaves {
+            if path.in_switcher && !leaves {
                 return Err((i, Reason::AppSwitcher));
             }
-            in_switcher = matches!(step, Step::Go(Go::Recents));
-            self.check_step(step, sent, most_time)
+            path.in_switcher = matches!(step, Step::Go(Go::Recents));
+            self.check_step(step, path.sent, most_time)
                 .map_err(|reason| (i, reason))?;
             if leaves {
-                has_moved = false;
+                path.has_moved = false;
             }
             // Any step may have moved the fields. An app can also open with its keyboard up.
-            if i > 0 && is_point(step) && needs_field(&steps[i + 1..]) {
+            if i > 0 && is_point(step) && needs_field(&steps[i + 1..row_end]) {
                 let why = "a tap at a point can lead to a text only as the first step, because a step before it may have moved the field; tap the field by its name, or end the batch before this tap, look at the screen, and send the rest then";
                 return Err((i, Reason::Invalid(why.into())));
             }
-            let is_blind = is_point(step) || matches!(step, Step::Scroll { .. });
-            if has_moved && is_blind {
+            let is_blind = is_point(step)
+                || matches!(
+                    step,
+                    Step::Scroll { .. } | Step::Swipe(_) | Step::Gesture(_)
+                );
+            if path.has_moved && is_blind {
                 let why = "the keyboard has moved the screen since a text was typed; look again before the next tap or swipe";
                 return Err((i, Reason::Invalid(why.into())));
             }
             if is_for_focused(step) {
-                has_moved = match last_input {
-                    None => false,
-                    Some(Step::Tap { .. } | Step::TapRead { .. }) => true,
-                    Some(_) => {
+                path.has_moved = match path.last {
+                    LastInput::None => false,
+                    LastInput::Tap => true,
+                    LastInput::Other => {
                         let why =
                             "tap the field right before a text, unless the text is the first input";
                         return Err((i, Reason::Invalid(why.into())));
@@ -252,8 +476,11 @@ impl<C: Connect> Worker<C> {
                 };
             }
             if step.is_input() {
-                sent = true;
-                last_input = Some(step);
+                path.sent = true;
+                path.last = match step {
+                    Step::Tap { .. } | Step::TapRead { .. } => LastInput::Tap,
+                    _ => LastInput::Other,
+                };
             }
         }
         Ok(())
@@ -300,7 +527,8 @@ impl<C: Connect> Worker<C> {
                 };
                 check_text(&request)?;
                 if sent && *field == Field::Focused {
-                    let planned = Planned::new(&request.text, Some(Layout::English))?;
+                    let planned =
+                        Planned::new(&request.text, Some(Layout::English), request.method)?;
                     typing::check_length(&planned.strokes, &self.limits, self.deadline)?;
                 }
                 Ok(())
@@ -308,6 +536,14 @@ impl<C: Connect> Worker<C> {
             Step::Scroll {
                 until, max_steps, ..
             } => check_scroll(until.as_ref(), *max_steps),
+            Step::Swipe(swipe) => {
+                path_of(swipe)?;
+                self.not_from_an_edge(swipe.begins_at_an_edge())
+            }
+            Step::Gesture(gesture) => {
+                paths_of(gesture, TALL)?;
+                self.not_from_an_edge(gesture.begins_at_an_edge())
+            }
             Step::Open(app) => self.allowed(&Front::App(app.app.clone())),
             Step::Go(_) => Ok(()),
             Step::Wait(condition, time) => {
@@ -317,13 +553,14 @@ impl<C: Connect> Worker<C> {
             Step::Check(condition) => self.check_condition(condition),
             Step::Pause(time) => check_time(*time),
             Step::Capture => Ok(()),
+            Step::If { time, .. } | Step::Until { time, .. } => check_time(*time),
         }
     }
 
     fn check_condition(&self, condition: &Condition) -> Result<(), Reason> {
         match condition {
             Condition::Front(Expect::App(app)) => self.allowed(&Front::App(app.clone())),
-            Condition::Front(Expect::Home) => Ok(()),
+            Condition::Front(Expect::Home) | Condition::Read(_) => Ok(()),
             Condition::Shown(selector) | Condition::Gone(selector) => {
                 if selector.is_blank() {
                     Err(Reason::BlankSelector)
@@ -437,13 +674,15 @@ impl<C: Connect> Worker<C> {
                 let tapped = run.tapped.take();
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let found = match field {
-                    Field::Focused => Some(
-                        self.find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
+                    Field::Focused => Some(Found {
+                        ready: self
+                            .find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
                             .await?,
-                    ),
+                        first: None,
+                    }),
                     _ => None,
                 };
-                let result = self.type_text(request, After::Settled, found).await;
+                let result = self.type_text(request, run.after(), found).await;
                 let result = self.explain(result).await;
                 self.release().await;
                 result
@@ -468,10 +707,26 @@ impl<C: Connect> Worker<C> {
                 };
                 self.scroll(scroll, after).await
             }
+            Step::Swipe(swipe) => {
+                let swipe = Swipe {
+                    expect: Some(run.expect()?),
+                    seen: None,
+                    ..swipe
+                };
+                self.drag(swipe, run.after()).await
+            }
+            Step::Gesture(gesture) => {
+                let gesture = Gesture {
+                    expect: Some(run.expect()?),
+                    seen: None,
+                    ..gesture
+                };
+                self.move_fingers(gesture, run.after()).await
+            }
             Step::Open(app) => {
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
-                let report = self.open(app).await?;
+                let report = self.open(app, run.gate.as_deref()).await?;
                 run.expect = Some(match &report.front {
                     Some(Front::App(opened)) => Expect::App(opened.clone()),
                     _ => fallback,
@@ -510,6 +765,69 @@ impl<C: Connect> Worker<C> {
                 report.front = Some(front);
                 Ok(report)
             }
+            Step::If { pick, time, .. } => {
+                let (holds, report) = self.look_for(&pick, time, run).await?;
+                run.holds = Some(holds);
+                Ok(report)
+            }
+            Step::Until {
+                pick,
+                time,
+                times,
+                body,
+            } => {
+                let (holds, report) = self.look_for(&pick, Duration::ZERO, run).await?;
+                run.holds = Some(holds);
+                if holds {
+                    return Ok(report);
+                }
+                let at = run.at;
+                let turns = run.turns.get_or_insert_with(|| Turns {
+                    at,
+                    end: at + 1 + body,
+                    since: Instant::now(),
+                    rounds: 0,
+                    last: Vec::new(),
+                });
+                if turns.rounds >= times || turns.since.elapsed() >= time {
+                    return Err(not_there());
+                }
+                Ok(report)
+            }
+        }
+    }
+
+    /// Whether `pick` finds something within `time`. An error when nobody can tell.
+    async fn look_for(
+        &mut self,
+        pick: &Picker,
+        time: Duration,
+        run: &Run,
+    ) -> Result<(bool, Report), Reason> {
+        let expect = run.expect()?;
+        let until = Instant::now() + time;
+        let latest = until.max(Instant::now() + self.limits.settle);
+        self.release().await;
+        if run.sent {
+            // The page from before says nothing about the next one.
+            self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
+        }
+        let mut report = Report::new(Outcome::NotSent, None);
+        report.checked = Some(Basis::Tree);
+        loop {
+            self.go_on()?;
+            let seen = self.is_there(pick, expect.clone()).await?;
+            let now = Instant::now();
+            match seen {
+                Seen::There(front) => {
+                    report.front = Some(front);
+                    return Ok((true, report));
+                }
+                Seen::Missing if now >= until => return Ok((false, report)),
+                Seen::Unclear(reason) if now >= latest => return Err(reason),
+                Seen::Missing | Seen::Unclear(_) => {}
+            }
+            self.rest(POLL).await?;
         }
     }
 
@@ -621,8 +939,8 @@ impl<C: Connect> Worker<C> {
         (press, wait): (Press, Wait),
         run: &mut Run,
     ) -> Result<Report, Reason> {
-        // The keyboard on the screen comes back only then, and moves everything.
-        self.release().await;
+        // The keyboard on the screen moves everything when it comes back.
+        self.show_keyboard().await;
         if run.sent {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
@@ -668,7 +986,7 @@ impl<C: Connect> Worker<C> {
                 press,
                 wait,
             };
-            let result = self.tap_read(tap, choose).await;
+            let result = self.tap_read(tap, choose, None).await;
             let chosen = {
                 let mut chosen = chosen.lock().unwrap_or_else(PoisonError::into_inner);
                 std::mem::replace(&mut *chosen, Chosen::Nothing)
@@ -695,7 +1013,7 @@ impl<C: Connect> Worker<C> {
                         | Reason::Incomplete
                         | Reason::CoveredBySystem
                         // By a keyboard that is about to go, for example.
-                        | Reason::Covered
+                        | Reason::Overlapped(_)
                 )
             );
             if matches!(reason, Some(Reason::Incomplete)) && self.lacks_ids {
@@ -746,9 +1064,27 @@ impl<C: Connect> Worker<C> {
         run: &mut Run,
     ) -> Result<Report, Reason> {
         let until = Instant::now() + time;
+        if matches!(condition, Condition::Read(_)) {
+            // The page from before may have it too.
+            self.release().await;
+            if run.sent {
+                self.until_drawn(until.min(Instant::now() + BEFORE_CAPTURE))
+                    .await?;
+            }
+        }
         loop {
             self.go_on()?;
             let missing = match condition {
+                Condition::Read(pick) => match self.is_there(pick, run.expect()?).await? {
+                    Seen::There(front) => {
+                        let mut report = Report::new(Outcome::NotSent, None);
+                        report.checked = Some(Basis::Tree);
+                        report.front = Some(front);
+                        return Ok(report);
+                    }
+                    Seen::Missing => not_there(),
+                    Seen::Unclear(reason) => reason,
+                },
                 Condition::Front(wanted) => {
                     let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
                     self.allowed(&front)?;
@@ -800,6 +1136,33 @@ impl<C: Connect> Worker<C> {
                 return Err(missing);
             }
             self.rest(left.min(POLL)).await?;
+        }
+    }
+
+    async fn is_there(&mut self, pick: &Picker, expect: Expect) -> Result<Seen, Reason> {
+        let how = Read {
+            // Reading takes over the list.
+            keep_out: self.keep_out.clone(),
+            quick: true,
+            ..Read::default()
+        };
+        let shown = match self.read_to_tap(&how, &mut Some(expect)).await {
+            Ok(shown) => shown,
+            Err(Reason::Moved | Reason::ScreenMoved) => {
+                let why = "the screen changed while it was read";
+                return Ok(Seen::Unclear(Reason::NotPicked(why.into())));
+            }
+            Err(reason @ (Reason::Incomplete | Reason::CoveredBySystem)) => {
+                return Ok(Seen::Unclear(reason));
+            }
+            Err(reason) => return Err(reason),
+        };
+        // An error in the code of the caller only ends this batch.
+        let found = catch_unwind(AssertUnwindSafe(|| pick.0(&shown.tree)));
+        match found.unwrap_or(Err(Unpicked::Never)) {
+            Ok(_) => Ok(Seen::There(shown.front)),
+            Err(Unpicked::NotYet) => Ok(Seen::Missing),
+            Err(Unpicked::Never) => Err(not_there()),
         }
     }
 
@@ -906,12 +1269,16 @@ pub(super) fn goes_on(step: &Report) -> bool {
     step.outcome != Outcome::Unknown
         && matches!(
             step.reason,
-            None | Some(Reason::AppNotChecked | Reason::Restyled)
+            None | Some(Reason::AppNotChecked | Reason::Restyled | Reason::TextAdded)
         )
         && step
             .typed
             .as_ref()
             .is_none_or(|typed| matches!(typed.verdict, Verdict::Exact | Verdict::Restyled))
+}
+
+fn not_there() -> Reason {
+    Reason::NotPicked("it is not on the screen".into())
 }
 
 fn is_point(step: &Step) -> bool {

@@ -41,6 +41,37 @@ done
 cmp "$ohand" "$bin"                         # the old version survived
 [ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
 
+# As `ohand update` does it.
+(
+  unset OHAND_INSTALL_DIR
+  "$install" --check --replaces "$bin"
+  "$install" --no-setup --replaces "$bin" --from "$ohand"
+  refused "$install" --check --replaces "$ohand"
+  refused "$install" --replaces "$ohand" --from "$ohand"
+  refused "$install" --has-autostart
+  cp "$bin" "$tmp/kept"
+  echo changed >> "$bin"
+  refused "$install" --check --replaces "$bin"
+  mv "$tmp/kept" "$bin"
+)
+cmp "$ohand" "$bin"
+
+# The record cannot get its place once the program has.
+mkdir "$tmp/no-record"
+# shellcheck disable=SC2016 # for the other script
+echo 'case "$3" in */installed) exit 1 ;; esac; exec /bin/mv "$@"' > "$tmp/no-record/mv"
+chmod +x "$tmp/no-record/mv"
+{ echo '#!/bin/sh'; echo 'echo "ohand 9"'; } > "$tmp/newer"
+chmod +x "$tmp/newer"
+refused env PATH="$tmp/no-record:$PATH" "$install" --from "$tmp/newer"
+cmp "$ohand" "$bin"
+"$install" --check --replaces "$bin"
+[ "$(ls -A "$OHAND_INSTALL_DIR")" = ohand ] || fail "left something behind"
+"$install" --uninstall
+refused env PATH="$tmp/no-record:$PATH" "$install" --from "$ohand"
+[ ! -e "$bin" ] || fail "left a program that it does not know"
+"$install" --from "$ohand"
+
 (unset OHAND_INSTALL_DIR && "$install" --uninstall) # it knows where
 "$install" --uninstall                      # again
 [ ! -e "$bin" ] || fail "did not remove $bin"
@@ -233,6 +264,86 @@ done
 unset OHAND_DOWNLOADS TMPDIR
 echo "ok: download"
 
+# In a terminal of a Korean computer, and nowhere else, it speaks Korean. The build is
+# pretended, and so are the seconds between two signs of life.
+unset OHAND_INSTALL_DIR
+place="$tmp/checkout"
+mkdir -p "$place/scripts" "$tmp/slow" "$tmp/none"
+cp "$install" "$place/scripts"
+echo 'name = "orchardhand"' > "$place/Cargo.toml"
+cat > "$tmp/slow/cargo" <<EOF
+#!/bin/sh
+/bin/sleep 3
+mkdir -p "$place/target/release" && cp "$ohand" "$place/target/release/ohand"
+echo '{"executable":"/x/target/release/ohand"}'
+EOF
+printf '#!/bin/sh\nexec /bin/sleep 0.01\n' > "$tmp/slow/sleep"
+chmod +x "$tmp/slow/cargo" "$tmp/slow/sleep"
+in_terminal() {
+  if [ "$(uname -s)" = Darwin ]; then
+    script -q /dev/null "$@" < /dev/null > "$tmp/out" 2>&1 || true
+  else
+    script -qec "$(printf '%q ' "$@")" /dev/null < /dev/null > "$tmp/out" 2>&1 || true
+  fi
+}
+says() { grep -qF -- "$1" "$tmp/out" || fail "does not say $1: $(cat "$tmp/out")"; }
+built=(env LC_ALL=ko_KR.UTF-8 PATH="$tmp/slow:$PATH" "$place/scripts/install.sh" --no-setup)
+in_terminal "${built[@]}"
+says 'ohand를 빌드합니다.'
+says '아직 빌드하고 있습니다.'
+says '버전을 설치했습니다.'
+[ -e "$HOME/.local/bin/ohand" ] || fail "did not install what was built"
+"${built[@]}" > "$tmp/out"
+says 'Installed ohand '
+if grep -q 'uilding' "$tmp/out"; then fail "more than before for a pipe: $(cat "$tmp/out")"; fi
+in_terminal env LC_ALL=C "$place/scripts/install.sh" --no-setup --from "$ohand"
+says 'Installed ohand '
+if [ ! -e /usr/bin/cargo ]; then
+  in_terminal env LC_ALL=ko_KR.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin "$place/scripts/install.sh" --no-setup
+  says '오류: 빌드에 필요한 Rust가 없습니다.'
+fi
+in_terminal env LC_ALL=ko_KR.UTF-8 OHAND_DOWNLOADS="$tmp/none" "$install" --download
+says '파일이 없습니다.'
+echo wrong | tee "$tmp/none/SHA256SUMS" > "$tmp/none/$file"
+in_terminal env LC_ALL=ko_KR.UTF-8 OHAND_DOWNLOADS="$tmp/none" "$install" --download
+says '체크섬이 맞지 않아서'
+# shellcheck disable=SC2016 # for the other script
+printf '#!/bin/sh\ncase $1 in -m) echo riscv64 ;; *) echo Linux ;; esac\n' > "$tmp/slow/uname"
+chmod +x "$tmp/slow/uname"
+in_terminal env LC_ALL=ko_KR.UTF-8 PATH="$tmp/slow:$PATH" "$install" --download
+says '이 컴퓨터(riscv64)에서 쓸 수 있는 파일이 없습니다.'
+"$install" --uninstall
+export OHAND_INSTALL_DIR="$tmp/home dir/bin"
+echo "ok: Korean"
+
+# From a checkout, here with a cargo that has built already. An older ohand is where
+# cargo puts it without a target.
+checkout="$tmp/a \"checkout\""
+mkdir -p "$checkout/scripts" "$checkout/target/release" "$checkout/target/some-target/release" "$tmp/cargo"
+cp "$install" "$checkout/scripts/"
+echo 'name = "orchardhand"' > "$checkout/Cargo.toml"
+printf '#!/bin/sh\necho "ohand 1"\n' > "$checkout/target/release/ohand"
+chmod +x "$checkout/target/release/ohand"
+cp "$ohand" "$checkout/target/some-target/release/ohand"
+printf '#!/bin/sh\ncat "%s/said"\n' "$tmp/cargo" > "$tmp/cargo/cargo"
+chmod +x "$tmp/cargo/cargo"
+from_checkout() { PATH="$tmp/cargo:$PATH" "$checkout/scripts/install.sh" --no-setup; }
+says() {
+  printf '%s\n' '{"reason":"compiler-artifact","target":{"name":"dep"},"executable":null,"fresh":true}' \
+    "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"ohand\"},\"executable\":\"$tmp/a \\\"checkout\\\"/target/$1/ohand\",\"fresh\":true}" \
+    '{"reason":"build-finished","success":true}' > "$tmp/cargo/said"
+}
+says some-target/release
+from_checkout
+cmp "$ohand" "$bin"
+says release
+from_checkout
+[ "$("$bin" --version)" = "ohand 1" ] || fail "did not install what was built without a target"
+echo '{"reason":"build-finished","success":true}' > "$tmp/cargo/said"
+refused from_checkout
+"$install" --uninstall
+echo "ok: checkout"
+
 # A program that writes down what begins it and what it is told.
 # shellcheck disable=SC2016 # for the program, not for here
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "ohand 9"; exit; }\nread -r said\necho "$* $said" >> "%s/began"\nexit 1\n' \
@@ -325,6 +436,7 @@ esac
 trap '"$install" --uninstall; rm -rf "$tmp"' EXIT
 "$install" --from "$ohand" --autostart -- "${args[@]}"
 registered || fail "autostart is not registered"
+"$install" --has-autostart
 grep -qF "$odd" "$tmp/service" || { cat "$tmp/service"; fail "arguments were changed"; }
 cp "$file" "$tmp/before"
 "$install" --from "$ohand"                  # keeps the autostart

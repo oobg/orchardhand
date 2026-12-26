@@ -1,12 +1,13 @@
 //! Who may do what, checked for every request and again while it runs.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::{
     handover,
     journal::{self, Kind},
     state::{State, Store},
 };
+use crate::app_link::{self, Allowed, Refused};
 
 /// The connection a request belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,8 +42,19 @@ pub trait Access: Send + Sync + 'static {
 
     fn is_protected(&self, bundle_id: &str) -> Result<bool, String>;
 
+    /// Whether agents may open it. For a protected app that is all they may do.
+    fn may_open(&self, bundle_id: &str) -> Result<bool, String> {
+        self.is_protected(bundle_id)
+            .map(|is_protected| !is_protected)
+    }
+
     /// The bundle IDs of all protected apps.
     fn protected(&self) -> Result<Vec<String>, String>;
+
+    /// The links that the owner allows, each for one app.
+    fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
+        Ok(BTreeSet::new())
+    }
 
     /// How often the owner took control, and whether the owner has it now.
     fn takes(&self) -> Result<(u64, bool), String>;
@@ -97,9 +109,18 @@ impl Access for Store {
         Ok(state.is_protected(bundle_id))
     }
 
+    fn may_open(&self, bundle_id: &str) -> Result<bool, String> {
+        let state = self.read().map_err(|_| REFUSED)?;
+        Ok(state.may_open(bundle_id))
+    }
+
     fn protected(&self) -> Result<Vec<String>, String> {
         let state = self.read().map_err(|_| REFUSED)?;
         Ok(state.protected.into_iter().collect())
+    }
+
+    fn links(&self) -> Result<BTreeSet<Allowed>, Refused> {
+        app_link::saved::read(self.dir())
     }
 
     fn ended(&self, connections: &HashSet<String>) -> Vec<String> {

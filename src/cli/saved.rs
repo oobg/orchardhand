@@ -9,6 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::setup::words::Language;
 use crate::{
     phone::{Error, Result},
     proxy::LocalProxy,
@@ -39,6 +40,18 @@ pub fn ago(age: Duration) -> String {
     };
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {unit}{plural} ago")
+}
+
+/// The same in the owner's language.
+pub fn ago_in(age: Duration, language: Language) -> String {
+    let minutes = age.as_secs() / 60;
+    match (language, minutes) {
+        (Language::English, _) => ago(age),
+        (Language::Korean, 0) => "방금".into(),
+        (Language::Korean, 1..60) => format!("{minutes}분 전에"),
+        (Language::Korean, 60..1440) => format!("{}시간 전에", minutes / 60),
+        (Language::Korean, _) => format!("{}일 전에", minutes / 1440),
+    }
 }
 
 /// The same folder as `ohand serve` uses, so that both follow the same rules.
@@ -114,15 +127,34 @@ fn open_private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<fs::Fi
     Ok(file)
 }
 
-/// Like [`write_private`], but a reader sees either the old file or the new one.
-/// Two processes can do this at once.
+/// Like [`write_private`], but a reader sees either the old file or the new one, also
+/// after the computer lost its power. Two processes can do this at once.
 pub fn replace(file: &Path, value: &impl Serialize) -> Result<()> {
+    put(file, value, fs::File::sync_all)
+}
+
+/// The same without waiting for the disk, which takes some milliseconds. After a loss of
+/// power the file may be damaged, so this is only for what is written often and can be
+/// missing.
+pub fn replace_record(file: &Path, value: &impl Serialize) -> Result<()> {
+    put(file, value, |_| Ok(()))
+}
+
+fn put(
+    file: &Path,
+    value: &impl Serialize,
+    settle: impl FnOnce(&fs::File) -> io::Result<()>,
+) -> Result<()> {
     let save = || {
         file.parent().map(secure).transpose()?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let new = file.with_extension(format!("{}.new", &id[..8]));
-        let done = write_new(&new, &serde_json::to_vec_pretty(value)?)
-            .and_then(|()| fs::rename(&new, file));
+        let data = serde_json::to_vec_pretty(value)?;
+        let fill = |new: &mut fs::File| {
+            io::Write::write_all(new, &data)?;
+            settle(new)
+        };
+        let done = fill_new(&new, fill).and_then(|()| fs::rename(&new, file));
         if done.is_err() {
             let _ = fs::remove_file(new);
         }

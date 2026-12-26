@@ -1,15 +1,21 @@
 //! What a command asks for and what comes back. Both can be sent to another
 //! process as they are.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::{calls::Call, reason::Code};
+use super::{calls::Call, reason::Code, zones::Zone};
 use crate::{
     check::{Language, Refusal},
-    control::{self, Front, Outcome, Reason, tree::Unread},
-    elements::{Choice, Kind, List, Named, Part, Spot, Unclear},
+    control::{self, Asks, Front, Outcome, Reason, tree::Unread},
+    elements::{
+        self, Bounds, Choice, Kind, List, Named, NoPick, Part, Row, Spot, Unclear, Unfit, Wanted,
+    },
+    phone,
 };
+
+const ON_THE_IPHONE: &str = "Answer it on the iPhone. Until then nothing can be shown or pressed";
+const ONLY_NAMED_INSIDE: &str =
+    "--in needs --name or a place such as @calc.7, because a point is in one place already";
 
 /// `capture` names the picture the caller has just looked at. Without it, the
 /// last picture that was handed out counts.
@@ -40,6 +46,10 @@ pub enum Request {
         /// For the next list. Without it, the goal of this one.
         goal: Option<String>,
     },
+    /// What one element says now. For whoever waits until that changes.
+    Glance {
+        named: Named,
+    },
     /// Accessibility problems on the screen, without the names on it.
     Check {
         json: bool,
@@ -62,12 +72,49 @@ pub enum Request {
         wait: Wait,
         show: bool,
     },
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
+        press: Press,
+        wait: Wait,
+        show: bool,
+    },
+    /// Like [`Request::Tap`], at a point this far to the right of a saved place and below it.
+    TapBeside {
+        spot: Spot,
+        by: (f64, f64),
+        press: Press,
+        wait: Wait,
+        capture: Option<String>,
+        show: bool,
+    },
     Tap {
         x: f64,
         y: f64,
         press: Press,
         wait: Wait,
         capture: Option<String>,
+        show: bool,
+    },
+    /// Moves a slider and reads its value again.
+    Slide {
+        named: Named,
+        /// In percent.
+        to: u8,
+    },
+    /// Without a picture, on the screen that was read under this number.
+    SwipeRead {
+        way: Way,
+        screen: String,
+        show: bool,
+        /// Read the screen afterwards.
+        read: bool,
+    },
+    /// The same for a text. Only into the field that had the cursor there.
+    TypeRead {
+        text: String,
+        screen: String,
+        keep_words: bool,
         show: bool,
     },
     Swipe {
@@ -83,16 +130,42 @@ pub enum Request {
     Type {
         text: String,
         keyboard: Option<Keyboard>,
+        keep_words: bool,
         capture: Option<String>,
         show: bool,
+    },
+    /// Types the password of an entry that the owner allowed. There is never a password in
+    /// here, only the name.
+    Login {
+        entry: String,
+        /// Press Return after it.
+        submit: bool,
     },
     /// A bundle ID, or the name of an app.
     Open {
         app: String,
         show: bool,
     },
+    /// The same with a web address for the app, which has to be a bundle ID.
+    Link {
+        app: String,
+        url: String,
+        show: bool,
+    },
+    /// The same with a link, as an agent may give one. See [`crate::app_link`].
+    Follow {
+        app: String,
+        link: String,
+        show: bool,
+    },
     Go {
         to: Go,
+        show: bool,
+    },
+    /// Presses keys of a calculator one after the other, with one reading before the first
+    /// and one after the last.
+    Keys {
+        row: Row,
         show: bool,
     },
     /// Several steps without coming back in between.
@@ -118,8 +191,19 @@ pub enum Move {
         kind: Option<Kind>,
         press: Press,
     },
+    /// The same for a saved place.
+    TapSpot {
+        spot: Spot,
+        press: Press,
+    },
+    /// The same for either, only inside of a zone.
+    TapInside {
+        wanted: Wanted,
+        press: Press,
+    },
+    /// Not inside of a zone.
     Swipe {
-        way: Way,
+        path: Path,
     },
     Type {
         text: String,
@@ -129,6 +213,8 @@ pub enum Move {
     },
     Open {
         app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     Go {
         to: Go,
@@ -147,14 +233,67 @@ impl Request {
                 | Self::Read { .. }
                 | Self::Choices { .. }
                 | Self::Spot { .. }
+                | Self::Glance { .. }
                 | Self::Check { .. }
         )
+    }
+
+    /// What can be refused before it waits for the iPhone.
+    pub fn check_size(&self) -> Result<(), Why> {
+        let goal = match self {
+            Self::Choices { goal } => goal,
+            Self::Pick {
+                goal: Some(goal), ..
+            } => goal,
+            _ => return Ok(()),
+        };
+        elements::check_goal(goal).map_err(|why| Why::new(Code::Invalid, why))
     }
 
     /// Turning the screen off shows and sends nothing, so the owner can always do
     /// it, also after `ohand take`.
     pub fn only_locks(&self) -> bool {
         matches!(self, Self::Key { key: Key::Lock, .. })
+    }
+}
+
+impl Move {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press) = match self {
+            Self::TapNamed { name, kind, press } => (Wanted::Named(Named::only(name, kind)), press),
+            Self::TapSpot { spot, press } => (Wanted::Spot(spot), press),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        let wanted = Wanted::Inside(Box::new(wanted), zones);
+        Ok(Self::TapInside { wanted, press })
+    }
+}
+
+impl Request {
+    /// The same tap, only inside of these.
+    pub fn inside(self, zones: Vec<Bounds>) -> phone::Result<Self> {
+        let (wanted, press, wait, show) = match self {
+            Self::TapNamed {
+                named,
+                press,
+                wait,
+                show,
+            } => (Wanted::Named(named), press, wait, show),
+            Self::TapSpot {
+                spot,
+                press,
+                wait,
+                show,
+            } => (Wanted::Spot(spot), press, wait, show),
+            _ => return Err(phone::Error::Invalid(ONLY_NAMED_INSIDE.into())),
+        };
+        Ok(Self::TapInside {
+            wanted: Wanted::Inside(Box::new(wanted), zones),
+            press,
+            wait,
+            show,
+        })
     }
 }
 
@@ -216,11 +355,13 @@ pub enum Way {
     Down,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     /// About a third of the screen.
     Way(Way),
+    /// Inside of the zone of the app in front. These are all with the name that was given.
+    In { way: Way, zones: Vec<Zone> },
     /// Two points as fractions of the screen.
     Points {
         from: (f64, f64),
@@ -229,6 +370,16 @@ pub enum Path {
         /// How many seconds the finger rests before it moves.
         #[serde(default)]
         hold: f64,
+    },
+    /// Two fingers on opposite sides of a point.
+    Two {
+        around: (f64, f64),
+        /// How far they are apart, as parts of the width of the screen.
+        from: f64,
+        to: f64,
+        /// In degrees and clockwise.
+        turn: f64,
+        seconds: f64,
     },
 }
 
@@ -321,7 +472,7 @@ impl From<Outcome> for Ending {
 }
 
 /// `code` is for programs and stays the same. `message` is for people.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Why {
     pub code: String,
     pub message: String,
@@ -363,6 +514,27 @@ impl From<&Unread> for Why {
     }
 }
 
+impl From<NoPick> for Why {
+    fn from(none: NoPick) -> Self {
+        let (code, why) = match none {
+            NoPick::NoneOfThese => (
+                Code::Invalid,
+                "0 is none of these, so nothing was tapped; see the whole screen with `ohand screen`",
+            ),
+            NoPick::OldScreen => (
+                Code::OldScreen,
+                "no list of this screen is known any more; ask for a new one with `ohand choices`",
+            ),
+            NoPick::NoSuchNumber => (Code::NotFound, "that list does not have this number"),
+            NoPick::NeedsName => (
+                Code::NeedsName,
+                "this may do something that is hard to undo, so a number is not enough",
+            ),
+        };
+        Self::new(code, why)
+    }
+}
+
 impl From<&Unclear> for Why {
     fn from(unclear: &Unclear) -> Self {
         let code = match unclear {
@@ -372,9 +544,24 @@ impl From<&Unclear> for Why {
             Unclear::NotFound | Unclear::NoField | Unclear::NoSuchNumber(_) => Code::NotFound,
             Unclear::Ambiguous(_) | Unclear::SeveralFields => Code::Ambiguous,
             Unclear::NotTappable => Code::NotTappable,
+            Unclear::OtherApp | Unclear::NoZone => Code::WrongApp,
+            Unclear::Outside => Code::OutsideZone,
             Unclear::Risky => Code::Risky,
+            Unclear::OfACode => Code::DigitKey,
         };
         Self::new(code, unclear.to_string())
+    }
+}
+
+impl From<&Unfit> for Why {
+    fn from(unfit: &Unfit) -> Self {
+        let code = match unfit {
+            Unfit::Unclear(unclear) => return Self::from(unclear),
+            Unfit::NoSlider => Code::NoSlider,
+            Unfit::Settings | Unfit::Question | Unfit::Risky => Code::OwnersSlider,
+            Unfit::Another => Code::ScreenChanged,
+        };
+        Self::new(code, unfit.to_string())
     }
 }
 
@@ -397,6 +584,12 @@ impl From<&Reason> for Why {
                     "the last picture is too old or was already used",
                 );
             }
+            Reason::NotInFront(front) | Reason::WrongApp { actual: front, .. }
+                if front.asks().is_some() =>
+            {
+                let asks = front.asks().map_or("", Asks::as_str);
+                return Self::new(Code::IosAsks, format!("{asks} {ON_THE_IPHONE}"));
+            }
             Reason::WrongApp {
                 actual: Front::Locked,
                 ..
@@ -409,8 +602,13 @@ impl From<&Reason> for Why {
             }
             Reason::AppHidden => Code::AppHidden,
             Reason::AppNotChecked => Code::AppNotChecked,
+            // The caller looks for what is different.
+            Reason::KeysMoved => Code::ScreenDiffers,
             Reason::NoField => Code::NoField,
             Reason::SecureField => Code::SecretField,
+            Reason::NoWordsKept { .. } => Code::NoWordsKept,
+            Reason::PasswordField(_) => Code::NoPasswordField,
+            Reason::NoPasswordHere(_) => Code::NeverHere,
             Reason::FieldUnclear | Reason::SameFields => Code::FieldUnclear,
             Reason::KeyboardUnknown | Reason::NoScreen(_) => Code::ScreenUnreadable,
             Reason::CannotType(_) => Code::CannotType,
@@ -433,6 +631,9 @@ impl From<&Reason> for Why {
             Reason::OtherText => Code::OtherText,
             Reason::SpacesMissing => Code::SpacesMissing,
             Reason::Restyled => Code::Restyled,
+            Reason::TextAdded => Code::TextAdded,
+            Reason::ChangedSince => Code::ChangedSince,
+            Reason::WordsChanged(_) => Code::WordsChanged,
             Reason::FieldChanged => Code::FieldChanged,
             Reason::CapsHeld => Code::CapsHeld,
             Reason::NotMoved => Code::NotInFront,
@@ -468,16 +669,20 @@ impl From<&Reason> for Why {
                      nothing new is sent. `ohand` keeps trying to lift it; try again in a moment",
                 );
             }
-            Reason::OutOfTime | Reason::TooSlow => Code::Timeout,
+            Reason::OutOfTime | Reason::TooLittleTime | Reason::TooSlow => Code::Timeout,
             Reason::Interrupted | Reason::StoppedBecause(_) | Reason::Halted => Code::Stopped,
             Reason::Disabled | Reason::OffScreen => Code::NotTappable,
             Reason::OrientationUnknown => Code::OrientationUnknown,
             Reason::CoveredBySystem => Code::Covered,
-            Reason::Covered => Code::Overlapped,
+            Reason::OffLimits => Code::OffLimits,
+            Reason::TopEdge => Code::TopEdge,
+            Reason::BottomEdge => Code::BottomEdge,
+            Reason::Covered | Reason::Overlapped(_) => Code::Overlapped,
             Reason::Moved | Reason::KeptChanging => Code::ScreenChanged,
-            Reason::OldMark => Code::OldScreen,
+            Reason::OldMark | Reason::UsedScreen => Code::OldScreen,
             Reason::Incomplete => Code::Incomplete,
             Reason::AppsSilent => Code::AppsSilent,
+            Reason::AppsUnlisted => Code::AppsUnlisted,
             Reason::Phone(_) => Code::Iphone,
             _ => Code::Refused,
         };
@@ -497,6 +702,26 @@ pub enum Noticed {
 pub struct Installed {
     pub name: String,
     pub bundle_id: String,
+}
+
+/// One element, and the app that it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Glance {
+    pub app: Option<String>,
+    pub kind: Kind,
+    pub value: Option<String>,
+    pub on: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+impl Glance {
+    /// `on` and `off` are for a switch, and everything else is exactly what is shown.
+    pub fn says(&self, wanted: &str) -> bool {
+        let is_on = self.on.map(|on| if on { "on" } else { "off" });
+        // Someone could copy it from the text of the screen.
+        let is_shown = |value: &str| value == wanted || elements::written(value) == wanted;
+        is_on == Some(wanted) || self.value.as_deref().is_some_and(is_shown)
+    }
 }
 
 /// How many cells a grid has.
@@ -547,14 +772,17 @@ pub struct Answer {
     /// What can be tapped now.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub list: Option<List>,
+    /// What a slider says now, in percent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub value: Option<f64>,
     /// For [`Request::Spot`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spot: Option<Spot>,
+    /// For [`Request::Glance`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub glance: Option<Glance>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
-    /// What a preset relied on without being able to check it.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub unchecked: Vec<String>,
     /// The calls to the iPhone behind these times.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub calls: Vec<Call>,
@@ -587,10 +815,11 @@ impl Answer {
             choices: Vec::new(),
             screen: None,
             list: None,
+            value: None,
             spot: None,
+            glance: None,
             timing: Vec::new(),
             calls: Vec::new(),
-            unchecked: Vec::new(),
             found_by_sound: None,
             png: None,
             text: None,

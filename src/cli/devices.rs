@@ -12,6 +12,7 @@ use crate::{
     media,
     native::{self, Native},
     phone::Phone,
+    plain,
     proxy::LocalProxy,
 };
 
@@ -106,7 +107,7 @@ impl Found {
             ));
         }
         parts.extend(self.error.clone());
-        parts.join("  ")
+        parts.join(plain::gap())
     }
 }
 

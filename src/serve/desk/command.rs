@@ -8,7 +8,7 @@ use super::*;
 use crate::aloud::warn;
 use crate::cli::{
     answer::{Answer as Told, Ending, Move as Step, Request, Why},
-    keeper::interrupted,
+    keeper::{TELLS, interrupted, waits_for},
     reason::Code,
     rules::Rules,
     session::{batch_time, until_connected},
@@ -61,14 +61,19 @@ pub(super) struct Ask {
     coming: Arc<Coming>,
     input: Option<u64>,
     reply: oneshot::Sender<Reply>,
+    fate: Fate,
+    /// Ends a login. `None` for everything else.
+    ends: Option<CancellationToken>,
 }
 
 /// The kind of a request, as it is sent to another process.
 fn name(request: &Request) -> String {
     let kind = match request {
         // Not the text only to learn that it is one.
-        Request::Type { .. } => return "type".into(),
+        Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        Request::Keys { .. } => return "keys".into(),
+        Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
     };
     let kind = kind.ok().and_then(|r| Some(r["do"].as_str()?.to_owned()));
@@ -111,6 +116,18 @@ fn stopping() -> Why {
     Why::new(Code::Stopped, "the server is stopping")
 }
 
+/// A login that waits when `ohand stop` or `ohand key lock` comes.
+fn never_begun() -> Why {
+    Why::new(Code::Stopped, "you ended this login before it began")
+}
+
+async fn until(ends: Option<&CancellationToken>) {
+    match ends {
+        Some(ends) => ends.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 fn left() -> Why {
     Why::new(Code::Stopped, "you stopped it")
 }
@@ -118,6 +135,10 @@ fn left() -> Why {
 impl Ask {
     fn only_locks(&self) -> bool {
         self.coming.request.only_locks()
+    }
+
+    pub(super) fn begins(&self) -> bool {
+        self.fate.decide()
     }
 
     /// Turning the screen off is always allowed.
@@ -172,6 +193,9 @@ impl Desk {
             self.live.command_ended(input, &answer);
             answer
         };
+        if let Err(why) = request.check_size() {
+            return refused(why);
+        }
         if let Request::Batch { steps, .. } = request {
             let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
@@ -191,18 +215,28 @@ impl Desk {
             let why = format!("{QUEUE_OF_ONE} commands wait or run already");
             return refused(Why::new(Code::Busy, why));
         };
+        let login = matches!(request, Request::Login { .. }).then(|| self.logins.comes());
+        let ends = login.as_ref().map(Login::ends);
+        let (came, mut is_told) = (tokio::time::Instant::now(), false);
         loop {
             let (reply, answer) = oneshot::channel();
+            let fate = Fate::default();
             let ask = Ask {
                 coming: coming.clone(),
                 input,
                 reply,
+                fate: fate.clone(),
+                ends: ends.clone(),
             };
             let sent = match only_locks {
                 true => self.halting.send(&self.locks, Turn::Command(ask)),
                 false => self.jobs.try_send(Turn::Command(ask)).map_err(without_turn),
             };
             match sent {
+                // No password goes out while the owner waits for the screen to turn off.
+                Ok(()) if only_locks => {
+                    self.logins.end();
+                }
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(())) => {
                     let why = "too many requests are waiting for the iPhone";
@@ -210,7 +244,41 @@ impl Desk {
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => return refused(stopping()),
             }
-            let control = match answer.await {
+            // Turning the screen off is never given up.
+            let most = if only_locks {
+                Duration::MAX
+            } else {
+                self.patience()
+            };
+            let mut answer = std::pin::pin!(in_time(answer, &fate, most));
+            let answer = loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut answer => break answer,
+                    () = coming.left.cancelled() => {
+                        if fate.decide() {
+                            return refused(left());
+                        }
+                        break answer.await;
+                    }
+                    // Once it has begun, it answers itself.
+                    () = until(ends.as_ref()), if !fate.is_decided() => {
+                        if fate.decide() {
+                            return refused(never_begun());
+                        }
+                    }
+                    () = sleep_until(came + TELLS), if !is_told && !fate.is_decided() => {
+                        is_told = true;
+                        // Without a connection, the one before is not started yet.
+                        let link = self.control().map_or(Link::Connecting, |c| c.link());
+                        let _ = coming.news.send(News::Say(waits_for(&link)));
+                    }
+                }
+            };
+            let Some(answer) = answer else {
+                return refused(Why::new(Code::Busy, WAITED));
+            };
+            let control = match answer {
                 Ok(Reply::Done(answer)) => return *answer,
                 Ok(Reply::NotConnected(control)) => control,
                 Err(_) => {
@@ -228,6 +296,7 @@ impl Desk {
             let connected = tokio::select! {
                 connected = connected => connected,
                 () = coming.left.cancelled() => Err(left()),
+                () = until(ends.as_ref()) => Err(never_begun()),
                 () = self.closing.cancelled() => Err(stopping()),
             };
             if let Err(why) = connected {
@@ -244,6 +313,8 @@ enum Cut {
     NotAllowed(Why),
     Closing,
     Left,
+    /// A login, by `ohand stop` or because the screen is to be turned off.
+    Ended,
     TooLong,
 }
 
@@ -254,6 +325,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let request = &coming.request;
         let early = if coming.left.is_cancelled() {
             Err(left())
+        } else if ask.ends.as_ref().is_some_and(|ends| ends.is_cancelled()) {
+            Err(never_begun())
         } else {
             ask.permit()
         };
@@ -274,7 +347,13 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         if !matches!(timeout(HEARING, heard).await, Ok(Ok(()))) {
             return ask.refuse(&self.live, &*access, left());
         }
-        session.stop_with(self.halting.begin(&self.locks));
+        let ending = CancellationToken::new();
+        session.stop_with(self.halting.begin(&self.locks), ending.clone());
+        // Before anything is asked, and until the last key is up.
+        let login = ask.ends.as_ref().map(|_| self.logins.begin());
+        if request.is_input() {
+            self.guiding.end();
+        }
         self.live.work(Some(Working {
             agent: NAME.into(),
             is_command: true,
@@ -283,7 +362,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         let is_marked = request.is_input() && access.input_begins();
         let not_allowed = async {
             loop {
-                self.live.connected(Some(is_connected(&control)));
+                self.live.linked(Some(&control.link()));
                 if let Err(why) = ask.permit() {
                     break why;
                 }
@@ -299,6 +378,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             why = not_allowed => Err(Cut::NotAllowed(why)),
             () = close.cancelled() => Err(Cut::Closing),
             () = coming.left.cancelled() => Err(Cut::Left),
+            () = until(ask.ends.as_ref()) => Err(Cut::Ended),
             () = sleep(LONGEST) => Err(Cut::TooLong),
             answer = &mut work => Ok(answer),
         };
@@ -315,6 +395,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 answer
             }
             Err(cut) => {
+                // First, so that nothing more begins after what the iPhone does now.
+                ending.cancel();
                 // Before letting go, which can take a while.
                 let taken = access.takes().is_ok_and(|(_, taken)| taken);
                 self.live.control(taken);
@@ -338,11 +420,17 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     Cut::NotAllowed(why) => why,
                     Cut::Closing => stopping(),
                     Cut::Left => left(),
+                    Cut::Ended if self.halting.is_for_lock() => Why::new(Code::Stopped, YOUR_LOCK),
+                    Cut::Ended => Why::new(Code::Stopped, "`ohand stop` ended it"),
                     Cut::TooLong => Why::new(Code::Timeout, "the iPhone did not answer in time"),
                 };
                 match answer {
                     Ok(mut answer) => {
-                        let stopped = |r: &Why| r.code == Code::Stopped.as_str();
+                        let stopped = |r: &Why| {
+                            // A login may have asked first whether it may go on.
+                            let is_told = login.is_some() && r.code == Code::Refused.as_str();
+                            is_told || r.code == Code::Stopped.as_str()
+                        };
                         if answer.reason.as_ref().is_some_and(stopped) {
                             answer.reason = Some(why);
                         }
@@ -353,6 +441,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
         };
         drop(work);
+        drop(login);
         let held = released == Some(false);
         // Otherwise the next take or the end of the server tells.
         let is_known = matches!(answer.outcome, Ending::Sent | Ending::NotSent);
@@ -361,7 +450,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         if held {
             warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
+                complain!("warning: {HELD}. Check its screen, or restart the iPhone")
             });
             let why = answer.reason.get_or_insert_with(stopping);
             why.message = format!("{}. {HELD}", why.message);
@@ -372,6 +461,8 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.latest = None;
         if request.is_input() && answer.outcome != Ending::NotSent {
             self.captures.clear();
+            self.tasks.clear();
+            self.looks.clear();
             self.switcher.under = None;
         }
         if !self.handed_over && access.takes().is_ok_and(|(_, taken)| taken) {

@@ -43,7 +43,7 @@ use crate::{
         saved::Address,
         setup::{
             sentence,
-            words::{Line, Words as Said},
+            words::{Language, Line, Words as Said},
         },
         terminal::{Terminal, letter},
         way::{self, Device},
@@ -200,9 +200,13 @@ const ENGLISH: Words = Words {
     by_asking: "An agent on another computer of yours can ask by itself. Keep this page open and \
                 tell the agent to open SITE.",
     rest: &[
-        ("title", "Invite an agent"),
-        ("code", "Code from the computer"),
-        ("wrong", "That code is not right, or its time is over."),
+        ("title", "Let an agent use this iPhone"),
+        ("invite", "Invite an agent"),
+        ("code", "Six digits from the computer"),
+        (
+            "wrong",
+            "Those digits are not right, or their time is over.",
+        ),
         ("to_copy", "Copy this for your agent"),
         ("copy", "Copy"),
         ("copy_again", "Copy again"),
@@ -269,11 +273,12 @@ const KOREAN: Words = Words {
     started: "이 페이지는 닫아도 됩니다. 이제 에이전트가 계산기를 열고 7을 누릅니다.",
     try_it: "이 페이지는 닫아도 됩니다. 에이전트에게 계산기를 열어 달라고 해 보세요.",
     by_asking: "내 다른 컴퓨터에 있는 에이전트는 스스로 물어볼 수 있습니다. 이 페이지를 열어 둔 채 \
-                에이전트에게 SITE 을(를) 열라고 하세요.",
+                에이전트에게 이 주소를 열라고 하세요. SITE",
     rest: &[
-        ("title", "에이전트 초대하기"),
-        ("code", "컴퓨터에 나온 코드"),
-        ("wrong", "코드가 맞지 않거나 시간이 지났습니다."),
+        ("title", "이 아이폰을 쓸 에이전트"),
+        ("invite", "에이전트 초대하기"),
+        ("code", "컴퓨터에 나온 숫자 여섯 개"),
+        ("wrong", "숫자가 맞지 않거나 시간이 지났습니다."),
         ("to_copy", "에이전트에게 줄 글을 복사하세요"),
         ("copy", "복사하기"),
         ("copy_again", "다시 복사하기"),
@@ -386,7 +391,7 @@ async fn make(State(store): State<Store>, Extension(_): Extension<Site>, code: S
 
 /// The text of the one invitation. `None` when there was one before, or it is over.
 fn write(store: &Store, rights: Rights) -> Result<Option<String>> {
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     let starts = store.read()?.welcomed().is_some_and(|w| w.starts);
     let (message, code) = invite::write(store, &serving, rights, starts)?;
     if !store.update(|s| s.invite_welcomed(store.now(), code))? {
@@ -483,6 +488,9 @@ pub async fn let_in_until_stopped(store: &Store, invite: Invite) -> Result<bool>
             _ => Line::InviteStopped.into(),
         });
     }
+    if done == Some(false) {
+        terminal.say(&Line::InviteLater.into());
+    }
     Ok(done.unwrap_or(false))
 }
 
@@ -523,7 +531,7 @@ pub(super) async fn let_in_with(
     invite: Invite,
     owner: &impl Owner,
 ) -> Result<Option<String>> {
-    let serving = look(store).map_err(|why| Error::Invalid(why.into()))?;
+    let serving = look(store).map_err(Error::Invalid)?;
     let has_others = !store.read()?.connections.is_empty();
     let (iphone, name) = (&serving.iphone, invite.name.clone());
     let mut going = Going {
@@ -631,6 +639,7 @@ impl<O: Owner> Talk<'_, O> {
 
     /// Until an agent is connected or it is over.
     async fn follow(&self) -> Result<Option<String>> {
+        self.say(Line::MustReach);
         self.say_ways();
         let url = self.url();
         let mut opening: Option<Opening> = None;
@@ -719,10 +728,11 @@ impl<O: Owner> Talk<'_, O> {
                         before = (Step::Invited, false);
                     }
                 }
+                ("h", Some(_)) => self.say(Line::MoreWays),
                 ("a", Some(_)) => self.say_address(),
                 ("s", Some(_)) => {
-                    let spelled = spell(self.shortest());
-                    self.owner.say(&Said::with(Line::Spelled, spelled));
+                    let spelled = |language| spell(self.shortest(), language);
+                    self.owner.say(&Said::of(Line::Spelled, spelled));
                 }
                 ("q", Some(url)) => match qr::lines(url) {
                     Some(lines) => {
@@ -794,20 +804,27 @@ impl<O: Owner> Talk<'_, O> {
         } else {
             self.say(Line::GiveText);
             self.owner.show(&text);
+            self.say(Line::TextEnds);
         }
         Ok(true)
     }
 }
 
 /// For whoever writes an address down by ear.
-fn spell(address: &str) -> String {
+fn spell(address: &str, language: Language) -> String {
     let address = address.trim_start_matches("http://");
-    let letters = address.chars().map(|c| match c {
-        '-' => "hyphen".to_owned(),
-        '.' => "dot".to_owned(),
-        ':' => "colon".to_owned(),
-        '/' => "slash".to_owned(),
-        c => c.to_string(),
+    let letters = address.chars().map(|c| {
+        let (english, korean) = match c {
+            '-' => ("hyphen", "하이픈"),
+            '.' => ("dot", "점"),
+            ':' => ("colon", "콜론"),
+            '/' => ("slash", "빗금"),
+            c => return c.to_string(),
+        };
+        match language {
+            Language::English => english.to_owned(),
+            Language::Korean => korean.to_owned(),
+        }
     });
     letters.collect::<Vec<_>>().join(", ")
 }
@@ -822,12 +839,15 @@ async fn connected(state: &super::state::State, welcome: &Welcome) -> Said {
         return Line::AgentConnected.into();
     };
     let device = way::devices(&[ip]).await.into_iter().next();
-    let device = match device.unwrap_or(Device::Unknown(ip)) {
-        // The owner has just given it the text, and a proxy would only confuse.
-        Device::This => "this computer".into(),
-        device => device.to_string(),
-    };
-    Said::with(Line::AgentConnectedFrom, device)
+    let device = device.unwrap_or(Device::Unknown(ip));
+    Said::of(Line::AgentConnectedFrom, |language| {
+        match (&device, language) {
+            // The owner has just given it the text, and a proxy would only confuse.
+            (Device::This, Language::English) => "this computer".into(),
+            (Device::This, Language::Korean) => "이 컴퓨터".into(),
+            (device, language) => device.told_in(language),
+        }
+    })
 }
 
 struct Real<'a> {
@@ -850,7 +870,7 @@ impl Owner for Real<'_> {
 
     async fn open(&self, url: &str) -> Opened {
         let failed = |why: &str| NotOpen::Because(why.into());
-        let serving = look(self.store).map_err(failed)?;
+        let serving = look(self.store).map_err(NotOpen::Because)?;
         if serving.iphone == super::PRETEND {
             return Err(failed(&format!(
                 "this is a pretend iPhone. Open {url} in a browser on this computer"
@@ -866,8 +886,7 @@ impl Owner for Real<'_> {
     }
 
     fn copy(&self, text: &str) -> bool {
-        // The clipboard over there is not the one in front of the owner.
-        std::env::var_os("SSH_CONNECTION").is_none() && copy(text)
+        copy(text)
     }
 }
 
@@ -909,7 +928,11 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
 }
 
 /// Puts it where the owner can paste it.
-fn copy(text: &str) -> bool {
+pub(crate) fn copy(text: &str) -> bool {
+    // The clipboard over there is not the one in front of the owner.
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return false;
+    }
     let programs: &[&[&str]] = if cfg!(target_os = "macos") {
         &[&["/usr/bin/pbcopy"]]
     } else if cfg!(windows) {
@@ -941,8 +964,12 @@ mod tests {
     #[test]
     fn an_address_can_be_written_down_by_ear() {
         assert_eq!(
-            spell("http://my-mac.x:77"),
+            spell("http://my-mac.x:77", Language::English),
             "m, y, hyphen, m, a, c, dot, x, colon, 7, 7"
+        );
+        assert_eq!(
+            spell("my-mac.x", Language::Korean),
+            "m, y, 하이픈, m, a, c, 점, x"
         );
     }
 }

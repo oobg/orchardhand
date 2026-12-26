@@ -42,6 +42,10 @@ param(
     [Parameter(ParameterSetName = 'Install')] [switch] $NoSetup,
     # Only say why the rest would not work.
     [Parameter(ParameterSetName = 'Install')] [switch] $Check,
+    # For "ohand update": only go on when this script installed that program.
+    [Parameter(ParameterSetName = 'Install')] [string] $Replaces,
+    # The same: fail when it does not start at sign-in.
+    [Parameter(ParameterSetName = 'HasAutostart', Mandatory)] [switch] $HasAutostart,
     # Only stop running it at sign-in.
     [Parameter(ParameterSetName = 'RemoveAutostart', Mandatory)] [switch] $RemoveAutostart,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)] [switch] $Uninstall,
@@ -51,6 +55,17 @@ param(
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+
+# Only the owner of a Korean computer sees Korean, and only in a console. Everyone else,
+# such as "ohand update", gets English. The same as in src/cli/setup/words.rs.
+$Language = $env:LC_ALL, $env:LC_MESSAGES, $env:LANG, (Get-UICulture).Name | Where-Object { $_ } | Select-Object -First 1
+$IsConsole = -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected -and $MyInvocation.PipelineLength -le 1
+$IsKorean = $IsConsole -and $Language -match '^ko([-_.@]|$)'
+# Korean is written as \u here, because Windows PowerShell reads other letters in a file
+# correctly only after a mark at its beginning, and with that mark "irm" gets no script.
+function Get-Text([string] $English, [string] $Korean) {
+    if ($IsKorean) { [regex]::Unescape($Korean) } else { $English }
+}
 
 $TaskName = 'orchardhand'
 $TaskAbout = 'orchardhand: lets AI agents control an iPhone'
@@ -111,6 +126,10 @@ function Assert-NotShared([string] $Folder) {
     }
 }
 
+if ($Replaces -and (-not $Installed -or [IO.Path]::GetFullPath($Replaces) -ne [IO.Path]::GetFullPath($Installed.Program))) {
+    throw "$Replaces was not installed by this script."
+}
+
 if (-not $InstallDir) {
     $InstallDir = if ($Installed) { Split-Path -Parent $Installed.Program } else {
         $found = $Usual | Where-Object { (Test-InPath $_) -and (Test-Path -LiteralPath $_ -PathType Container) -and -not (Test-Shared $_) } |
@@ -123,6 +142,11 @@ if ($InstallDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
 }
 $Bin = Join-Path $InstallDir 'ohand.exe'
 $Old = "$Bin.old"
+# Fails for one that still runs. The next install removes it.
+function Remove-Old {
+    Get-ChildItem -LiteralPath $InstallDir -Filter 'ohand.exe*.old' -Force -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
 if ($Installed -and $Installed.Program -ne $Bin -and (Test-Path -LiteralPath $Installed.Program)) {
     throw "ohand is installed as $($Installed.Program). Leave -InstallDir out to use that one."
 }
@@ -141,21 +165,21 @@ function Get-Release([string] $Folder) {
     if (-not $isWeb -and $from -notmatch '^([A-Za-z]:[\\/]|\\\\)') {
         throw 'OHAND_DOWNLOADS must be a full path or begin with https://.'
     }
-    if (-not [Environment]::Is64BitOperatingSystem) { throw 'There is no download for 32-bit Windows.' }
+    if (-not [Environment]::Is64BitOperatingSystem) { throw (Get-Text 'There is no download for 32-bit Windows.' '32\uBE44\uD2B8 Windows\uC5D0\uC11C \uC4F8 \uC218 \uC788\uB294 \uD30C\uC77C\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.') }
     $name = 'ohand-x86_64-pc-windows-msvc.zip'
-    Write-Host "Getting $name"
+    Write-Host ((Get-Text 'Getting {0}' 'ohand\uB97C \uB0B4\uB824\uBC1B\uACE0 \uC788\uC2B5\uB2C8\uB2E4.') -f $name)
     $ProgressPreference = 'SilentlyContinue' # Showing it makes a download much slower.
     foreach ($file in 'SHA256SUMS', $name) {
         $to = Join-Path $Folder $file
         if (-not $isWeb) { Copy-Item -LiteralPath (Join-Path $from $file) -Destination $to; continue }
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         try { Invoke-WebRequest -UseBasicParsing -Uri "$from/$file" -OutFile $to }
-        catch { throw "Could not download $from/$file. There may be no release yet. $_" }
+        catch { throw ((Get-Text 'Could not download {0}. There may be no release yet. {1}' '\uB0B4\uB824\uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC778\uD130\uB137 \uC5F0\uACB0\uC744 \uD655\uC778\uD558\uACE0 \uB2E4\uC2DC \uD558\uC138\uC694. \uC544\uC9C1 \uB098\uC628 \uBC84\uC804\uC774 \uC5C6\uC744 \uC218\uB3C4 \uC788\uC2B5\uB2C8\uB2E4. \uC8FC\uC18C: {0} \uC774\uC720: {1}') -f "$from/$file", $_) }
     }
     $zip = Join-Path $Folder $name
     $line = "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
     if (@(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS')) -cnotcontains $line) {
-        throw "$name does not have the checksum of the release, so it was not used."
+        throw ((Get-Text '{0} does not have the checksum of the release, so it was not used.' '\uB0B4\uB824\uBC1B\uC740 \uD30C\uC77C\uC758 \uCCB4\uD06C\uC12C\uC774 \uB9DE\uC9C0 \uC54A\uC544\uC11C \uC4F0\uC9C0 \uC54A\uC558\uACE0, \uC544\uBB34\uAC83\uB3C4 \uC124\uCE58\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uD558\uC138\uC694.') -f $name)
     }
     $all = Join-Path $Folder 'all'
     Expand-Archive -LiteralPath $zip -DestinationPath $all
@@ -224,6 +248,11 @@ function Register-Autostart {
         -Description $TaskAbout | Out-Null
 }
 
+if ($HasAutostart) {
+    if (-not (Get-Autostart)) { throw 'ohand does not start when you sign in.' }
+    return
+}
+
 if ($RemoveAutostart) {
     if (Get-Autostart) {
         Remove-Autostart
@@ -271,6 +300,7 @@ if ($Uninstall) {
         Write-Output "There is no ohand in $InstallDir."
         return
     }
+    Remove-Old
     foreach ($file in $Bin, $Old, $Record) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }
@@ -288,6 +318,8 @@ if ($Check) { return }
 # version in place.
 $work = $null
 $new = $null
+$noted = $null
+$still = $null
 try {
     $repo = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot }
     $isCheckout = $repo -and (Test-Path -LiteralPath "$repo\Cargo.toml") -and
@@ -298,11 +330,26 @@ try {
         $From = Get-Release $work
     } elseif (-not $From) {
         if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-            throw 'Building needs Rust (https://rustup.rs). To install a built ohand use -Download.'
+            throw (Get-Text 'Building needs Rust (https://rustup.rs). To install a built ohand use -Download.' '\uBE4C\uB4DC\uC5D0 \uD544\uC694\uD55C Rust\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4. https://rustup.rs \uC5D0\uC11C \uBC1B\uC544 \uC124\uCE58\uD55C \uB4A4 \uB2E4\uC2DC \uD558\uC138\uC694. \uC774\uBBF8 \uBE4C\uB4DC\uB41C ohand\uB97C \uBC1B\uC73C\uB824\uBA74 -Download\uB97C \uBD99\uC774\uC138\uC694.')
         }
-        & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target"
-        if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
-        $From = "$repo\target\release\ohand.exe"
+        if ($IsConsole) {
+            Write-Host (Get-Text 'Building ohand. This can take several minutes.' 'ohand\uB97C \uBE4C\uB4DC\uD569\uB2C8\uB2E4. \uBA87 \uBD84 \uAC78\uB9B4 \uC218 \uC788\uC2B5\uB2C8\uB2E4.')
+            # Runs next to the build.
+            $still = [PowerShell]::Create()
+            $still.AddScript({ param($Text) while ($true) { Start-Sleep -Seconds 30; [Console]::WriteLine("`r$Text") } }).AddArgument(
+                (Get-Text 'Still building.                    ' '\uC544\uC9C1 \uBE4C\uB4DC\uD558\uACE0 \uC788\uC2B5\uB2C8\uB2E4.                    ')) | Out-Null
+            $still.BeginInvoke() | Out-Null
+        }
+        # With a target in the settings of cargo, it goes to a folder of its own. Only that
+        # part of the path is used, because other letters may not arrive as they are.
+        $said = & cargo build --release --locked --manifest-path "$repo\Cargo.toml" --target-dir "$repo\target" `
+            --message-format=json-render-diagnostics
+        if ($LASTEXITCODE -ne 0) { throw (Get-Text 'The build failed.' '\uBE4C\uB4DC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC774\uC720\uB294 \uBC14\uB85C \uC55E\uC5D0 \uC601\uC5B4\uB85C \uB098\uC640 \uC788\uC2B5\uB2C8\uB2E4.') }
+        if ($still) { $still.Stop() }
+        $built = $said | Select-String -CaseSensitive '"executable":".*\\\\target\\\\((?:[^\\"]+\\\\)?release\\\\ohand\.exe)"' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value.Replace('\\', '\') }
+        if (-not $built) { throw 'cargo did not say where it put ohand.' }
+        $From = "$repo\target\$built"
     }
     if (-not (Test-Path -LiteralPath $From -PathType Leaf)) { throw "There is no file $From" }
 
@@ -311,36 +358,57 @@ try {
     $replaced = Test-Path -LiteralPath $Bin
     $new = Join-Path $InstallDir "ohand-$([Guid]::NewGuid().ToString('N')).exe"
     Copy-Item -LiteralPath $From -Destination $new
-    if (-not (Test-Ohand $new)) { throw "$From does not run on this computer." }
+    if (-not (Test-Ohand $new)) { throw ((Get-Text '{0} does not run on this computer.' '\uC774 \uD30C\uC77C\uC740 \uC774 \uCEF4\uD4E8\uD130\uC5D0\uC11C \uC2E4\uD589\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. {0}') -f $From) }
     # Finds mistakes now instead of at the next sign-in.
     if ($Autostart -and -not (Test-ServeLine $new)) {
         throw 'ohand serve does not accept these arguments.'
     }
-    Stop-Autostart
-    # A running program cannot be replaced, but it can be renamed.
-    if (Test-Path -LiteralPath $Bin) {
-        if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Force }
-        Move-Item -LiteralPath $Bin -Destination $Old
-    }
-    Move-Item -LiteralPath $new -Destination $Bin
-    $Installed = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $Bin).Hash }
+    # Without a record nothing could replace or remove it later. So that is written before,
+    # and when it cannot get its place, the old version comes back.
     New-Item -ItemType Directory -Force -Path $Programs | Out-Null
-    $Installed | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
+    $next = [pscustomobject]@{ Program = $Bin; Hash = (Get-FileHash -LiteralPath $new).Hash }
+    $noted = "$Record.new"
+    $next | ConvertTo-Json | Set-Content -LiteralPath $noted -Encoding UTF8
+    Stop-Autostart
+    $isMoved = $false
+    try {
+        # A running program cannot be replaced, but it can be renamed.
+        if (Test-Path -LiteralPath $Bin) {
+            Remove-Old
+            # Such as "ohand update", which puts the version before it back.
+            if (Test-Path -LiteralPath $Old) { $Old = "$Bin.$([Guid]::NewGuid().ToString('N')).old" }
+            Move-Item -LiteralPath $Bin -Destination $Old
+            $isMoved = $true
+        }
+        Move-Item -LiteralPath $new -Destination $Bin
+        Move-Item -LiteralPath $noted -Destination $Record -Force
+    } catch {
+        $why = $_
+        # Only what this put there: before the old one was moved, that is still in its place.
+        if (($isMoved -or -not $replaced) -and (Test-Path -LiteralPath $Bin)) { Move-Item -LiteralPath $Bin -Destination $new }
+        if ($isMoved) { Move-Item -LiteralPath $Old -Destination $Bin }
+        if (Get-Autostart) { Start-ScheduledTask -TaskName $TaskName -TaskPath '\' }
+        throw "Nothing was installed: $why"
+    }
+    $Installed = $next
 } finally {
-    if ($new -and (Test-Path -LiteralPath $new)) { Remove-Item -LiteralPath $new -Force }
+    if ($still) { $still.Dispose() }
+    # Windows can hold a program for a moment after it ended.
+    for ($i = 0; $new -and $i -lt 50 -and (Test-Path -LiteralPath $new); $i++) {
+        if ($i) { Start-Sleep -Milliseconds 100 }
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    }
     if ($work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    if ($noted) { Remove-Item -LiteralPath $noted -Force -ErrorAction SilentlyContinue }
 }
-if ($replaced) {
-    # Fails while the old version still runs. The next install removes it.
-    Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
-}
-Write-Output "Installed $(& $Bin --version) as $Bin"
+if ($replaced) { Remove-Old }
+Write-Output ((Get-Text 'Installed {0} as {1}' '{0} \uBC84\uC804\uC744 \uC124\uCE58\uD588\uC2B5\uB2C8\uB2E4. \uD30C\uC77C\uC740 \uC5EC\uAE30\uC5D0 \uC788\uC2B5\uB2C8\uB2E4. {1}') -f "$(& $Bin --version)", $Bin)
 
 if ($Autostart) { Register-Autostart }
 if ($NoAutostart) { Remove-Autostart }
 if (Get-Autostart) {
     Start-ScheduledTask -TaskName $TaskName -TaskPath '\'
-    Write-Output 'ohand serve starts when you sign in, in its own window, and is starting now.'
+    Write-Output (Get-Text 'ohand serve starts when you sign in, in its own window, and is starting now.' 'ohand serve\uB97C \uC9C0\uAE08 \uC2DC\uC791\uD569\uB2C8\uB2E4. \uC55E\uC73C\uB85C\uB294 \uB85C\uADF8\uC778\uD560 \uB54C\uB9C8\uB2E4 \uBCC4\uB3C4\uC758 \uCC3D\uC5D0\uC11C \uC800\uC808\uB85C \uC2DC\uC791\uD569\uB2C8\uB2E4.')
 }
 
 # An update leaves everything as it is, and whoever wants the autostart has an iPhone.
@@ -361,6 +429,6 @@ if ($NoSetup -or -not $isFirst -or (Get-Autostart)) {
 # Last, where it is still seen after a long setup. The owner decides whether to run it.
 if (-not (Test-InPath $InstallDir)) {
     $quoted = $InstallDir -replace "'", "''"
-    Write-Output 'To run it by name, copy this line, and then open a new terminal:'
+    Write-Output (Get-Text 'To run it by name, copy this line, and then open a new terminal:' '\uC774\uB984\uB9CC\uC73C\uB85C \uC2E4\uD589\uD558\uB824\uBA74 \uC774 \uC904\uC744 \uBCF5\uC0AC\uD574\uC11C \uC2E4\uD589\uD558\uACE0 \uD130\uBBF8\uB110\uC744 \uC0C8\uB85C \uC5EC\uC138\uC694.')
     Write-Output "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$quoted', 'User')"
 }

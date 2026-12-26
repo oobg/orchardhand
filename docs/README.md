@@ -18,7 +18,7 @@ With VoiceOver: [Set up without looking at the screen](start/without-looking.md)
    [presets](cli.md#presets) and [what the commands did](cli.md#history)
 2. [Keep one connection open](guides/open-connection.md) with the Rust module
 3. [Send several steps at once](guides/batches.md)
-4. [Use a runner](guides/runner.md) to read the screen as text
+4. [Use a runner](guides/runner.md), an app on the iPhone that you sign yourself. Most people need none
 5. [Connect through a local proxy](guides/proxy.md), when Tailscale runs without root
 6. [Accessibility check](check.md) of one screen
 7. [Network activity](network.md) of a Safari tab, for listening
@@ -73,5 +73,4 @@ Research and rules:
 | Planned | Issue |
 | --- | --- |
 | Code mode in the MCP server | [#19](https://github.com/oobg/orchardhand/issues/19) |
-| Watch a real iPhone in a browser. The page shows only a pretend one so far | [#107](https://github.com/oobg/orchardhand/issues/107) |
 | Set up with one command | [#111](https://github.com/oobg/orchardhand/issues/111) |

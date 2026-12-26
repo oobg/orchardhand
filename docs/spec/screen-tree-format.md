@@ -1,6 +1,6 @@
 # Screen tree format
 
-**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand tree --json` prints this JSON, and `ohand tree` prints the short text in section 6.
+**The result of reading an iPhone's screen is passed around in one form only: the JSON in this document.** The format is named `ohand.tree` and its version is `1`. `ohand screen --json` prints this JSON, and `ohand screen` prints the short text in section 6.
 
 An implementation has to keep to four things.
 
@@ -88,6 +88,8 @@ The origin is the top left of the screen. A control module that needs coordinate
 
 Taps on positions that were read hit the right keys in Calculator and the right controls in Safari. For the focused address field of Safari, attribute 1 was `{0, 0}`, far outside of the field, which is why it has to lie inside `frame`. Elements inside a Home Screen widget are reported to come with positions relative to the widget.
 
+**The middle says nothing about what is on top.** The header of UIKit says that the point is the middle of the frame unless the app sets another. So when something else is there too, the answer says whether attribute 1 was a point of its own (more than 1 point away from the middle), only the middle, or missing, and nothing is pressed in all three cases. What it is for the buttons in the list of tabs in Safari was not recorded yet.
+
 ## 3. Screen numbers and element numbers
 
 `screen_id` is made anew for every reading. It is a new number even if the screen is the same. It joins random characters chosen when the reading process starts and a counter, like `7f3a-12`, so it does not repeat when the process starts again. Do not interpret it, only compare whether it is the same.
@@ -146,7 +148,7 @@ This applies to pressing one at a time and to batches.
 - Portrait was not confirmed. The reason is `orientation_unknown`.
 - `complete` is false. The reason is `incomplete`.
 - `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
-- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `covered`.
+- The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead. A plain text that lies completely in a field for a few lines (at most 120 points high) does not count.
 
 All the reasons above are `not_sent`. If the result after pressing is not known, it is `unknown`, and it is not pressed again. The app in front and the lock are checked separately, right before the press.
 
@@ -213,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | No answer came that the reading has ended. The iPhone may become slow, so do not read again and tell the user. |
+| `cleanup_unconfirmed` | No answer came that the reading has ended. The next reading opens a new connection first |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If the screen cannot be read at all, this is returned instead of a tree. The command line uses an exit code that means failure.
@@ -234,7 +236,7 @@ If the screen cannot be read at all, this is returned instead of a tree. The com
 | `no_data` | No screen data arrived within the time limit |
 | `bad_data` | Data arrived but could not be decoded |
 | `disconnected` | The connection dropped while reading |
-| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed |
+| `cleanup_unconfirmed` | Not read again, because the cleanup of the previous reading could not be confirmed, and a new connection less than a minute ago did not help |
 | `refused` | Not read, or not passed on, for a reason of the control module, like an app to keep out of. `message` says which. |
 
 ## 6. Short text for an AI

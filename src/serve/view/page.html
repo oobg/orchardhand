@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,24 +13,24 @@
 <header>
   <img src="/logo.png" alt="" width="44" height="44">
   <div class="status">
-    <h1 id="title">Connecting</h1>
+    <h1 id="title">{connecting}</h1>
     <p id="detail"></p>
     <p id="front" hidden></p>
   </div>
   <p id="waiting" hidden></p>
   <div class="control">
-    <button id="take" type="button" aria-disabled="true">Take control</button>
-    <button id="give" type="button" aria-disabled="true">Give control back</button>
+    <button id="take" type="button" aria-disabled="true">{take}</button>
+    <button id="give" type="button" aria-disabled="true">{give}</button>
   </div>
 </header>
 <p id="held" hidden></p>
 <p id="error" role="alert" hidden></p>
 <main>
-  <section class="phone" aria-label="iPhone screen">
+  <section class="phone" aria-label="{screen}">
     <div class="line" aria-hidden="true"></div>
     <div class="screen">
-      <canvas id="video" width="590" height="1278"></canvas>
-      <img id="still" alt="" hidden>
+      <canvas id="video" role="img" aria-label="{picture}" width="590" height="1278"></canvas>
+      <img id="still" alt="{picture}" hidden>
       <div class="glow" aria-hidden="true"><i></i></div>
       <div id="marks" aria-hidden="true"></div>
       <p id="nothing" hidden></p>
@@ -38,33 +38,35 @@
   </section>
   <div class="side">
   <section id="question" aria-labelledby="question-title" hidden>
-    <h2 id="question-title">Allow this change?</h2>
+    <h2 id="question-title">{question}</h2>
     <p id="item"></p>
-    <p class="change"><span id="from"></span> <span aria-label="to">&rarr;</span> <strong id="to"></strong></p>
+    <p class="change" aria-hidden="true"><span id="from"></span> &rarr; <strong id="to"></strong></p>
+    <p id="say-change" class="spoken"></p>
     <p id="asker"></p>
     <figure id="words">
       <figcaption></figcaption>
       <blockquote></blockquote>
     </figure>
     <div class="answers">
-      <button id="refuse" type="button">Refuse</button>
-      <button id="allow" type="button">Allow once</button>
+      <button id="refuse" type="button" aria-describedby="item say-change asker">{refuse}</button>
+      <button id="allow" type="button">{allow}</button>
     </div>
     <p id="left"></p>
   </section>
   <section class="log" aria-labelledby="log-title">
     <div id="now" hidden>
-      <h2>Now</h2>
+      <h2>{now}</h2>
       <ol id="running"></ol>
     </div>
-    <h2 id="log-title">Latest actions</h2>
-    <p id="empty">Nothing yet.</p>
+    <h2 id="log-title">{latest}</h2>
+    <p id="empty">{empty}</p>
     <ol id="events"></ol>
     <div id="not-sent" hidden>
-      <h2>Not sent</h2>
+      <h2>{refused}</h2>
       <ol id="refused"></ol>
     </div>
-    <p id="note" hidden></p>
+    <p id="late" class="note" hidden>{late}</p>
+    <p id="note" class="note" hidden></p>
   </section>
   </div>
 </main>

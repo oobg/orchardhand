@@ -49,13 +49,24 @@ pub enum ToKeeper {
         version: String,
         address: Address,
     },
+    /// The same, and again whenever something else is known.
+    Follow {
+        version: String,
+        address: Address,
+    },
+    /// Asks to hear whenever something on the screen moved. Nothing is asked of the iPhone.
+    Moves {
+        version: String,
+        address: Address,
+    },
     /// Reads what a Safari tab sends and receives.
     Net {
         version: String,
         address: Address,
         ask: Ask,
     },
-    /// After `Net`: the person has heard enough and waits for the result.
+    /// After `Net`: the person has heard enough and waits for the result. After `Work`:
+    /// the person stopped it. The answer is `Done` when it had not begun.
     Enough,
     Describe,
     /// The same as `Describe`, but only for this iPhone.
@@ -73,6 +84,8 @@ pub enum ToKeeper {
         version: String,
         name: String,
     },
+    /// Ends an `ohand login` that the server is running.
+    EndLogin,
     /// Must stay the same in every version.
     Stop,
 }
@@ -110,9 +123,13 @@ pub enum FromKeeper {
     Refused(String),
     Described(Found),
     State(Box<ScreenState>),
+    /// Something on the screen moved. Not what.
+    Moved,
     Drafted(Draft),
     LeftOut(Option<Kept>),
     Stopping,
+    /// Whether there was one to end.
+    LoginEnded(bool),
 }
 
 pub async fn send(

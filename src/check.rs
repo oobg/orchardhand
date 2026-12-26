@@ -6,6 +6,10 @@
 
 pub mod compare;
 mod english;
+mod share;
+mod unclear;
+
+pub use share::Format;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -28,6 +32,14 @@ pub const RECOMMENDED: f64 = 44.0;
 /// An element has to be this much higher than the one before it, in points, to
 /// count as a jump back up. Less is common within a row.
 const JUMP: f64 = 44.0;
+/// The trait of a picture. The tree gives it the type `unknown`, because this was only
+/// reported and not yet seen on a real iPhone.
+const PICTURE: u32 = 2;
+/// The trait of what a person can turn up and down, such as a slider.
+const ADJUSTABLE: u32 = 12;
+/// More texts than this on a control are not its label, as on a page that can be tapped
+/// anywhere.
+const MOST_TEXTS: usize = 3;
 /// Characters of a name that the plain text shows.
 const LONGEST_NAME: usize = 200;
 /// From this many characters on, a possible password is also looked for inside
@@ -72,7 +84,12 @@ where
     if !usable {
         return Err(Refusal::BadProtectedList);
     }
-    let tree: Tree = serde_json::from_str(tree).map_err(|_| Refusal::BadTree)?;
+    let mut tree: Tree = serde_json::from_str(tree).map_err(|_| Refusal::BadTree)?;
+    for element in &mut tree.elements {
+        if element.kind == Kind::Unknown && element.raw.bits.contains(&PICTURE) {
+            element.kind = Kind::Image;
+        }
+    }
     if !tree.elements.iter().all(|e| is_ref(&e.id)) {
         return Err(Refusal::BadTree);
     }
@@ -151,6 +168,9 @@ pub struct Report {
     /// How many of them can be tapped, such as buttons and fields. Only the reading
     /// order is judged for the others.
     pub controls: usize,
+    /// How many pictures were judged. One inside of a button is read with it.
+    #[serde(default)]
+    pub pictures: usize,
     /// How many have a place in the reading order.
     pub placed: usize,
     /// The most serious first, then in the order of the screen.
@@ -175,7 +195,8 @@ pub struct Finding {
     pub level: Level,
     pub rule: Rule,
     /// One, or all with the same name. For [`Rule::ReadingOrder`] the element and
-    /// then the one that comes just before it.
+    /// then the one that comes just before it. For [`Rule::TextNotInName`] the control
+    /// and then the text on it.
     pub elements: Vec<Found>,
 }
 
@@ -197,6 +218,14 @@ pub enum Rule {
     SmallTarget,
     SameName,
     ReadingOrder,
+    UnclearName,
+    /// It may be there only for looks, which nobody but a person can tell.
+    PictureWithoutName,
+    /// The text on a control is not in its name, so somebody who says what they see to
+    /// the iPhone does not reach it.
+    TextNotInName,
+    /// A switch or slider sent no value, so a screen reader cannot say how it is set.
+    StateNotTold,
 }
 
 /// An element of the report. Its value is left out on purpose.
@@ -258,10 +287,17 @@ pub enum Why {
 pub enum Unchecked {
     Contrast,
     CutOffText,
+    /// Only in reports from before [`Rule::PictureWithoutName`].
     PicturesWithoutDescription,
-    /// A button can be called "button" or like its file, such as "ic_close".
+    UnmarkedPictures,
+    /// Only names that say nothing are found, such as "button" or "ic_close". A wrong
+    /// one that looks fine is not.
     MeaningOfNames,
     ElementsMissingFromTree,
+    /// Such as a selected tab or a field with a mistake in it.
+    StatesOnlyShown,
+    /// When something opens over the screen.
+    FocusOfPopups,
 }
 
 /// The types of the tree. One that is not known here counts as unknown.
@@ -327,19 +363,30 @@ impl Report {
                 Rule::SmallTarget,
                 Rule::SameName,
                 Rule::ReadingOrder,
+                Rule::UnclearName,
+                Rule::PictureWithoutName,
+                Rule::TextNotInName,
+                Rule::StateNotTold,
             ],
             elements: tree.elements.len(),
             screen,
             controls: tree.elements.iter().filter(|e| e.kind.takes_taps()).count(),
+            pictures: if complete {
+                pictures(&tree.elements).count()
+            } else {
+                0
+            },
             placed: placed(&tree.elements, screen).count(),
             findings,
             not_judged,
             not_checked: vec![
                 Unchecked::Contrast,
                 Unchecked::CutOffText,
-                Unchecked::PicturesWithoutDescription,
+                Unchecked::UnmarkedPictures,
                 Unchecked::MeaningOfNames,
                 Unchecked::ElementsMissingFromTree,
+                Unchecked::StatesOnlyShown,
+                Unchecked::FocusOfPopups,
             ],
             names_left_out: false,
             warnings: tree.warnings,
@@ -376,7 +423,11 @@ impl Report {
         };
         let size = of(&[Why::SizeUnknown, Why::KeySize]);
         let name = of(&[Why::NameUnknown, Why::NameWithheld]);
-        of(&[Why::TypeUnknown]).len() + name.intersection(&size).count()
+        // Of a picture, only the name is judged.
+        let pictures = self.not_judged.iter().flat_map(|n| &n.elements);
+        let pictures = pictures.filter(|e| e.kind == Kind::Image);
+        let pictures: HashSet<_> = pictures.map(|e| &e.id).collect();
+        of(&[Why::TypeUnknown]).len() + pictures.len() + name.intersection(&size).count()
     }
 
     pub fn count(&self, level: Level) -> usize {
@@ -428,6 +479,11 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
                 }
             }
             Some(name) => {
+                // Not even that much is said about what may be a password. Keys belong to iOS.
+                let is_judged = element.kind != Kind::Key && !element.may_be_password();
+                if is_judged && unclear::says_nothing(name) {
+                    findings.push(Finding::one(Level::Confirm, Rule::UnclearName, element));
+                }
                 let at = *known.entry(name).or_insert(names.len());
                 if at == names.len() {
                     names.push(Vec::new());
@@ -458,6 +514,36 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
         }
     }
 
+    for picture in pictures(elements) {
+        let mut skip = |why| open.entry(why).or_default().push(picture.found());
+        let rule = match picture.name().map(str::trim) {
+            None if picture.is_name_withheld() => {
+                skip(Why::NameWithheld);
+                continue;
+            }
+            None => {
+                skip(Why::NameUnknown);
+                continue;
+            }
+            Some(name) if is_blank(name) => Rule::PictureWithoutName,
+            Some(name) if !picture.may_be_password() && unclear::says_nothing(name) => {
+                Rule::UnclearName
+            }
+            Some(_) => continue,
+        };
+        findings.push(Finding::one(Level::Confirm, rule, picture));
+    }
+
+    findings.extend(texts_not_in_names(elements).map(|(control, text)| Finding {
+        level: Level::Confirm,
+        rule: Rule::TextNotInName,
+        elements: vec![control.found(), text.found()],
+    }));
+    let silent = elements.iter().filter(|e| {
+        let is_adjustable = e.kind == Kind::Slider || e.raw.bits.contains(&ADJUSTABLE);
+        (e.kind == Kind::Switch || is_adjustable) && e.value_status.as_deref() == Some("absent")
+    });
+    findings.extend(silent.map(|e| Finding::one(Level::Confirm, Rule::StateNotTold, e)));
     findings.extend(jumps(elements, screen).map(|(element, before)| Finding {
         level: Level::Confirm,
         rule: Rule::ReadingOrder,
@@ -492,6 +578,68 @@ fn judge(elements: &[Element], screen: Option<Size>) -> (Vec<Finding>, Vec<NotJu
         .map(|(why, elements)| NotJudged { why, elements })
         .collect();
     (findings, open)
+}
+
+/// The pictures that a screen reader comes to on their own. The iPhone does not say what
+/// belongs to what, so one that lies within a button counts as a part of it.
+fn pictures(elements: &[Element]) -> impl Iterator<Item = &Element> {
+    let controls: Vec<_> = elements
+        .iter()
+        .filter(|e| e.kind.takes_taps() && e.kind != Kind::Key && e.size().is_some())
+        .filter_map(|e| e.frame.as_ref())
+        .collect();
+    let pictures = elements.iter().filter(|e| e.kind == Kind::Image);
+    pictures.filter(move |picture| {
+        let frame = picture.frame.as_ref();
+        !frame.is_some_and(|frame| controls.iter().any(|control| frame.is_within(control)))
+    })
+}
+
+/// Every control with a text on it that its name does not have. An app often sends no such
+/// text, and then nothing is known.
+fn texts_not_in_names(elements: &[Element]) -> impl Iterator<Item = (&Element, &Element)> {
+    let is_control = |e: &&Element| {
+        e.kind.takes_taps()
+            && !e.kind.is_field()
+            && !matches!(e.kind, Kind::Key | Kind::Slider)
+            && e.size().is_some()
+    };
+    let lies_on = |e: &Element, control: &Element| match (&e.frame, &control.frame) {
+        (Some(frame), Some(on)) => e.size().is_some() && frame.is_within(on),
+        _ => false,
+    };
+    let controls: Vec<_> = elements.iter().filter(is_control).collect();
+    let texts: Vec<_> = elements.iter().filter(|e| e.kind == Kind::Text).collect();
+    let mut found = Vec::new();
+    for &control in &controls {
+        let Some(name) = control.name().filter(|name| !is_blank(name)) else {
+            continue;
+        };
+        let mut others = controls
+            .iter()
+            .filter(|other| !std::ptr::eq(**other, control));
+        if control.may_be_password() || others.any(|other| lies_on(other, control)) {
+            continue;
+        }
+        let on_it: Vec<_> = texts.iter().filter(|text| lies_on(text, control)).collect();
+        if on_it.len() > MOST_TEXTS {
+            continue;
+        }
+        let name = comparable(name);
+        let is_missing = |text: &&&&Element| {
+            let shown = text.name().filter(|_| !text.may_be_password());
+            // A number on a badge or a sign is no label.
+            let shown = shown.filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() > 1);
+            match (&name, shown.and_then(comparable)) {
+                (Some(name), Some(shown)) => !name.contains(&shown),
+                _ => false,
+            }
+        };
+        if let Some(text) = on_it.iter().find(is_missing) {
+            found.push((control, **text));
+        }
+    }
+    found.into_iter()
 }
 
 /// The elements that have a place in the reading order. A list goes on above and below
@@ -677,6 +825,15 @@ struct Element {
     withheld: Vec<String>,
     frame: Option<Frame>,
     tap: Option<Tap>,
+    #[serde(default)]
+    raw: Raw,
+}
+
+#[derive(Default, Deserialize)]
+struct Raw {
+    /// Which traits are set.
+    #[serde(default)]
+    bits: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -691,6 +848,17 @@ struct Frame {
     y: f64,
     width: f64,
     height: f64,
+}
+
+impl Frame {
+    /// A little over the edge is still within.
+    fn is_within(&self, other: &Self) -> bool {
+        const EDGE: f64 = 1.0;
+        self.x >= other.x - EDGE
+            && self.y >= other.y - EDGE
+            && self.x + self.width <= other.x + other.width + EDGE
+            && self.y + self.height <= other.y + other.height + EDGE
+    }
 }
 
 impl Element {
@@ -813,4 +981,46 @@ fn quoted(name: &str) -> String {
         let _ = write!(out, "…(+{more})");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{
+        Front,
+        tree::{RawElement, RawTree, Tree},
+    };
+
+    /// Made-up trees can have types that no reading gives, so this one is read.
+    #[test]
+    fn asks_about_a_picture_in_a_real_reading() {
+        let element = |name: &str, y, traits| RawElement {
+            name: Some(name.into()),
+            frame: Some([20.0, y, 60.0, 60.0]),
+            traits: Some(traits),
+            ..RawElement::default()
+        };
+        let raw = RawTree {
+            size: Some((390.0, 844.0)),
+            app_name: Some("Shop".into()),
+            elements: vec![
+                element("", 100.0, 1 << 2),
+                element("A red shoe", 200.0, 1 << 2),
+                // A button with a picture as its face is a button.
+                element("", 300.0, 1 << 2 | 1),
+                element("", 400.0, 0),
+            ],
+            has_ended: true,
+            ..RawTree::default()
+        };
+        let front = Front::App("com.example.shop".into());
+        // Quick, like for the command.
+        let tree = Tree::new(raw, true, Some(&front));
+        let none: [&str; 0] = [];
+        let report = check(&serde_json::to_string(&tree).unwrap(), none).unwrap();
+        let found: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
+        assert_eq!(found, [Rule::NoName, Rule::PictureWithoutName]);
+        assert_eq!(report.pictures, 2);
+        assert_eq!(report.not_fully_judged(), 1);
+    }
 }

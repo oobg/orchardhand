@@ -5,13 +5,14 @@
 //! requests that never reached it. Typed text is not here, only its length.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::time::Instant;
 
 use super::{
     access::Caller,
@@ -20,17 +21,20 @@ use super::{
 use crate::{
     cli::{
         answer::{self, Ending, Request},
+        cause::Cause,
         reason::Code,
     },
-    control::{App, Outcome},
+    control::{App, Link, Outcome},
 };
 
 const KEPT: usize = 60;
 /// How many kinds of refusals are kept.
 const KEPT_REFUSALS: usize = 20;
 /// How long to leave the iPhone alone after it did not say what its apps are
-/// called.
+/// called. It gets longer each time.
 const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// Then it is about a quarter of an hour.
+const MOST_DOUBLED: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
@@ -95,18 +99,42 @@ struct Inner {
     working: Option<Working>,
     taken: Option<bool>,
     connected: Option<bool>,
+    cause: Option<Cause>,
     names: Names,
 }
 
 /// What the installed apps are called. Asked for only once somebody watches.
 #[derive(Default)]
-enum Names {
+struct Names {
+    /// By bundle ID. `None` before the first answer.
+    known: Option<BTreeMap<String, String>>,
+    /// Apps in the events that the last list did not have.
+    nameless: BTreeSet<String>,
+    asking: Asking,
+    /// When it asked last, and how often in a row there was no answer.
+    ended: Option<Instant>,
+    failures: u32,
+}
+
+#[derive(Default, PartialEq)]
+enum Asking {
     #[default]
-    NotNeeded,
+    No,
     Wanted,
     Asked,
-    Failed(Instant),
-    Known(BTreeMap<String, String>),
+}
+
+impl Names {
+    fn lacks(&self, id: &str) -> bool {
+        let has = |known: &BTreeMap<_, _>| known.contains_key(id);
+        !self.known.as_ref().is_some_and(has) && !self.nameless.contains(id)
+    }
+
+    fn may_ask(&self) -> bool {
+        let doubled = self.failures.saturating_sub(1).min(MOST_DOUBLED);
+        let pause = ASK_AGAIN * 2_u32.pow(doubled);
+        self.asking == Asking::No && self.ended.is_none_or(|at| at.elapsed() >= pause)
+    }
 }
 
 impl Inner {
@@ -133,6 +161,14 @@ impl Inner {
             self.refused.remove(0);
         }
         self.refused.push(event);
+    }
+
+    /// The bundle IDs in all events.
+    fn apps(&self) -> impl Iterator<Item = &String> {
+        let ended = self.events.iter().chain(&self.refused);
+        ended
+            .chain(self.open.values())
+            .filter_map(|event| event.app.as_ref())
     }
 
     fn send(&mut self, mut event: Event) {
@@ -179,9 +215,11 @@ impl Live {
         }
         let event = match request {
             // Not its name, which is on the screen.
-            Request::TapNamed { .. } | Request::TapSpot { .. } | Request::Pick { .. } => {
-                event("input.tap")
-            }
+            Request::TapNamed { .. }
+            | Request::TapSpot { .. }
+            | Request::TapInside { .. }
+            | Request::TapBeside { .. }
+            | Request::Pick { .. } => event("input.tap"),
             Request::Tap { x, y, .. } => Event {
                 point: Some(Place {
                     x: *x,
@@ -190,15 +228,27 @@ impl Live {
                 }),
                 ..event("input.tap")
             },
-            Request::Swipe { .. } => event("input.swipe"),
+            Request::Swipe { .. } | Request::SwipeRead { .. } | Request::Slide { .. } => {
+                event("input.swipe")
+            }
             Request::Key { .. } | Request::Go { .. } => event("input.key"),
-            Request::Open { .. } => event("input.open"),
-            Request::Type { text, .. } => Event {
+            // Not the address.
+            Request::Open { .. } | Request::Link { .. } | Request::Follow { .. } => {
+                event("input.open")
+            }
+            Request::Type { text, .. } | Request::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
+            // Not even how long it is.
+            Request::Login { .. } => event("input.text"),
             Request::Batch { steps, .. } => Event {
                 steps: Some(steps.len()),
+                ..event("input.batch")
+            },
+            // Not which ones.
+            Request::Keys { row, .. } => Event {
+                steps: Some(row.presses.len()),
                 ..event("input.batch")
             },
             Request::Apps
@@ -206,6 +256,7 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         let is_command = true;
@@ -221,7 +272,11 @@ impl Live {
     /// A new input. `None` for a request that only looks.
     pub fn queued(&self, caller: &Caller, order: &Order) -> Option<u64> {
         let event = match order {
-            Order::Status | Order::Screenshot | Order::Read { .. } => return None,
+            Order::Status
+            | Order::Screenshot
+            | Order::Read { .. }
+            | Order::Choices { .. }
+            | Order::Draft => return None,
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
                     x: at.x(),
@@ -231,7 +286,7 @@ impl Live {
                 ..event("input.tap")
             },
             // Not its name, which is on the screen.
-            Order::TapNamed { .. } => event("input.tap"),
+            Order::TapNamed { .. } | Order::Pick { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
             Order::Type { text, .. } => Event {
@@ -307,7 +362,7 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(..) | Answer::View(_) | Answer::Text(_) => return,
+            Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => return,
         };
         let is_cut = match answer {
             Answer::Batch(batch) => batch.stopped.is_some(),
@@ -350,8 +405,21 @@ impl Live {
     }
 
     /// Whether the iPhone can be reached. `None` before anyone tried.
-    pub fn connected(&self, connected: Option<bool>) {
-        self.inner().connected = connected;
+    pub fn linked(&self, link: Option<&Link>) {
+        let mut inner = self.inner();
+        inner.connected = link.map(|link| matches!(link, Link::Up | Link::Quiet));
+        inner.cause = match link {
+            None | Some(Link::Up | Link::Quiet) => None,
+            Some(Link::Down { error, .. }) => Some(Cause::of(error)),
+            Some(Link::Preparing(_)) => Some(Cause::Preparing),
+            // It tries again and again, and the reason should not come and go.
+            Some(Link::Connecting) => inner.cause.or(Some(Cause::Connecting)),
+        };
+    }
+
+    /// Why the iPhone cannot be reached.
+    pub fn cause(&self) -> Option<Cause> {
+        self.inner().cause
     }
 
     pub fn working(&self) -> Option<Working> {
@@ -365,41 +433,49 @@ impl Live {
     /// Somebody would like to see names.
     pub fn want_names(&self) {
         let mut inner = self.inner();
-        let ask = match &inner.names {
-            Names::NotNeeded => true,
-            Names::Failed(at) => at.elapsed() >= ASK_AGAIN,
-            Names::Wanted | Names::Asked | Names::Known(_) => false,
-        };
-        if ask {
-            inner.names = Names::Wanted;
+        let names = &inner.names;
+        if names.may_ask() && (names.known.is_none() || inner.apps().any(|id| names.lacks(id))) {
+            inner.names.asking = Asking::Wanted;
         }
     }
 
     /// Whether to ask the iPhone for the names now. True only once.
     pub fn should_ask_names(&self) -> bool {
         let mut inner = self.inner();
-        let wanted = matches!(inner.names, Names::Wanted);
+        let wanted = inner.names.asking == Asking::Wanted;
         if wanted {
-            inner.names = Names::Asked;
+            inner.names.asking = Asking::Asked;
         }
         wanted
     }
 
     /// The iPhone's answer, or `None` if it did not give one.
     pub fn name_apps(&self, apps: Option<Vec<App>>) {
-        self.inner().names = match apps {
-            Some(apps) => {
-                let names = apps.into_iter().map(|app| (app.bundle_id, app.name));
-                Names::Known(names.collect())
-            }
-            None => Names::Failed(Instant::now()),
+        let mut inner = self.inner();
+        inner.names.asking = Asking::No;
+        inner.names.ended = Some(Instant::now());
+        let Some(apps) = apps else {
+            inner.names.failures = inner.names.failures.saturating_add(1);
+            return;
+        };
+        let names: BTreeMap<_, _> = apps
+            .into_iter()
+            .map(|app| (app.bundle_id, app.name))
+            .collect();
+        let nameless = inner.apps().filter(|id| !names.contains_key(*id)).cloned();
+        let nameless = nameless.collect();
+        inner.names = Names {
+            known: Some(names),
+            nameless,
+            failures: 0,
+            ..std::mem::take(&mut inner.names)
         };
     }
 
     /// The names of the apps in these events and of this one, by bundle ID.
     pub fn names(&self, events: &[Event], app: Option<&str>) -> BTreeMap<String, String> {
         let inner = self.inner();
-        let Names::Known(names) = &inner.names else {
+        let Some(names) = &inner.names.known else {
             return BTreeMap::new();
         };
         let ids = events.iter().filter_map(|event| event.app.as_deref());
@@ -415,5 +491,38 @@ impl Live {
         let mut all: Vec<_> = ended.chain(inner.open.values()).cloned().collect();
         all.sort_by_key(|event| event.seq);
         all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_stays_while_it_tries_again() {
+        let live = Live::default();
+        let down = |error: &str| Link::Down {
+            error: error.into(),
+            failures: 1,
+            retry_in: Duration::ZERO,
+        };
+        let told = |link: Link| {
+            live.linked(Some(&link));
+            (live.is_connected(), live.cause())
+        };
+        assert_eq!(
+            told(Link::Connecting),
+            (Some(false), Some(Cause::Connecting))
+        );
+        let refused = (Some(false), Some(Cause::Refused));
+        assert_eq!(
+            told(down("connecting to port 1: connection refused")),
+            refused
+        );
+        assert_eq!(told(Link::Connecting), refused);
+        assert_eq!(told(Link::Up), (Some(true), None));
+        assert_eq!(told(Link::Quiet), (Some(true), None));
+        live.linked(None);
+        assert_eq!((live.is_connected(), live.cause()), (None, None));
     }
 }

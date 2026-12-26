@@ -21,7 +21,7 @@ use crate::{
     cli::{
         answer::{Answer, Request},
         devices::Found,
-        keeper::{HEARING, RECEIVING, pass_on},
+        keeper::{HEARING, RECEIVING, pass_on, tell_moves, tell_states},
         rules::Rules,
         saved::Address,
         session::describe,
@@ -105,10 +105,13 @@ impl Door {
         };
         let reply = match message {
             ToKeeper::Stop | ToKeeper::HandOver { .. } => refused(RUNNING),
+            ToKeeper::EndLogin => FromKeeper::LoginEnded(self.desk.logins().end()),
             ToKeeper::Describe => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
             | ToKeeper::State { address, .. }
+            | ToKeeper::Follow { address, .. }
+            | ToKeeper::Moves { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
                 if is_other(&address) =>
@@ -119,6 +122,22 @@ impl Door {
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.desk.screen(&self.rules))),
             ToKeeper::Work { request, asked, .. } => {
                 return self.work(client, request, asked).await;
+            }
+            ToKeeper::Follow { .. } => {
+                let memory = self.desk.screen_memory();
+                tokio::select! {
+                    () = tell_states(&memory, &self.rules, self.desk.logins(), client) => {}
+                    () = self.stop.cancelled() => {}
+                }
+                return;
+            }
+            ToKeeper::Moves { .. } => {
+                let memory = self.desk.screen_memory();
+                tokio::select! {
+                    () = tell_moves(&memory, self.desk.logins(), client) => {}
+                    () = self.stop.cancelled() => {}
+                }
+                return;
             }
             ToKeeper::Watch { .. } => return self.watch(client).await,
             ToKeeper::Net { .. } => refused(NO_NET),

@@ -8,13 +8,14 @@ use tokio::time::timeout;
 
 use super::{
     answer::Why,
-    cause::{Cause, LastFailure},
+    cause::{Cause, LastFailure, by_line},
     devices::Found,
     saved,
+    setup::words::Language,
     way::{Kind, Peer, Way},
 };
 use crate::{
-    control::{Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
+    control::{Asks, Device, Fault, Front, Power, Powering, Reason, iphone::IPhone},
     native::Native,
     phone::Error,
     serve::shortcut::{self, Works},
@@ -49,6 +50,8 @@ pub struct Status {
     pub last_failure: Option<LastFailure>,
     /// `None` when the owner did not turn the shortcut on.
     pub shortcut: Option<Works>,
+    /// A newer `ohand`, as far as this one has heard.
+    pub new_version: Option<String>,
 }
 
 /// Waits for `main`, and only a moment longer for `side`.
@@ -69,11 +72,13 @@ pub struct Health {
     pub locked: Option<bool>,
     pub power: Power,
     pub developer_mode: Option<bool>,
+    pub asks: Option<Asks>,
 }
 
 impl Health {
     pub async fn from(front: Option<Front>, power: Powering) -> Self {
         Self {
+            asks: front.as_ref().and_then(Front::asks),
             locked: match &front {
                 Some(Front::Locked) => Some(true),
                 Some(Front::App(_) | Front::Home | Front::Hidden) => Some(false),
@@ -108,8 +113,13 @@ pub async fn look(native: Native) -> Result<Health, Error> {
     let power = iphone.ask_power();
     let asked = iphone.ask_front();
     let front = timeout(LOOK, asked).await.unwrap_or(Err(Fault::Slow));
-    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect)?;
-    Ok(Health::from(front, power).await)
+    let front = answered(front.map_err(Reason::Phone)).map_err(Error::Connect);
+    let health = match front {
+        Ok(front) => Ok(Health::from(front, power).await),
+        Err(e) => Err(e),
+    };
+    iphone.finish().await;
+    health
 }
 
 impl Status {
@@ -130,14 +140,16 @@ impl Status {
             None if found.connected => status,
             None => status.because("not connected", &way),
         };
-        if let Some(why) = status.reason.as_mut().filter(|_| !found.connected) {
+        let says_so = |why: &Why| why.message.starts_with("cannot reach the iPhone");
+        let reason = status.reason.as_mut();
+        if let Some(why) = reason.filter(|why| !found.connected && !says_so(why)) {
             why.message = Error::Connect(why.message.clone()).to_string();
         }
         status.reached(way)
     }
 
     pub fn connected(health: Health, paired: Option<bool>) -> Self {
-        Self {
+        let status = Self {
             connected: true,
             locked: health.locked,
             battery: health.power.percent,
@@ -147,6 +159,10 @@ impl Status {
             developer_image: Some(true),
             paired,
             ..Self::default()
+        };
+        match health.asks {
+            Some(asks) => status.because(asks.as_str(), &Way::default()),
+            None => status,
         }
     }
 
@@ -205,6 +221,11 @@ impl Status {
             }
             _ => self.last_failure = LastFailure::load(dir),
         }
+        self.with_stops()
+    }
+
+    /// Also says why nothing can be done although there is a connection.
+    pub fn with_stops(mut self) -> Self {
         // With a connection these keep every input out all the same.
         let stops = match (self.locked, self.developer_mode) {
             (Some(true), _) => Some(Cause::Locked),
@@ -279,12 +300,120 @@ impl Status {
             let (when, means) = (saved::ago(last.age()), last.code.means());
             lines.push(format!("Last failure: {when}. {means}"));
         }
-        lines.extend(self.next.map(|next| format!("Next: {next}")));
+        lines.extend(self.next.map(|next| by_line(&format!("Next: {next}"))));
         if let Some(shortcut) = &self.shortcut {
             lines.push(match &shortcut.why_not {
                 None => "Shortcut on the iPhone: can take control".into(),
                 Some(why) => format!("Warning: {}", shortcut::closed(why)),
             });
+        }
+        if let Some(version) = &self.new_version {
+            lines.push(format!("New version: {version}. See `ohand update`"));
+        }
+        lines
+    }
+
+    /// The same for an owner who reads Korean, in whole sentences.
+    pub fn in_korean(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let known = self.reason.as_ref().map(|why| {
+            let cause = Cause::ALL.iter().find(|cause| cause.as_str() == why.code);
+            (*cause.unwrap_or(&Cause::Unknown), &why.message)
+        });
+        let detail = |why: &str| format!("자세한 이유는 영어로 이렇습니다. {why}");
+        match known {
+            None if self.connected => lines.push("아이폰을 조작할 준비가 됐습니다.".into()),
+            None => lines.push("아이폰에 연결돼 있지 않습니다.".into()),
+            Some((cause, message)) => {
+                lines.push(match self.connected {
+                    true => "아이폰에 연결돼 있지만 지금은 조작할 수 없습니다.".into(),
+                    false => "아이폰에 연결할 수 없습니다.".into(),
+                });
+                lines.push(cause.in_korean().0.into());
+                if message != cause.means() {
+                    lines.push(detail(message));
+                }
+            }
+        }
+        if self.connected {
+            let way = match self.way {
+                Some(Kind::Direct) => "Tailscale로 직접 연결돼 있습니다.",
+                Some(Kind::Relay) => "Tailscale의 중계 서버를 거쳐 연결돼 있어서 느릴 수 있습니다.",
+                Some(Kind::Proxy) => {
+                    "프록시를 거쳐 연결돼 있습니다. 프록시부터 아이폰까지 어떻게 가는지는 알 수 없습니다."
+                }
+                Some(Kind::Cable) => "케이블로 연결돼 있습니다.",
+                Some(Kind::Runner) => "러너로 연결돼 있습니다.",
+                None => {
+                    "Tailscale로 연결돼 있습니다. 직접 연결인지 중계 서버를 거치는지는 알 수 없습니다."
+                }
+            };
+            lines.push(way.into());
+            // What is said above is not said again.
+            let is_cause = |cause: Cause| known.is_some_and(|(found, _)| found == cause);
+            if !is_cause(Cause::Locked) {
+                lines.push(
+                    match self.locked {
+                        Some(true) => "아이폰이 잠겨 있습니다.",
+                        Some(false) => "아이폰의 잠금이 풀려 있습니다.",
+                        None => "아이폰이 잠겨 있는지는 알 수 없습니다.",
+                    }
+                    .into(),
+                );
+            }
+            let charging = match self.charging {
+                Some(true) => "충전 중입니다.",
+                Some(false) => "충전 중이 아닙니다.",
+                None => "충전 중인지는 알 수 없습니다.",
+            };
+            lines.push(match self.battery {
+                Some(percent) => format!("배터리는 {percent}퍼센트이고, {charging}"),
+                None => format!("배터리가 얼마나 남았는지는 알 수 없고, {charging}"),
+            });
+            if !is_cause(Cause::DeveloperMode) {
+                lines.push(
+                    match self.developer_mode {
+                        Some(true) => "개발자 모드가 켜져 있습니다.",
+                        Some(false) => "개발자 모드가 꺼져 있습니다.",
+                        None => "개발자 모드가 켜져 있는지는 알 수 없습니다.",
+                    }
+                    .into(),
+                );
+            }
+            lines.push(
+                match self.developer_image {
+                    Some(true) => "조작에 필요한 개발자 이미지가 준비돼 있습니다.",
+                    Some(false) => "조작에 필요한 개발자 이미지가 없습니다.",
+                    None => "조작에 필요한 개발자 이미지가 준비됐는지는 알 수 없습니다.",
+                }
+                .into(),
+            );
+        } else if self.online == Some(true) {
+            lines.push("Tailscale에서는 아이폰이 온라인이라고 합니다.".into());
+        }
+        if let Some(last) = self.last_failure {
+            let when = saved::ago_in(last.age(), Language::Korean);
+            let means = last.code.in_korean().0;
+            lines.push(format!("마지막 실패는 {when} 있었습니다. {means}"));
+        }
+        lines
+            .extend(known.map(|(cause, _)| {
+                by_line(&format!("이제 이렇게 하세요. {}", cause.in_korean().1))
+            }));
+        if let Some(shortcut) = &self.shortcut {
+            lines.push(match &shortcut.why_not {
+                None => "아이폰의 단축어로 에이전트를 멈출 수 있습니다.".into(),
+                Some(why) => format!(
+                    "주의하세요. 지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 \
+                     믿지 마세요. {}",
+                    detail(why)
+                ),
+            });
+        }
+        if let Some(version) = &self.new_version {
+            lines.push(format!(
+                "새 버전 {version}이 나왔습니다. 어떻게 받는지 보려면 `ohand update` 명령을 실행하세요."
+            ));
         }
         lines
     }
@@ -339,6 +468,14 @@ mod tests {
         assert!(ask().await.reason.is_none(), "nobody asked for apps yet");
 
         assert!(control.apps().await.is_err());
+        assert!(ask().await.reason.is_none(), "apps may still open");
+        let open = || {
+            control.open(crate::control::Launch {
+                app: "com.example.orchard".into(),
+                ..Default::default()
+            })
+        };
+        open().await;
         let now = ask().await;
         assert!(now.connected);
         assert_eq!(now.reason.as_ref().unwrap().code, "apps_silent");
@@ -347,14 +484,19 @@ mod tests {
         // That comes first.
         phone.show(Front::Locked);
         assert!(ask().await.reason.is_none());
+        phone.show(Front::asked(Asks::Location));
+        let asks = ask().await;
+        assert_eq!(asks.reason.as_ref().unwrap().code, "ios_asks_location");
+        let korean = asks.in_korean().join(" ");
+        assert!(
+            korean.contains("iOS가 위치에 대해 묻고 있습니다."),
+            "{korean}"
+        );
+        assert!(!korean.contains("영어로"), "{korean}");
         phone.show(Front::Home);
 
         phone.trouble(Trouble::None);
-        let opened = control.open(crate::control::Launch {
-            app: "com.example.orchard".into(),
-            ..Default::default()
-        });
-        opened.await;
+        open().await;
         assert!(ask().await.reason.is_none());
     }
 
@@ -367,6 +509,62 @@ mod tests {
             (90000, "1 day ago"),
         ] {
             assert_eq!(saved::ago(Duration::from_secs(seconds)), words);
+        }
+    }
+
+    #[test]
+    fn says_all_of_it_in_korean_sentences() {
+        let ready = Status {
+            connected: true,
+            way: Some(Kind::Direct),
+            locked: Some(false),
+            battery: Some(80),
+            charging: Some(false),
+            developer_mode: Some(true),
+            developer_image: Some(true),
+            ..Status::default()
+        };
+        assert_eq!(
+            ready.in_korean(),
+            [
+                "아이폰을 조작할 준비가 됐습니다.",
+                "Tailscale로 직접 연결돼 있습니다.",
+                "아이폰의 잠금이 풀려 있습니다.",
+                "배터리는 80퍼센트이고, 충전 중이 아닙니다.",
+                "개발자 모드가 켜져 있습니다.",
+                "조작에 필요한 개발자 이미지가 준비돼 있습니다.",
+            ]
+        );
+        for cause in Cause::ALL {
+            let status = Status {
+                reason: Some(Why {
+                    code: cause.as_str().into(),
+                    message: "it said so".into(),
+                }),
+                next: Some(cause.next()),
+                last_failure: Some(LastFailure {
+                    code: *cause,
+                    at: 0,
+                }),
+                ..Status::default()
+            };
+            let said = status.in_korean();
+            let (means, next) = cause.in_korean();
+            assert_eq!(said[..2], ["아이폰에 연결할 수 없습니다.", means]);
+            assert_eq!(said[2], "자세한 이유는 영어로 이렇습니다. it said so");
+            assert!(said.last().unwrap().ends_with(&by_line(next)));
+            for text in [means, next] {
+                let ends = ["다.", "요."];
+                assert!(ends.iter().any(|end| text.ends_with(end)), "{text}");
+                // Both languages name the same commands.
+                let commands = |text: &str| text.matches('`').count();
+                let english = if text == means {
+                    cause.means()
+                } else {
+                    cause.next()
+                };
+                assert_eq!(commands(text), commands(english), "{text}");
+            }
         }
     }
 }

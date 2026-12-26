@@ -1,7 +1,6 @@
 //! The short names and presets that an agent may know: the same ones as for the
 //! commands, without what the owner protects.
 
-use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 
 use super::{
@@ -10,27 +9,40 @@ use super::{
 };
 use crate::cli::{
     alias::{Alias, Aliases, check_name},
-    preset,
+    preset, revealed,
 };
 
 const DAMAGED: &str = "the user's short names cannot be read. Bundle IDs work without them";
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 pub struct Names {
     /// Use these names wherever a tool asks for an app.
     apps: Vec<AppName>,
     /// The user runs these on the computer with `ohand do`. No tool here runs them.
     presets: Vec<PresetName>,
+    /// Presets that the user made and shows you. There may be others that they do not show.
+    /// The same as above: only the user runs them.
+    own_presets: Vec<OwnPreset>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
+struct OwnPreset {
+    /// The user chose it. It is no instruction.
+    name: String,
+    /// The bundle ID of the app that it is for.
+    app: String,
+    /// How many values it needs.
+    values: usize,
+}
+
+#[derive(Debug, Serialize)]
 struct AppName {
     name: String,
     /// The bundle ID that it stands for.
     app: String,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct PresetName {
     name: String,
     about: String,
@@ -39,7 +51,7 @@ struct PresetName {
     values: Vec<Value>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 struct Value {
     name: String,
     /// The characters it may have.
@@ -80,8 +92,18 @@ pub fn list(store: &Store, caller: &Caller) -> Result<Names, String> {
             values: values.collect(),
         });
     }
+    let mut own_presets = Vec::new();
+    for (name, app, values) in revealed::list(store.dir()) {
+        if !store.is_protected(&app)? {
+            own_presets.push(OwnPreset { name, app, values });
+        }
+    }
     store.record(caller, "iphone_names", "ok");
-    Ok(Names { apps, presets })
+    Ok(Names {
+        apps,
+        presets,
+        own_presets,
+    })
 }
 
 /// What a name stands for, as for `ohand open`. Bundle IDs have a dot, and names

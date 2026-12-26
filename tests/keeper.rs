@@ -28,6 +28,7 @@ use orchardhand::{
     },
 };
 use tokio::{
+    io::{AsyncBufReadExt, BufReader},
     task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout, timeout_at},
 };
@@ -695,6 +696,17 @@ async fn the_screen_is_read_as_text() {
         said.contains("[e1] button \"Save\"") && said.contains("value=withheld"),
         "{said}"
     );
+    // No terminal, so in English whatever the computer speaks.
+    for (summary, app) in [
+        ("--summary", "The app is \"Notes\"."),
+        ("--summary=ko", "앱은 \"Notes\"입니다."),
+    ] {
+        let said = text(&run(&folder, &["screen", summary]).await.stdout);
+        assert!(said.contains(app) && said.contains("\"Save\""), "{said}");
+        assert!(!said.contains("[e1]"), "{said}");
+    }
+    let both = run(&folder, &["screen", "--summary", "--outline"]).await;
+    assert_eq!(both.status.code(), Some(2));
     let none = run(&folder, &["screen", "--section", "Start"]).await;
     assert_eq!(none.status.code(), Some(1));
     assert!(text(&none.stdout).contains("no section has this name"));
@@ -801,6 +813,19 @@ async fn a_check_is_saved_without_names_and_compared() {
     let it = run(&folder, &["check", "--compare", file, "--json"]).await;
     let it: serde_json::Value = serde_json::from_slice(&it.stdout).unwrap();
     assert_eq!(it["still_there"].as_array().unwrap().len(), 2);
+
+    // For people.
+    let page = folder.0.join("report.html");
+    let saving = run(&folder, &["check", "--save", page.to_str().unwrap()]).await;
+    assert_eq!(saving.status.code(), Some(0), "{}", text(&saving.stderr));
+    let page = std::fs::read_to_string(page).unwrap();
+    assert!(
+        page.contains("<th scope=\"col\">How to fix it</th>"),
+        "{page}"
+    );
+    for private in ["Save", "hunter2", "value:56"] {
+        assert!(!page.contains(private), "{private}: {page}");
+    }
 
     // Another app, so only the saving works, and it says so.
     let mut other: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -1708,4 +1733,61 @@ async fn a_command_that_nobody_answers_yet_is_older_than_a_take_after_it() {
     // What is asked for from now on is sent.
     let sent = run(&folder, &["home"]).await;
     assert!(sent.status.success(), "{sent:?}");
+}
+
+/// Both a person who listens and one who reads have to learn why nothing happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_waits_says_why_once_and_gives_up() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let (unlocks, unlocked) = tokio::sync::oneshot::channel();
+    phone.at().waits = Some(("The iPhone is locked. Unlock it to continue.", unlocked));
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let start = |args: &[&str]| {
+        let mut command = tokio::process::Command::from(ohand(&folder));
+        command.args(args).stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        command.kill_on_drop(true).spawn().unwrap()
+    };
+    let mut first = start(&["home"]);
+    // It says so once it has its turn, and then waits for the owner.
+    let mut says = BufReader::new(first.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(30), says.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.unwrap().contains("Unlock it to continue"));
+    let began = Instant::now();
+    let second = timeout(
+        Duration::from_secs(90),
+        start(&["home", "--json"]).wait_with_output(),
+    );
+    let second = second.await.expect("it waits forever").unwrap();
+    assert!(began.elapsed() >= Duration::from_secs(60));
+    assert_eq!(
+        (second.status.code(), code(&second)),
+        (Some(3), "busy".into())
+    );
+    let said = text(&second.stderr);
+    assert_eq!(said.matches("Unlock it to continue").count(), 1, "{said}");
+    assert!(text(&second.stdout).contains("not_sent"));
+
+    // One that gets its turn does what it should, and only says why it was late.
+    let mut third = start(&["home"]);
+    let mut tells = BufReader::new(third.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(30), tells.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.unwrap().contains("This command waits"));
+    assert!(phone.at().buttons.is_empty());
+    unlocks.send(()).unwrap();
+    let third = third.wait_with_output().await.unwrap();
+    assert_eq!(third.status.code(), Some(0), "{}", text(&third.stdout));
+    assert_eq!(
+        first.wait_with_output().await.unwrap().status.code(),
+        Some(0)
+    );
+    let presses = phone.at().buttons.iter().filter(|(_, down)| *down).count();
+    assert_eq!(presses, 2);
 }

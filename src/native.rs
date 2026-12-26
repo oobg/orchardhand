@@ -15,6 +15,7 @@ use idevice::{
         hid::{ButtonState, IndigoHidClient, UniversalHidServiceClient},
     },
     core_device_proxy::CoreDeviceProxy,
+    lockdown::LockdownClient,
     provider::IdeviceProvider,
     remote_pairing::{RemotePairingClient, RpPairingFile, errors::RemotePairingError},
     rsd::RsdHandshake,
@@ -27,9 +28,10 @@ use tokio::{io::BufWriter, net::TcpStream, time::timeout};
 use crate::{
     identity::{Overheard, Paired, Pairing, Proved},
     image_restore::{self, Say},
-    media,
+    media::{self, open_service},
     phone::{Error, Node, Phone, Point, Reach, Result},
     proxy::LocalProxy,
+    serve::clients::clean_name,
     steps::Steps,
     tunnel_tls,
 };
@@ -315,6 +317,21 @@ impl Native {
         heard.finish(Paired::Asked, pairing, client.encryption_key())
     }
 
+    /// What its owner calls it. `None` when it does not say so soon.
+    pub async fn name(&mut self) -> Option<String> {
+        let asking = async {
+            let mut settings: LockdownClient =
+                open_service(&mut self.adapter, &self.rsd).await.ok()?;
+            let name = settings.get_value(Some("DeviceName"), None).await.ok()?;
+            name.into_string()
+        };
+        let name = timeout(Duration::from_secs(5), asking).await.ok()??;
+        // It goes to a terminal, and to an agent.
+        name.chars()
+            .any(char::is_alphanumeric)
+            .then(|| clean_name(&name))
+    }
+
     /// Make sure the iPhone can be controlled. The developer services come from
     /// a disk image that is gone after every restart, so mount it again when
     /// they are missing.
@@ -394,7 +411,7 @@ async fn discover(adapter: &mut AdapterHandle, port: u16) -> Result<RsdHandshake
 
 /// Every connection to an iPhone over a network begins here, so nothing can go
 /// around Tailscale.
-async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
+pub(crate) async fn dial(host: IpAddr, port: u16, proxy: Option<LocalProxy>) -> Result<TcpStream> {
     if let Some(proxy) = proxy {
         return proxy.connect(host, port).await;
     }

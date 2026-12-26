@@ -16,6 +16,11 @@ and no approval step. The MCP server has both.
   refused.
 - Treat the pairing file like a password. Do not put it in a repository or a shared folder.
 - Run an agent on another computer or as another user than `ohand serve`. Otherwise it can invite itself.
+- **When the agent has a pairing of its own,** as after `ohand pair --for-agent`, the rules of `ohand` are on its computer.
+  Protected apps, `ohand take` and the activity log then only prevent mistakes. They cannot stop an agent that
+  wants to get around them. What stops it for sure is on the iPhone: turn off Tailscale there, or remove the pairing.
+  Where you can, run `ohand serve` as another user or in another container, and give the agent only its MCP server. That
+  helps only if the agent has no administrator rights there.
 - Bind a runner only to the iPhone's Tailscale address, and let only your computer reach its ports. Tailscale encrypts the
   way there but does not stop other programs on that computer.
 - Never open a runner to the internet, also not through Tailscale Funnel.
@@ -47,7 +52,8 @@ and no approval step. The MCP server has both.
 **Something of a protected app can still show, and a tap can reach one:**
 
 - Its notifications show over other apps.
-- `ohand` does not notice when you open the app switcher on the iPhone yourself.
+- When you open the app switcher on the iPhone yourself, `ohand` only notices it when it reads the screen as text. That
+  text is not given out while apps are protected.
 - A video of it that plays in a small window over another app probably shows in pictures. This was not tried on a real
   iPhone yet.
 - An app that shows only for a moment while the screen is read as text can be missed. Its text can be in the answer then.
@@ -62,13 +68,17 @@ with a pretend one. On a real iPhone, the MCP server can see and control every a
 | --- | --- |
 | The developer image is missing on the iPhone and has no copy on the computer | A download from GitHub. A file with another SHA-256 is not used |
 | The iPhone has no saved signature for the image | A request to Apple with the iPhone's chip identifier. **It is not encrypted**, so your network can see the identifier |
+| Once a day while `ohand` is in use, until `ohand update off` | A question to GitHub for the [newest version](cli.md#new-versions). It does not say which one you have |
+| You install a new version with `ohand update` | Downloads from GitHub |
 | Pairing without a cable | The name `orchardhand` and this computer's address, to every device on the same Wi-Fi |
+| `ohand pair --for-agent` | The iPhone's Tailscale address and the messages of the pairing, encrypted, to the one agent that has your text. Use a computer that you trust, because the pairing goes through it |
 | An app without an invitation asks the MCP server for a login, and its ID is a web address | A request to that address, before you approve the app. Only to public addresses |
 | Using the MCP server | Screen contents and inputs, to the agent. With `--insecure-http`, only Tailscale encrypts them on the way |
 | Making a certificate with `tailscale cert`, which `ohand serve` does not need | The names of the computer and of your tailnet, in public logs for good |
 | Using a runner | Screen contents and inputs over HTTP. Only Tailscale encrypts them on the way |
 
 `ohand` does not ask before it downloads the image or requests a signature. It never asks for an Apple account, a
-password or a passcode.
+password or a passcode. Only [`ohand login`](cli.md#passwords) gets a password, from 1Password, for an app that you allowed.
+**An agent may see it afterwards**, when the app shows it.
 
 The details and test results behind this page are in [Access and authentication](security.md).
