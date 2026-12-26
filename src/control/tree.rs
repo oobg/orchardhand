@@ -2624,10 +2624,10 @@ mod tests {
             rest(&tree).only_lost_the_keyboard(&before)
         };
         assert!(accepts(&|t| t.elements.push(new(&[6], "셋", low))));
-        for (name, change) in [
-            ("a text in the open part", &|t: &mut RawTree| {
+        let refused: [(&str, &dyn Fn(&mut RawTree)); 18] = [
+            ("a text in the open part", &|t| {
                 t.elements.push(new(&[6], "셋", [20.0, 300.0, 81.0, 24.0]));
-            }) as (&str, &dyn Fn(&mut RawTree)),
+            }),
             ("a place that is not known", &|t| {
                 t.elements.push(element(&[6], Some("셋"), None));
             }),
@@ -2669,7 +2669,8 @@ mod tests {
             ("the text of the field", &|t| {
                 t.elements[0].value = Some("a".into());
             }),
-        ] {
+        ];
+        for (name, change) in refused {
             assert!(!accepts(change), "{name}");
         }
         // The cursor went from one of two equal fields to the other one.
