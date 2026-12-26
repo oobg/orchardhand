@@ -215,8 +215,14 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | No answer came that the reading has ended. The next reading opens a new connection first |
+| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete and processed before the three-second deadline. A new connection is needed to read again. |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
+
+If `ohand` cannot confirm that a field or keyboard reading ended, it stops before the next tap or key.
+If this happens while checking a keyboard layout switch, the result is **Unknown** even if all the keys went out.
+If it happens only during the final text comparison, the text is **Sent** but unverified.
+If you also requested Return, `ohand` holds it back and reports **Unknown**.
+Check the field before typing again.
 
 If the screen cannot be read at all, this is returned instead of a tree. The command line uses an exit code that means failure.
 

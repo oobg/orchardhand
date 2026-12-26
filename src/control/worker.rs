@@ -1022,7 +1022,8 @@ impl<C: Connect> Worker<C> {
 
     /// After a text or a key. What did not go through leaves nothing open.
     async fn after_text(&mut self, result: &Result<Report, Reason>, is_shown: bool) {
-        let is_done = matches!(result, Ok(report) if report.outcome == Outcome::Sent);
+        let is_done = matches!(result, Ok(report) if report.outcome == Outcome::Sent
+            && !matches!(report.reason, Some(Reason::NoScreen(_))));
         if !is_done {
             self.release().await;
         } else if is_shown {
@@ -3560,7 +3561,7 @@ impl<C: Connect> Worker<C> {
         tokio::select! {
             biased;
             () = over => Err(self.why(Reason::Interrupted)),
-            tree = reading => Ok(tree.ok().and_then(Result::ok).and_then(|tree| tree.keyboard())),
+            tree = reading => Ok(self.input_tree(tree.ok())?.and_then(|tree| tree.keyboard())),
         }
     }
 
@@ -3714,6 +3715,7 @@ impl<C: Connect> Worker<C> {
         }
 
         let mut seen = None;
+        let mut cleanup_unconfirmed = false;
         let mut report = if request.text.is_empty() {
             self.aftermath(&expect, None, After::Once).await?
         } else {
@@ -3728,8 +3730,8 @@ impl<C: Connect> Worker<C> {
                     .await?;
             } else if let (Some(field), Some(known)) = (&field, known) {
                 let checked = self.type_checked(&expect, &request.text, planned, field, known);
-                let (verdict, up) = checked.await?;
-                (seen, layout) = (Some(verdict), up);
+                (seen, layout) = checked.await?;
+                cleanup_unconfirmed = seen.is_none();
             } else {
                 self.press_text(&expect, &planned.strokes, known).await?;
             }
@@ -3748,10 +3750,12 @@ impl<C: Connect> Worker<C> {
         };
         let after = if vouched { None } else { field_value(&report) };
         let verdict = match seen {
+            None if cleanup_unconfirmed => Verdict::NotCompared,
             Some(seen) if vouched => seen,
             _ => keys::judge(before.as_deref(), after.as_deref(), &request.text),
         };
         report.reason = match &verdict {
+            _ if cleanup_unconfirmed => Some(unread_to_tap(Unread::CleanupUnconfirmed)),
             Verdict::Exact | Verdict::Restyled
                 if vouched && self.written.as_ref().is_some_and(|w| w.is_added) =>
             {

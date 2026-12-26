@@ -160,7 +160,8 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
         result = screen(stream, &mut inbox, quick, &mut found) => result,
         () = caller.closed() => Err(Unread::Disconnected("the reading was given up".into())),
     };
-    let end = timeout(END, stop(stream, &mut inbox, Instant::now() + END)).await;
+    let until = Instant::now() + END;
+    let end = timeout_at(until, stop(stream, &mut inbox, until)).await;
     // A screen without identifiers is better than none.
     let result = found.map_or_else(|| result.and(Err(Unread::NoData(ANSWER))), Ok);
     (result, end.unwrap_or(End::Unknown))
@@ -230,16 +231,29 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         _ => End::HungUp,
     };
     if let Err(e) = send(stream, &dtx::call(LAST_CALL, START, false, true)).await {
+        if Instant::now() >= until {
+            return End::Unknown;
+        }
         return hung_up(e);
     }
     loop {
         if Instant::now() >= until {
             return End::Unknown;
         }
-        match inbox.next(stream).await {
-            Ok(Some(message)) if message.answers(LAST_CALL) => return End::Confirmed,
+        let next = inbox.next_checking(stream, Some(LAST_CALL)).await;
+        // The reply and the timeout may have become ready together.
+        if Instant::now() >= until {
+            return End::Unknown;
+        }
+        match next {
+            Ok(Some(message)) if message.channel == 0 && message.answers(LAST_CALL) => {
+                return End::Confirmed;
+            }
             Ok(Some(message)) => {
                 if let Err(e) = acknowledge(stream, &message).await {
+                    if inbox.pending_reply(LAST_CALL) || Instant::now() >= until {
+                        return End::Unknown;
+                    }
                     return hung_up(e);
                 }
             }
@@ -476,7 +490,7 @@ mod tests {
     }
 
     /// The later data has the identifiers, if the app sets any.
-    fn screen_of(is_later: bool, id: Option<&str>) -> Vec<u8> {
+    pub(super) fn screen_of(is_later: bool, id: Option<&str>) -> Vec<u8> {
         let mut m = Maker(vec!["$null".into()]);
         let app = m.element("계산기", "{{0, 0}, {420, 912}}", vec![]);
         // The highest bit makes the number negative.
@@ -695,3 +709,6 @@ mod tests {
         assert!(tree_from(b"nothing").is_err());
     }
 }
+
+#[cfg(test)]
+mod stop_reply;

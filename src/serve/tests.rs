@@ -3824,7 +3824,10 @@ async fn typing_stops_when_the_app_in_front_becomes_hidden() {
 #[tokio::test]
 async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     let server = start(Fake::default()).await;
-    let mut tree = RawTree::default();
+    let mut tree = RawTree {
+        has_ended: true,
+        ..RawTree::default()
+    };
     tree.elements.push(RawElement {
         value: Some("before".into()),
         frame: Some([20.0, 100.0, 300.0, 40.0]),

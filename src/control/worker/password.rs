@@ -34,6 +34,7 @@ impl<C: Connect> Worker<C> {
                     let keyboard = keys.ok_or(Reason::PasswordField(NO_KEYBOARD))?;
                     return Ok((field, keyboard));
                 }
+                Err(reason @ Reason::NoScreen(_)) => return Err(reason),
                 Err(reason) if reason.is_final() || Instant::now() >= until => {
                     self.check_front(expect).await?;
                     return Err(reason);

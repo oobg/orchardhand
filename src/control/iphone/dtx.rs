@@ -55,7 +55,7 @@ pub struct Received {
     pub id: u32,
     /// 0 for something the phone says on its own, more for an answer.
     pub turn: u32,
-    channel: u32,
+    pub(super) channel: u32,
     pub wants_reply: bool,
     kind: u32,
     /// The arguments that are bytes. Those are the only ones used here.
@@ -81,12 +81,19 @@ impl Received {
     }
 }
 
+struct Pieces {
+    data: Vec<u8>,
+    count: u32,
+    next: Option<u32>,
+    length: usize,
+}
+
 /// Collects bytes until a message is whole.
 #[derive(Default)]
 pub struct Inbox {
     bytes: Vec<u8>,
     /// Messages that come in several pieces.
-    pieces: HashMap<(u32, u32, u32), Vec<u8>>,
+    pieces: HashMap<(u32, u32, u32), Pieces>,
 }
 
 impl Inbox {
@@ -96,21 +103,45 @@ impl Inbox {
         &mut self,
         stream: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<Option<Received>> {
+        self.next_checking(stream, None).await
+    }
+
+    /// Only a reply to this call on the default channel must be intact.
+    /// Other messages keep their usual tolerance for unfamiliar payloads.
+    pub(super) async fn next_checking(
+        &mut self,
+        stream: &mut (impl AsyncRead + Unpin),
+        reply: Option<u32>,
+    ) -> io::Result<Option<Received>> {
         loop {
-            while let Some(whole) = self.take()? {
+            while let Some(whole) = self.take(reply)? {
                 if let Some(message) = whole {
                     return Ok(Some(message));
                 }
             }
-            if stream.read_buf(&mut self.bytes).await? == 0 {
+            let read = stream.read_buf(&mut self.bytes).await;
+            if !matches!(read, Ok(n) if n > 0) && reply.is_some_and(|id| self.pending_reply(id)) {
+                return Err(broken("incomplete reply"));
+            }
+            if read? == 0 {
                 return Ok(None);
             }
         }
     }
 
+    /// The reply has started but has not been handled yet.
+    pub(super) fn pending_reply(&self, id: u32) -> bool {
+        self.pieces
+            .keys()
+            .any(|&(number, turn, channel)| number == id && turn > 0 && channel == 0)
+            || (u32_at(&self.bytes, 16) == Some(id)
+                && u32_at(&self.bytes, 20).is_some_and(|turn| turn > 0)
+                && u32_at(&self.bytes, 24) == Some(0))
+    }
+
     /// Take one piece out of the buffer. The outer `None` means that more bytes
     /// have to come, and the inner one that the piece did not complete a message.
-    fn take(&mut self) -> io::Result<Option<Option<Received>>> {
+    fn take(&mut self, reply: Option<u32>) -> io::Result<Option<Option<Received>>> {
         let Some(header) = self.bytes.get(..HEADER) else {
             return Ok(None);
         };
@@ -131,23 +162,53 @@ impl Inbox {
         if self.bytes.len() < end {
             return Ok(None);
         }
+        let key = (id, turn, channel);
+        let checked = reply == Some(id) && turn > 0 && channel == 0;
+        if checked && (piece >= pieces || (pieces == 1 && self.pieces.contains_key(&key))) {
+            return Err(broken("invalid reply fragment"));
+        }
         let mut data = self.bytes[HEADER..end].to_vec();
         self.bytes.drain(..end);
         if pieces > 1 {
-            let key = (id, turn, channel);
-            let so_far = self.pieces.entry(key).or_default();
-            so_far.append(&mut data);
-            let all: usize = self.pieces.values().map(Vec::len).sum();
+            let so_far = self.pieces.entry(key).or_insert_with(|| Pieces {
+                data: Vec::new(),
+                count: pieces,
+                next: Some(0),
+                length,
+            });
+            // Once out of order, even a later piece with the right number
+            // cannot repair the sequence.
+            so_far.next =
+                (so_far.next == Some(piece) && pieces == so_far.count).then_some(piece + 1);
+            if checked && so_far.next.is_none() {
+                return Err(broken("unexpected reply fragment"));
+            }
+            so_far.data.append(&mut data);
+            if checked
+                && (so_far.data.len() > so_far.length
+                    || (piece + 1 == pieces && so_far.data.len() != so_far.length))
+            {
+                return Err(broken("wrong reply length"));
+            }
+            let all: usize = self.pieces.values().map(|part| part.data.len()).sum();
             if all > LARGEST || self.pieces.len() > MOST_IN_PIECES {
                 return Err(broken("too large"));
             }
             if piece + 1 < pieces {
                 return Ok(Some(None));
             }
-            data = self.pieces.remove(&key).unwrap_or_default();
+            data = self
+                .pieces
+                .remove(&key)
+                .ok_or_else(|| broken("missing pieces"))?
+                .data;
         }
         // The next message starts in the right place even if this one is odd.
-        let (kind, arguments, body) = parts(&data).unwrap_or_default();
+        let parsed = parts(&data, checked);
+        if checked && parsed.is_none() {
+            return Err(broken("invalid reply payload"));
+        }
+        let (kind, arguments, body) = parsed.unwrap_or_default();
         Ok(Some(Some(Received {
             id,
             turn,
@@ -162,17 +223,25 @@ impl Inbox {
 
 type Parts = (u32, Vec<Vec<u8>>, Vec<u8>);
 
-fn parts(data: &[u8]) -> Option<Parts> {
+fn parts(data: &[u8], checked: bool) -> Option<Parts> {
     let kind = u32_at(data, 0)?;
     let arguments = u32_at(data, 4)? as usize;
     let total = u32_at(data, 8)? as usize;
-    let rest = data.get(16..)?.get(..total)?;
-    let (arguments, body) = rest.split_at_checked(arguments)?;
-    Some((
-        kind,
-        byte_arguments(arguments).unwrap_or_default(),
-        body.to_vec(),
-    ))
+    let rest = data.get(16..)?;
+    if checked && rest.len() != total {
+        return None;
+    }
+    let (arguments, body) = rest.get(..total)?.split_at_checked(arguments)?;
+    let values = if checked && !arguments.is_empty() {
+        let length = u64::from_le_bytes(arguments.get(8..16)?.try_into().ok()?);
+        if length != (arguments.len() - 16) as u64 {
+            return None;
+        }
+        byte_arguments(arguments)?
+    } else {
+        byte_arguments(arguments).unwrap_or_default()
+    };
+    Some((kind, values, body.to_vec()))
 }
 
 fn byte_arguments(area: &[u8]) -> Option<Vec<Vec<u8>>> {
