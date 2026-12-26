@@ -1351,13 +1351,15 @@ const PROTECTED: &str =
     "blocked: the user protects the app that is in front. Ask the user to do this step";
 const GUIDED: &str = "the user protects this app, and lets you only show them the way in it. iphone_read_screen lists \
 the rows that are known, and iphone_tap with `name` opens some of them. There is no picture. Ask the user to do the \
-rest and then to leave the app. You can read, tap and leave it only within 30 seconds after you opened or last read it, for \
-at most 5 minutes after you opened it, or within 5 minutes after the user gave control back in it with `ohand take` \
-and `ohand give`";
+rest and then to leave the app. You can tap there and leave it only within 30 seconds after you opened or last read \
+it, and read it for 5 minutes after you opened it. All of this also works within 5 minutes after the user gave control \
+back in it with `ohand take` and `ohand give`";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, when all of it \
 is on the screen, and nothing while the user types. Ask the user to do the rest";
 const NOT_OPENED: &str = "the user may be busy in Settings, so nothing of it is told or tapped. Ask the user to leave \
                           it, and then open it yourself to begin";
+const READ_AGAIN: &str = "you last read Settings more than 30 seconds ago, and the user may be busy there. Read the \
+                          screen again before you tap";
 pub(super) const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
@@ -2105,15 +2107,18 @@ impl Hands<'_> {
 
     /// The same, for a reading or a tap. The owner may have opened that app, and then it is
     /// not for this agent, see [`Guiding`].
-    async fn front_to_guide(&mut self, run: &Run<'_>) -> Result<(Front, Option<String>), String> {
+    async fn front_to_guide(
+        &mut self,
+        run: &Run<'_>,
+        only_reads: bool,
+    ) -> Result<(Front, Option<String>), String> {
         let (front, guided) = self.front_there(run).await?;
-        if guided.is_some()
-            && !self
-                .guiding
-                .may_act(&run.caller.connection, run.takes)
-                .await
-        {
+        let (connection, takes) = (&run.caller.connection, run.takes);
+        if guided.is_some() && !self.guiding.may_read(connection, takes).await {
             return Err(NOT_OPENED.into());
+        }
+        if guided.is_some() && !only_reads && !self.guiding.may_act(connection, takes).await {
+            return Err(READ_AGAIN.into());
         }
         Ok((front, guided))
     }
@@ -2273,7 +2278,7 @@ impl Hands<'_> {
             Err(why) if why == GUIDED => {}
             read => return read,
         }
-        let (_, guided) = self.front_to_guide(run).await?;
+        let (_, guided) = self.front_to_guide(run, true).await?;
         let guided = guided.ok_or(CHANGED_WHILE_READING)?;
         let asked = Instant::now();
         let (front, tree) = self.tree_of(run, true, true, Some(&guided)).await?;
@@ -2606,7 +2611,7 @@ impl Hands<'_> {
         let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
             None if chosen.is_some() => {
-                let (front, app) = self.front_to_guide(run).await?;
+                let (front, app) = self.front_to_guide(run, false).await?;
                 guided = app;
                 (front, false)
             }
@@ -3177,7 +3182,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 34] = [
+const FOR_OWNER: [(&str, &str); 35] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -3231,6 +3236,10 @@ const FOR_OWNER: [(&str, &str); 34] = [
     (
         ONLY_ROWS,
         "You protect this app, and this would do more than open another screen.",
+    ),
+    (
+        READ_AGAIN,
+        "You protect this app, and the agent has not read it for a while.",
     ),
     (
         NOT_OPENED,

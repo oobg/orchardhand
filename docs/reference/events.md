@@ -18,14 +18,16 @@ There are four ways to hear what happens, besides the Rust module:
 | `invitation.used` | An agent logged in with an [invitation](../access.md#invite-an-agent). Only for hooks | Yes |
 | `invitation.reused` | An invitation came back, and the login it gave has ended. Only for hooks | Yes |
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
-| `app.changed` | Another app came to the front | [Not yet](https://github.com/oobg/orchardhand/issues/75) |
-| `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | Only by `ohand serve`, for its agents and for hooks. `ohand wait` [not yet](https://github.com/oobg/orchardhand/issues/75) |
+| `app.changed` | Another app or the Home Screen came to the front | [While the iPhone tells](#what-the-iphone-tells) |
+| `screen.changed` | Something on the screen changed, in an app that is not protected | [While the iPhone tells](#what-the-iphone-tells) |
+| `phone.locked` | The iPhone was locked | [While the iPhone tells](#what-the-iphone-tells) |
+| `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | While there is a connection |
 
-`iphone_wait_event` only lists the events that `ohand` notices today and that are not only for hooks. Asking for another one
-is answered at once with `unknown` and the reason.
+`iphone_wait_event` lists all of them that are not only for hooks.
 
 ```sh
 ohand wait control.returned --timeout 300
+ohand wait app.changed --timeout 30 --json
 ohand hook add control.taken -- say "You have the iPhone"
 ohand hook list
 ohand hook remove 1
@@ -36,9 +38,9 @@ ohand hook remove 1
 | Outcome | Meaning | Exit code |
 | --- | --- | --- |
 | `came` | It happened while you waited. The `event` is missing when nobody saw when | 0 |
-| `already` | It was so before you asked. Only for the first two events | 0 |
+| `already` | It was so before you asked. For `control.taken`, `control.returned`, `phone.locked` and `control.lost` | 0 |
 | `timed_out` | Nothing was noticed in this time | 6 |
-| `unknown` | Nobody can tell. It comes at once when `ohand` does not notice this event yet, and at the end when the owner took control again in between, maybe after returning it for a moment | 4 |
+| `unknown` | Nobody can tell. It comes at the end, when `ohand` could not hear the iPhone all the time, or when the owner took control again in between, maybe after returning it for a moment | 4 |
 
 What happens between two calls can be missed. Look at the screen before you rely on it.
 One agent can wait 4 times at once, and all agents together 24 times. Further calls get an error at once.
@@ -49,7 +51,8 @@ A hook gets the event as one line of JSON on its standard input:
 {"v":1,"seq":1,"at":"2026-01-02T03:04:05.678Z","type":"control.taken"}
 ```
 
-- It never holds typed text or the name of an app.
+- It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and never one
+  that you protect.
 - Only the owner adds hooks, on this computer. MCP has no tool for it. A program that runs as your user can add one too.
 - **A hook can run late**, for example 20 seconds after the event when others are slow. Look at `at`, or check how things
   are now.
@@ -65,9 +68,43 @@ A hook gets the event as one line of JSON on its standard input:
 - Hooks run apart from everything that stops an input, so a slow one does not delay `ohand take`. When too many events
   come at once, some are left out with a warning.
 - **Hooks only run while `ohand serve` or the connection of the commands is open.** With neither, `ohand take` runs no hook.
-  `ohand wait` for the first two events needs neither.
+  `ohand wait` for `control.taken` and `control.returned` needs neither. For the others it starts no connection either. It
+  waits until there is one, and says `unknown` at the end.
 
 While `ohand serve` runs, `ohand events` only shows who has control, with the same four fields that a hook gets.
+
+## What the iPhone tells
+
+`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own. `ohand` asks it nothing more
+for them.
+
+```json
+{"v":1,"seq":7,"at":"2026-01-02T03:04:05.678Z","type":"app.changed","place":"app","app":"com.apple.calculator","after_input":true}
+```
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `place` | `app`, `home` | Only for `app.changed`: what is in front now |
+| `app` | bundle ID, `hidden` | Only for `app.changed`. `hidden` when you protect the app, or when somebody [logged in](../serve.md#logins) to it and it is not shared. Only the agent that logged in gets the name. Missing on the Home Screen |
+| `after_input` | true, false, `unknown` | Whether `ohand` sent an input in the 3 seconds before. `unknown` when nobody saw when it happened |
+
+- **They can be missed.** The iPhone only tells while it is ready for input, and that ends about 30 seconds after the last
+  input. For an agent, a picture can start it too. After that, `ohand` notices another app or the lock only when a command or an agent asks for
+  something else. A wait that was not covered from start to end says `unknown` and not `timed_out`.
+- **They can be late.** The iPhone may tell about another app up to 2 seconds after it came. So `timed_out` can miss what
+  happened in the last 2 seconds.
+- **`after_input` is no proof.** An input of `ohand` may not be the cause of what comes right after it, such as an app that
+  a notification opened. An app can also take longer than 3 seconds to react.
+- Between two protected apps, nothing is told. `screen.changed` is not told in a protected app or in one that `hidden` stands for, on the lock screen or while
+  the app switcher may be open. A wait for it ends with `unknown` then.
+- While you have control or a password is typed, none of them is told. What you did meanwhile is not told afterwards.
+- Unlocking is no event. When the same app is in front after that, `app.changed` does not come either.
+- `screen.changed` comes once the screen is still again, or after it moved for a second, and at most about once a second. It
+  does not say what changed, and a small change can be missed. A screen that never stops moving gives only one.
+- A command that finds the connection lost says so itself. A hook for `control.lost` may not run then, because the
+  connection of the commands can end before the 10 seconds are over. `ohand wait` and `ohand serve` still tell it.
+
+**How it was tested:** only with a pretend iPhone.
 
 ## One element
 
@@ -219,7 +256,7 @@ These have no `state`.
 | `control.returned` | The owner gave it back |
 | `control.lost` | The connection was lost or the iPhone stopped answering. `reason` says which |
 
-`app.changed` only comes while an input runs, and only when the iPhone tells about its apps by itself. An app that your own
+This `app.changed` is another object than the one for [hooks and waiting](#what-the-iphone-tells). It only comes while an input runs, and only when the iPhone tells about its apps by itself. An app that your own
 last tap opens does not cause it.
 
 ## An earlier test

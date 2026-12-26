@@ -30,6 +30,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     aloud::warn_once,
     cli::{
+        arrivals,
+        logins::screens,
+        rules::Rules,
         saved,
         setup::words::{Line, Words},
         switcher::Memory,
@@ -37,6 +40,7 @@ use crate::{
     },
     notices::{Feed, Kind, Notice},
     phone::{Error, Result},
+    serve::desk::Logins,
 };
 
 const FILE: &str = "hooks.json";
@@ -63,18 +67,23 @@ struct Hooks {
 
 /// The one place that everyone hears about an iPhone from, in whichever process has the
 /// connection: the hooks, waiting agents, and whoever else listens to the feed. It tells by
-/// itself when control changes hands and when something else is known about the screen. That
-/// and the hooks end when the set is dropped.
+/// itself when control changes hands, when another app comes, when the iPhone is locked and
+/// when something else is known about the screen or changes there. Only the connection is up
+/// to the caller, see [`crate::serve::broken`]. All of that and the hooks end when the set is
+/// dropped.
 pub(crate) fn open_feed(
     dir: &Path,
     screen: Memory,
+    logins: Logins,
     stop: CancellationToken,
 ) -> (Feed, JoinSet<()>) {
-    let feed = Feed::new(dir, stop);
+    let feed = Feed::new(dir, stop).with_the_connection();
     let mut telling = JoinSet::new();
     telling.spawn(run(dir.to_owned(), feed.listen()));
     telling.spawn(feed.clone().follow());
-    telling.spawn(feed.clone().follow_screen(screen));
+    telling.spawn(feed.clone().follow_screen(screen.clone()));
+    let rules = Rules::in_folder(dir.to_owned());
+    telling.spawn(arrivals::follow(screen, rules, logins, feed.clone()));
     (feed, telling)
 }
 
@@ -195,6 +204,9 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             Err(RecvError::Closed) => return,
         };
         while running.try_join_next().is_some() {}
+        let Some(notice) = notice.without(|app| screens::is_closed(&dir, app)) else {
+            continue;
+        };
         // Read each time, so that a change counts at once.
         let hooks = list(&dir).unwrap_or_else(|e| {
             failed(&e, || complain!("warning: {e}"));
@@ -445,6 +457,7 @@ pub(crate) mod tests {
     use tokio_util::task::AbortOnDropHandle;
 
     use super::*;
+    use crate::notices::{AfterInput, Side, Sight};
     use crate::{
         cli::switcher::Watched,
         control::{Control, Limits},
@@ -585,6 +598,29 @@ pub(crate) mod tests {
         assert!(!taken.exists());
     }
 
+    /// It leaves this computer's control, and an agent may not know of that app.
+    #[tokio::test]
+    async fn a_hook_does_not_get_the_name_of_an_app_that_somebody_logged_in_to() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let file = dir.join("changed");
+        add(&dir, Kind::AppChanged, hook("copy", &file)).unwrap();
+        screens::close(&dir, "com.example.Shop", None).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen())));
+        feed.tell_seen(
+            Kind::AppChanged,
+            Sight {
+                from: Side::Home,
+                to: Side::App("com.example.Shop".into()),
+                after_input: AfterInput::Known(false),
+            },
+        );
+        let text = until(|| fs::read_to_string(&file).ok().filter(|t| t.ends_with('\n'))).await;
+        assert!(text.contains(r#""app":"hidden""#), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("shop"), "{text}");
+    }
+
     #[tokio::test]
     async fn hooks_and_listeners_hear_the_same_events() {
         let store = temporary();
@@ -595,7 +631,12 @@ pub(crate) mod tests {
             add(&dir, *kind, hook("copy", file)).unwrap();
         }
         let screen = Memory::new(Some(dir.clone()));
-        let (feed, telling) = open_feed(&dir, screen.clone(), CancellationToken::new());
+        let (feed, telling) = open_feed(
+            &dir,
+            screen.clone(),
+            Logins::default(),
+            CancellationToken::new(),
+        );
         let mut heard = [feed.listen(), feed.listen()];
         // Its first look has to be before the change.
         sleep(Duration::from_millis(50)).await;

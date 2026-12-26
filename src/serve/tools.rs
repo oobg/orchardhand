@@ -1374,8 +1374,14 @@ impl Tools {
     #[tool(
         description = "Wait until something happens, instead of asking again and again. It also \
                        works while the user has control. control.returned: the user gave control \
-                       back. control.taken: the user took it. screen.state: something else is \
-                       known about the screen, which iphone_status tells. control.lost: the iPhone is out of reach. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       back. control.taken: the user took it. app.changed: another app came to \
+                       the front, \"hidden\" if the user protects it. after_input says whether \
+                       an input went out in the 3 seconds before, not that it was the cause. \
+                       screen.changed: something on the screen changed. phone.locked. \
+                       screen.state: something else is known about the screen, which \
+                       iphone_status tells. control.lost: the iPhone is out of reach. The iPhone \
+                       only tells of apps, the screen and the lock for about 30 seconds after an \
+                       input. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1409,22 +1415,25 @@ impl Tools {
             }
         };
         // Somebody else may have logged in to an app, and what happens in there is not told.
+        let hides = |app: &str| {
+            let closed = self.store.closed_to(caller);
+            let is_closed = closed.map(|apps| apps.iter().any(|a| a.eq_ignore_ascii_case(app)));
+            // The user may have protected it just now.
+            is_closed.unwrap_or(true) || self.store.is_protected(app) != Ok(false)
+        };
         let rules = Rules::in_folder(self.store.dir().to_owned());
         let mut known = self.desk.screen_for(&rules, caller);
         let is_news = || {
             let learns = known.learns(&self.desk.screen_for(&rules, caller));
-            let sees_all = self
-                .store
-                .closed_to(caller)
-                .is_ok_and(|apps| apps.is_empty());
-            !event.is_about_the_screen() || sees_all || learns
+            let closed = self.store.closed_to(caller);
+            closed.is_ok_and(|apps| apps.is_empty()) || learns
         };
         let at_most = Duration::from_secs(seconds.into());
         let waited = tokio::select! {
             biased;
             () = left.cancelled() => return failed("the agent left"),
             () = disconnected => return failed(DISCONNECTED),
-            waited = self.feed.wait_for(event, at_most, is_news) => waited,
+            waited = self.feed.wait_for(event, at_most, hides, is_news) => waited,
         };
         if !self.may_hear(caller, event) {
             return failed(DISCONNECTED);

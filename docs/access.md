@@ -101,10 +101,10 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed` and `phone.locked` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
-Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands.
+Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
 A tap at a point and a scroll need a screenshot first. A tap by name, and a text without a screenshot, need both permissions. So an agent with only the control permission can only open apps.
 
@@ -289,10 +289,9 @@ While it is on:
   do nothing until you run `ohand give`.
 - **When you open Settings yourself, agents get nothing of it.** They can read, tap and scroll only after they opened it, or
   after you ran `ohand give` while it was in front. The commands and MCP follow the same rule.
-- This ends 30 seconds after they opened it. When they read the screen in that time and nobody types there, the 30 seconds
-  begin again, for at most 5 minutes after they opened it. When `ohand` sees that somebody types there, this ends at once.
-  After `ohand give`, it lasts 5 minutes. All of this also ends when you run `ohand take`, and as soon as `ohand` sees another
-  app in front.
+- They can read it for 5 minutes after they opened it. To tap or, over MCP, to leave it, they must have opened or read it
+  in the last 30 seconds. When `ohand` sees that somebody types there, all of this ends at once. After `ohand give`,
+  everything works for 5 minutes. It also ends when you run `ohand take`, and as soon as `ohand` sees another app in front.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
@@ -307,7 +306,7 @@ While it is on:
 - While you type there, they can tap and scroll nothing, not even the way back.
 - `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
   can land on that one. `ohand take` prevents that.
-- An agent over MCP can also leave Settings only in that time. Otherwise you leave it yourself.
+- When an agent over MCP may not leave Settings any more, you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
   rules while it is on, and refuses everything.
