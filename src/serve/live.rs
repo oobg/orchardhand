@@ -289,7 +289,7 @@ impl Live {
             Order::TapNamed { .. } | Order::Pick { .. } => event("input.tap"),
             Order::Scroll { .. } => event("input.scroll"),
             Order::Open { .. } => event("input.open"),
-            Order::Type { text, .. } => Event {
+            Order::Type { text, .. } | Order::TypeRead { text, .. } => Event {
                 length: Some(text.chars().count()),
                 ..event("input.text")
             },
