@@ -2233,9 +2233,9 @@ async fn an_agent_can_still_leave_settings_after_it_opened_a_screen_there() {
     assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
     let general = json!({ "name": "General", "screen": read_now(&server).await });
     assert_eq!(server.outcome("iphone_tap", general).await.0, "sent");
-    // Reading it gives no other agent the right to leave.
+    // It is open for this agent only.
     let read = server.call_as(Some(&other.access), "iphone_read_screen", json!({}));
-    assert_ne!(result(read).await["isError"], true);
+    assert_eq!(result(read).await["isError"], true);
     let home = json!({ "steps": [{ "action": "home" }], "show": false });
     let refused = server.call_as(Some(&other.access), "iphone_batch", home.clone());
     let refused = result(refused).await;
@@ -2352,6 +2352,81 @@ async fn settings_that_an_agent_did_not_open_is_left_to_the_owner() {
     assert_eq!(server.outcome("iphone_batch", home).await.0, "sent");
     settings();
     is_refused(&server.tokens.access, "it left already").await;
+}
+
+/// Whether an agent gets the rows of Settings and can open one of them.
+async fn is_guided(server: &Server) -> bool {
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    let is_read = read["isError"] != true;
+    let text = read.to_string();
+    assert_eq!(text.contains("General"), is_read, "{text}");
+    assert_eq!(text.contains("open it yourself to begin"), !is_read);
+    // Another one for a tap, because a reading that was refused has no number.
+    let before = server.phone.actions();
+    let general = json!({ "name": "General", "screen": "1" });
+    let tapped = result(server.call("iphone_tap", general)).await.to_string();
+    let is_tapped = !tapped.contains("open it yourself to begin");
+    assert_eq!(is_tapped, is_read, "{tapped}");
+    assert!(is_tapped || server.phone.actions() == before);
+    is_read
+}
+
+#[tokio::test]
+async fn agents_get_nothing_of_settings_that_the_owner_opened() {
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.phone.shows(settings_tree());
+    server.phone.show(app_in_front(state::SETTINGS));
+    assert!(!is_guided(&server).await);
+
+    server.phone.show(Front::Home);
+    let open = json!({ "app": state::SETTINGS });
+    let opened = server.outcome("iphone_open_app", open.clone()).await;
+    assert_eq!(opened.0, "sent");
+    assert!(is_guided(&server).await);
+
+    // The owner had control, and gave it back somewhere else or there.
+    for (front, expected) in [(Front::Home, false), (app_in_front(state::SETTINGS), true)] {
+        server.store.update(|s| s.take()).unwrap();
+        assert_eq!(
+            server.outcome("iphone_open_app", open.clone()).await.0,
+            "not_sent"
+        );
+        server.phone.show(front);
+        server.store.update(|s| s.give()).unwrap();
+        // It asks what is in front when it notices that.
+        assert_eq!(is_guided_soon(&server).await, expected);
+    }
+}
+
+/// The owner goes away and opens Settings again. Nobody asks for anything meanwhile.
+#[tokio::test]
+async fn settings_that_the_owner_opened_again_is_not_for_agents() {
+    let phone = Fake::default();
+    phone.tells();
+    let server = start(phone).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.phone.shows(settings_tree());
+    let open = json!({ "app": state::SETTINGS });
+    for between in [Front::Home, app_in_front(APP)] {
+        server.phone.show(app_in_front(APP));
+        let opened = server.outcome("iphone_open_app", open.clone()).await;
+        assert_eq!(opened.0, "sent");
+        sleep(Duration::from_millis(300)).await;
+        assert!(is_guided(&server).await);
+        server.phone.show(between);
+        sleep(Duration::from_millis(300)).await;
+        server.phone.show(app_in_front(state::SETTINGS));
+        sleep(Duration::from_millis(300)).await;
+        assert!(!is_guided(&server).await);
+    }
+}
+
+/// Settings comes to the front only after the server has asked what is there.
+async fn is_guided_soon(server: &Server) -> bool {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    server.phone.show(app_in_front(state::SETTINGS));
+    is_guided(server).await
 }
 
 #[tokio::test]

@@ -24,6 +24,10 @@ It goes through these steps:
    when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
    is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
    in advance. If another one is saved already, setup says so and stops. The same check finds a saved iPhone that came back with a new address.
+   After the first pairing on this computer, agents may [open Settings for you](../access.md#protected-apps) from then on. Setup
+   says so, and how to keep them out. Settings stays as it was without a terminal, when there already was a pairing, when you
+   changed the rules, or when it was decided before with `ohand protected` or by setup. Deleting the pairings does not
+   change that.
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).

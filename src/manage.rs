@@ -158,7 +158,7 @@ pub enum Protected {
         /// From `ohand apps`
         bundle_id: String,
     },
-    /// Let agents open the Settings app for you and read a part of it. They cannot change a setting
+    /// Let agents open the Settings app for you and read a part of it. Before you change something there yourself, run `ohand take`
     Guide {
         /// Only com.apple.Preferences
         bundle_id: String,
@@ -557,6 +557,15 @@ fn about_app(asking: &Asking, rights: Rights, device: &Device, language: Languag
 
 fn protected(store: &Store, command: Protected) -> Result<()> {
     let terminal = Terminal::of_a_command();
+    let settings = match &command {
+        Protected::List => None,
+        Protected::Add { bundle_id }
+        | Protected::Guide { bundle_id }
+        | Protected::Remove { bundle_id } => Some(bundle_id),
+    };
+    let settings = settings.is_some_and(|id| id.eq_ignore_ascii_case(SETTINGS));
+    // The rules change also when this fails.
+    let decided = settings.then(|| store.settings_decided()).transpose();
     match command {
         Protected::List => {
             let state = store.read()?;
@@ -598,6 +607,7 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
             terminal.say(&Words::with(Line::NotProtectedNow, bundle_id));
         }
     }
+    decided?;
     Ok(())
 }
 

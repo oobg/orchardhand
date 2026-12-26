@@ -240,17 +240,17 @@ async fn speaks_by_itself_only_for_who_listens_and_only_in_a_terminal() {
         (Listener(command.spawn().unwrap()), ours)
     };
     // The first one said nothing about it yet.
-    let before = at_terminal(&[]);
+    let mut before = at_terminal(&[]);
     tokio::time::sleep(Duration::from_secs(1)).await;
     listening::save(&folder.0, true).unwrap();
-    let quiet = [at_terminal(&["--no-speak"]), at_terminal(&["--json"])];
+    let mut quiet = [at_terminal(&["--no-speak"]), at_terminal(&["--json"])];
     let printed = folder.0.join("printed");
     let mut piped = events(&[]);
     piped
         .stdin(Stdio::null())
         .stdout(fs::File::create(&printed).unwrap())
         .stderr(Stdio::null());
-    let piped = Listener(piped.spawn().unwrap());
+    let mut piped = Listener(piped.spawn().unwrap());
     // Something to tell for all of them.
     let dir = folder.0.clone();
     let asking = tokio::spawn(async move { question::waiting(&dir, pending::<()>()).await });
@@ -264,6 +264,10 @@ async fn speaks_by_itself_only_for_who_listens_and_only_in_a_terminal() {
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(said(&folder), "");
+    for (listener, _) in std::iter::once(&mut before).chain(&mut quiet) {
+        assert!(listener.0.try_wait().unwrap().is_none());
+    }
+    assert!(piped.0.try_wait().unwrap().is_none());
     drop((before, quiet, piped));
 
     let _listener = at_terminal(&[]);
