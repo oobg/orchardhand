@@ -268,6 +268,7 @@ async fn keep_all<C: Connect>(
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
+        awaiting: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
         working: AtomicUsize::new(0),
         patience,
@@ -375,6 +376,8 @@ struct Keeper {
     holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
+    /// How many of them wait for the loss of the connection.
+    awaiting: AtomicUsize,
     /// The failure in a row that was remembered last.
     noted: AtomicU32,
     /// How many clients wait for the answer to a request.
@@ -412,9 +415,10 @@ impl Keeper {
         matches!(self.control.link(), Link::Down { .. })
     }
 
-    /// The connection broke, and nobody was told yet that it is lost.
+    /// The connection broke, and not everybody was told yet what became of it.
     fn is_breaking(&self) -> bool {
-        self.is_offline() && self.feed.may_be_lost()
+        let is_awaited = self.awaiting.load(Ordering::SeqCst) > 0;
+        self.is_offline() && (self.feed.may_be_lost() || is_awaited && self.feed.is_gone())
     }
 
     /// When the last command came or left.
@@ -595,6 +599,8 @@ impl Keeper {
             }
             ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
             ToKeeper::Await { event, millis, .. } => {
+                let is_for_the_loss = event == notices::Kind::Lost;
+                let _awaiting = is_for_the_loss.then(|| Counted::new(&self.awaiting));
                 return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
             ToKeeper::Work { request, asked, .. } => {

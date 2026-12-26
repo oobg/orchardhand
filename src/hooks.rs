@@ -190,7 +190,10 @@ async fn run(dir: PathBuf, notices: [Receiver<Notice>; 2]) {
 
 /// A slow hook for what happens on the screen holds up none for anything else.
 async fn run_for(dir: PathBuf, [rare, often]: [Receiver<Notice>; 2], longest: Duration) {
-    tokio::join!(run_each(&dir, rare, longest), run_newest(&dir, often, longest));
+    tokio::join!(
+        run_each(&dir, rare, longest),
+        run_newest(&dir, often, longest)
+    );
 }
 
 /// Agents could make it happen again and again.
@@ -655,7 +658,8 @@ pub(crate) mod tests {
         add(&dir, Kind::Lost, hook("copy", &lost)).unwrap();
         add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
+        let _running =
+            AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell(Kind::Returned);
         feed.tell(Kind::Lost);
         let text = until(|| fs::read_to_string(&lost).ok().filter(|t| t.ends_with('\n'))).await;
@@ -676,7 +680,8 @@ pub(crate) mod tests {
         add(&dir, Kind::AppChanged, hook("copy", &file)).unwrap();
         screens::close(&dir, "com.example.Shop", None).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
+        let _running =
+            AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell_seen(
             Kind::AppChanged,
             Sight {
@@ -776,6 +781,10 @@ pub(crate) mod tests {
         let dir = store.dir().to_owned();
         let [slow, taken] = ["slow", "taken"].map(|name| dir.join(name));
         fs::create_dir(&slow).unwrap();
+        // Without rules that can be read, no app has a name.
+        store
+            .update(|s| s.protect("com.example.Bank".into()))
+            .unwrap();
         add(&dir, Kind::AppChanged, hook("keep", &slow)).unwrap();
         add(&dir, Kind::Taken, hook("copy", &taken)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
@@ -822,7 +831,8 @@ pub(crate) mod tests {
         fs::create_dir(&counted).unwrap();
         add(&dir, Kind::Lost, hook("count", &counted)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
+        let _running =
+            AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         let began = Instant::now();
         (0..500).for_each(|_| feed.tell(Kind::Lost));
         assert!(began.elapsed() < Duration::from_secs(1));
@@ -854,7 +864,11 @@ pub(crate) mod tests {
         add(&dir, Kind::Lost, hook("leave", &ticks)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
         // Longer than this test, so that only its own end can count.
-        let running = run_for(dir.clone(), feed.listen_for_hooks(), Duration::from_secs(600));
+        let running = run_for(
+            dir.clone(),
+            feed.listen_for_hooks(),
+            Duration::from_secs(600),
+        );
         let _running = AbortOnDropHandle::new(tokio::spawn(running));
         feed.tell(Kind::Lost);
         until_started_and_ended(&ticks).await;
@@ -876,7 +890,8 @@ pub(crate) mod tests {
         let file = dir.join("names");
         add(&dir, Kind::Lost, hook("names", &file)).unwrap();
         let feed = Feed::new(&dir, CancellationToken::new());
-        let _running = AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
+        let _running =
+            AbortOnDropHandle::new(tokio::spawn(run(dir.clone(), feed.listen_for_hooks())));
         feed.tell(Kind::Lost);
         let names = || {
             fs::read_to_string(&file)

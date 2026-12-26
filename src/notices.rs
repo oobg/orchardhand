@@ -468,6 +468,12 @@ impl Feed {
         self.senses().is_held_up = is_held_up;
     }
 
+    /// Whoever waits for the loss of the connection gets an answer now.
+    pub(crate) fn is_gone(&self) -> bool {
+        let senses = self.senses();
+        senses.is_lost || senses.is_held_up
+    }
+
     /// Whether nobody can tell for as long as that stays so.
     fn cannot_tell(&self, kind: Kind) -> bool {
         kind == Kind::Lost && self.senses().is_held_up

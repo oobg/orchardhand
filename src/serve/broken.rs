@@ -329,10 +329,9 @@ mod tests {
         sleep(Duration::from_secs(1)).await;
         for broken in [down("it stayed locked"), Link::Preparing(LOCKED.into())] {
             let began = Instant::now();
-            let (told, ()) = tokio::join!(
-                feed.wait(Kind::Lost, Duration::from_secs(300)),
-                async { *link.lock().unwrap() = broken }
-            );
+            let (told, ()) = tokio::join!(feed.wait(Kind::Lost, Duration::from_secs(300)), async {
+                *link.lock().unwrap() = broken
+            });
             assert_eq!(told, Waited::Unknown(HELD_UP));
             let after = began.elapsed();
             assert!(after >= SHORT && after < 2 * SHORT, "{after:?}");
