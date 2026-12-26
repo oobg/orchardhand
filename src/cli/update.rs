@@ -90,14 +90,15 @@ pub async fn run(dir: &Path, terminal: &Terminal) -> Result<()> {
 async fn ask_owner(here: &Here, is_elsewhere: bool, terminal: &Terminal) -> Result<()> {
     let (dir, this) = (&here.dir, here.this);
     let newest = versions::ask_at(dir, &here.releases.newest).await?;
-    let only_tell = || terminal.show(&versions::answer(newest, this, terminal.language()));
+    let only_tell =
+        |is_far| terminal.show(&versions::answer(newest, this, is_far, terminal.language()));
     let Some(new) = newest.filter(|newest| *newest > this) else {
-        only_tell();
+        only_tell(false);
         return Ok(());
     };
-    let is_far = is_far(Address::load(dir)?.as_ref(), is_elsewhere);
+    let is_far = is_far(Address::load(dir)?.as_ref(), is_elsewhere) || is_agents(dir);
     if !terminal.is_there() || is_far || package().is_none() || !here.is_ours().await {
-        only_tell();
+        only_tell(is_far);
         return Ok(());
     }
     let version = |line| Words::with(line, new.to_string());
@@ -147,6 +148,22 @@ pub const ELSEWHERE: [&str; 4] = [
 /// may say yes there is not decided yet, so it only hears of a new version.
 fn is_far(saved: Option<&Address>, is_elsewhere: bool) -> bool {
     is_elsewhere || saved.is_some_and(|address| address.proxy.is_some())
+}
+
+/// While this file is there, the computer is that of an agent. It is no part of the saved
+/// iPhone, because `ohand use` writes that anew and an older version has to read it.
+const AGENTS: &str = "agents-computer";
+
+/// Only an agent's computer gets its pairing from another one, so that is where this is
+/// noted. A pairing file that somebody moved here by hand leaves no such trace.
+pub fn note_agents(dir: &Path) -> std::io::Result<()> {
+    saved::secure(dir)?;
+    saved::write_private(&dir.join(AGENTS), b"")
+}
+
+/// Also when that cannot be found out.
+fn is_agents(dir: &Path) -> bool {
+    !matches!(dir.join(AGENTS).try_exists(), Ok(false))
 }
 
 /// What is installed here.
@@ -1547,6 +1564,17 @@ mod tests {
                 done.unwrap();
                 assert!(heard.contains("Only the owner decides"), "{heard}");
             }
+            // Nor on a computer that got its pairing as that of an agent.
+            note_agents(home.store.dir()).unwrap();
+            for (language, why) in [
+                (Language::English, "may be the computer of an agent"),
+                (Language::Korean, "에이전트의 컴퓨터일 수 있어서"),
+            ] {
+                let (done, heard) = home.update_at(true, false, language, YES, |_| {}).await;
+                done.unwrap();
+                assert!(heard.contains(why), "{heard}");
+            }
+            fs::remove_file(home.store.dir().join(AGENTS)).unwrap();
             home.assert_whole(&old).await;
             // And not in place of a program that the script did not put there.
             home.overwrite(&says("1.0.1", CONNECTS)).await;
