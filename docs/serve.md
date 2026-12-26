@@ -81,6 +81,7 @@ not supported.
 | `iphone_scroll` | scrolls up or down by about a third of the screen |
 | `iphone_open_app` | opens an app by its bundle ID, exact name or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
+| `iphone_login` | types a [password from 1Password](#logins). Only agents that you allowed an entry have this tool |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
@@ -273,6 +274,55 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
 - An agent does not hear that you have notes for other apps.
 
 **Only tried with a pretend iPhone.**
+
+## Logins
+
+An agent can have a password typed that you keep in 1Password. You allow one entry for one app and one agent, in a
+terminal:
+
+```sh
+ohand connections                                        # shows the IDs of your agents
+ohand vault allow Shop --app com.example.shop --agent ID
+```
+
+Then the agent opens the app, taps the password field and calls `iphone_login` with `"entry": "Shop"`. With
+`"submit": true` it also presses Return. The rules are those of [`ohand login`](cli.md#passwords): one try, only that app,
+one empty password field, and never for Apple, money, browsers and password apps. It was only tried with a stand-in for
+`op` and a pretend iPhone.
+
+- **After the login, only the agent that asked for it can use that app.** It can see how long the password is, or the
+  password itself when the app shows it. For every other agent the app is like a [protected](access.md#protected-apps) one: no
+  picture, no text, no input, and no way to open or leave it. They hear why, and that they can ask you.
+  - It begins with the first key, and also counts when the login ended halfway. If no key went out, nothing changes.
+  - With another app in front, all agents see that one. When the first app is in front again, it is closed again.
+  - **It ends only when you run `ohand vault share com.example.shop`** in a terminal. Logging out, `ohand give`, `ohand vault
+    remove`, a new start of the server and disconnecting the agent do not end it. `ohand vault list` shows these apps.
+  - If somebody logs in again while `ohand vault share` asks, nothing changes, and you run it again.
+  - The rule is in `logged_in.json`, in the folder of `ohand`. Without that file, every app that a password went into is
+    closed to all agents until you share it. Whoever can change the files in that folder can also undo the rule.
+  - The numbers of events (`seq`) go on for every agent. So one that hears nothing of an app can still count its events.
+  - **After a login by a command, no agent can use the app**, because none of them asked for it.
+  - An agent that may not use the app cannot log in to it either, also with an entry of its own.
+  - `ohand view` and the commands on this computer show the app as before. An agent that can run `ohand` here sees it too.
+  - `ohand` goes by the app that is in front. What the app shows elsewhere, such as in a notification, is not held back.
+- **Allow it only for an app that always logs in to the same service.** `ohand` checks the app and the field, but not
+  where the app sends the password. If the server can be chosen in the app, an agent can choose another one.
+- **The entry belongs to one connection.** It ends when the agent is disconnected, and a new connection needs a new
+  permission, also when it has the same name. The agent has to be allowed to see and to control the iPhone.
+- **An entry has one holder.** An entry without `--agent` is for commands and for no agent. To allow the same login for
+  both, allow it once by its title and once by its ID in 1Password.
+- **Tell the agent the name of the entry.** It cannot list entries. An entry that does not exist, one of somebody else and
+  a damaged list all get the same answer. Agents see the new tool once they list their tools again.
+- **All names of one login share the one try.** So an agent can use it up for the others for 10 minutes, or until you
+  allow it again, and it can notice that somebody else used it. It does not hear who, or how that went.
+- **`ohand vault allow` is the permission, and not the window of 1Password.** 1Password may not ask you each time. With
+  `OP_SERVICE_ACCOUNT_TOKEN` in the environment of the server, expect that it asks nobody.
+- Other agents wait during a login. So they can notice that there was one, and roughly how long the password is. They are
+  not told who logged in or where.
+- The [activity log](access.md#activity-log) says which agent called `iphone_login` and whether it was sent. It has neither
+  the entry nor a length. When 1Password gives nothing or the list is damaged, the terminal of the server says why.
+- Taking control, `ohand disconnect`, `ohand vault remove`, `ohand stop` and `ohand key lock` end a login. An agent that
+  leaves ends it too, but only before the first key.
 
 ## Several steps at once
 

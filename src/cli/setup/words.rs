@@ -619,6 +619,9 @@ lines! {
     DraftRefused
         "A draft that an agent made could not be saved. {detail}"
         "에이전트가 만든 초안을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
+    AgentLoginRefused
+        "An agent asked for a login that cannot work. {detail}"
+        "에이전트가 로그인하려 했지만 할 수 없었습니다. 이유는 영어로 이렇습니다. {detail}";
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
@@ -788,8 +791,8 @@ lines! {
 
     // A new version.
     UpdateAsks
-        "ohand {detail} is out. To install it now, type y and press Return. In the same way, l means later, s skips this version, n stops looking for new versions, and w tells you what is new."
-        "ohand의 새 버전은 {detail}입니다. 지금 설치하려면 y를 넣고 Return을 누르세요. 나중에 하려면 l, 이 버전을 건너뛰려면 s, 새 버전을 더 찾지 않으려면 n, 무엇이 바뀌었는지 알려면 w를 넣고 Return을 누르세요.";
+        "ohand {detail} is out. To install it now, type y and press Return. In the same way, l means later, s skips this version, n stops looking for new versions, and w tells you what is new. Only the owner may answer."
+        "ohand의 새 버전은 {detail}입니다. 지금 설치하려면 y를 넣고 Return을 누르세요. 나중에 하려면 l, 이 버전을 건너뛰려면 s, 새 버전을 더 찾지 않으려면 n, 무엇이 바뀌었는지 알려면 w를 넣고 Return을 누르세요. 주인만 답할 수 있습니다.";
     UpdateNotUnderstood
         "I did not understand that."
         "알아듣지 못했습니다.";

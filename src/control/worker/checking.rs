@@ -221,14 +221,6 @@ impl<C: Connect> Worker<C> {
         self.wait_for_tree(reading).await
     }
 
-    /// The keyboard on the screen hides while ours is connected. Without ours, there is
-    /// nothing to wait for, and getting ready again would take seconds.
-    pub(super) async fn show_keyboard(&mut self) {
-        if self.has_keyboard {
-            self.release().await;
-        }
-    }
-
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
     /// its page may still be on the way.
     pub(super) async fn field_to_tap(

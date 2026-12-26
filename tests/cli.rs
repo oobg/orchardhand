@@ -3046,6 +3046,55 @@ async fn a_text_needs_no_picture_of_a_screen_that_was_read() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_a_text_of_somebody_else_stops_the_next_one() {
+    for keep_words in [false, true] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut tree = two_fields(false);
+        tree.orientation = Some(Orientation::Portrait);
+        phone.at().tree = Some(tree);
+        let mut session = start(&phone, &folder);
+        let text = |screen: &str| Request::TypeRead {
+            text: "hi you".into(),
+            screen: screen.into(),
+            keep_words,
+            show: false,
+        };
+        let mut read = String::new();
+        for _ in 0..2 {
+            read = number_in(&ask(&mut session, READ).await.text.unwrap());
+            let sent = ask(&mut session, text(&read)).await;
+            assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+        }
+        assert_refused(&ask(&mut session, text(&read)).await, "old_screen");
+
+        let step = Move::Type {
+            text: "hi".into(),
+            keyboard: None,
+            into: None,
+        };
+        let steps = batch(vec![name_step("Message", None), step]);
+        let sent = ask(&mut session, steps).await;
+        assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+        read = number_in(&ask(&mut session, READ).await.text.unwrap());
+        let sent = ask(&mut session, text(&read)).await;
+        assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+
+        read = number_in(&ask(&mut session, READ).await.text.unwrap());
+        let keys = phone.at().keys;
+        phone.at().tree.as_mut().unwrap().elements[1].value = Some("Zebra".into());
+        let refused = ask(&mut session, text(&read)).await;
+        assert_refused(&refused, "field_text_changed");
+        assert_eq!(phone.at().keys, keys);
+        assert!(refused.screen.is_none() && refused.text.is_none());
+        let said = serde_json::to_string(&refused).unwrap();
+        assert!(
+            !said.contains("Zebra") && !said.contains("Subject"),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn words_are_only_kept_in_an_ordinary_field() {
     for (name, code, keys) in [
         ("Message", None, 8),

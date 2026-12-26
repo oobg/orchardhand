@@ -139,8 +139,6 @@ async fn the_key_that_clears_may_change_its_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_pressed_unless_every_key_is_there_once() {
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
     let change = |change: &dyn Fn(&mut RawTree)| {
         let mut page = keypad(ENGLISH);
         change(&mut page);
@@ -175,7 +173,10 @@ async fn nothing_is_pressed_unless_every_key_is_there_once() {
         ),
         ("did not arrive", change(&|page| page.has_gaps = true)),
     ];
-    for (why, page) in pages {
+    // Together, because each waits for the keys for a while.
+    let looks = pages.map(|(why, page)| async move {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(page);
         let (answer, code) = calc(&folder, &["1+1"]).await;
         assert_eq!(code, Some(3), "{why}: {answer}");
@@ -189,8 +190,9 @@ async fn nothing_is_pressed_unless_every_key_is_there_once() {
         let out = run(&folder, &["preset", "check", "calc"]).await;
         assert_eq!(out.status.code(), Some(1), "{why}");
         assert!(text(&out.stdout).contains(why), "{why}");
-    }
-    assert_eq!(phone.taps(), 0);
+        assert_eq!(phone.taps(), 0, "{why}");
+    });
+    futures_util::future::join_all(looks).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -555,7 +557,8 @@ async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
     full[0][1] = "Clear";
     let calc = &["do", "calc", "12"][..];
     let two = &["do", "two"][..];
-    for (page, command, requests, taps) in [
+    // Together, because each has an iPhone of its own.
+    let stopped = [
         // After it was opened.
         (keypad(ENGLISH), calc, 1, 0),
         // After looking for the keys, and after a press of the key that clears.
@@ -565,7 +568,8 @@ async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
         (keypad(ENGLISH), two, 1, 0),
         (keypad(ENGLISH), two, 2, 0),
         (keypad(ENGLISH), two, 3, 1),
-    ] {
+    ]
+    .map(|(page, command, requests, taps)| async move {
         let what = format!("{command:?} after {requests}");
         let (answer, came, tapped) = with_the_owner(page, command, requests).await;
         assert_eq!(answer["reason"]["code"], "taken_over", "{what}: {answer}");
@@ -575,16 +579,20 @@ async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
         assert_eq!(answer["outcome"], outcome, "{what}: {answer}");
         // The one that was refused is the last one.
         assert_eq!((came, tapped), (requests + 1, taps), "{what}");
-    }
+    });
     // The owner does not step in, so all of this works through the one in between.
-    for (command, taps) in [(calc, 4), (two, 2)] {
+    let done = [(calc, 4), (two, 2)].map(|(command, taps)| async move {
         let (answer, _, tapped) = with_the_owner(keypad(ENGLISH), command, 0).await;
         assert_eq!(
             (&answer["outcome"], tapped),
             (&"sent".into(), taps),
             "{answer}"
         );
-    }
+    });
+    tokio::join!(
+        futures_util::future::join_all(stopped),
+        futures_util::future::join_all(done),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

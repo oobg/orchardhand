@@ -80,6 +80,9 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - `ohand` finds out itself which keyboard is there.
 - It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
   read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
+- When the text in any field changed since you read the screen, nothing is typed and it ends with `field_text_changed`. So
+  you learn that a hidden text changed, but not which one or what it says. Fields that may be for a password are not
+  compared.
 
 On a real iPhone, a short text into a note took about 8 seconds, and 14 when `type` had to find out how the keyboard changes.
 Other apps were not tried. The swipe was only tried with a pretend iPhone.
@@ -497,13 +500,16 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
-In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
 reasons for a failure are in English.
 
-**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
-is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
-time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, the
+commands go on as usual: pictures, readings and inputs. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
+others wait for their turn.
+
+**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. The command says so
+at its end. `ohand vault share com.example.shop` lets them use it again. [More about that](serve.md#logins).
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
@@ -527,7 +533,10 @@ time that the command takes also says roughly how long it is, and so does the ti
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- What you allow like this is for commands on this computer. An agent on the MCP server needs
+  [an entry of its own](serve.md#logins), with `--agent`.
+- **Allow it only for an app that always logs in to the same service.** `ohand` does not know where the app sends the
+  password. If the server can be chosen in the app, it can go to another one.
 - **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
   then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
 - **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
@@ -536,7 +545,7 @@ time that the command takes also says roughly how long it is, and so does the ti
 - **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
   If you agree there afterwards, nothing is typed.
 - **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
-  `ohand vault allow`, and not the window of 1Password.
+  `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
 - `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
   in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
   `ohand stop` first, or start the server with it.
@@ -1010,13 +1019,40 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
+### How the owner is asked
+
+**Only a yes that the owner gives themselves counts. What an agent says is no permission,** also when it says that the
+owner agreed. An agent only passes on that there is a new version.
+
+| Where | You hear of a new version | You can say yes |
+| --- | --- | --- |
+| In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
+| On the page on the iPhone | Not yet | Not yet |
+| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
+
+- The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.
+- For the page and the voice, it is not decided yet how `ohand` makes sure that the owner answers. Until then, both leave
+  the answer to the terminal.
+- `ohand` cannot tell who types in a terminal, so this is a rule for agents and not a lock.
+- On the computer of an agent in the cloud, `ohand update` only tells. How the owner says yes there is not decided yet.
+
 ### Install a new version
 
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, do not look any more, or say what is
 new. It speaks the language of the computer, English or Korean, and takes the letters on a Korean keyboard too. While it
 works, it says about every 30 seconds that it goes on. There is no option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
-otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
-`OHAND_HOST` names another one, because that may be the computer of an agent.
+otherwise says how to do it by hand.
+
+**On the computer of an agent it only tells.** `ohand` takes a computer for one when
+
+- it got its pairing with [`ohand pair --through`](guides/cloud-agent.md#4-agent-connect),
+- the iPhone was saved with `--proxy`, or
+- a variable such as `OHAND_HOST` names another iPhone than the saved one.
+
+It cannot know this when somebody [moved a pairing file](guides/cloud-agent.md#with-a-file-instead) to a computer that needs
+no proxy. There it asks as on your own computer, and says that only the owner may answer. It looks nothing up
+to find out, neither on the internet nor at the company that runs the computer.
 
 1. It waits while a command or an agent is still using the iPhone. The iPhone has to be reachable, because nobody could
    tell otherwise whether the new version works.

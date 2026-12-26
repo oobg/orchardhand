@@ -832,23 +832,26 @@ impl<C: Connect> Worker<C> {
                 field, ref into, ..
             } => {
                 let expect = run.expect()?;
-                if run.sent && field == Field::Read {
-                    self.wait_for_keyboard(&expect).await?;
-                }
                 let tapped = run.tapped.take();
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
-                let found = match field {
-                    Field::Focused => Some(Found {
-                        ready: self
-                            .find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
-                            .await?,
-                        first: None,
-                    }),
-                    _ => None,
-                };
-                let result = self.type_text(request, run.after(), found).await;
+                let result = async {
+                    if run.sent && field == Field::Read {
+                        self.wait_for_keyboard(&expect).await?;
+                    }
+                    let found = match field {
+                        Field::Focused => Some(Found {
+                            ready: self
+                                .find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
+                                .await?,
+                            first: None,
+                        }),
+                        _ => None,
+                    };
+                    self.type_text(request, run.after(), found).await
+                }
+                .await;
                 let result = self.explain(result).await;
-                self.release().await;
+                self.after_text(&result, true).await;
                 result
             }
             Step::Scroll {
@@ -1205,8 +1208,7 @@ impl<C: Connect> Worker<C> {
 
     /// A field that was just tapped needs a moment to get its keyboard.
     async fn wait_for_keyboard(&mut self, expect: &Expect) -> Result<(), Reason> {
-        // While keys come from a computer, the on-screen keyboard hides.
-        self.release().await;
+        self.show_keyboard().await;
         let until = Instant::now() + self.limits.settle;
         loop {
             let screen = self.read_screen().await?;

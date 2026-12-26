@@ -628,8 +628,16 @@ pub enum VaultAction {
         /// The bundle ID of the app that it is for
         #[arg(long, value_name = "ID")]
         app: String,
+        /// Only for this agent on the MCP server, by its ID from `ohand connections`
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
-    /// List the entries that are allowed
+    /// Let every agent use an app again after a login. Only for the owner, and it asks a question
+    Share {
+        /// The bundle ID of the app, from `ohand vault list`
+        app: String,
+    },
+    /// List the entries that are allowed, and the apps that not every agent may use after a login
     List,
     /// Take one back
     Remove {
@@ -1152,10 +1160,23 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             // An agent or a script gets English.
             let language = terminal::Terminal::of_a_command().language();
             let said = match action {
-                VaultAction::Allow { entry, app } => {
+                VaultAction::Allow { entry, app, agent } => {
                     let person = own::person();
-                    logins::allow(&dir, &OnePassword, person.as_ref(), &entry, &app, language)
+                    logins::allow(
+                        &dir,
+                        &OnePassword,
+                        person.as_ref(),
+                        &entry,
+                        &app,
+                        agent.as_deref(),
+                        language,
+                    )
+                    .await?
+                }
+                VaultAction::Share { app } => {
+                    logins::share(&dir, own::person().as_ref(), &app, language)
                         .await?
+                        .into()
                 }
                 VaultAction::List => logins::describe(&dir, language)?,
                 VaultAction::Remove { entry } => logins::remove(&dir, &entry, language)?.into(),
@@ -1504,7 +1525,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         check.in_lines(&lines);
     }
     let kind = history::kind(&request);
-    finish(&dir, kind, answer, image.as_deref(), out, began)
+    let after = match &request {
+        Request::Login { entry, .. } => {
+            let language = terminal::Terminal::of_a_command().language();
+            logins::after(&dir, entry, &answer, language)
+        }
+        _ => None,
+    };
+    let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
+    if let Some(after) = after {
+        eprintln!("{after}");
+    }
+    ended
 }
 
 /// What the owner should know about a newly saved iPhone.

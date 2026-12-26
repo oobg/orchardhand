@@ -413,7 +413,7 @@ async fn a_command_gets_the_same_answer_through_the_server() {
         (Front::Hidden, secret(), false),
         (Front::Locked, secret(), false),
     ];
-    for (front, tree, is_tapped) in states {
+    let compared = states.map(|(front, tree, is_tapped)| async move {
         let phones = [Fake::default(), Fake::default()];
         for phone in &phones {
             phone.shows(tree.clone());
@@ -519,7 +519,8 @@ async fn a_command_gets_the_same_answer_through_the_server() {
         assert_eq!(both.server.phone.actions(), alone.actions());
         session.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
-    }
+    });
+    futures_util::future::join_all(compared).await;
 }
 
 #[tokio::test]
@@ -897,6 +898,12 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
         };
         assert_eq!(both.ask(odd).await.outcome, Ending::NotSent, "{url}");
     }
+    let elsewhere = Request::Link {
+        app: "com.example.notes".into(),
+        url: "https://example.com/".into(),
+        show: false,
+    };
+    assert_eq!(both.ask(elsewhere).await.outcome, Ending::NotSent);
     both.server
         .store
         .update(|state| state.protected.insert(safari.into()))
@@ -1767,7 +1774,11 @@ async fn a_new_server_connects_once_control_is_returned() {
         in_use(&both.server.phone).await;
         look().await
     };
-    let (_, status) = tokio::join!(both.ask(long_text()), busy);
+    // Nothing here is about the end of the text, which takes half a minute.
+    let status = tokio::select! {
+        answer = both.ask(long_text()) => panic!("{answer:?}"),
+        status = busy => status,
+    };
     let status = serde_json::to_value(status).unwrap();
     assert_eq!(status["reason"]["code"], "in_use", "{status}");
 }

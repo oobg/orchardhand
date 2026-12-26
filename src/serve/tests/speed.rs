@@ -352,8 +352,8 @@ async fn news_of_another_app_stops_a_batch_through_the_server() {
         assert!(text.contains("no longer the one"), "{text}");
         lifts() - 1
     };
-    assert_eq!(taps_after(true).await, 0);
-    assert_eq!(taps_after(false).await, 2);
+    let after = tokio::join!(taps_after(true), taps_after(false));
+    assert_eq!(after, (0, 2));
 }
 
 #[tokio::test]
