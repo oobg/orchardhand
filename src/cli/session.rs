@@ -419,7 +419,10 @@ impl Session {
         // Before anything is looked up, also when that is refused then.
         match request {
             Request::CheckRun { .. } => checks::count(self.rules.folder(), Kind::Steps)?,
-            Request::CheckLogin { .. } => checks::count(self.rules.folder(), Kind::Login)?,
+            // The server has counted those of an agent.
+            Request::CheckLogin { .. } if self.login_for.is_none() => {
+                checks::count(self.rules.folder(), Kind::Login)?;
+            }
             _ => {}
         }
         timer.time("connect", self.connected(always, say)).await?;

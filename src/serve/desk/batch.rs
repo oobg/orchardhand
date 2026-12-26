@@ -21,8 +21,6 @@ pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_scree
 pub const NO_CAPTURE: &str = "without `capture`, the number of your newest screenshot, a batch has to begin with a tap by \
      name or with opening an app, and cannot tap a point or scroll";
 
-/// Of all agents together, so many times in [`WITHIN`]. One has [`STEPS`].
-const CHECKS: usize = 3 * STEPS;
 pub const TOO_MANY_CHECKS: &str = "steps were checked too often in the last 10 minutes, so nothing was checked. A run checks \
      everything itself";
 const NOT_COMPARED: &str =
@@ -271,20 +269,21 @@ impl Checked {
     }
 }
 
-/// When agents had steps checked, so that none can try out one name after the other.
+/// When agents had something checked, so that none can try out one name after the other.
 #[derive(Default)]
 pub struct Checks(VecDeque<(Instant, String)>);
 
 impl Checks {
-    /// Counts one more, unless there were too many.
-    fn count(&mut self, connection: &str) -> Result<(), String> {
+    /// Counts one more in [`WITHIN`]. `false` when this agent had so many already, or all
+    /// together three times as many.
+    pub(super) fn count(&mut self, connection: &str, most: usize) -> bool {
         self.0.retain(|(at, _)| at.elapsed() < WITHIN);
         let own = self.0.iter().filter(|(_, by)| by == connection).count();
-        if own >= STEPS || self.0.len() >= CHECKS {
-            return Err(TOO_MANY_CHECKS.into());
+        let fits = own < most && self.0.len() < 3 * most;
+        if fits {
+            self.0.push_back((Instant::now(), connection.to_owned()));
         }
-        self.0.push_back((Instant::now(), connection.to_owned()));
-        Ok(())
+        fits
     }
 }
 
@@ -682,7 +681,9 @@ impl Hands<'_> {
         (steps, wrong, capture): (&[Move], &[(usize, String)], Option<u64>),
     ) -> Result<Checked, String> {
         // Before anything is looked up, so that every try counts.
-        self.checks.count(&run.caller.connection)?;
+        if !self.checks.count(&run.caller.connection, STEPS) {
+            return Err(TOO_MANY_CHECKS.into());
+        }
         let mut problems = Problems::All(wrong.to_vec());
         let what = (steps, capture, &Then::Nothing);
         let ready = self.ready(run, reply, what, &mut problems).await;

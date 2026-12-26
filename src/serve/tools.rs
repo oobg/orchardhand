@@ -158,6 +158,9 @@ struct Status {
 #[derive(Debug, Serialize)]
 struct LoggedIn {
     outcome: Outcome,
+    /// For a check without a problem.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_checked: Vec<String>,
     /// Why not, or what you still have to check.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
@@ -170,6 +173,9 @@ struct LogIn {
     /// Press Return afterwards.
     #[serde(default)]
     submit: bool,
+    /// Only say what would stop it now. Nothing is typed, and the vault is not asked.
+    #[serde(default)]
+    check: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1225,7 +1231,11 @@ impl Tools {
         &self,
         Extension(parts): Extension<Parts>,
         left: CancellationToken,
-        Parameters(LogIn { entry, submit }): Parameters<LogIn>,
+        Parameters(LogIn {
+            entry,
+            submit,
+            check,
+        }): Parameters<LogIn>,
     ) -> CallToolResult {
         let Some(caller) = parts.extensions.get::<Caller>().cloned() else {
             return refused(UNCHECKED.into());
@@ -1233,13 +1243,21 @@ impl Tools {
         // It lets go of the iPhone and notes how it ended, also when nobody waits any more.
         let (desk, gone) = (self.desk.clone(), CancellationToken::new());
         let _gone = gone.clone().drop_guard();
-        let work = tokio::spawn(async move { desk.log_in(caller, entry, submit, gone).await });
+        let how = (submit, check);
+        let work = tokio::spawn(async move { desk.log_in(caller, entry, how, gone).await });
         let answer = tokio::select! {
             biased;
             () = left.cancelled() => return refused("the agent left".into()),
             answer = work => answer,
         };
+        let mut not_checked = Vec::new();
         let (outcome, detail) = match answer {
+            Ok(answer) if check => {
+                let checked = answer.check.unwrap_or_default().not_checked;
+                not_checked.extend(checked.into_iter().map(|left| left.message));
+                let why = answer.reason.map(|why| why.message);
+                (control::Outcome::NotSent, why)
+            }
             Ok(answer) => (
                 match answer.outcome {
                     Ending::Sent => control::Outcome::Sent,
@@ -1248,15 +1266,24 @@ impl Tools {
                 },
                 answer.reason.map(|why| why.message),
             ),
+            Err(_) if check => (
+                control::Outcome::NotSent,
+                Some("the check broke off".into()),
+            ),
             Err(_) => (control::Outcome::Unknown, None),
         };
+        let has_no_problem = check && detail.is_none();
         let told = serde_json::json!(LoggedIn {
             outcome: outcome.into(),
-            detail,
+            not_checked,
+            detail: match has_no_problem {
+                true => Some(NO_LOGIN_YET.into()),
+                false => detail,
+            },
         });
-        match outcome {
-            control::Outcome::Sent => CallToolResult::structured(told),
-            _ => CallToolResult::structured_error(told),
+        match has_no_problem || outcome == control::Outcome::Sent {
+            true => CallToolResult::structured(told),
+            false => CallToolResult::structured_error(told),
         }
     }
 
@@ -1841,6 +1868,8 @@ fn batch_report(batch: Batched, reason: Option<BatchReason>, time: Times) -> Cal
     result
 }
 
+const NO_LOGIN_YET: &str = "Nothing was typed. No problem is known now, but that is no promise: the login itself checks \
+                            everything again";
 const CHECK_NAMED: &str = "`check` is for steps without `name` and `once_per`";
 
 /// What is wrong with steps that nobody did.

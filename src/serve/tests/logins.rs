@@ -703,6 +703,146 @@ async fn an_agent_logs_in_with_the_entry_that_the_owner_allowed_it() {
     assert!(!event.is_command);
 }
 
+/// The other test of this has no entry, so its agent does not get this tool.
+#[tokio::test]
+async fn an_agent_with_an_entry_does_not_have_to_read_much_either() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let mine = Some(&*both.server.tokens.access);
+    let list = result(both.server.modern(mine, "tools/list", json!({}))).await;
+    assert!(names(&list).contains(&"iphone_login"));
+    let tools = list["tools"].as_array().unwrap();
+    let size = |tool: &Value| tool.to_string().chars().count();
+    let all: usize = tools.iter().map(size).sum();
+    assert!(all <= TOOLS_AT_MOST, "{all} characters");
+}
+
+async fn agent_checks(both: &Both, who: &Tokens) -> Value {
+    let order = json!({ "entry": "Shop", "check": true });
+    call(both, who, "iphone_login", order).await
+}
+
+#[tokio::test]
+async fn an_agent_can_check_a_login_first_and_nothing_happens() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    protect_nothing(&both);
+    let (mine, phone) = (&both.server.tokens, &both.server.phone);
+    let entries = std::fs::read(both.dir.join("vault.json")).unwrap();
+    let armed = phone.preparations();
+    let good = agent_checks(&both, mine).await;
+    assert_ne!(good["isError"], true, "{good}");
+    let said = &good["structuredContent"];
+    let only: Vec<_> = said.as_object().unwrap().keys().collect();
+    assert_eq!(only, ["detail", "not_checked", "outcome"], "{good}");
+    assert!(detail(&good).contains("no promise"), "{good}");
+    let left = said["not_checked"].as_array().unwrap();
+    assert!(
+        left.len() == 1 && left[0].as_str().unwrap().contains("vault"),
+        "{good}"
+    );
+    assert_eq!(good["content"].as_array().unwrap().len(), 1);
+    let logged = |result: &str| ("Test".into(), "iphone_login".into(), result.into());
+    assert_eq!(both.logged(), [logged("checked")]);
+
+    // What stops a login is said in the same words.
+    let mut full = sign_in();
+    full.elements[0].value = Some("•••".into());
+    let mut without = sign_in();
+    without.elements.remove(0);
+    for (app, screen) in [(APP, full), (APP, without), (MAPS_APP, sign_in())] {
+        phone.show(app_in_front(app));
+        phone.shows(screen);
+        let check = agent_checks(&both, mine).await;
+        assert_eq!(check["isError"], true, "{check}");
+        assert_eq!(check, agent_logs_in(&both).await);
+        assert!(!check.to_string().contains("Shop"), "{check}");
+    }
+    assert!(both.logged().contains(&logged("failed")));
+    assert!(!format!("{:?}", both.logged()).contains("Shop"));
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(phone.actions().is_empty());
+    assert_eq!(phone.preparations(), armed);
+    assert_eq!(std::fs::read(both.dir.join("vault.json")).unwrap(), entries);
+    assert!(logins::screens::all(&both.dir).unwrap().is_empty());
+    assert_open(&both, &another(&both), "Password").await;
+
+    // The one try is still there, and afterwards a check says that it is gone.
+    phone.show(app_in_front(APP));
+    phone.shows(sign_in());
+    assert_eq!(
+        agent_logs_in(&both).await["structuredContent"],
+        json!({ "outcome": "sent" })
+    );
+    let used = agent_checks(&both, mine).await;
+    assert!(detail(&used).contains("cannot be used now"), "{used}");
+    assert_eq!(used, agent_logs_in(&both).await);
+}
+
+#[tokio::test]
+async fn a_check_does_not_tell_an_agent_whether_an_entry_is_there() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    // Somebody else's.
+    let first = agent_checks(&both, &other).await;
+    assert!(detail(&first).contains("did not allow you"), "{first}");
+    let real = call(&both, &other, "iphone_login", shop()).await;
+    assert_eq!(real, first);
+    both.server.phone.show(app_in_front(MAPS_APP));
+    assert_eq!(agent_checks(&both, &other).await, first);
+    logins::remove(&both.dir, "Shop", Language::English).unwrap();
+    assert_eq!(agent_checks(&both, &other).await, first);
+    std::fs::write(both.dir.join("vault.json"), "{}").unwrap();
+    assert_eq!(agent_checks(&both, &other).await, first);
+    // The fifth, and from then on it hears nothing at all.
+    assert_eq!(agent_checks(&both, &other).await, first);
+    let often = agent_checks(&both, &other).await;
+    assert!(detail(&often).contains("too often"), "{often}");
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    both.server.assert_untouched();
+}
+
+#[tokio::test]
+async fn agents_can_only_check_a_login_so_often() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    let others = [another(&both), another(&both), another(&both)];
+    let is_too_many = |answer: &Value| detail(answer).contains("too often");
+    let mine = &both.server.tokens;
+    for who in [mine, &others[0], &others[1]] {
+        for _ in 0..5 {
+            assert!(!is_too_many(&agent_checks(&both, who).await));
+        }
+        assert!(is_too_many(&agent_checks(&both, who).await));
+    }
+    assert!(is_too_many(&agent_checks(&both, &others[2]).await));
+    // Those of the commands are counted apart, and a login needs no check.
+    let entry = "Shop".into();
+    let command = both.ask(Request::CheckLogin { entry }).await;
+    assert_eq!(code(&command), "not_allowed");
+    let answer = agent_logs_in(&both).await;
+    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+}
+
+/// Also with an entry of its own, a check says no more than a login.
+#[tokio::test]
+async fn a_check_of_a_login_says_nothing_of_an_app_that_is_closed_to_the_agent() {
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    logins::screens::close(&both.dir, APP, None).unwrap();
+    let mine = &both.server.tokens;
+    let first = agent_checks(&both, mine).await;
+    assert!(detail(&first).contains("ohand vault share"), "{first}");
+    assert_eq!(first, agent_logs_in(&both).await);
+    let mut without = sign_in();
+    without.elements.remove(0);
+    both.server.phone.shows(without);
+    assert_eq!(agent_checks(&both, mine).await, first);
+    goes_to(&both, MAPS_APP).await;
+    assert_eq!(agent_checks(&both, mine).await, first);
+    both.server.assert_untouched();
+}
+
 #[tokio::test]
 async fn only_who_has_an_entry_sees_the_tool() {
     let both = ready(Pretend::new(Duration::ZERO)).await;

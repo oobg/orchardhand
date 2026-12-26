@@ -290,6 +290,16 @@ Then the agent opens the app, taps the password field and calls `iphone_login` w
 one empty password field, and never for Apple, money, browsers and password apps. It was only tried with a stand-in for
 `op` and a pretend iPhone.
 
+With `"check": true` nothing is typed, and 1Password is not asked. The agent hears what would stop the login now, in the
+words of a real one, or what only a real one can tell:
+
+- It is no promise and no permission. The login checks everything again. A check does not use up the one try, and no app
+  is closed to other agents after it.
+- One agent has 5 of these checks in 10 minutes, and all agents together 15. Those of the commands are counted apart.
+- The activity log has it as `iphone_login` with `checked` or `failed`, without the entry.
+
+About the login itself:
+
 - **After the login, only the agent that asked for it can use that app.** It can see how long the password is, or the
   password itself when the app shows it. For every other agent the app is like a [protected](access.md#protected-apps) one: no
   picture, no text, no input, and no way to open or leave it. They hear why, and that they can ask you.

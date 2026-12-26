@@ -822,6 +822,8 @@ pub struct Desk {
     /// What the commands did.
     steps: Steps,
     logins: Logins,
+    /// How often agents had one checked.
+    login_checks: Arc<Mutex<Checks>>,
     /// Where the owner's rules and the entries for logins are.
     folder: Option<PathBuf>,
     closing: CancellationToken,
@@ -972,6 +974,7 @@ impl Desk {
             switcher,
             steps,
             logins,
+            login_checks: Arc::default(),
             folder,
             closing,
             released,

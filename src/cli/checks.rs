@@ -20,7 +20,7 @@ const VERSION: u32 = 1;
 pub const WITHIN: Duration = Duration::from_secs(10 * 60);
 /// So many times in [`WITHIN`].
 pub const STEPS: usize = 20;
-const LOGINS: usize = 5;
+pub const LOGINS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
