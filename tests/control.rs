@@ -8543,7 +8543,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
 #[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_unless_the_reading_shows_where() {
     type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         // Control Center, while the app below still counts as in front.
         (
             |t| t.app_name = Some(" ".into()),
@@ -8564,7 +8564,15 @@ async fn nothing_is_tapped_unless_the_reading_shows_where() {
             |r| *r == Reason::OrientationUnknown,
         ),
         (
-            |t| t.orientation = Some(Orientation::Landscape),
+            |t| t.orientation = Some(Orientation::UpsideDown),
+            |r| *r == Reason::OrientationUnknown,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeLeft),
+            |r| *r == Reason::Landscape,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeRight),
             |r| *r == Reason::Landscape,
         ),
         (
@@ -8865,7 +8873,9 @@ async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     // It lay on its side already.
     for (orientation, reason) in [
         (None, Reason::OrientationUnknown),
-        (Some(Orientation::Landscape), Reason::Landscape),
+        (Some(Orientation::UpsideDown), Reason::OrientationUnknown),
+        (Some(Orientation::LandscapeLeft), Reason::Landscape),
+        (Some(Orientation::LandscapeRight), Reason::Landscape),
     ] {
         let phone = phone();
         tree_of(&mut at(&phone)).orientation = orientation;
@@ -8940,7 +8950,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
             Reason::CoveredBySystem,
         ),
         (
-            |p| tree_of(p).orientation = Some(Orientation::Landscape),
+            |p| tree_of(p).orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
         // The same button, but of another dialog.
@@ -10270,7 +10280,7 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
         ),
         (
             message(""),
-            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::Landscape),
+            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
     ];

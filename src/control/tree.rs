@@ -526,7 +526,7 @@ impl RawTree {
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }
-        if self.orientation == Some(Orientation::Landscape) {
+        if self.orientation.is_some_and(Orientation::is_landscape) {
             return Err(Reason::Landscape);
         }
         let has_keys = self.has_keys();
@@ -617,7 +617,7 @@ impl RawTree {
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }
-        if self.orientation == Some(Orientation::Landscape) {
+        if self.orientation.is_some_and(Orientation::is_landscape) {
             return Err(Reason::Landscape);
         }
         if let Some(why) = self.app_name.as_deref().and_then(vault::refuses_name) {
@@ -875,7 +875,21 @@ pub struct Size {
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     Portrait,
-    Landscape,
+    /// Named as in iOS: the Home button would be on the left.
+    #[serde(rename = "landscape")]
+    LandscapeLeft,
+    #[serde(rename = "landscape")]
+    LandscapeRight,
+    /// Nobody checked what positions mean then. So a reading says `null`, as when it is not
+    /// known.
+    #[serde(untagged)]
+    UpsideDown,
+}
+
+impl Orientation {
+    fn is_landscape(self) -> bool {
+        matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -1349,7 +1363,7 @@ impl Tree {
         };
         match self.screen.orientation {
             Some(Orientation::Portrait) if width <= height => {}
-            None => return Err(Reason::OrientationUnknown),
+            None | Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
             _ => return Err(Reason::Landscape),
         }
         let over = self.elements.iter().find(|e| {
@@ -1449,8 +1463,8 @@ impl Tree {
         };
         let orientation = match self.screen.orientation {
             Some(Orientation::Portrait) => "portrait",
-            Some(Orientation::Landscape) => "landscape",
-            None => "orientation=?",
+            Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => "landscape",
+            Some(Orientation::UpsideDown) | None => "orientation=?",
         };
         // Many apps set no identifiers, and that is nothing to act on.
         let state = if self.missing.contains(&"elements") {
@@ -2799,6 +2813,32 @@ mod tests {
              [e2] button \"\" disabled @none\n\
              [e3] unknown \"\" @none\n"
         );
+    }
+
+    #[test]
+    fn a_reading_does_not_say_which_landscape_and_nothing_about_upside_down() {
+        for (orientation, json, short) in [
+            (Some(Orientation::Portrait), "\"portrait\"", "portrait"),
+            (
+                Some(Orientation::LandscapeLeft),
+                "\"landscape\"",
+                "landscape",
+            ),
+            (
+                Some(Orientation::LandscapeRight),
+                "\"landscape\"",
+                "landscape",
+            ),
+            (Some(Orientation::UpsideDown), "null", "orientation=?"),
+            (None, "null", "orientation=?"),
+        ] {
+            let mut tree = tree(vec![element(&[0], Some("OK"), None)]);
+            tree.screen.orientation = orientation;
+            let said = tree.json();
+            assert!(said.contains(&format!("\"orientation\":{json}")), "{said}");
+            let said = tree.short();
+            assert!(said.contains(&format!(" | {short} | ")), "{said}");
+        }
     }
 
     #[test]

@@ -1615,6 +1615,7 @@ async fn waiting_says_whether_it_came_and_whether_anyone_can_tell() {
     for event in [
         "app.changed",
         "screen.changed",
+        "orientation.changed",
         "phone.locked",
         "control.lost",
     ] {
