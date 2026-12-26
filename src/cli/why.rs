@@ -45,8 +45,8 @@ whys! { ALL:
         "nobody was invited, because another program keeps {0} locked. End it and try again"
         "다른 프로그램이 {0} 파일을 잠그고 있어서 아무도 초대하지 않았습니다. 그 프로그램을 끝내고 다시 하세요.";
     NO_CONNECTION
-        "there is no connection with this ID"
-        "이 ID의 연결이 없습니다. ID는 `ohand connections` 명령으로 볼 수 있습니다.";
+        "no agent has this number or ID. `ohand connections` lists them"
+        "이 번호나 ID의 에이전트가 없습니다. 번호는 `ohand connections` 명령으로 볼 수 있습니다.";
     BAD_NAME
         "a name has 1 to 60 letters and is on one line"
         "이름은 한 줄로, 1자에서 60자까지 쓸 수 있습니다.";

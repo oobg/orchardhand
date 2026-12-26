@@ -1231,7 +1231,7 @@ pub const MORE: &[More] = &[
     More {
         command: "disconnect",
         group: "For the owner: agents that use the MCP server",
-        examples: &["ohand disconnect --all"],
+        examples: &["ohand disconnect 1", "ohand disconnect --all"],
         ..NONE
     },
     More {

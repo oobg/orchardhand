@@ -1,4 +1,7 @@
 // The owner's page. Texts from agents are only ever set as text, never as HTML.
+// Every word of the page is in words.rs, in each language.
+
+import T from "/words.js";
 
 const $ = (id) => document.getElementById(id);
 const KEY = "ohand-page";
@@ -7,6 +10,9 @@ const PAUSE = 4000;
 const MARK = 2500;
 const SILENCE = 8000;
 const STILL = 3000;
+// What is over by then is not read out. Someone who only listens would hear each of them.
+const SHORT = 3000;
+const SHORT_BREAK = 10000;
 
 let now = null;
 let isOpen = false;
@@ -82,35 +88,25 @@ async function follow() {
 const isTaken = () => now?.control === "owner";
 
 function words() {
-  if (isOver) return ["lost", "This page has ended", "Run ohand view to get a new address."];
-  if (!isOpen || !now)
-    return [
-      "lost",
-      now ? "Connection to ohand lost" : "Connecting",
-      now
-        ? "Trying again. The picture is old. To take control now, run ohand take."
-        : "",
-    ];
-  if (!now.control)
-    return ["idle", "Agents are blocked", "ohand cannot read its settings, so it refuses everything."];
+  if (isOver) return ["lost", T.ended, T.ended_next];
+  if (!isOpen || !now) return ["lost", now ? T.lost : T.connecting, now ? T.lost_next : ""];
+  if (!now.control) return ["idle", T.blocked, T.blocked_why];
   if (isTaken()) {
     const detail =
       now.released === null
-        ? "Stopping what was running."
+        ? T.stopping
         : now.released
-          ? "Nothing is held down."
+          ? T.released
           : now.held
             ? "" // It has a line of its own.
-            : "A finger or key may still be held down.";
-    return ["owner", "You have control", [detail, ...whatStopped()].filter(Boolean).join(" ")];
+            : T.maybe_held;
+    return ["owner", T.mine, [detail, ...whatStopped()].filter(Boolean).join(" ")];
   }
-  if (now.question) return ["asking", "Waiting for your answer", "The agent goes on once you have decided."];
-  const link = now.connected === false ? "ohand cannot reach the iPhone right now." : "";
+  if (now.question) return ["asking", T.asking, T.asking_next];
+  const link = now.connected === false ? T.cut_off : "";
   if (now.working) lastWork = performance.now();
-  if (performance.now() - lastWork < PAUSE) {
-    return ["working", `${who(now.working ?? lastWho()) || "An agent"} is using your iPhone`, link];
-  }
-  return ["idle", "Agents have control", link || "No agent is doing anything right now."];
+  if (performance.now() - lastWork < PAUSE) return ["working", works(now.working ?? lastWho()), link];
+  return ["idle", T.theirs, link || T.nobody_works];
 }
 
 /** What became of the actions that were there when the owner took control. */
@@ -118,16 +114,24 @@ function whatStopped() {
   const from = now.events.findLast((event) => event.type === "control.taken")?.seq ?? 0;
   const ended = now.events.filter((event) => event.input !== null && event.began < from && event.seq > from);
   const said = [];
-  if (ended.some((event) => event.state === "unknown")) said.push("The action that was running may have arrived.");
-  if (ended.some((event) => event.state === "partly_sent")) said.push("Only the first of the running steps were sent.");
-  if (ended.some((event) => event.state === "not_sent")) said.push("Waiting actions were cancelled.");
+  if (ended.some((event) => event.state === "unknown")) said.push(T.may_have_arrived);
+  if (ended.some((event) => event.state === "partly_sent")) said.push(T.first_steps);
+  if (ended.some((event) => event.state === "not_sent")) said.push(T.cancelled);
   return said;
 }
 
 const lastWho = () => now.events.findLast((event) => event.agent);
 
 /** Any app can choose any name, so the words before it tell it from a command of the owner. */
-const who = (what) => (what?.is_command ? "Your command" : what?.agent ? `Agent ${what.agent}` : "");
+const who = (what) => (what?.is_command ? T.command : what?.agent ? fill(T.agent, { name: what.agent }) : "");
+
+const works = (what) =>
+  what?.is_command ? T.command_works : what?.agent ? fill(T.agent_works, { name: what.agent }) : T.somebody_works;
+
+/** Puts values where a text has their names in braces. */
+function fill(text, values) {
+  return text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+}
 
 function show() {
   const [state, title, detail] = words();
@@ -137,7 +141,7 @@ function show() {
   speak(title, detail);
   const waiting = isOpen && now ? now.waiting : 0;
   $("waiting").hidden = waiting === 0;
-  setText("waiting", `${waiting} waiting`);
+  setText("waiting", fill(T.waiting, { count: waiting }));
   // Not `disabled`, which would lose the place of someone who uses the keyboard.
   $("take").ariaDisabled = String(!isOpen || isOver || isTaken());
   $("give").ariaDisabled = String(!isOpen || isOver || !isTaken());
@@ -149,43 +153,44 @@ function show() {
   }
 }
 
-const HELD =
-  "A finger or key may still be held down on the iPhone. Look at it. Once nothing is pressed, run ohand take --checked in a terminal, and then give control back. If you cannot see the screen, restart the iPhone first.";
-
-// Whether the iPhone was out of reach, and whether it was said that it is back.
-let wasCutOff = false;
-let saidBack = false;
-
 /** What screen readers say, and the title of the window, which some of them also
  * read when it changes. Only for changes of control, trouble and the connection. */
 function speak(title, detail) {
   const isLive = isOpen && !isOver && now;
   const isAgents = isLive && now.control === "agent" && !now.question;
-  const control = isAgents ? "Agents have control" : title;
-  document.title = `${control} - orchardhand`;
+  const control = isAgents ? T.theirs : title;
+  // What became of everything mostly follows in a moment.
+  const isStopping = isLive && isTaken() && now.released === null;
+  if (!isStopping) stoppingSince = performance.now();
+  const isBrief = isStopping && performance.now() - stoppingSince < SHORT;
   // Nothing has happened yet while it connects for the first time.
-  const said = [control, isAgents ? "" : detail].filter(Boolean).join(". ");
-  setText("say-control", now || isOver ? said : "");
+  const said = now || isOver ? [control, isAgents || isBrief ? "" : detail].filter(Boolean).join(". ") : "";
+  const isDue = say("say-control", said, isLive || isOver || !now ? 0 : SHORT);
+  const name = `${control} - orchardhand`;
+  if (isDue && document.title !== name) document.title = name;
 
-  let link = "";
-  if (isLive && now.connected === false) {
-    link = "ohand cannot reach the iPhone right now.";
-    wasCutOff = true;
-    saidBack = false;
-  } else if (isLive && now.connected && wasCutOff) {
-    link = "ohand reaches the iPhone again.";
-    saidBack = true;
-  } else if (saidBack) {
-    wasCutOff = false;
-  }
-  setText("say-link", link);
+  // While the owner has control, ohand may not connect at all.
+  if (isLive && now.connected === false && !isTaken()) say("say-link", T.cut_off, SHORT_BREAK);
+  else if (isLive) say("say-link", now.connected && $("say-link").textContent ? T.back : "");
 
   // It stays true when the connection to ohand is lost.
-  const held = now?.held ? HELD : "";
+  const held = now?.held ? T.held : "";
   $("held").hidden = !held;
   setText("held", held);
-  setText("say-held", held);
-  setText("say-picture", isLive && now.has_picture ? HIDDEN[now.hidden] ?? "" : "");
+  say("say-held", held);
+  // Nobody asked for the picture while agents only pass through an app.
+  say("say-picture", isAgents && now.has_picture ? HIDDEN[now.hidden] ?? "" : "", SHORT);
+}
+
+const coming = new Map();
+let stoppingSince = 0;
+
+/** Says it once it has stayed the same for so many milliseconds, and tells whether it has. */
+function say(id, text, after = 0) {
+  if (coming.get(id)?.text !== text) coming.set(id, { text, since: performance.now() });
+  const isDue = performance.now() - coming.get(id).since >= after;
+  if (isDue) setText(id, text);
+  return isDue;
 }
 
 /** Without touching what has not changed, so that it is not read out again. */
@@ -197,6 +202,8 @@ function setText(id, text) {
 for (const what of ["take", "give"]) {
   $(what).addEventListener("click", async () => {
     if ($(what).ariaDisabled === "true") return;
+    // Emptied first, so that the same words are read again.
+    setText("error", "");
     let ok = false;
     try {
       ok = (await ask(`/${what}`, { method: "POST" })).ok;
@@ -204,7 +211,7 @@ for (const what of ["take", "give"]) {
       // Said below.
     }
     $("error").hidden = ok;
-    setText("error", ok ? "" : `That did not work. Run ohand ${what} in a terminal.`);
+    setText("error", ok ? "" : what === "take" ? T.take_failed : T.give_failed);
   });
 }
 
@@ -234,14 +241,15 @@ function showQuestion() {
     setText("item", `${question.app}, ${question.item}`);
     setText("from", question.from);
     setText("to", question.to);
-    setText("asker", `Asked by ${question.agent}`);
+    setText("say-change", fill(T.change, question));
+    setText("asker", fill(T.asked_by, { name: question.agent }));
     $("words").hidden = !question.words;
-    $("words").firstElementChild.textContent = `Written by ${question.agent}, not checked`;
+    $("words").firstElementChild.textContent = fill(T.written_by, { name: question.agent });
     $("words").lastElementChild.textContent = question.words ?? "";
   }
   $("refuse").disabled = left === 0;
   $("allow").disabled = left === 0 || performance.now() < allowFrom;
-  setText("left", `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left. No answer means no.`);
+  setText("left", fill(T.left, { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` }));
   if (isNew) $("refuse").focus();
 }
 
@@ -254,31 +262,43 @@ async function decide(allow) {
     // Said below.
   }
   $("error").hidden = false;
-  setText("error", "Your answer did not arrive, so nothing was allowed.");
+  setText("error", T.not_answered);
 }
 
 $("refuse").addEventListener("click", () => decide(false));
 $("allow").addEventListener("click", () => decide(true));
 
 const STATES = {
-  queued: "Waiting",
-  sent: "Sent",
-  not_sent: "Not sent",
-  partly_sent: "Partly sent",
-  unknown: "May have arrived",
+  queued: T.queued,
+  sent: T.sent,
+  not_sent: T.not_sent,
+  partly_sent: T.partly_sent,
+  unknown: T.unknown,
 };
+
+const PLACES = [
+  [T.top_left, T.top, T.top_right],
+  [T.at_left, T.middle, T.at_right],
+  [T.bottom_left, T.bottom, T.bottom_right],
+];
+
+/** Where the mark on the picture is, for whoever does not see it. */
+function place({ x, y }) {
+  const third = (part) => Math.min(2, Math.max(0, Math.floor(part * 3)));
+  return PLACES[third(y)][third(x)];
+}
 
 function describe(event) {
   switch (event.type) {
-    case "input.tap": return "Tap";
-    case "input.scroll": return "Scroll";
-    case "input.swipe": return "Swipe";
-    case "input.key": return "Press a key or button";
-    case "input.open": return "Open app";
-    case "input.text": return `Type ${event.length} ${event.length === 1 ? "character" : "characters"}`;
-    case "input.batch": return `${event.steps} ${event.steps === 1 ? "step" : "steps"} at once`;
-    case "control.taken": return "You took control";
-    case "control.returned": return "You gave control back";
+    case "input.tap": return event.point ? `${T.tap}, ${place(event.point)}` : T.tap;
+    case "input.scroll": return T.scroll;
+    case "input.swipe": return T.swipe;
+    case "input.key": return T.key;
+    case "input.open": return T.open;
+    case "input.text": return event.length === 1 ? T.letter : fill(T.letters, { count: event.length });
+    case "input.batch": return event.steps === 1 ? T.step : fill(T.steps, { count: event.steps });
+    case "control.taken": return T.took;
+    case "control.returned": return T.gave;
     default: return null;
   }
 }
@@ -319,6 +339,7 @@ function row(event, running) {
     const part = document.createElement(tag);
     part.textContent = text;
     item.append(part);
+    return part;
   };
   const time = new Date(event.at).toLocaleTimeString("en-GB");
   add("span", describe(event));
@@ -327,15 +348,19 @@ function row(event, running) {
     add("small", time);
     return item;
   }
-  const state = event.state === "queued" && event.input === running ? "Sending" : STATES[event.state] ?? "";
-  add("span", event.times > 1 ? `${state}, ${event.times} times` : state);
+  const state = event.state === "queued" && event.input === running ? T.sending : STATES[event.state] ?? "";
+  add("span", event.times > 1 ? fill(T.times, { state, count: event.times }) : state);
   const name = now.names[event.app];
   const app = name ? `${name} (${event.app})` : event.app;
   add("small", [app, who(event)].filter(Boolean).join(", "));
   add("small", time);
   if (["not_sent", "partly_sent", "unknown"].includes(event.state)) {
     item.classList.add("odd");
-    if (event.reason) add("small", event.reason === "taken_over" ? "You took control" : event.reason);
+    if (event.reason) {
+      const why = add("small", event.reason === "taken_over" ? T.took : event.reason);
+      // A few reasons are only in English, and need an English voice.
+      if (!/[가-힣]/.test(why.textContent)) why.lang = "en";
+    }
   }
   return item;
 }
@@ -367,25 +392,27 @@ function showMarks() {
 // --- The picture ---
 
 const HIDDEN = {
-  password: "A login is running, so the screen is not shown here until it has ended.",
-  protected: "You protect the app that is in front, so it is not shown here.",
-  undated: "Since the last login, only pictures that say when they were made are shown here. The iPhone does not say it now.",
-  switcher: "The app switcher may be open. It can show protected apps, so it is not shown here. An agent can open an app to leave it.",
-  unclear: "ohand cannot tell which app is in front. It could be a protected one, so it is not shown here.",
-  not_connected: "ohand connects to the iPhone once you give control back.",
+  password: T.password,
+  protected: T.protected,
+  undated: T.undated,
+  switcher: T.switcher,
+  unclear: T.unclear,
+  not_connected: T.not_connected,
 };
 
 function showPicture() {
   const none = isOver
-    ? "The page is closed."
+    ? T.closed
     : now.has_picture
       ? HIDDEN[now.hidden] ?? ""
-      : "ohand cannot show the screen of a real iPhone yet. Everything else here works.";
+      : T.no_picture;
   $("nothing").hidden = !none;
   setText("nothing", none);
+  // It is behind these words then.
+  $("video").ariaHidden = $("still").ariaHidden = String(Boolean(none));
   $("late").hidden = isOver || !now.is_late;
   $("note").hidden = canPlay !== false || !now.has_picture;
-  setText("note", "This browser cannot play the iPhone's video, so the picture changes every 3 seconds. Chrome and Safari play it.");
+  setText("note", T.stills);
 }
 
 /** Splits a stream into frames: a byte for key frames, four for the length. */

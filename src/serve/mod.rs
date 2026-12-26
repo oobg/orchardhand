@@ -27,6 +27,7 @@ pub mod live;
 pub(crate) mod login;
 mod names;
 mod notes;
+pub mod numbers;
 pub(crate) mod private;
 pub mod shortcut;
 pub mod state;

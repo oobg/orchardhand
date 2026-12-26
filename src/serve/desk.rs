@@ -1326,7 +1326,7 @@ at most 5 minutes after you opened it, or within 5 minutes after the user gave c
 and `ohand give`";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped in this app, and nothing \
 while the user types. Ask the user to do the rest";
-const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
+pub(super) const HELD: &str = "The iPhone did not confirm that the finger or key was lifted";
 const LEFT: &str = "your connection ended before you learned what your last action did. Take a new screenshot or read \
                     the screen first";
 const CHANGED: &str =
@@ -1796,6 +1796,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 )
                 .with_vault(self.vault.clone())
                 .agreeing_within(AGREEING)
+                .ending_after(self.limits.last_letter)
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
@@ -3107,6 +3108,12 @@ pub fn for_owner(why: &str) -> String {
         Some(format!("{owner} {rest}").trim_end().to_owned())
     });
     said.unwrap_or_else(|| why.to_owned())
+}
+
+/// Every reason that [`for_owner`] has words for.
+#[cfg(test)]
+pub fn said_to_the_owner() -> impl Iterator<Item = &'static str> {
+    FOR_OWNER.iter().map(|(_, owner)| *owner)
 }
 
 fn result_name(answer: &Answer) -> String {

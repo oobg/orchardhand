@@ -41,6 +41,8 @@ approve anything. The invitation lets in **one agent, once, within 10 minutes**.
   address, so that no names are in the log.
 - `ohand invite --only see` or `--only control` gives only one of the [permissions](#connect-an-agent-without-an-invitation).
 - `ohand invite --name <name>` sets the name in `ohand connections` and the activity log.
+- Each agent has a short number for `ohand disconnect`. It keeps that number, and no other agent ever gets it. The ID
+  works too. `ohand` says the name of the agent before it disconnects it.
 - `ohand disconnect --all` also ends invitations that nobody has used.
 - An app that opens a login page by itself can use the invitation there: choose **I have an invitation**. The browser and
   the app both need the certificate for that. The page shows which app asks, where the login goes and what it allows.
@@ -118,8 +120,8 @@ They work on local files, so nothing on the network, including MCP, can use them
 ohand invite                         # let one agent in; --text only prints the text for it
 ohand certificate                    # show the address and the certificate's fingerprint
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
-ohand connections                    # list agents and their IDs
-ohand disconnect <ID>                # or --all, which also ends logins that are going on
+ohand connections                    # list agents with their numbers and IDs
+ohand disconnect 1                   # by the number or the ID, or --all, which also ends logins that are going on
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default
@@ -223,9 +225,31 @@ The page shows what agents do, what waits, and two buttons that take and return 
 sent have a list of their own and are counted there. The red line around the screen
 moves while an agent works. The page stores no pictures. The [activity log](#activity-log) works as before.
 
-Screen readers hear when control, the connection or the reason for a missing picture changes, but not every pause of an
-agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
+The page is in Korean when that is the language of the computer that runs `ohand serve`, and in English otherwise. A few
+reasons why one of your own commands was not sent are only in English.
+
+Screen readers hear when control changes, when the iPhone is out of reach for 10 seconds or back, and why there is no
+picture if that stays so for 3 seconds. They do not hear every pause of an agent. If something may still be held down on the iPhone, the page says so and how to clear it, also after you gave
 control back. This was not tried with a real screen reader yet.
+
+Nothing is shown only by a color or by something that moves:
+
+| What you see | The same as text | The same as sound |
+| --- | --- | --- |
+| The red line moves: an agent works | The title of the page says who, and the list below **Now** says what | `ohand events --speak` tells what an agent did, about a second after it ended |
+| The red line stands still: a question to you | The title, and the question with its buttons | The page moves to the question, so a screen reader reads it. `ohand serve` does not ask anything yet |
+| No red line: nobody works, or you have control | The title of the page | The page and `ohand events --speak`, only when control changes |
+| A gray picture: no connection to `ohand` | The title says so, and that the picture is old | The page, after 3 seconds |
+| A circle: where something was tapped, open while it is sent | The list says the part of the screen, such as "Tap, top left", and "Sending" or "Sent" | Not where. `ohand events --speak` says "An agent tapped." |
+| A red entry: not sent, only in part, or unclear | The entry says that, and why when it is known | `ohand events --speak`, about a second later and without the reason |
+| A green entry: you took or gave control | The entry says that | The page and `ohand events --speak`, at once |
+| A pale button: it does nothing now | The title says who has control | A screen reader says that it is not available |
+
+The page does not say each time that an agent begins or pauses, because that would never end. For that, let
+`ohand events --speak` run.
+
+In the terminal, colors only repeat what the words say. The one exception is the QR code of an invitation: `a` tells the
+same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothing of its own while an agent works.
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 

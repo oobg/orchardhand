@@ -443,6 +443,9 @@ pub struct Limits {
     pub unproven_keys: usize,
     /// From the last letter until the keyboard may go away.
     pub key_rest: Duration,
+    /// From the last letter of a password until its login is over. An iPhone may show that
+    /// letter for a moment, before it is a dot too.
+    pub last_letter: Duration,
     /// Around spaces.
     pub space_gap: Duration,
     /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
@@ -508,6 +511,7 @@ impl Default for Limits {
             keys_ahead: 8,
             unproven_keys: 30,
             key_rest: ms(500),
+            last_letter: ms(2000),
             space_gap: ms(25),
             caps_gap: ms(400),
             switch_gap: ms(400),
