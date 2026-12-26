@@ -775,6 +775,26 @@ pub(crate) mod tests {
         until(|| (feed.listeners() == heard.len()).then_some(())).await;
     }
 
+    #[test]
+    fn what_often_happens_has_places_of_its_own() {
+        let feed = Feed::new(temporary().dir(), CancellationToken::new());
+        let [mut rare, mut often] = feed.listen_for_hooks();
+        for kind in [Kind::Taken, Kind::Returned, Kind::Lost, Kind::Reused] {
+            feed.tell(kind);
+            assert_eq!(rare.try_recv().unwrap().kind, kind);
+        }
+        for kind in [
+            Kind::AppChanged,
+            Kind::ScreenChanged,
+            Kind::OrientationChanged,
+            Kind::ScreenState,
+        ] {
+            feed.tell(kind);
+            assert_eq!(often.try_recv().unwrap().kind, kind);
+        }
+        assert!(rare.is_empty() && often.is_empty());
+    }
+
     #[tokio::test]
     async fn a_slow_hook_for_the_screen_holds_up_no_other_and_gets_only_the_newest() {
         let store = temporary();

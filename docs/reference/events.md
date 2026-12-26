@@ -20,6 +20,7 @@ There are four ways to hear what happens, besides the Rust module:
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app or the Home Screen came to the front | [While the iPhone tells](#what-the-iphone-tells) |
 | `screen.changed` | Something on the screen changed, in an app that is not protected | [While the iPhone tells](#what-the-iphone-tells) |
+| `orientation.changed` | The screen turned | [When something reads the screen](#orientation) |
 | `phone.locked` | The iPhone was locked | [While the iPhone tells](#what-the-iphone-tells) |
 | `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | While there is a connection |
 
@@ -65,9 +66,9 @@ A hook gets the event as one line of JSON on its standard input:
   `XDG_RUNTIME_DIR`, which `notify-send` needs. On Windows it gets `Path` and the usual system and user folders.
 - At most 6 hooks run at the same time, and each is ended after 10 seconds. There can be 20.
 - **A slow hook for the screen holds up no other.** At most 2 of the 6 are for `app.changed`, `screen.changed`,
-  `screen.state` and `phone.locked`. While such a hook runs, it is not started again. When it ends, it only gets the newest
-  event that came meanwhile, so a gap in `seq` is normal. The other 4 places are for all other events, and each of those
-  events starts its hooks.
+  `screen.state`, `orientation.changed` and `phone.locked`. While such a hook runs, it is not started again. When it ends, it
+  only gets the newest event that came meanwhile, so a gap in `seq` is normal. The other 4 places are for all other events,
+  and each of those events starts its hooks.
 - When a hook ends, everything that it started is ended too. The same happens when `ohand serve` stops or its terminal is
   closed. On macOS and Linux, a program that leaves the process group of the hook goes on. When `ohand` is killed with
   `SIGKILL` there, running hooks go on too.
@@ -109,11 +110,29 @@ for them.
   does not say what changed, and a small change can be missed. A screen that never stops moving gives only one.
 - A command that finds the connection lost says so itself. A hook for `control.lost` may not run then, because the
   connection of the commands can end before the 10 seconds are over. `ohand wait` and `ohand serve` still tell it.
+- **An iPhone that answers but does not let `ohand` in is not lost**, for example while it stays locked after a restart. After 10
+  seconds without a connection, a wait for `control.lost` then ends at once with `unknown`, and no hook runs.
 
 **How it was tested:** only with a pretend iPhone.
 
-- **An iPhone that answers but does not let `ohand` in is not lost**, for example while it stays locked after a restart. After 10
-  seconds without a connection, a wait for `control.lost` then ends at once with `unknown`, and no hook runs.
+## Orientation
+
+```json
+{"v":1,"seq":9,"at":"2026-01-02T03:04:05.678Z","type":"orientation.changed","from":"portrait","to":"landscape_left"}
+```
+
+`from` and `to` are `portrait`, `landscape_left`, `landscape_right` or `upside_down`, as in [`ohand state`](state.md#json).
+
+- **It comes only when a command or an agent reads the screen**, such as `ohand screen` without `--image`. `ohand` does not ask
+  the iPhone for it otherwise. So it can be late, and a turn there and back between two readings is missed.
+- A wait for it never says `timed_out`. Without the event it ends with `unknown`.
+- The first orientation that is known is no event. The same after you had control, or changed the protected apps.
+- It is not told in a protected app, nor in one that somebody [logged in](../serve.md#logins) to. **Unlike `screen.changed`, the
+  agent that logged in does not get it there either**, but it sees `orientation` in the state. In the next app, `from` is
+  what was told before the hidden one.
+- Taps and swipes in landscape are still refused with `landscape`.
+
+**How it was tested:** only with a pretend iPhone. Which way `landscape_left` is on a real one was not checked.
 
 ## One element
 

@@ -1701,6 +1701,7 @@ async fn assert_closed(both: &Both, who: &Tokens) {
     let screen = &status["structuredContent"]["screen"];
     assert_eq!(screen["app"], "hidden", "{status}");
     assert_eq!(screen["keyboard"], "unknown", "{status}");
+    assert_eq!(screen["orientation"], "unknown", "{status}");
     assert!(status.to_string().contains("ohand vault share"), "{status}");
     assert!(!status.to_string().contains(APP), "{status}");
     assert_eq!(both.server.phone.actions(), before);
@@ -2080,4 +2081,85 @@ async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
     assert!(!tell(&other, None, 2).await);
     // That another app is there now is news for everybody.
     assert!(tell(&other, Some(MAPS_APP), 30).await);
+}
+
+/// Over the whole way from a reading to the agents.
+#[tokio::test]
+async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in_to() {
+    use crate::control::tree::Orientation::{self, LandscapeLeft, LandscapeRight, Portrait};
+    let both = with_agent(Pretend::new(Duration::ZERO)).await;
+    protect_nothing(&both);
+    let other = another(&both);
+    let mine = &both.server.tokens;
+    let rules = Rules::in_folder(both.dir.clone());
+    let following = crate::cli::arrivals::follow(
+        both.desk.screen_memory(),
+        rules,
+        both.desk.logins().clone(),
+        both.server.feed.clone(),
+    );
+    let _following = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(following));
+    let reads = async |orientation: Orientation| {
+        both.server.phone.shows(RawTree {
+            orientation: Some(orientation),
+            ..sign_in()
+        });
+        let read = call(&both, mine, "iphone_read_screen", json!({})).await;
+        assert_ne!(read["isError"], true, "{read}");
+        sleep(Duration::from_millis(500)).await;
+    };
+    // What both agents hear of the next reading.
+    let hear = async |orientation: Orientation, seconds: u32| {
+        let before = both.server.feed.listeners();
+        let asked = json!({ "event": "orientation.changed", "seconds": seconds });
+        let (one, two, ()) = tokio::join!(
+            call(&both, mine, "iphone_wait_event", asked.clone()),
+            call(&both, &other, "iphone_wait_event", asked.clone()),
+            async {
+                wait_while!(both.server.feed.listeners() < before + 2);
+                reads(orientation).await;
+            }
+        );
+        [one, two].map(|heard| {
+            let event = &heard["structuredContent"]["event"];
+            let way = |name: &str| event[name].as_str().unwrap_or("-").to_owned();
+            format!("{} {}", way("from"), way("to"))
+        })
+    };
+    let state = async |who: &Tokens| {
+        let status = call(&both, who, "iphone_status", json!({})).await;
+        let screen = &status["structuredContent"]["screen"];
+        screen["orientation"].as_str().unwrap().to_owned()
+    };
+    reads(Portrait).await;
+    let told = "portrait landscape_left";
+    assert_eq!(hear(LandscapeLeft, 30).await, [told, told]);
+    assert_eq!(state(&other).await, "landscape_left");
+
+    // In landscape no password is typed.
+    reads(Portrait).await;
+    let login = agent_logs_in(&both).await;
+    assert_eq!(login["structuredContent"]["outcome"], "sent", "{login}");
+    assert_eq!(hear(LandscapeRight, 3).await, ["- -", "- -"]);
+    assert_eq!(state(mine).await, "landscape_right");
+    assert_eq!(state(&other).await, "unknown");
+
+    // Nothing in the next app says how it was in that one.
+    let mut heard = both.server.feed.listen();
+    both.server.phone.shows(RawTree {
+        orientation: Some(LandscapeLeft),
+        ..sign_in()
+    });
+    goes_to(&both, MAPS_APP).await;
+    let read = call(&both, &other, "iphone_read_screen", json!({})).await;
+    assert_ne!(read["isError"], true, "{read}");
+    sleep(Duration::from_millis(500)).await;
+    let mut turns = Vec::new();
+    while let Ok(notice) = heard.try_recv() {
+        if notice.kind == crate::notices::Kind::OrientationChanged {
+            let told = json!(notice);
+            turns.push((told["from"].clone(), told["to"].clone()));
+        }
+    }
+    assert_eq!(turns, [(json!("portrait"), json!("landscape_left"))]);
 }

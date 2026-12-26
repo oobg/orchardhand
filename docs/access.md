@@ -101,7 +101,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 | Permission | Allows |
 | --- | --- |
-| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed` and `phone.locked` |
+| See the screen (`iphone.read`) | status, screenshot, reading the screen as text, short names, waiting for `screen.state`, `app.changed`, `screen.changed`, `orientation.changed` and `phone.locked` |
 | Control (`iphone.control`) | tap, scroll, type, open apps |
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
@@ -254,7 +254,8 @@ same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothin
 
 > **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
 
-- **The video of a real iPhone was only tried in Chrome**, with one iPhone, and not in Safari. `--fake` shows a pretend one.
+- **The video of a real iPhone was tried in Chrome and Safari on a Mac**, with one iPhone 13 Pro Max, and not in other
+  browsers. `--fake` shows a pretend one.
 - When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
   address.
 - The iPhone sends its screen for as long as the page is open, also while no agent works. That needs battery and data.
