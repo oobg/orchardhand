@@ -62,6 +62,14 @@ enum Break {
 
 type Then = fn(&mut Phone);
 
+/// One call can take the same time whether it returns a tree or no data.
+struct SlowRead {
+    number: usize,
+    quick: bool,
+    elapsed: Duration,
+    no_data: bool,
+}
+
 struct Phone {
     connected_at: Vec<Instant>,
     /// Answers to the next connections. When empty, connecting works.
@@ -95,6 +103,7 @@ struct Phone {
     /// What reading the screen as text gives, and what happens meanwhile.
     tree: Result<RawTree, Unread>,
     trees_read: usize,
+    slow_read: Option<SlowRead>,
     /// On so many connections from now on, the first reading never ends.
     endless: usize,
     /// It did not on this connection.
@@ -672,13 +681,26 @@ impl Device for Line {
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         let phone = self.0.clone();
         Box::pin(async move {
-            let delay = phone.lock().unwrap().read_delay;
+            let (delay, no_data) = {
+                let mut p = phone.lock().unwrap();
+                let number = p.trees_read + 1;
+                match p.slow_read.take_if(|read| read.number == number) {
+                    Some(read) => {
+                        assert_eq!(quick, read.quick);
+                        (read.elapsed, read.no_data)
+                    }
+                    None => (p.read_delay, false),
+                }
+            };
             sleep(delay).await;
             let mut p = phone.lock().unwrap();
             if p.is_stuck {
                 return Err(Unread::CleanupUnconfirmed);
             }
             p.trees_read += 1;
+            if no_data {
+                return Err(Unread::NoData(Duration::from_secs(8)));
+            }
             if let Some(change) = p.during_tree.take() {
                 change(&mut p);
             }
@@ -985,6 +1007,7 @@ fn phone() -> Shared {
             ..RawTree::default()
         }),
         trees_read: 0,
+        slow_read: None,
         endless: 0,
         is_stuck: false,
         during_tree: None,
@@ -11397,6 +11420,69 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert!(why.is_none_or(|why| notes[0].contains(why)), "{notes:?}");
         // Only the keyboard goes away, so the next tap does not have to wait.
         assert!(at(&phone).armed && !at(&phone).has_keys);
+    }
+}
+
+// The durations in #393 cover the whole call, including cleanup. They do not
+// tell us whether a tree arrived. Try both answers for each call separately.
+#[tokio::test(start_paused = true)]
+async fn a_slow_matching_tree_keeps_the_keyboard_connected_but_no_data_causes_a_retry() {
+    for no_data in [false, true] {
+        let (phone, control, typed) = before_a_text_by_reading(true).await;
+        // After the caller's reading and the check with the on-screen keyboard.
+        at(&phone).slow_read = Some(SlowRead {
+            number: 3,
+            quick: false,
+            elapsed: Duration::from_millis(8028),
+            no_data,
+        });
+        let report = control.type_read(typed).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        assert_eq!(written(&phone), "가");
+        assert_eq!(key_presses(&phone), 4); // Two keys, down and up.
+        let p = at(&phone);
+        assert!(p.slow_read.is_none());
+        assert_eq!(p.times_armed, if no_data { 2 } else { 1 });
+        assert_eq!(p.trees_read, if no_data { 6 } else { 4 });
+        if no_data {
+            assert_eq!(p.released_after.first(), Some(&0));
+            assert_eq!(
+                p.notes,
+                ["connects the keyboard twice: the screen was not read"]
+            );
+        } else {
+            assert!(p.notes.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_check_after_typing_never_repeats_the_text() {
+    for no_data in [false, true] {
+        let (phone, control, typed) = before_a_text_by_reading(true).await;
+        at(&phone).slow_read = Some(SlowRead {
+            number: 4,
+            quick: true,
+            elapsed: Duration::from_millis(8034),
+            no_data,
+        });
+        let report = control.type_read(typed).await;
+        let verdict = report.typed.unwrap().verdict;
+        assert_eq!(report.outcome, Outcome::Sent);
+        if no_data {
+            assert_eq!(verdict, Verdict::NotCompared);
+            assert_eq!(report.reason, Some(Reason::NotConfirmed));
+        } else {
+            assert_eq!(verdict, Verdict::Exact);
+            assert_eq!(report.reason, None);
+        }
+        assert_eq!(written(&phone), "가");
+        assert_eq!(key_presses(&phone), 4);
+        let p = at(&phone);
+        assert!(p.slow_read.is_none());
+        assert_eq!((p.times_armed, p.trees_read), (1, 4));
+        assert!(p.notes.is_empty());
     }
 }
 
