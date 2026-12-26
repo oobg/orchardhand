@@ -1154,6 +1154,10 @@ const CUT_OFF: f64 = 20.0;
 /// Its pages scroll below its own bars, and cannot come over them. In another app, a page
 /// may lie over the buttons of the app.
 const SAFARI: &str = "com.apple.mobilesafari";
+const MAPS: &str = "com.apple.Maps";
+/// The list in Maps began 16 points above the search field, and ended 8 points above the
+/// bottom of the screen.
+const AROUND_SEARCH: f64 = 24.0;
 /// Frames may miss each other by so many points. On an iPhone, the last row of keys ended a
 /// third of a point below what is around all keys.
 const ROUNDING: f64 = 1.0;
@@ -1546,6 +1550,9 @@ impl Tree {
         if is_in_safari && other.is_web() && !tapped.is_web() {
             return true;
         }
+        if self.is_list_in_maps(other) && self.is_in_search_bar(tapped) {
+            return true;
+        }
         let is_control = matches!(tapped.kind, Kind::Button | Kind::Key);
         let (Some(below), Some(above)) = (other.frame, tapped.frame) else {
             return false;
@@ -1562,6 +1569,49 @@ impl Tree {
             Kind::Unknown => self.is_keyboard(other, below) || self.is_cut_off(below, above),
             _ => false,
         }
+    }
+
+    /// The search field of Maps lies over the list of what was found. That list is one
+    /// element, from a little above the field to the bottom of the screen. Elsewhere the
+    /// same may be a dialog, so this is only for Maps.
+    fn is_list_in_maps(&self, list: &Element) -> bool {
+        let field = self.search_field().and_then(|field| field.frame);
+        let (Some(frame), Some(field), Some(height)) = (list.frame, field, self.screen.height)
+        else {
+            return false;
+        };
+        let is_plain = list.kind == Kind::Unknown && list.raw.bits.iter().all(|bit| *bit == PLAIN);
+        let begins = field.y - frame.y;
+        let ends = height - (frame.y + frame.height);
+        self.app.bundle_id.as_deref() == Some(MAPS)
+            && is_plain
+            && frame.holds(field)
+            && begins <= AROUND_SEARCH
+            && ends <= AROUND_SEARCH
+    }
+
+    /// The search field, or a button in it or beside it.
+    fn is_in_search_bar(&self, tapped: &Element) -> bool {
+        let Some(field) = self.search_field() else {
+            return false;
+        };
+        let is_beside = |button: Frame, field: Frame| {
+            button.y + ROUNDING >= field.y
+                && button.y + button.height <= field.y + field.height + ROUNDING
+        };
+        tapped.id == field.id
+            || tapped.kind == Kind::Button
+                && tapped
+                    .frame
+                    .zip(field.frame)
+                    .is_some_and(|(button, field)| is_beside(button, field))
+    }
+
+    /// The only one there is.
+    fn search_field(&self) -> Option<&Element> {
+        let is_one = |e: &&Element| e.kind == Kind::SearchField;
+        let mut fields = self.elements.iter().filter(is_one);
+        fields.next().filter(|_| fields.next().is_none())
     }
 
     /// Whether this is a part of a list, narrower than the screen, that goes on above it or
@@ -1844,6 +1894,8 @@ fn percent_of(text: &str) -> Option<f64> {
     (0.0..=100.0).contains(&number).then_some(number)
 }
 
+/// Everything on a screen had this trait, whatever it was.
+const PLAIN: u32 = 33;
 const DISABLED: u64 = 1 << 8;
 const ADJUSTABLE: u64 = 1 << 12;
 const FOCUSED: u64 = 1 << 21;
@@ -2872,6 +2924,49 @@ mod tests {
         assert!(!taps(Some(SAFARI), vec![bar(&[BUTTON]), below]));
         let own = placed(&[BUTTON], Some("Ask"), [16.0, 854.0, 396.0, 64.0]);
         assert!(!taps(Some(SAFARI), vec![own, bar(&[FIELD])]));
+    }
+
+    /// As measured after a search in Maps.
+    #[test]
+    fn the_search_field_of_maps_lies_over_the_list_of_results() {
+        const LIST: [f64; 4] = [8.0, 472.0, 412.0, 446.0];
+        let bar = || {
+            [
+                placed(&[10, 18, 33, 37], None, [23.0, 488.0, 331.0, 42.0]),
+                placed(&[BUTTON, 33], Some("Close"), [358.0, 488.0, 42.0, 42.0]),
+                placed(&[BUTTON, 33], Some("Share"), [358.0, 600.0, 42.0, 42.0]),
+            ]
+        };
+        let taps = |app: &str, over: Vec<RawElement>| {
+            let raw = RawTree {
+                size: Some((428.0, 926.0)),
+                orientation: Some(Orientation::Portrait),
+                ..raw(bar().into_iter().chain(over).collect())
+            };
+            let tree = Tree::new(raw, false, Some(&Front::App(app.into())));
+            [0, 1, 2].map(|i| tree.point_of(&tree.elements[i]).is_ok())
+        };
+        let list = |frame| placed(&[33], Some("Results"), frame);
+        assert_eq!(taps(MAPS, vec![]), [true; 3]);
+        // What is further down in the list may be under something.
+        assert_eq!(taps(MAPS, vec![list(LIST)]), [true, true, false]);
+        assert_eq!(taps("com.example.maps", vec![list(LIST)]), [false; 3]);
+        for over in [
+            // It begins far above the field, or does not go on to the bottom.
+            list([8.0, 400.0, 412.0, 518.0]),
+            list([8.0, 472.0, 412.0, 200.0]),
+            // Something that can take the tap, or another kind of thing.
+            placed(&[BUTTON, 33], Some("Results"), LIST),
+            placed(&[6, 33], Some("Results"), LIST),
+            placed(&[33, 40], Some("Results"), LIST),
+        ] {
+            assert_eq!(taps(MAPS, vec![over]), [false; 3]);
+        }
+        // Something else over it as well, or a second field.
+        let both = vec![list(LIST), list([0.0, 480.0, 428.0, 60.0])];
+        assert_eq!(taps(MAPS, both), [false, false, false]);
+        let second = placed(&[10, 18, 33], None, [23.0, 700.0, 331.0, 42.0]);
+        assert_eq!(taps(MAPS, vec![list(LIST), second])[..2], [false; 2]);
     }
 
     #[test]

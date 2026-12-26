@@ -163,17 +163,22 @@ fn put(
     save().map_err(|e: io::Error| Error::Invalid(format!("cannot save: {e}")))
 }
 
+/// Opens this file to lock it. What is in it does not matter.
+pub(super) fn open_lock(dir: &Path, file: &str) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(dir.join(file))
+}
+
 /// Keeps other processes from changing the file with this name, until it is dropped.
 /// Whoever only reads it needs no lock, because of [`replace`].
 pub fn lock(dir: &Path, name: &str) -> Result<fs::File> {
     let failed = |e: io::Error| Error::Invalid(format!("cannot lock {name}: {e}"));
     let open = || {
         secure(dir)?;
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(dir.join(format!("{name}.lock")))
+        open_lock(dir, &format!("{name}.lock"))
     };
     let file = open().map_err(failed)?;
     let until = Instant::now() + LOCK;
