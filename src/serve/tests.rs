@@ -2892,6 +2892,23 @@ async fn an_agent_picks_by_number_and_gets_the_next_list() {
 }
 
 #[tokio::test]
+async fn a_short_list_says_when_several_fit_the_goal_equally_well() {
+    const LINE: &str = "0 none of these\n(1 and 2 fit the goal equally well)\n";
+    let server = start(recipes("Secret recipes")).await;
+    let list = choices(&server, "secret").await;
+    let text = list["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(LINE), "{text}");
+    let pick = json!({ "pick": 1, "screen": screen_in(&list), "answer": "choices" });
+    let picked = result(server.call("iphone_tap", pick)).await;
+    assert_eq!(picked["structuredContent"]["outcome"], "sent", "{picked}");
+    assert!(read_after(&picked).unwrap().contains(LINE), "{picked}");
+    for goal in ["", "weather", "secret recipes"] {
+        let list = choices(&server, goal).await;
+        assert!(!list.to_string().contains("equally well"), "{list}");
+    }
+}
+
+#[tokio::test]
 async fn every_action_can_answer_with_a_short_list() {
     let server = start(recipes("Recipes")).await;
     let list = |answer: &Value| read_after(answer).unwrap().to_owned();
