@@ -1620,6 +1620,9 @@ impl<C: Connect> Worker<C> {
                 "the iPhone sent a broken image".into(),
             )));
         }
+        if let Some(film) = &self.film {
+            film.has_size_of(&image);
+        }
         self.look_after = None;
         self.captures += 1;
         let id = ShotId(self.captures);
