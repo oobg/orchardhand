@@ -14,8 +14,8 @@ use crate::{
 const PICTURES: usize = 3;
 
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
-pub const NO_CAPTURE: &str = "a batch that taps, types or scrolls needs the number of your newest screenshot as `capture`. \
-     Take one with iphone_screenshot";
+pub const NO_CAPTURE: &str = "without `capture`, the number of your newest screenshot, a batch has to begin with a tap by \
+     name or with opening an app, and cannot tap a point or scroll";
 
 const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
@@ -121,6 +121,14 @@ impl Move {
             Self::Home => matches!(before, Front::App(_)),
             _ => false,
         }
+    }
+
+    /// Whether it only waits, so that the next one decides whether the screen fits.
+    fn is_wait(&self) -> bool {
+        matches!(
+            self,
+            Self::WaitFor { .. } | Self::WaitForNamed { .. } | Self::Pause(_)
+        )
     }
 
     /// Whether the agent has to have seen where it goes.
@@ -393,6 +401,22 @@ impl Gate for Guard {
     }
 }
 
+/// Whether nothing in it is at a point, and the text of the screen or the app that it opens
+/// says whether the first step fits. Then nobody needs a picture, as for `ohand run`.
+fn is_by_name(steps: &[Move]) -> bool {
+    let first = steps.iter().find(|step| !step.is_wait());
+    let fits = |step: &Move| {
+        let leaves = matches!(step, Move::Home | Move::Back);
+        leaves
+            || matches!(
+                step,
+                Move::TapNamed { .. } | Move::Open(_) | Move::Follow(..)
+            )
+    };
+    let is_blind = |step: &Move| matches!(step, Move::Tap { .. } | Move::Scroll(_));
+    first.is_some_and(fits) && !steps.iter().any(is_blind)
+}
+
 impl Hands<'_> {
     pub(super) async fn batch(
         &mut self,
@@ -427,7 +451,7 @@ impl Hands<'_> {
         if pictures > 0 || steps.iter().any(is_named) {
             self.access.permit(run.caller, Need::Look)?;
         }
-        if capture.is_none() && steps.iter().any(Move::needs_look) {
+        if capture.is_none() && steps.iter().any(Move::needs_look) && !is_by_name(steps) {
             return Err(NO_CAPTURE.into());
         }
         // From here on, protecting another app ends the batch.

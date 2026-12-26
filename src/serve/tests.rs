@@ -40,6 +40,7 @@ pub(crate) mod invite;
 mod logins;
 mod speed;
 mod times;
+mod typing;
 mod welcome;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -2670,7 +2671,7 @@ async fn a_refusal_says_what_to_do_next() {
             json!({ "direction": "down" }),
             "iphone_screenshot",
         ),
-        ("iphone_enter_text", text, "iphone_screenshot"),
+        ("iphone_enter_text", text, "iphone_read_screen"),
         (
             "iphone_open_app",
             json!({ "app": "Nowhere" }),
@@ -2695,11 +2696,16 @@ async fn a_refusal_says_what_to_do_next() {
     // Agents are still told beforehand that it is needed.
     let tools = result(server.modern(Some(&server.tokens.access), "tools/list", json!({}))).await;
     for tool in tools["tools"].as_array().unwrap() {
-        if ["iphone_scroll", "iphone_enter_text"].contains(&tool["name"].as_str().unwrap()) {
-            let schema = &tool["inputSchema"];
-            let required = schema["required"].as_array().unwrap();
-            assert!(required.contains(&json!("capture")), "{schema}");
-            assert_eq!(schema["properties"]["capture"]["type"], "integer");
+        let schema = &tool["inputSchema"];
+        match tool["name"].as_str().unwrap() {
+            "iphone_scroll" => {
+                let required = schema["required"].as_array().unwrap();
+                assert!(required.contains(&json!("capture")), "{schema}");
+                assert_eq!(schema["properties"]["capture"]["type"], "integer");
+            }
+            // Either of the two ways.
+            "iphone_enter_text" => assert_eq!(schema["required"], json!(["text"])),
+            _ => {}
         }
     }
 }
