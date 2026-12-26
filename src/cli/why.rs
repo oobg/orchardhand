@@ -201,6 +201,9 @@ whys! { ANSWERS:
     SIMILAR_APPS
         "it is not clear which app that is; use a bundle ID from `ohand apps`. Similar names: {0}"
         "어느 앱인지 알 수 없습니다. 이름이 비슷한 앱의 번들 ID를 넣으세요. 비슷한 앱은 이렇습니다. {0}";
+    SAME_HOME_NAME
+        "it is not clear which app that is; use a bundle ID from `ohand apps`. Apps with this name on the Home Screen: {0}"
+        "홈 화면에 이름이 같은 앱이 여러 개 있습니다. 다음 중 원하는 앱의 번들 ID를 넣으세요. {0}";
     OPENED_BEHIND
         "the app was opened and is not in front. Something on the iPhone may be waiting for an answer; look at it with `ohand screen --image`"
         "앱을 열었지만 화면 맨 앞에 나오지 않았습니다. 아이폰에 답을 기다리는 창이 있을 수 있습니다. 아이폰 화면을 확인하세요.";
@@ -556,6 +559,7 @@ mod tests {
             let english = why.english.replace(", and is not", ",{} and is not");
             let english = english.replace("opened and is not", "opened{} and is not");
             let english = english.replace(". Similar", "{}. Similar");
+            let english = english.replace(". Apps with this name", "{}. Apps with this name");
             let english = english.replace(". Answer it", ".{} Answer it");
             for piece in english.split(['{', '}']) {
                 let piece = piece.trim();

@@ -670,7 +670,7 @@ impl Session {
                 continue;
             }
             let mut found = names::exact(&apps, name);
-            let mut what = "Similar names";
+            let mut what = ". Similar names: ";
             if found.is_none() && names::may_be_at_home(name) {
                 // Asked once, and only when it is needed.
                 let home = match &mut home {
@@ -681,7 +681,7 @@ impl Session {
                 };
                 found = names::at_home(&apps, home, name);
                 if found.is_some() {
-                    what = "Apps with this name on the Home Screen";
+                    what = ". Apps with this name on the Home Screen: ";
                 }
             }
             let near = match found.unwrap_or_else(|| names::by_sound(&apps, name)) {
@@ -706,7 +706,8 @@ impl Session {
                 .collect();
             let mut why = Why::from(&Reason::AppChoice(Vec::new()));
             if !near.is_empty() {
-                why.message += &format!(". {what}: {}", near.join(", "));
+                why.message += what;
+                why.message += &near.join(", ");
             }
             return Err(why);
         }
