@@ -1317,7 +1317,7 @@ pub const MORE: &[More] = &[
     More {
         command: "protected guide",
         notes: &[
-            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows, but not change a setting. To undo it, run `ohand protected add com.apple.Preferences`.",
+            "Only the owner runs this. Agents can then open Settings and read the rows that ohand knows. Before you change something there yourself, run `ohand take`. To undo it, run `ohand protected add com.apple.Preferences`.",
         ],
         examples: &["ohand protected guide com.apple.Preferences"],
         ..NONE
@@ -1692,8 +1692,8 @@ const RULES: &str = "\
 - Never repeat a command that ended in `unknown`. Look first. A message could be sent twice.
 - Protected apps: some apps, such as banks, are closed to you. `ohand protected list` names them. Do not open them, do
   not look for a way around it, and tell the owner what you could not do. Where the list says `agents may open it`,
-  you can open the app for the owner, read the rows that ohand knows, and tap those that only open another screen. The
-  owner changes the setting.
+  you can open the app for the owner, read the rows that ohand knows, scroll with `ohand swipe up --screen`, and tap
+  the rows that only open another screen. The owner changes the setting.
 - When the owner pauses control, stop. Do not turn it on again yourself. Afterwards, look again before you go on.
 - Never run `ohand take --checked`. Only the person who has the iPhone can know that nothing is pressed.
 - ohand does not ask before a tap that sends, pays, posts, buys, reserves or deletes. So you ask: do such a tap only when the owner

@@ -8779,6 +8779,52 @@ async fn a_swipe_goes_out_once_for_each_reading() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_swipe_begins_only_where_it_may() {
+    let swipe = |seen: String, direction| SwipeRead {
+        how: Read::default(),
+        seen,
+        direction,
+        wait: Wait::Drawn,
+    };
+    for (direction, tried) in [
+        (Direction::Down, [0.70, 0.66, 0.62, 0.58]),
+        (Direction::Up, [0.35, 0.39, 0.43, 0.47]),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let ask = |last: bool| {
+            let asked = asked.clone();
+            move |_: &Tree, point: Point| {
+                let mut asked = asked.lock().unwrap();
+                asked.push(point.y());
+                last && asked.len() == 4
+            }
+        };
+        let none = control
+            .swipe_read_from(swipe(seen.clone(), direction), ask(false))
+            .await;
+        assert!(matches!(none.reason, Some(Reason::NotPicked(_))));
+        assert_not_sent(&none, &phone);
+        assert!(at(&phone).events.is_empty());
+        let is_about = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let all = std::mem::take(&mut *asked.lock().unwrap());
+        assert!(
+            all.iter().zip(tried).all(|(a, b)| is_about(*a, b)),
+            "{all:?}"
+        );
+        assert_eq!(all.len(), tried.len());
+        // Nothing went out, so the reading still counts.
+        let sent = control
+            .swipe_read_from(swipe(seen, direction), ask(true))
+            .await;
+        assert_eq!(sent.outcome, Outcome::Sent, "{:?}", sent.reason);
+        assert!(is_about(at(&phone).finger.y(), tried[3]));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
     let same: Then = |_| {};
     // The caller did not get this value.
