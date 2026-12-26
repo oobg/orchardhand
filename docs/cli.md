@@ -980,11 +980,13 @@ ohand do weather
 - Agents cannot use them through `ohand serve`.
 
 On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
-in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` brought
+Weather to the front, once, and iOS asked for nothing.
 
 If iOS asks for the location, nothing is pressed. The answer is `ios_asks`, and you answer on the iPhone.
 
-There is no preset for a timer yet. The buttons and the way to set the time in the Clock app were not read on an iPhone yet.
+There is no preset for a timer. In the Clock app of a real iPhone, the wheels for hours, minutes and seconds had no name
+and no value, so `ohand` could not check which time it had set.
 
 ## Links
 
