@@ -755,6 +755,9 @@ lines! {
     DraftSaved
         "Saved. To use it, run `{ohand} do {detail}`."
         "저장했습니다. 쓰려면 `{ohand} do {detail}` 명령을 실행하세요.";
+    TaskRepeated
+        "You did these same steps {detail} times. To keep them as a preset, run `{ohand} skill draft NAME` now."
+        "같은 단계를 {detail}번 했습니다. 프리셋으로 만들려면 지금 `{ohand} skill draft 이름` 명령을 실행하세요.";
     DraftNotSaved
         "Nothing was saved. The draft is still there."
         "아무것도 저장하지 않았습니다. 초안은 그대로 있습니다.";

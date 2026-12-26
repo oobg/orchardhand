@@ -788,6 +788,9 @@ pub struct Answer {
     /// The names of the labs that it used.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub labs: Vec<String>,
+    /// How often this task was done, when it is offered as a preset.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub repeated: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// The calls to the iPhone behind these times.
@@ -826,6 +829,7 @@ impl Answer {
             spot: None,
             glance: None,
             labs: Vec::new(),
+            repeated: None,
             timing: Vec::new(),
             calls: Vec::new(),
             found_by_sound: None,

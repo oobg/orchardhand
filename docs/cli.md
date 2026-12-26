@@ -811,6 +811,10 @@ ohand do family "On my way"
 - **The steps begin at the last `ohand open`**, and only those that were sent count. Going to the Home Screen or locking
   ends the task. If you take control or an agent uses the iPhone in between, the steps are forgotten.
 - A tap at a [named place](#named-places) such as `@chat.new` counts as a tap by name. `@screen.center` is a point.
+- **When you did the same task 3 times, `ohand` says so** right after its last step, once: in the terminal, or as `repeated` in
+  JSON. The same means the same app and the same buttons and fields, whatever you typed. It makes no draft by itself. It only
+  counts tasks that could become a draft, with 2 steps or more, and none that is a preset already. It counts in memory
+  only, so it begins again when the background process has ended, which it does after 30 minutes without a command.
 - **There is no draft if one step cannot be kept.** `ohand` says which step and why, without its name. That is so for a tap
   at a point, a swipe, a key, a step in `ohand run`, a double tap, one of several things with the same name, a field without
   a name, text without
@@ -829,6 +833,8 @@ An agent that uses `ohand serve` can make a draft of its own task with `iphone_d
 
 - **It only gets what it did itself.** Its steps are forgotten when another agent or one of your commands sends an input, and
   when you take control.
+- After the 3rd time, the agent hears that it did the same steps, and that it can make a draft. Each agent is counted for itself, as
+  long as the server runs.
 - It needs both permissions, to see and to control. There is no draft of an app that you protect by then.
 - It sees its new draft once, with the blanks. It cannot see other drafts, accept one, or run a preset.
   When a preset that it can see or any waiting draft has the name, it hears that the name is taken. So it can find out that

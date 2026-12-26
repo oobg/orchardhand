@@ -865,6 +865,7 @@ impl Desk {
         let steps = Steps::default();
         let noted = steps.clone();
         let folder = home.as_ref().map(|(folder, _)| folder.clone());
+        let at = folder.clone();
         let logins = Logins::default();
         let typing = logins.clone();
         std::thread::Builder::new()
@@ -904,7 +905,7 @@ impl Desk {
                         steps: noted,
                         logins: typing,
                         vault,
-                        tasks: Tasks::default(),
+                        tasks: Tasks::in_folder(at),
                     };
                     if worker.access.takes().is_ok_and(|(_, taken)| !taken) {
                         worker.control();
@@ -2876,6 +2877,13 @@ impl Hands<'_> {
         let mut acted = self.outcome(run, report, &front, &then, is_still).await;
         if guided.is_some() && (is_opened || hides_picture) && acted.outcome == Outcome::Sent {
             acted.add(GUIDED);
+        }
+        // A draft needs this permission too.
+        if acted.outcome == Outcome::Sent
+            && self.access.permit(run.caller, Need::Look).is_ok()
+            && let Some(offer) = self.tasks.offer(&task)
+        {
+            acted.add(&offer);
         }
         if let Some((why, found)) = found {
             // A protected app could have come to the front.

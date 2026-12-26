@@ -389,6 +389,13 @@ impl Session {
             answer.reason = Some(why);
         }
         self.steps.note(|trail| trail.command(request, &answer));
+        if request.is_input() && answer.outcome == Ending::Sent {
+            let dir = self.rules.folder();
+            let offers = self
+                .steps
+                .offers(|app, lines| super::own::has(dir, app, lines));
+            answer.repeated = offers;
+        }
         answer.labs = self.labs.take();
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);

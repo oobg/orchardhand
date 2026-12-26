@@ -375,6 +375,15 @@ impl Own {
         saved::replace(&file(dir, name), &saved)
     }
 
+    /// What it types into and taps, without what the owner may have changed: the names of the
+    /// blanks, the questions, and what has to be on the screen.
+    fn does(&self) -> impl Iterator<Item = (bool, (Kind, &str))> {
+        let steps = self.steps.iter();
+        steps
+            .filter(|step| !matches!(step, Step::See { .. }))
+            .map(|step| (matches!(step, Step::Type { .. }), step.wants()))
+    }
+
     pub(super) fn app(&self) -> &str {
         &self.app
     }
@@ -516,6 +525,28 @@ pub fn list(dir: &Path) -> Vec<(String, String)> {
         .iter()
         .map(|name| (name.clone(), about(name)))
         .collect()
+}
+
+/// Whether there is a preset with these steps. The owner may have made some of them ask.
+pub(crate) fn has(dir: &Path, app: &str, lines: &[String]) -> bool {
+    has_one(dir, app, lines, |_, _| true)
+}
+
+/// The same for what agents may know.
+pub(crate) fn has_revealed(dir: &Path, app: &str, lines: &[String]) -> bool {
+    has_one(dir, app, lines, |name, own| {
+        revealed::is_revealed(dir, name, own)
+    })
+}
+
+fn has_one(dir: &Path, app: &str, lines: &[String], counts: impl Fn(&str, &Own) -> bool) -> bool {
+    let Ok(wanted) = Own::read(app, &lines.join("\n")) else {
+        return false;
+    };
+    list(dir).iter().any(|(name, _)| {
+        Own::load(dir, name)
+            .is_ok_and(|own| own.app == app && own.does().eq(wanted.does()) && counts(name, &own))
+    })
 }
 
 /// In seconds since 1970.
@@ -1230,6 +1261,23 @@ mod tests {
             assert!(read(bad).is_err(), "{bad}");
         }
         assert!(Own::read("Notes", good).is_err());
+    }
+
+    #[test]
+    fn the_same_steps_are_known_whatever_the_owner_added() {
+        let store = crate::serve::state::temporary();
+        let dir = store.dir();
+        let text = "see --type text --name=\"Family\"\n\
+                    type {message} --name=\"Message\" --type text_field --keyboard english\n\
+                    tap --ask --type button --name=\"Send\"";
+        Own::read(APP, text).unwrap().save(dir, "mine").unwrap();
+        let typed = r#"type {text1} --type text_field --name="Message" --keyboard english"#;
+        let has = |app, last: &str| has(dir, app, &[typed.into(), last.into()]);
+        let send = r#"tap --type button --name="Send""#;
+        assert!(has(APP, send));
+        assert!(!has("com.example.other", send));
+        assert!(!has(APP, r#"tap --type button --name="Save""#));
+        assert!(!has(APP, r#"type {text2} --type button --name="Send""#));
     }
 
     #[test]

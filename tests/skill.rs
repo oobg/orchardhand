@@ -226,6 +226,75 @@ async fn names_of_another_draft_are_not_offered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_was_done_three_times_is_offered_once() {
+    let (folder, phone) = (Folder::new(), Fake::new());
+    phone.at().tree = Some(page(&[(PERSON, BUTTON), ("Search", BUTTON)]));
+    keep(&folder, &phone, LONG).await;
+    let task = async |last: &[&str]| {
+        done(&folder, &["open", APP]).await;
+        let first = done(&folder, &["tap", "--name", PERSON]).await;
+        assert!(!first.contains("times"), "{first}");
+        done(&folder, &[&["tap", "--name", "Search"], last].concat()).await
+    };
+    for _ in 0..2 {
+        let said = task(&[]).await;
+        assert!(!said.contains("skill draft"), "{said}");
+    }
+    let said = task(&[]).await;
+    assert!(
+        said.contains("these same steps 3 times") && said.contains("skill draft NAME"),
+        "{said}"
+    );
+    assert!(!task(&[]).await.contains("skill draft"));
+    assert!(files_with(&folder.0, &[PERSON, "Search"]).is_empty());
+    // In time for a draft, which nobody made by itself.
+    assert!(skill::list(&folder.0).is_empty());
+    done(&folder, &["skill", "draft", "look"]).await;
+
+    // Another one, for a program. It names no preset that is there.
+    let other = async || {
+        done(&folder, &["open", APP]).await;
+        done(&folder, &["tap", "--name", "Search"]).await;
+        let said = run(&folder, &["tap", "--name", PERSON, "--json"]).await;
+        let answer: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+        answer["repeated"].clone()
+    };
+    assert!(other().await.is_null() && other().await.is_null());
+    assert_eq!(other().await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_the_same_whatever_was_typed() {
+    let (folder, phone) = (Folder::new(), Fake::new());
+    phone.at().tree = Some(page(&[("Message", FIELD | FOCUSED), ("Send", BUTTON)]));
+    keep(&folder, &phone, LONG).await;
+    for (count, typed) in (1..).zip([TYPED, "other", "one more", "again"]) {
+        let mut said = Vec::new();
+        for args in [
+            &["open", APP][..],
+            &["tap", "--name", "Message"],
+            &["screen", "--image", "-"],
+            &["type", typed, "--keyboard", "english"],
+            &["tap", "--name", "Send"],
+            // It ends the task, which counts all the same.
+            &["home"],
+        ] {
+            said.push(
+                done(&folder, args)
+                    .await
+                    .contains("these same steps 3 times"),
+            );
+        }
+        assert_eq!(
+            said,
+            [false, false, false, false, count == 3, false],
+            "{count}"
+        );
+    }
+    assert!(files_with(&folder.0, &[TYPED, "one more"]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_step_without_a_name_makes_no_draft() {
     let (folder, _phone) = chat().await;
     let steps = folder.0.join("steps.txt");

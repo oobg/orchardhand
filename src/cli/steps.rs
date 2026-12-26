@@ -10,7 +10,8 @@
 //! others who send inputs can note their steps too, each in a [`Steps`] of their own.
 
 use std::{
-    collections::VecDeque,
+    collections::{VecDeque, hash_map::RandomState},
+    hash::BuildHasher,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -224,9 +225,76 @@ enum Did {
     Other(&'static str),
 }
 
+/// Three times is no accident any more. Chosen, not measured.
+const OFTEN: u32 = 3;
+/// One tap is no routine.
+const LEAST: usize = 2;
+/// How many tasks are remembered for that.
+const TASKS: usize = 50;
+
+/// Which tasks were done several times, so that one can be offered as a preset. Only in
+/// memory, and only marks that nobody can turn back into names.
+#[derive(Clone, Default)]
+pub(crate) struct Repeated(Arc<Mutex<Counted>>);
+
+#[derive(Default)]
+struct Counted {
+    marks: RandomState,
+    /// The one that was done last comes first.
+    tasks: VecDeque<Task>,
+}
+
+struct Task {
+    mark: u64,
+    count: u32,
+    /// Once is enough.
+    is_offered: bool,
+}
+
+impl Repeated {
+    fn counted(&self) -> MutexGuard<'_, Counted> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This task is over.
+    fn done(&self, task: &Kept) {
+        if task.draft.lines.len() < LEAST {
+            return;
+        }
+        let mut counted = self.counted();
+        let mark = counted
+            .marks
+            .hash_one((&task.draft.app, &task.draft.lines, &task.names));
+        let known = counted.tasks.iter().position(|task| task.mark == mark);
+        let mut task = known
+            .and_then(|at| counted.tasks.remove(at))
+            .unwrap_or(Task {
+                mark,
+                count: 0,
+                is_offered: false,
+            });
+        task.count = task.count.saturating_add(1);
+        counted.tasks.push_front(task);
+        counted.tasks.truncate(TASKS);
+    }
+
+    /// How often it was done with this time, when that is to be said now.
+    fn offers(&self, task: &Kept) -> Option<u32> {
+        let mut counted = self.counted();
+        let mark = counted
+            .marks
+            .hash_one((&task.draft.app, &task.draft.lines, &task.names));
+        let known = counted.tasks.iter_mut().find(|task| task.mark == mark)?;
+        let count = known.count.saturating_add(1);
+        let offers = count >= OFTEN && !std::mem::replace(&mut known.is_offered, count >= OFTEN);
+        offers.then_some(count)
+    }
+}
+
 /// The steps since an app was opened.
 #[derive(Default)]
 pub(crate) struct Trail {
+    repeated: Repeated,
     app: Option<String>,
     steps: Vec<Did>,
     /// An input is under way. It may be given up, and then nobody says how it ended.
@@ -245,7 +313,14 @@ const ELSEWHERE: &str = "a preset stays in one app, and this step does not";
 impl Trail {
     /// These steps are not the whole way any more, because someone else used the iPhone.
     pub fn forget(&mut self) {
-        *self = Self::default();
+        // What was done until then worked, if it can be a draft.
+        if let Ok(task) = self.draft("") {
+            self.repeated.done(&task);
+        }
+        *self = Self {
+            repeated: self.repeated.clone(),
+            ..Self::default()
+        };
     }
 
     /// Right before an input. If nobody says how it ended, the draft knows that too.
@@ -503,6 +578,19 @@ pub struct Kept {
     pub(crate) names: Vec<String>,
 }
 
+impl Kept {
+    /// With the names in them.
+    fn lines(&self) -> Vec<String> {
+        let fill = |line: &String| {
+            let names = self.names.iter().enumerate();
+            names.fold(line.clone(), |line, (at, name)| {
+                line.replace(&quoted(&blank(at)), &quoted(name))
+            })
+        };
+        self.draft.lines.iter().map(fill).collect()
+    }
+}
+
 /// It can end up in a log, so the names stay out.
 impl std::fmt::Debug for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -566,6 +654,22 @@ impl Steps {
         let inner = self.inner();
         let found = inner.tapped.iter().find(|(other, _)| *other == input);
         found.map(|(_, name)| name.clone())
+    }
+
+    /// Counts together with what this user did before.
+    pub fn counting(repeated: &Repeated) -> Self {
+        let steps = Self::default();
+        steps.inner().trail.repeated = repeated.clone();
+        steps
+    }
+
+    /// How often this task was done, right after its last step and only once for each task.
+    /// `has` says whether there is a preset of these steps already.
+    pub fn offers(&self, has: impl FnOnce(&str, &[String]) -> bool) -> Option<u32> {
+        let trail = &self.inner().trail;
+        let task = trail.draft("").ok()?;
+        let count = trail.repeated.offers(&task)?;
+        (!has(&task.draft.app, &task.lines())).then_some(count)
     }
 
     /// A draft of the steps so far, or why there can be none.
@@ -742,6 +846,53 @@ mod tests {
             assert!(said.contains(why), "{at}: {said:?}");
             assert!(!said.contains("Mina"), "{said}");
         }
+    }
+
+    #[test]
+    fn a_task_is_offered_once_when_it_was_done_three_times() {
+        let steps = Steps::default();
+        let step = |name: &str| {
+            steps.note(|trail| tap(trail, Kind::Button, name));
+            steps.offers(|_, _| false)
+        };
+        let begin = || steps.note(|trail| trail.opened(Some(APP.into())));
+        let task = |person: &str| {
+            begin();
+            (step(person), step("Call"))
+        };
+        assert_eq!(task(PRIVATE), (None, None));
+        // Another person is another task, and so is a part of it.
+        assert_eq!(task("Somebody"), (None, None));
+        begin();
+        step(PRIVATE);
+        // One that was not finished, and one in between that no preset can do.
+        begin();
+        step(PRIVATE);
+        steps.note(|trail| {
+            tap(trail, Kind::Button, "Call");
+            trail.other(SWIPED);
+        });
+        assert_eq!(task(PRIVATE), (None, None));
+        assert_eq!(task(PRIVATE), (None, Some(3)));
+        assert_eq!(task(PRIVATE), (None, None));
+        // Somebody else used the iPhone in between, which another task shares.
+        steps.note(Trail::forget);
+        assert_eq!(task("Somebody"), (None, None));
+        let same = Steps::counting(&steps.inner().trail.repeated);
+        steps.note(Trail::forget);
+        same.note(|trail| {
+            trail.opened(Some(APP.into()));
+            tap(trail, Kind::Button, "Somebody");
+            tap(trail, Kind::Button, "Call");
+        });
+        let mut there = Vec::new();
+        let offer = same.offers(|app, lines| {
+            assert_eq!(app, APP);
+            there = lines.to_vec();
+            true
+        });
+        assert_eq!(offer, None);
+        assert_eq!(there[0], r#"tap --type button --name="Somebody""#);
     }
 
     #[test]

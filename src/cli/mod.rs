@@ -3108,6 +3108,10 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
     if out.timing {
         show_timing(answer, began);
     }
+    if let Some(count) = answer.repeated.filter(|_| !out.json) {
+        let words = Words::with(Line::TaskRepeated, count.to_string());
+        eprintln!("{}", Terminal::of_a_command().text(&words));
+    }
     if let Some(e) = lost {
         eprintln!("error: the picture could not be saved: {e}");
         // An input that went out stays sent, so that nobody repeats it.
