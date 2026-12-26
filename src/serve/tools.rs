@@ -22,7 +22,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     access::{Caller, DISCONNECTED},
     desk::{
-        Acted, Answer, Batched, Desk, Move, Order, Places, TOO_MANY, Text, Then, Unchanged, View,
+        Acted, Answer, Batched, CheckedSteps, Desk, Move, Order, Places, TOO_MANY, Text, Then,
+        Unchanged, View,
     },
     health::Health,
     names,
@@ -621,7 +622,28 @@ fn a_while() -> f64 {
 }
 
 impl Repeat {
-    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+    fn plan(self, plan: &mut Plan) -> Result<(), String> {
+        let (steps, until) = self.begin();
+        plan.add(until)?;
+        for step in steps {
+            let step = step.plan().and_then(|step| match step {
+                Move::Tap { .. } | Move::Picture => Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into()),
+                Move::Follow(..) => Err(
+                    "open no link in steps that are repeated. A link is sent only once".into(),
+                ),
+                step => Ok(step),
+            });
+            plan.add(step)?;
+        }
+        Ok(())
+    }
+
+    fn begin(self) -> (Vec<Step>, Result<Move, String>) {
+        let until = self.until();
+        (self.steps, until)
+    }
+
+    fn until(&self) -> Result<Move, String> {
         if self.steps.is_empty() {
             return Err("give the steps to repeat".into());
         }
@@ -630,51 +652,63 @@ impl Repeat {
         }
         let time = Duration::try_from_secs_f64(self.seconds).ok();
         let time = time.filter(|time| *time <= Duration::from_secs(40));
-        moves.push(Move::Until {
-            wanted: Named::chosen(self.name, self.kind)?,
+        Ok(Move::Until {
+            wanted: Named::chosen(self.name.clone(), self.kind)?,
             at_most: time.ok_or("seconds must be between 0 and 40")?,
             times: self.times,
             body: self.steps.len(),
-        });
-        for step in self.steps {
-            let step = step.plan()?;
-            if matches!(step, Move::Tap { .. } | Move::Picture) {
-                return Err("only tap by name in steps that are repeated, and take no picture there. Nobody has seen what is at a point by then".into());
-            }
-            if matches!(step, Move::Follow(..)) {
-                return Err(
-                    "open no link in steps that are repeated. A link is sent only once".into(),
-                );
-            }
-            moves.push(step);
-        }
-        Ok(())
+        })
     }
 }
 
 impl Entry {
     /// In a row, as they are counted. An error has the number of its step from 0.
-    fn plan(self, moves: &mut Vec<Move>) -> Result<(), String> {
+    fn plan(self, plan: &mut Plan) -> Result<(), String> {
         let line = match self {
-            Self::Step(step) => {
-                moves.push(step.plan()?);
-                return Ok(());
-            }
-            Self::Repeat(line) => return line.plan(moves),
+            Self::Step(step) => return plan.add(step.plan()),
+            Self::Repeat(line) => return line.plan(plan),
             Self::If(line) => line,
         };
-        if line.then.is_empty() && line.other.is_empty() {
-            return Err("give steps in then or in else".into());
-        }
-        moves.push(Move::If {
-            wanted: Named::chosen(line.name, line.kind)?,
-            at_most: time(line.seconds)?,
-            then: line.then.len(),
-            other: line.other.len(),
-        });
+        let (then, other) = (line.then.len(), line.other.len());
+        let begin = || {
+            if then == 0 && other == 0 {
+                return Err("give steps in then or in else".to_owned());
+            }
+            Ok(Move::If {
+                wanted: Named::chosen(line.name, line.kind)?,
+                at_most: time(line.seconds)?,
+                then,
+                other,
+            })
+        };
+        plan.add(begin())?;
         for step in line.then.into_iter().chain(line.other) {
-            moves.push(step.plan()?);
+            plan.add(step.plan())?;
         }
+        Ok(())
+    }
+}
+
+/// The steps in a row.
+#[derive(Default)]
+struct Plan {
+    moves: Vec<Move>,
+    /// Only for a check, which goes on after a mistake. A run ends with the first one.
+    wrong: Option<Vec<(usize, String)>>,
+}
+
+impl Plan {
+    fn add(&mut self, step: Result<Move, String>) -> Result<(), String> {
+        let step = match (step, &mut self.wrong) {
+            (Ok(step), _) => step,
+            (Err(why), None) => return Err(why),
+            (Err(why), Some(wrong)) => {
+                wrong.push((self.moves.len(), why));
+                // The steps after it keep their numbers.
+                Move::Wrong
+            }
+        };
+        self.moves.push(step);
         Ok(())
     }
 }
@@ -768,6 +802,10 @@ struct Batch {
     /// for twice.
     #[serde(default)]
     once_per: Option<String>,
+    /// Only say what is wrong with the steps, as far as that is known now. Nothing is sent. No
+    /// promise: a run checks everything again. Not with `name`.
+    #[serde(default)]
+    check: bool,
     /// What to show at the end. The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
@@ -1171,21 +1209,39 @@ impl Tools {
         left: CancellationToken,
         Parameters(batch): Parameters<Batch>,
     ) -> CallToolResult {
-        let mut steps = Vec::new();
+        let mut plan = Plan {
+            wrong: batch.check.then(Vec::new),
+            ..Plan::default()
+        };
         for line in batch.steps {
-            if let Err(why) = line.plan(&mut steps) {
+            if let Err(why) = line.plan(&mut plan) {
                 let mut failed = Batched::failed(0, false, why);
                 if let Some(stopped) = &mut failed.stopped {
-                    stopped.step = steps.len();
+                    stopped.step = plan.moves.len();
                 }
                 return batch_report(failed, None, Times::default());
             }
         }
-        let steps = steps
+        let steps = plan
+            .moves
             .into_iter()
             .map(|step| self.named(step))
             .collect::<Vec<_>>();
         let of = steps.len();
+        if batch.check {
+            // The answer goes with no picture, so it needs no `small`.
+            if batch.name.is_some() || batch.once_per.is_some() {
+                let failed = CheckedSteps::failed(of, CHECK_NAMED.into());
+                return check_report(failed, Times::default());
+            }
+            let capture = batch.capture;
+            let order = Order::Check {
+                steps,
+                wrong: plan.wrong.unwrap_or_default(),
+                capture,
+            };
+            return self.submit_run(&parts, left, order, false, None).await;
+        }
         let order = Order::Batch {
             steps,
             capture: batch.capture,
@@ -1545,6 +1601,7 @@ impl Tools {
             }
             Answer::Acted(acted) => report(acted, times),
             Answer::Batch(batch) => batch_report(*batch, None, times),
+            Answer::Checked(check) => check_report(*check, times),
             // Only [`Self::iphone_draft_skill`] asks for it.
             Answer::Drafted(_) => refused("this is not for you".into()),
         };
@@ -1693,6 +1750,76 @@ fn batch_report(batch: Batched, reason: Option<BatchReason>, time: Times) -> Cal
     let text = batch.text.map(|text| ContentBlock::text(text.text));
     result.content.extend(text);
     result
+}
+
+const CHECK_NAMED: &str = "`check` is for steps without `name` and `once_per`";
+
+/// What is wrong with steps that nobody did.
+#[derive(Debug, Serialize)]
+struct CheckReport {
+    /// Always "not_sent".
+    outcome: BatchOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<BatchReason>,
+    problems: Vec<StepProblem>,
+    /// Steps that have the same reason are in one entry.
+    not_checked: Vec<NotChecked>,
+    detail: &'static str,
+    time: Times,
+}
+
+#[derive(Debug, Serialize)]
+struct StepProblem {
+    /// Counted from 1.
+    step: usize,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct NotChecked {
+    /// Counted from 1.
+    steps: Vec<usize>,
+    reason: &'static str,
+}
+
+fn check_report(check: CheckedSteps, time: Times) -> CallToolResult {
+    let mut not_checked: Vec<NotChecked> = Vec::new();
+    for (step, reason) in check.not_checked {
+        match not_checked.iter_mut().find(|same| same.reason == reason) {
+            Some(same) => same.steps.push(step + 1),
+            None => not_checked.push(NotChecked {
+                steps: vec![step + 1],
+                reason,
+            }),
+        }
+    }
+    let has_none = check.problems.is_empty();
+    let report = serde_json::json!(CheckReport {
+        outcome: BatchOutcome::NotSent,
+        reason: check.taken_over.then_some(BatchReason::TakenOver),
+        problems: {
+            let problems = check.problems.into_iter();
+            problems
+                .map(|(step, reason)| StepProblem {
+                    step: step + 1,
+                    reason,
+                })
+                .collect()
+        },
+        not_checked,
+        detail: match has_none {
+            true => {
+                "Nothing was sent. No problem is known now, but that is no promise: a run checks \
+                 everything again"
+            }
+            false => "Nothing was sent. A run would end at one of these problems",
+        },
+        time,
+    });
+    match has_none {
+        true => CallToolResult::structured(report),
+        false => CallToolResult::structured_error(report),
+    }
 }
 
 /// The schemas of the inputs, without what tells an agent nothing. It reads all of them before it

@@ -1023,6 +1023,37 @@ async fn a_link_goes_only_to_an_app_that_the_owner_allows_it_for() {
 }
 
 #[tokio::test]
+async fn a_check_says_that_a_link_needs_the_owner_and_opens_nothing() {
+    const NOTES: &str = "com.example.notes";
+    let both = both(Fake::default()).await;
+    let step =
+        json!({ "action": "open_app", "app": NOTES, "link": "notes-example://private-word" });
+    let order = |check: bool| json!({ "steps": [step], "check": check });
+    let real = result(both.server.call("iphone_batch", order(false))).await;
+    let real = real["structuredContent"]["stopped"]["reason"].clone();
+    let checked = result(both.server.call("iphone_batch", order(true))).await;
+    let problem = &checked["structuredContent"]["problems"][0];
+    assert_eq!(problem["reason"], real, "{checked}");
+    assert!(real.as_str().unwrap().contains("Only the owner"), "{real}");
+    let command = |link: &str| Request::CheckRun {
+        steps: vec![Step::Open {
+            app: NOTES.into(),
+            link: Some(link.into()),
+        }],
+        capture: None,
+    };
+    let told = both.ask(command("notes-example://private-word")).await;
+    let said = format!("{told:?}");
+    assert!(said.contains("Only the owner"), "{said}");
+    assert!(!said.contains("private-word") && !checked.to_string().contains("private-word"));
+    // Once the owner allows it, the check still opens nothing.
+    allow_links(both.server.store.dir(), NOTES).await;
+    let good = result(both.server.call("iphone_batch", order(true))).await;
+    assert_eq!(good["structuredContent"]["problems"], json!([]), "{good}");
+    both.server.assert_untouched();
+}
+
+#[tokio::test]
 async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
     const NOTES: &str = "com.example.notes";
     let link = "notes-example://open?name=private-word";

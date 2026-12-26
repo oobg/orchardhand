@@ -1,12 +1,16 @@
 //! Several steps in one request. The control module runs them, and before each one
 //! the owner's rules are checked again.
 
-use std::pin::Pin;
+use std::{collections::VecDeque, pin::Pin};
 
 use super::*;
 use crate::{
-    cli::switcher::{Apart, Watch},
-    control::{Batch, Condition, Gate, Go, Next, Step},
+    cli::{
+        checks::{STEPS, WITHIN},
+        session::NO_APP,
+        switcher::{Apart, Watch},
+    },
+    control::{Batch, Condition, Gate, Go, Next, Step, Unsure, screen::Selector},
     elements::{Kind as ElementKind, Wanted, WhyNot},
 };
 
@@ -16,6 +20,13 @@ const PICTURES: usize = 3;
 pub const NOTHING: &str = "nothing in this batch does anything. Use iphone_screenshot to look";
 pub const NO_CAPTURE: &str = "without `capture`, the number of your newest screenshot, a batch has to begin with a tap by \
      name or with opening an app, and cannot tap a point or scroll";
+
+/// Of all agents together, so many times in [`WITHIN`]. One has [`STEPS`].
+const CHECKS: usize = 3 * STEPS;
+pub const TOO_MANY_CHECKS: &str = "steps were checked too often in the last 10 minutes, so nothing was checked. A run checks \
+     everything itself";
+const NOT_COMPARED: &str =
+    "your screenshot is not the newest one any more, and only a run compares it with the screen";
 
 const LOOK_BEFORE_TYPING: &str = "Do not type it again before you have looked at the screen";
 
@@ -57,6 +68,8 @@ pub enum Move {
     Pause(Duration),
     /// For the agent to look at afterwards.
     Picture,
+    /// In place of a step that cannot be understood. Only in a check, which knows why.
+    Wrong,
     /// The `then` steps after this are only for when something like this is on the screen,
     /// and the `other` ones after those for when it is not.
     If {
@@ -93,6 +106,7 @@ impl std::fmt::Debug for Move {
             Self::WaitForNamed { at_most, .. } => write!(f, "WaitForNamed({at_most:?})"),
             Self::Pause(time) => write!(f, "Pause({time:?})"),
             Self::Picture => write!(f, "Picture"),
+            Self::Wrong => write!(f, "Wrong"),
             Self::If { then, other, .. } => write!(f, "If({then}, {other})"),
             Self::Until { times, body, .. } => write!(f, "Until({times}, {body})"),
         }
@@ -221,6 +235,89 @@ impl Batched {
     }
 }
 
+/// What a check of a batch found. Nothing was sent. All steps are counted from 0.
+#[derive(Debug, PartialEq)]
+pub struct Checked {
+    /// One for each step that has any, in order.
+    pub problems: Vec<(usize, String)>,
+    /// What only a run can tell, in order.
+    pub not_checked: Vec<(usize, &'static str)>,
+    /// The check itself was refused or ended early.
+    pub is_cut: bool,
+    pub taken_over: bool,
+}
+
+impl Checked {
+    /// A run would not begin for this reason.
+    pub fn failed(of: usize, why: String) -> Self {
+        Self::cut(of, Vec::new(), why)
+    }
+
+    fn cut(of: usize, mut problems: Vec<(usize, String)>, why: String) -> Self {
+        if problems.iter().all(|(step, _)| *step != 0) {
+            problems.insert(0, (0, why));
+        }
+        let rest = (0..of).filter(|i| problems.iter().all(|(step, _)| step != i));
+        Self {
+            not_checked: rest.map(|i| (i, Unsure::NotLooked.as_str())).collect(),
+            problems,
+            is_cut: true,
+            taken_over: false,
+        }
+    }
+
+    pub fn log(&self) -> String {
+        if self.is_cut { "failed" } else { "checked" }.into()
+    }
+}
+
+/// When agents had steps checked, so that none can try out one name after the other.
+#[derive(Default)]
+pub struct Checks(VecDeque<(Instant, String)>);
+
+impl Checks {
+    /// Counts one more, unless there were too many.
+    fn count(&mut self, connection: &str) -> Result<(), String> {
+        self.0.retain(|(at, _)| at.elapsed() < WITHIN);
+        let own = self.0.iter().filter(|(_, by)| by == connection).count();
+        if own >= STEPS || self.0.len() >= CHECKS {
+            return Err(TOO_MANY_CHECKS.into());
+        }
+        self.0.push_back((Instant::now(), connection.to_owned()));
+        Ok(())
+    }
+}
+
+/// What to do with a problem that is known before anything is sent.
+enum Problems {
+    /// A run ends with it.
+    First,
+    /// A check goes on to find the others.
+    All(Vec<(usize, String)>),
+}
+
+impl Problems {
+    fn add(&mut self, step: usize, why: String) -> Result<(), String> {
+        let Self::All(all) = self else {
+            return Err(why);
+        };
+        if all.iter().all(|(at, _)| *at != step) {
+            all.push((step, why));
+        }
+        Ok(())
+    }
+}
+
+/// A batch that could begin now.
+struct Ready {
+    batch: Batch,
+    /// Why a step with a name found nothing.
+    whys: Vec<Option<WhyNot>>,
+    front: Front,
+    /// The agent's picture is still the newest one, or it named none.
+    is_compared: bool,
+}
+
 /// `again`: something was done in an earlier round.
 fn overall(
     steps: &[Move],
@@ -314,7 +411,8 @@ struct Guard {
     /// How often the owner had taken control when the batch was asked for.
     takes: u64,
     progress: Progress,
-    watch: Watch,
+    /// `None` for a check, which presses no button.
+    watch: Option<Watch>,
 }
 
 impl std::fmt::Debug for Guard {
@@ -355,7 +453,9 @@ impl Gate for Guard {
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         self.progress.counts().time(next.step).0 = Some(Instant::now());
         Box::pin(async move {
-            Apart::before(&self.watch, next.action).await;
+            if let Some(watch) = &self.watch {
+                Apart::before(watch, next.action).await;
+            }
             self.check(&next)?;
             let mut counts = self.progress.counts();
             if next.step < counts.done {
@@ -417,25 +517,46 @@ fn is_by_name(steps: &[Move]) -> bool {
     first.is_some_and(fits) && !steps.iter().any(is_blind)
 }
 
+/// For a check, in place of a step that has a problem already, so that the steps after it
+/// are not blamed for it.
+fn stand_in(step: &Move) -> Step {
+    match step {
+        Move::Open(_) | Move::Follow(..) => Step::Open(Launch {
+            app: NO_APP.into(),
+            ..Launch::default()
+        }),
+        _ => Step::Tap {
+            target: Target::Element(Selector::name("-")),
+            press: Press::Once,
+        },
+    }
+}
+
 impl Hands<'_> {
-    pub(super) async fn batch(
+    /// Everything that can be told before the first step. A run and a check begin with it.
+    async fn ready(
         &mut self,
         run: &Run<'_>,
         reply: &Reply,
         (steps, capture, then): (&[Move], Option<u64>, &Then),
-    ) -> Result<Batched, String> {
+        problems: &mut Problems,
+    ) -> Result<Ready, String> {
+        let is_check = matches!(problems, Problems::All(_));
         let show = *then == Then::Picture;
         let leaves = matches!(steps, [Move::Home | Move::Back]);
         let must_look = self.must_look.contains(&run.caller.connection);
         if must_look && !leaves {
             return Err(LEFT.into());
         }
-        if !steps.iter().any(Move::is_input) {
-            return Err(NOTHING.into());
+        // What is missing could be in a step that nobody understands.
+        let is_clear = !steps.contains(&Move::Wrong);
+        if is_clear && !steps.iter().any(Move::is_input) {
+            problems.add(0, NOTHING.into())?;
         }
         let pictures = steps.iter().filter(|s| **s == Move::Picture).count();
         if pictures > PICTURES {
-            return Err(format!("a batch can take at most {PICTURES} pictures"));
+            let why = format!("a batch can take at most {PICTURES} pictures");
+            problems.add(0, why)?;
         }
         let is_named = |s: &Move| {
             matches!(
@@ -451,8 +572,9 @@ impl Hands<'_> {
         if pictures > 0 || steps.iter().any(is_named) {
             self.access.permit(run.caller, Need::Look)?;
         }
-        if capture.is_none() && steps.iter().any(Move::needs_look) && !is_by_name(steps) {
-            return Err(NO_CAPTURE.into());
+        let needs_look = steps.iter().any(Move::needs_look);
+        if is_clear && capture.is_none() && needs_look && !is_by_name(steps) {
+            problems.add(0, NO_CAPTURE.into())?;
         }
         // From here on, protecting another app ends the batch.
         let keep_out = self.access.protected()?;
@@ -492,14 +614,27 @@ impl Hands<'_> {
         let mut plan = Vec::with_capacity(steps.len());
         let mut whys = Vec::with_capacity(steps.len());
         for (i, step) in steps.iter().enumerate() {
-            let (mut step, why) = self.plan(run, step).await?;
+            let (mut step, why) = match self.plan(run, step).await {
+                Ok(planned) => planned,
+                Err(why) => {
+                    problems.add(i, why)?;
+                    (stand_in(step), None)
+                }
+            };
             if let Step::Open(app) = &mut step {
                 app.ready = *then != Then::Nothing || i + 1 < steps.len();
             }
             plan.push(step);
             whys.push(why);
         }
+        let mut is_compared = true;
         let seen = match capture {
+            Some(number) if is_check => {
+                let shot = self.own_picture(run, number, &front)?;
+                // A run would take a new one now.
+                is_compared = *self.latest == Some(shot);
+                is_compared.then_some(shot)
+            }
             Some(number) => Some(self.seen(run, number, &front).await?),
             // Nobody can look before something was opened.
             None if in_guided || in_switcher => None,
@@ -517,19 +652,132 @@ impl Hands<'_> {
             expect: (!in_guided).then_some(expect),
             seen,
             keep_out,
-            halt: halt.clone(),
+            halt,
             gate: Some(Arc::new(Guard {
                 access: self.access.clone(),
                 caller: run.caller.clone(),
                 takes: run.takes,
                 progress: run.progress.clone(),
-                watch: self.switcher.memory.watch.clone(),
+                watch: (!is_check).then(|| self.switcher.memory.watch.clone()),
             })),
             show: show && !in_switcher,
             // The limit of this server, which is for agents.
             time: None,
             steps: plan,
         };
+        Ok(Ready {
+            batch,
+            whys,
+            front,
+            is_compared,
+        })
+    }
+
+    /// Does the checks of [`Self::batch`] and sends nothing. The answer is no permission: a
+    /// run checks everything again.
+    pub(super) async fn check(
+        &mut self,
+        run: &Run<'_>,
+        reply: &Reply,
+        (steps, wrong, capture): (&[Move], &[(usize, String)], Option<u64>),
+    ) -> Result<Checked, String> {
+        // Before anything is looked up, so that every try counts.
+        self.checks.count(&run.caller.connection)?;
+        let mut problems = Problems::All(wrong.to_vec());
+        let what = (steps, capture, &Then::Nothing);
+        let ready = self.ready(run, reply, what, &mut problems).await;
+        let Problems::All(mut problems) = problems else {
+            return Err("nothing was checked".into());
+        };
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(why) => return Ok(Checked::cut(steps.len(), problems, why)),
+        };
+        // A run would end before it looks.
+        let looks = problems.is_empty() && ready.is_compared;
+        let control = self.asking(run, self.phone);
+        let report = match control.check_batch(ready.batch, looks).await {
+            Ok(report) => report,
+            Err(Reason::Halted) if self.halting.is_for_lock() => return Err(SCREEN_OFF.into()),
+            Err(reason) => return Err(self.explain(&reason)),
+        };
+        for (i, reason) in &report.problems {
+            if problems.iter().any(|(at, _)| at == i) {
+                continue;
+            }
+            let why = ready.whys.get(*i).and_then(Option::as_ref);
+            let unclear = self.unclear_name(run, why, Some(reason)).await;
+            let why = self.why_stopped(steps.get(*i), Some(reason), unclear);
+            problems.push((*i, why));
+        }
+        problems.sort_by_key(|(at, _)| *at);
+        let is_known = |i: usize| problems.iter().any(|(at, _)| *at == i);
+        let not_checked = report.unsure.iter().filter(|(i, _)| !is_known(*i));
+        let not_checked = not_checked.map(|(i, why)| match why {
+            Unsure::NotLooked if problems.is_empty() => (*i, NOT_COMPARED),
+            why => (*i, why.as_str()),
+        });
+        Ok(Checked {
+            not_checked: not_checked.collect(),
+            problems,
+            is_cut: false,
+            taken_over: false,
+        })
+    }
+
+    /// Why a step with a name found nothing, if that is why it ended. The inner error says why
+    /// the agent may not know.
+    async fn unclear_name(
+        &mut self,
+        run: &Run<'_>,
+        why: Option<&WhyNot>,
+        reason: Option<&Reason>,
+    ) -> Option<Result<String, String>> {
+        let is_unclear = matches!(reason, Some(Reason::NotPicked(_)));
+        let unclear = why?.take().filter(|_| is_unclear)?;
+        // Another app could have come to the front, or the owner changed the rules.
+        Some(match self.access.permit(run.caller, Need::Look) {
+            Ok(()) => self.front(run).await.map(|_| unclear.in_batch()),
+            Err(why) => Err(why),
+        })
+    }
+
+    fn why_stopped(
+        &self,
+        step: Option<&Move>,
+        reason: Option<&Reason>,
+        unclear: Option<Result<String, String>>,
+    ) -> String {
+        let is_wait = matches!(
+            step,
+            Some(Move::WaitForNamed { .. } | Move::If { .. } | Move::Until { .. })
+        );
+        match reason {
+            None => "nobody could check this step".into(),
+            Some(Reason::Halted) if self.halting.is_for_lock() => SCREEN_OFF.into(),
+            Some(reason) => match unclear {
+                Some(Ok(why)) if is_wait => format!("it did not come up: {why}"),
+                Some(Err(why)) if is_wait => why,
+                None => self.explain(reason),
+                Some(Ok(why)) => format!("{NOT_ONE}: {why}"),
+                Some(Err(why)) => format!("nothing was tapped: {why}"),
+            },
+        }
+    }
+
+    pub(super) async fn batch(
+        &mut self,
+        run: &Run<'_>,
+        reply: &Reply,
+        (steps, capture, then): (&[Move], Option<u64>, &Then),
+    ) -> Result<Batched, String> {
+        let what = (steps, capture, then);
+        let ready = self.ready(run, reply, what, &mut Problems::First).await?;
+        let Ready {
+            batch, whys, front, ..
+        } = ready;
+        let show = *then == Then::Picture;
+        let halt = batch.halt.clone();
         let task = self
             .tasks
             .begin(&**self.access, run.caller, run.takes, &front);
@@ -574,38 +822,20 @@ impl Hands<'_> {
             run.held.set(true);
         }
         let is_locking = self.halting.is_for_lock();
-        let unclear = stopped.and_then(|s| {
-            let is_unclear = matches!(s.report.reason, Some(Reason::NotPicked(_)));
-            whys.get(s.step)?.as_ref()?.take().filter(|_| is_unclear)
-        });
-        let unclear = match unclear {
+        let unclear = match stopped {
+            Some(s) => {
+                let why = whys.get(s.step).and_then(Option::as_ref);
+                self.unclear_name(run, why, s.report.reason.as_ref()).await
+            }
             None => None,
-            // Another app could have come to the front, or the owner changed the rules.
-            Some(unclear) => Some(match self.access.permit(run.caller, Need::Look) {
-                Ok(()) => self.front(run).await.map(|_| unclear.in_batch()),
-                Err(why) => Err(why),
-            }),
         };
         let stopped = stopped.map(|s| Stopped {
             step: s.step,
             outcome: s.report.outcome,
             more: s.more_sent,
             why: {
-                let is_wait = matches!(
-                    steps.get(s.step),
-                    Some(Move::WaitForNamed { .. } | Move::If { .. } | Move::Until { .. })
-                );
-                let mut why = match &s.report.reason {
-                    None => "nobody could check this step".into(),
-                    Some(Reason::Halted) if is_locking => SCREEN_OFF.into(),
-                    Some(reason) => match &unclear {
-                        Some(Ok(why)) if is_wait => format!("it did not come up: {why}"),
-                        Some(Err(why)) if is_wait => why.clone(),
-                        None => self.explain(reason),
-                        Some(Ok(why)) => format!("{NOT_ONE}: {why}"),
-                        Some(Err(why)) => format!("nothing was tapped: {why}"),
-                    },
-                };
+                let reason = s.report.reason.as_ref();
+                let mut why = self.why_stopped(steps.get(s.step), reason, unclear);
                 let is_text = matches!(steps.get(s.step), Some(Move::Type { .. }));
                 let went_out = is_text && s.report.outcome != Outcome::NotSent;
                 let look = went_out.then_some(LOOK_BEFORE_TYPING);
@@ -818,6 +1048,7 @@ impl Hands<'_> {
             }
             Move::Pause(time) => Step::Pause(*time),
             Move::Picture => Step::Capture,
+            Move::Wrong => stand_in(step),
         };
         Ok((step, None))
     }

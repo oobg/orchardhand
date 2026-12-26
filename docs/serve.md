@@ -334,6 +334,26 @@ A `type` needs its tap in the same row of steps.
 begins after `seconds` (20 unless given, up to 40). The batch stops there when the name has not come up. `repeated` in the answer says how many whole rounds
 there were. Its steps only tap by name and take no picture. `done` counts each of them once.
 
+With `"check": true` nothing is sent. The answer says what is wrong with the steps, as far as that is known now:
+
+```json
+{
+  "outcome": "not_sent",
+  "problems": [{ "step": 2, "reason": "no app with this name is installed" }],
+  "not_checked": [{ "steps": [1, 3], "reason": "the screen was not looked at, because the steps would end before this one" }]
+}
+```
+
+- It does the checks of a real batch up to where the first step would send something, with the same permissions and the
+  same words. It taps nothing, types nothing, opens no app and takes no picture, and it does not count as a look.
+- It waits as long as a real batch for a name that is not there, up to 5 seconds. Other agents wait meanwhile.
+- A link that you did not allow is a problem that says so. The check does not ask you to allow it.
+- `problems` has every step with a problem. `not_checked` has what only a real batch can tell, such as a name on a screen
+  that an earlier step opens.
+- No problem is no promise and no permission. The real batch checks everything again.
+- One agent has 20 checks in 10 minutes, and all agents together 60. It does not go with `name` or `once_per`.
+- The activity log has it as `iphone_batch` with `checked`, without the steps.
+
 A batch can also have a `name`, such as `"morning"`. Then nothing is sent while another run with the same name waits or
 runs. With `once_per`, such as `"12h"`, nothing is sent either when a run with this name may have done something in that
 time. It can be up to 30 days. These are the names and the rules of

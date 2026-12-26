@@ -1450,3 +1450,200 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_batch() {
     assert!(done.to_string().contains("Other"), "{done}");
     assert_eq!(detail(&done), "", "{done}");
 }
+
+impl Server {
+    /// What a check says about these steps.
+    async fn check(&self, steps: Value, capture: Option<u64>) -> Value {
+        let batch = json!({ "steps": steps, "capture": capture, "check": true });
+        result(self.call("iphone_batch", batch)).await["structuredContent"].take()
+    }
+}
+
+fn numbers(problems: &Value) -> Vec<u64> {
+    let problems = problems.as_array().unwrap().iter();
+    problems.map(|p| p["step"].as_u64().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_check_names_every_problem_and_sends_nothing() {
+    let server = start(keypad()).await;
+    let capture = server.look().await;
+    let (looks, armed) = (server.phone.looks(), server.phone.preparations());
+    let bad = json!({ "action": "tap" });
+    let steps = json!([
+        name_step("Secret plan"),
+        open_step(VAULT),
+        bad,
+        if_step("7", json!([bad]), json!([act("home")])),
+        open_step("No such app"),
+        { "action": "pause", "seconds": 11 },
+    ]);
+    let batch = json!({ "steps": steps, "capture": capture, "check": true });
+    let answer = result(server.call("iphone_batch", batch)).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(answer["isError"], true);
+    assert_eq!(report["outcome"], "not_sent", "{answer}");
+    assert_eq!(numbers(&report["problems"]), [2, 3, 5, 7, 8], "{answer}");
+    let rest: Vec<_> = report["not_checked"].as_array().unwrap().iter().collect();
+    assert_eq!(rest.len(), 1, "{answer}");
+    assert_eq!(rest[0]["steps"], json!([1, 4, 6]));
+    // A run says the first one that it can tell in the same words.
+    let alone = server.batch(json!([open_step(VAULT)])).await;
+    assert_eq!(
+        alone["structuredContent"]["stopped"]["reason"],
+        report["problems"][0]["reason"]
+    );
+    server.assert_untouched();
+    assert_eq!((server.phone.looks(), images(&answer)), (looks + 1, 0));
+    assert_eq!(server.phone.preparations(), armed);
+}
+
+#[tokio::test]
+async fn a_good_check_uses_up_nothing_and_is_no_permission() {
+    let server = start(keypad()).await;
+    let capture = server.look().await;
+    let armed = server.phone.preparations();
+    let steps = || json!([tap(0.1), tap(0.2), act("home")]);
+    let good = server.check(steps(), Some(capture)).await;
+    assert_eq!(good["problems"], json!([]), "{good}");
+    assert_eq!(good["not_checked"][0]["steps"], json!([2, 3]), "{good}");
+    assert!(good["detail"].as_str().unwrap().contains("no promise"));
+    server.assert_untouched();
+    assert_eq!(server.phone.preparations(), armed);
+    // The log has it, and no word of the steps.
+    log_ends_with(&server.store, "iphone_batch", "checked").await;
+
+    // Another app comes to the front, and the good check does not help.
+    server.phone.show(app_in_front(OTHER));
+    let batch = json!({ "steps": steps(), "capture": capture });
+    let refused = result(server.call("iphone_batch", batch.clone())).await;
+    assert_eq!(refused["structuredContent"]["outcome"], "not_sent");
+    server.assert_untouched();
+    let capture = server.look().await;
+    server.check(steps(), Some(capture)).await;
+    let batch = json!({ "steps": steps(), "capture": capture });
+    let done = result(server.call("iphone_batch", batch)).await;
+    assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+}
+
+#[tokio::test]
+async fn a_check_leaves_the_picture_of_another_agent_alone() {
+    let server = start(keypad()).await;
+    let (_, other) = connect(&server.store, Rights::ALL, &server.site.resource());
+    let theirs = |tool, order| result(server.call_as(Some(&other.access), tool, order));
+    let old = server.look().await;
+    let look = theirs("iphone_screenshot", json!({})).await;
+    let about = look["content"][1]["text"].as_str().unwrap();
+    let number = about.strip_prefix("Capture ").unwrap().split('.').next();
+    let number: u64 = number.unwrap().parse().unwrap();
+    let looks = server.phone.looks();
+    // Its own picture is no longer the newest one. A run would take another.
+    let check = server.check(json!([tap(0.1)]), Some(old)).await;
+    assert_eq!(check["problems"], json!([]), "{check}");
+    assert_eq!(check["not_checked"][0]["steps"], json!([1]), "{check}");
+    assert_eq!(server.phone.looks(), looks);
+    let order = json!({ "steps": [tap(0.1)], "capture": number });
+    let done = theirs("iphone_batch", order).await;
+    assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+}
+
+#[tokio::test]
+async fn a_check_says_no_more_than_the_batch_would() {
+    let server = start(keypad()).await;
+    server.look().await;
+    let steps = || json!([name_step("Secret plan")]);
+    let run = || json!({ "steps": steps() });
+    // A protected app is in front.
+    server
+        .store
+        .update(|s| {
+            s.protected.insert(APP.into());
+        })
+        .unwrap();
+    for steps in [steps(), json!([name_step("Nowhere")])] {
+        let check = server.check(steps, None).await;
+        let real = result(server.call("iphone_batch", run())).await;
+        let why = &real["structuredContent"]["stopped"]["reason"];
+        assert_eq!(&check["problems"][0]["reason"], why, "{check}");
+        assert!(!check.to_string().contains(APP), "{check}");
+    }
+    server.store.update(|s| s.protected.clear()).unwrap();
+    // No permission to look, so nobody says whether the name is there.
+    let control = Rights {
+        read: false,
+        control: true,
+    };
+    let (_, blind) = connect(&server.store, control, &server.site.resource());
+    for name in ["Secret plan", "Nowhere"] {
+        let order = json!({ "steps": [name_step(name)], "check": true });
+        let call = server.call_as(Some(&blind.access), "iphone_batch", order);
+        let answer = result(call).await;
+        let why = &answer["structuredContent"]["problems"][0]["reason"];
+        assert_eq!(why, access::NO_PERMISSION, "{answer}");
+    }
+    // Only looking is not enough either.
+    let look = Rights {
+        read: true,
+        control: false,
+    };
+    let (_, reader) = connect(&server.store, look, &server.site.resource());
+    let order = json!({ "steps": steps(), "check": true });
+    let refused = server.call_as(Some(&reader.access), "iphone_batch", order);
+    assert_eq!(refused.send().await.unwrap().status(), 403);
+    server.store.update(|s| s.take()).unwrap();
+    let taken = server.check(steps(), None).await;
+    assert_eq!(taken["reason"], "taken_over", "{taken}");
+    server.assert_untouched();
+}
+
+#[tokio::test]
+async fn agents_can_only_check_so_often() {
+    let server = start(keypad()).await;
+    let connect = || connect(&server.store, Rights::ALL, &server.site.resource()).1;
+    let agents = [connect(), connect(), connect(), connect()];
+    let check = async |tokens: &Tokens| {
+        let order = json!({ "steps": [open_step(VAULT)], "check": true });
+        let call = server.call_as(Some(&tokens.access), "iphone_batch", order);
+        let answer = result(call).await;
+        let why = answer["structuredContent"]["problems"][0]["reason"].clone();
+        why.as_str().unwrap_or_default().to_owned()
+    };
+    for agent in &agents[..3] {
+        for _ in 0..20 {
+            let why = check(agent).await;
+            assert!(why.contains("the user protects this app"), "{why}");
+        }
+        assert!(check(agent).await.contains("too often"));
+    }
+    // All together have a limit too, so a new connection does not help.
+    assert!(check(&agents[3]).await.contains("too often"));
+    server.assert_untouched();
+    // A batch needs no check.
+    let order = json!({ "steps": [name_step("Secret plan")] });
+    let call = server.call_as(Some(&agents[0].access), "iphone_batch", order);
+    let done = result(call).await;
+    assert_ne!(
+        done["structuredContent"]["stopped"]["reason"],
+        desk::TOO_MANY_CHECKS
+    );
+}
+
+#[tokio::test]
+async fn a_check_has_no_name_and_leaves_no_run() {
+    let server = start(keypad()).await;
+    for named in [
+        json!({ "name": "morning" }),
+        json!({ "name": "morning", "once_per": "12h" }),
+    ] {
+        let mut order = json!({ "steps": [act("home")], "check": true });
+        let order = order.as_object_mut().unwrap();
+        order.extend(named.as_object().unwrap().clone());
+        let answer = result(server.call("iphone_batch", json!(order))).await;
+        let why = &answer["structuredContent"]["problems"][0]["reason"];
+        assert!(why.as_str().unwrap().contains("without `name`"), "{answer}");
+    }
+    // So the routine still runs.
+    let order = json!({ "steps": [act("home")], "name": "morning", "once_per": "12h" });
+    let (outcome, _) = server.outcome("iphone_batch", order).await;
+    assert_eq!(outcome, "sent");
+}
