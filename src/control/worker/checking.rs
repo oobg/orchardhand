@@ -139,6 +139,35 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// Connect the keyboard for a key in a batch, which nobody looked at, and see that the
+    /// cursor is still in the field of the text. A field that cannot be read, or that may be
+    /// another one, gets no key. After the `first` one it holds something else, and then
+    /// only its name or place can tell. Gives a time at which the right app was in front.
+    pub(super) async fn arm_in_field(
+        &mut self,
+        expect: &Expect,
+        written: &Written,
+        first: bool,
+    ) -> Result<Instant, Reason> {
+        let (known, tree) = self.arm_and_read(expect, true).await?;
+        let field = &written.field;
+        let missing = match self.field_of(tree).await? {
+            Some(now)
+                if now.is_only_one_like(field)
+                    || now.is_same_field(field) && !now.is_nameless()
+                    || first && now.is_as_nameless_as(field) =>
+            {
+                match first && now.value != written.value {
+                    true => Reason::ChangedSince,
+                    false => return Ok(known),
+                }
+            }
+            _ => Reason::FieldUnclear,
+        };
+        self.release().await;
+        Err(missing)
+    }
+
     /// Wait for a field that has the keyboard and can take the text. While another
     /// one than `tapped` has it, the tap before has not worked. `into` chooses the one
     /// that has to have it.

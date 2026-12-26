@@ -444,7 +444,16 @@ impl Session {
                 false => answer.reason = Some(why),
             }
         }
+        self.steps
+            .count_since(super::history::since(self.rules.folder()));
         self.steps.note(|trail| trail.command(request, &answer));
+        if request.is_input() && answer.outcome == Ending::Sent {
+            let dir = self.rules.folder();
+            let offers = self
+                .steps
+                .offers(|app, lines| super::own::has(dir, app, lines));
+            answer.repeated = offers;
+        }
         answer.labs = self.labs.take();
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
@@ -1965,6 +1974,7 @@ impl Session {
                     | Move::TapInside { .. }
                     | Move::Swipe { .. }
                     | Move::Type { .. }
+                    | Move::Key { .. }
             )
         };
         match problems {
@@ -2948,6 +2958,9 @@ fn stand_in(step: &Move) -> control::Step {
     }
 }
 
+const RETURN_ALONE: &str = "Return can send a text, so it does not work as a step. Press it after the run, with \
+                            `ohand key return`";
+
 /// The second says why a tap by name chose nothing.
 fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
     let step = match step {
@@ -2973,6 +2986,8 @@ fn step_of(step: &Move) -> Result<(control::Step, Option<WhyNot>), Why> {
             clear: false,
             submit: false,
         },
+        Move::Key { key: Key::Return } => return Err(Why::new(Code::Risky, RETURN_ALONE)),
+        Move::Key { key } => control::Step::Key((*key).into()),
         Move::Open { app, link } => control::Step::Open(Launch {
             app: app.clone(),
             link: link.clone(),

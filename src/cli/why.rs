@@ -298,8 +298,8 @@ whys! { ANSWERS:
         "the text is there, but the field already held something, and both are in it now"
         "글을 넣었지만 칸에 이미 다른 글이 있어서, 지금은 둘 다 들어 있습니다.";
     CHANGED_SINCE
-        "the field holds something else than when the text was checked, so Return was not pressed"
-        "글을 확인한 뒤에 칸의 내용이 바뀌어서 Return을 누르지 않았습니다.";
+        "the field holds something else than when the text was checked, so no key was pressed"
+        "글을 확인한 뒤에 칸의 내용이 바뀌어서 키를 누르지 않았습니다.";
     LOCKED_THEN
         "the iPhone was locked in that picture"
         "그 사진을 찍을 때 아이폰이 잠겨 있었습니다.";

@@ -10955,6 +10955,143 @@ async fn one_batch_fills_a_form_by_the_names_of_its_fields() {
     assert_eq!(held(&phone), ["가나", "다", "라마"]);
 }
 
+const BACKSPACE: keys::Stroke = keys::Stroke::BACKSPACE;
+
+#[tokio::test(start_paused = true)]
+async fn a_key_in_a_batch_goes_into_the_field_of_the_text_before_it() {
+    let (phone, control, _) = form().await;
+    let batch = [
+        called("제목"),
+        enter("가나다", Field::Focused),
+        Step::Key(Key::Backspace),
+        Step::Pause(Duration::from_millis(100)),
+        Step::Key(Key::Left),
+        Step::Key(Key::Backspace),
+    ];
+    let report = control.batch(steps(batch)).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(presses(&phone, BACKSPACE), 2);
+    // The first one took a letter of the last syllable. The cursor was before that syllable
+    // for the second one, which took the one before it.
+    let (left, behind) = {
+        let p = at(&phone);
+        let page = p.page.as_ref().unwrap();
+        (page.done.clone(), page.behind.clone())
+    };
+    assert_eq!((&*left, &*behind), ("", "낟"));
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_in_a_batch_stays_out_of_every_other_field() {
+    let other: Then = |p| p.focus(2);
+    let secret: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let unread: Then = |p| p.page = None;
+    let another_text: Then = |p| p.page.as_mut().unwrap().behind = "라".into();
+    let another_app: Then = |p| p.front = Front::Home;
+    for (change, reason) in [
+        (other, Some(Reason::FieldUnclear)),
+        (secret, Some(Reason::SecureField)),
+        (unread, Some(Reason::FieldUnclear)),
+        (another_text, Some(Reason::ChangedSince)),
+        (another_app, None),
+    ] {
+        // Once right after the text, and once after another key.
+        for keys in [0, 1] {
+            if keys == 1 && reason == Some(Reason::ChangedSince) {
+                // The key itself changed the text.
+                continue;
+            }
+            let (phone, control, _) = form().await;
+            let mut batch = vec![called("제목"), enter("가나다", Field::Focused)];
+            batch.extend((0..keys).map(|_| Step::Key(Key::Backspace)));
+            batch.push(Step::Pause(Duration::from_secs(2)));
+            batch.push(Step::Key(Key::Backspace));
+            let last = batch.len() - 1;
+            let running = tokio::spawn(async move { control.batch(steps(batch)).await });
+            wait_while!(presses(&phone, BACKSPACE) < keys || key_downs(&phone).len() < 6);
+            sleep(Duration::from_millis(1500)).await;
+            change(&mut at(&phone));
+            let report = running.await.unwrap();
+            let stopped = report.stopped.expect("it went on");
+            assert_eq!(stopped.report.outcome, Outcome::NotSent);
+            if let Some(reason) = &reason {
+                assert_eq!(
+                    (stopped.step, &stopped.report.reason),
+                    (last, &Some(reason.clone()))
+                );
+            }
+            assert_eq!(presses(&phone, BACKSPACE), keys, "{reason:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_without_a_known_field_is_refused_before_the_first_step() {
+    let text = || enter("가", Field::Focused);
+    let key = Step::Key;
+    for (batch, at_fault) in [
+        (vec![key(Key::Backspace)], 0),
+        (vec![called("제목"), key(Key::Backspace)], 1),
+        (vec![called("제목"), text(), key(Key::Return)], 2),
+        (
+            vec![called("제목"), text(), key(Key::Button(Button::Lock))],
+            2,
+        ),
+        (vec![called("제목"), text(), key(Key::Tab), key(Key::Up)], 3),
+        (
+            vec![called("제목"), text(), called("메시지"), key(Key::Up)],
+            3,
+        ),
+        (
+            vec![called("제목"), text(), Step::Go(Go::Home), key(Key::Up)],
+            3,
+        ),
+        // Neither the cursor nor the keyboard are where they were.
+        (vec![called("제목"), text(), key(Key::Tab), text()], 3),
+        (vec![called("제목"), text(), key(Key::Up), text()], 3),
+        (vec![called("제목"), text(), key(Key::Up), point()], 3),
+    ] {
+        let (phone, control, _) = form().await;
+        let report = control.batch(steps(batch)).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!((stopped.step, report.done.len()), (at_fault, 0));
+        assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+        assert_eq!((taps(&phone), key_downs(&phone).len()), (0, 0));
+    }
+    // The caller named the keyboard, so nobody read which field has the cursor.
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    let batch = [enter("a", Field::Vouched(Layout::English)), key(Key::Up)];
+    let report = control.batch(seen_steps(Some(seen), batch)).await;
+    let stopped = report.stopped.unwrap();
+    assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+    assert_eq!((stopped.step, key_downs(&phone).len()), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn return_after_a_batch_still_checks_its_text() {
+    let returned = |phone: &Shared| presses(phone, keys::Stroke::RETURN);
+    for changes in [true, false] {
+        let (phone, control, _) = form().await;
+        let batch = [called("제목"), enter("가나", Field::Focused)];
+        let report = control.batch(steps(batch)).await;
+        assert_eq!(report.stopped, None);
+        if changes {
+            at(&phone).page.as_mut().unwrap().behind = "라".into();
+        }
+        let seen = Some(control.capture().await.unwrap().id);
+        let report = control
+            .press_key(KeyPress {
+                seen,
+                ..key(Key::Return)
+            })
+            .await;
+        assert_eq!(returned(&phone), usize::from(!changes));
+        let reason = changes.then_some(Reason::ChangedSince);
+        assert_eq!(report.reason, reason);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_tap_by_name_waits_for_the_next_page_and_not_after_a_refusal() {
     // It comes with the fifth reading.

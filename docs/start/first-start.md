@@ -37,6 +37,7 @@ It begins by itself after the installation, in English or Korean. You can also s
 ohand setup
 ```
 
+The first time, it asks whether you listen to the screen, for example with a screen reader. If not, only press Return.
 It says one thing at a time, and notices when you have done it. Press Return to hear it again. For a new iPhone, it asks for
 these:
 

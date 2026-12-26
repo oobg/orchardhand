@@ -26,10 +26,10 @@ use tokio::{
 use super::{
     answer::{Answer, Request},
     cause::Cause,
-    choose, keeper,
+    choose, keeper, listening, question,
     rules::Rules,
     saved::{self, Address, write_new},
-    terminal::Terminal,
+    terminal::{Terminal, is_yes},
     versions,
     way::{self, Iphone, Tailnet},
 };
@@ -64,6 +64,8 @@ pub trait World {
     fn is_there(&self) -> bool;
     /// What somebody typed before Return. `None` when nobody can press it anymore.
     fn typed(&self) -> impl Future<Output = Option<String>>;
+    /// Says this question. The answer is nothing that was typed before it.
+    fn answer(&self, question: &Words) -> impl Future<Output = Option<String>>;
     fn tailnet(&self) -> impl Future<Output = Tailnet>;
     /// The content of a new pairing file. Without `total` it only ends with one.
     fn pair(
@@ -230,6 +232,7 @@ impl<W: World> Flow<'_, W> {
             // Whoever comes back knows it. A damaged file is said later.
             if !matches!(Address::load(self.dir), Ok(Some(_))) {
                 self.once(Line::Hello);
+                self.ask_who_listens().await?;
                 if versions::is_on(self.dir) {
                     self.once(Line::LooksForNew);
                 }
@@ -269,6 +272,23 @@ impl<W: World> Flow<'_, W> {
                 return Ok(None);
             }
         }
+    }
+
+    /// Only once, and everything but a yes is a no.
+    async fn ask_who_listens(&self) -> Result<()> {
+        if listening::said(self.dir).is_some() {
+            return Ok(());
+        }
+        // Whoever left did not say no.
+        let Some(answer) = self.world.answer(&Line::AsksWhoListens.into()).await else {
+            return Ok(());
+        };
+        let listens = is_yes(&answer);
+        listening::save(self.dir, listens)?;
+        if listens {
+            self.world.say(&Line::Listens.into());
+        }
+        Ok(())
     }
 
     /// A proxy was the owner's own choice, and a new pairing would lose it.
@@ -602,45 +622,48 @@ impl<W: World> Flow<'_, W> {
         }
         let mut before = self.tailnet.borrow().clone();
         let mut next = Instant::now() + TICK;
-        loop {
-            tokio::select! {
-                biased;
-                typed = self.world.typed() => {
-                    let Some(typed) = typed else {
-                        return Err(Stop::End(Words::with(Line::ManyAlone, names())));
-                    };
-                    let number = typed.trim().parse::<usize>().ok();
-                    let numbered = |n: usize| self.numbers.borrow().get(n.checked_sub(1)?).copied();
-                    if let Some(address) = number.and_then(numbered)
-                        && left.iter().any(|iphone| iphone.address == address)
-                    {
-                        self.now.take();
-                        self.chosen.set(Some(address));
-                        return Ok(Some(address));
-                    }
-                    self.repeat();
-                }
-                () = sleep_until(next) => {
-                    next += TICK;
-                    let now = self.world.tailnet().await;
-                    if Some(&now) == before.as_ref() || now == Tailnet::Unknown {
-                        continue;
-                    }
-                    let is_same = match &now {
-                        Tailnet::On(all) => {
-                            let online: Vec<_> = own(all).filter(|i| i.online).collect();
-                            self.question(&self.left(&online)) == question
+        let answer = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    typed = self.world.typed() => {
+                        let Some(typed) = typed else {
+                            return Err(Stop::End(Words::with(Line::ManyAlone, names())));
+                        };
+                        let number = typed.trim().parse::<usize>().ok();
+                        let numbered = |n: usize| self.numbers.borrow().get(n.checked_sub(1)?).copied();
+                        if let Some(address) = number.and_then(numbered)
+                            && left.iter().any(|iphone| iphone.address == address)
+                        {
+                            self.now.take();
+                            self.chosen.set(Some(address));
+                            return Ok(Some(address));
                         }
-                        _ => false,
-                    };
-                    self.tailnet.replace(Some(now.clone()));
-                    if !is_same {
-                        return Err(Stop::Again);
+                        self.repeat();
                     }
-                    before = Some(now);
+                    () = sleep_until(next) => {
+                        next += TICK;
+                        let now = self.world.tailnet().await;
+                        if Some(&now) == before.as_ref() || now == Tailnet::Unknown {
+                            continue;
+                        }
+                        let is_same = match &now {
+                            Tailnet::On(all) => {
+                                let online: Vec<_> = own(all).filter(|i| i.online).collect();
+                                self.question(&self.left(&online)) == question
+                            }
+                            _ => false,
+                        };
+                        self.tailnet.replace(Some(now.clone()));
+                        if !is_same {
+                            return Err(Stop::Again);
+                        }
+                        before = Some(now);
+                    }
                 }
             }
-        }
+        };
+        question::waiting(self.dir, answer).await
     }
 
     /// Those that did not prove to be others.
@@ -968,6 +991,12 @@ impl World for Real<'_> {
 
     async fn typed(&self) -> Option<String> {
         self.terminal.line().await
+    }
+
+    async fn answer(&self, question: &Words) -> Option<String> {
+        self.terminal.forget_lines().await;
+        self.terminal.say(question);
+        question::waiting(self.dir, self.terminal.line()).await
     }
 
     async fn tailnet(&self) -> Tailnet {

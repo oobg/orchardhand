@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 
 use super::{
     Command, SWIPE_SECONDS,
-    answer::{Go, Keyboard, Move, Press},
+    answer::{Go, Key, Keyboard, Move, Press},
     points::Target,
 };
 use crate::{
@@ -165,6 +165,8 @@ enum StepCommand {
         #[arg(long = "type", value_name = "TYPE", conflicts_with = "keyboard")]
         kind: Option<ElementKind>,
     },
+    /// Press a key in the field that the text before it went into: backspace, tab, up, down, left or right
+    Key { key: Key },
     /// Bring an app to the front
     Open {
         app: String,
@@ -292,6 +294,7 @@ fn step(
                 _ => Some(chosen(name, kind)?),
             },
         },
+        StepCommand::Key { key } => Move::Key { key },
         StepCommand::Open { app, link } => Move::Open { app, link },
         StepCommand::Home => Move::Go { to: Go::Home },
         StepCommand::Back => Move::Go { to: Go::Back },
@@ -347,6 +350,7 @@ mod tests {
         assert!(steps(drawn).is_ok());
         let named = "tap --name Save --type button --hold 1\ntype hi --name To --type text_field";
         assert!(steps(named).is_ok());
+        assert!(steps("tap --name To\ntype hi\nkey backspace\nkey tab").is_ok());
         assert!(steps("tap @screen.center").is_ok());
         for bad in [
             "tap 0.5",
@@ -362,6 +366,9 @@ mod tests {
             "tap 0.5 0.5 --name Save",
             "tap --type button",
             "tap --name 7 --number 2",
+            "key",
+            "key x",
+            "key left right",
             "tap @a.b",
             "tap @a.b 0.5",
             "tap @a.b --name Save",

@@ -3639,6 +3639,50 @@ fn name_step(name: &str, kind: Option<Kind>) -> Move {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_presses_a_key_after_a_text_but_never_return() {
+    for (key, code) in [
+        (Key::Backspace, None),
+        (Key::Tab, None),
+        (Key::Return, Some("risky")),
+        (Key::Lock, Some("invalid")),
+        (Key::VolumeUp, Some("invalid")),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut tree = message_field("Message");
+        tree.orientation = Some(Orientation::Portrait);
+        phone.at().tree = Some(tree);
+        let mut session = start(&phone, &folder);
+        let text = Move::Type {
+            text: "hi".into(),
+            keyboard: None,
+            into: None,
+        };
+        let steps = vec![name_step("Message", None), text, Move::Key { key }];
+        let checked = ask(&mut session, check_of(steps.clone())).await;
+        let problems = checked.check.unwrap().problems;
+        let told: Vec<_> = problems
+            .iter()
+            .map(|p| (p.step, p.why.code.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            code.map(|code| (3, code)).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!((phone.taps(), phone.at().keys), (0, 0));
+
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code);
+        let went_out = match code {
+            None => (Ending::Sent, 1, 3),
+            Some(_) => (Ending::NotSent, 0, 0),
+        };
+        assert_eq!((answer.outcome, phone.taps(), phone.at().keys), went_out);
+        assert!(phone.at().buttons.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_run_taps_by_name_and_types_without_a_picture() {
     let field = || {
         let mut tree = message_field("Message");

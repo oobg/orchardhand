@@ -1625,6 +1625,9 @@ impl<C: Connect> Worker<C> {
                 "the iPhone sent a broken image".into(),
             )));
         }
+        if let Some(film) = &self.film {
+            film.has_size_of(&image);
+        }
         self.look_after = None;
         self.captures += 1;
         let id = ShotId(self.captures);
@@ -3140,13 +3143,7 @@ impl<C: Connect> Worker<C> {
                 self.push(button, self.limits.button_hold).await?;
                 return self.aftermath(&expect, None, After::Front).await;
             }
-            Key::Return => Stroke::RETURN,
-            Key::Backspace => Stroke::BACKSPACE,
-            Key::Tab => Stroke::TAB,
-            Key::Up => Stroke::UP,
-            Key::Down => Stroke::DOWN,
-            Key::Left => Stroke::LEFT,
-            Key::Right => Stroke::RIGHT,
+            key => stroke_of(key).ok_or(Reason::MayBeCovered)?,
         };
         let expect = self.expected(press.expect)?;
         let result = async {
@@ -4063,6 +4060,20 @@ fn check_scroll(until: Option<&Selector>, max_steps: u32) -> Result<(), Reason> 
         )),
         _ => Ok(()),
     }
+}
+
+/// None for the buttons.
+fn stroke_of(key: Key) -> Option<Stroke> {
+    Some(match key {
+        Key::Button(_) => return None,
+        Key::Return => Stroke::RETURN,
+        Key::Backspace => Stroke::BACKSPACE,
+        Key::Tab => Stroke::TAB,
+        Key::Up => Stroke::UP,
+        Key::Down => Stroke::DOWN,
+        Key::Left => Stroke::LEFT,
+        Key::Right => Stroke::RIGHT,
+    })
 }
 
 /// Text without keys is refused before the phone is bothered at all.
