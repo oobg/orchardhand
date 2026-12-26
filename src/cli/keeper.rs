@@ -204,16 +204,28 @@ pub async fn keep_with_patience<C: Connect>(
     idle: Duration,
     patience: Duration,
 ) -> io::Result<()> {
-    keep_with(dir, address, connect, idle, Arc::new(OnePassword)).await
+    keep_all(dir, address, connect, idle, Arc::new(OnePassword), patience).await
 }
 
 /// With passwords from there. Whoever calls this has the right to keep it.
+#[cfg(test)]
 pub(crate) async fn keep_with<C: Connect>(
     dir: &Path,
     address: Address,
     connect: C,
     idle: Duration,
     vault: Arc<dyn Vault>,
+) -> io::Result<()> {
+    keep_all(dir, address, connect, idle, vault, PATIENCE).await
+}
+
+async fn keep_all<C: Connect>(
+    dir: &Path,
+    address: Address,
+    connect: C,
+    idle: Duration,
+    vault: Arc<dyn Vault>,
+    patience: Duration,
 ) -> io::Result<()> {
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
