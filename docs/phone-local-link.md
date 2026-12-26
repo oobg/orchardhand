@@ -1,0 +1,85 @@
+# One screen frame on the iPhone
+
+An iOS 27 app can ask the owner to share the display. We found no public
+API for the app to pair the iPhone with itself as a developer host or press
+7 in Calculator. Keep automatic input disabled. For an end-to-end test
+within one app, use a button and a value that app owns.
+
+## What the phone can start
+
+Apple documents [display capture on iOS 27](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios)
+through the system picker. The owner chooses what to share. Capturing only
+the calling app cannot show Calculator. To keep full-display capture running
+when the owner changes apps, the app needs the `screen-capture` entry in
+[UIBackgroundModes](https://developer.apple.com/documentation/bundleresources/information-property-list/uibackgroundmodes).
+That is a property list setting. Apple lists [Background modes](https://developer.apple.com/help/account/reference/supported-capabilities-ios)
+for free developer accounts and describes no separate entitlement for this
+picker. [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account)
+allows local development with Xcode. Signing, installing and running this
+particular mode on a free profile remain unverified. Starting on the phone
+assumes an app is already installed.
+
+The [probe](../phone-link/DisplayProbe.swift) is separate from the app.
+On a supported SDK, retain one `DisplayProbe(region:report:)` until the report.
+It requires exclusive use of the system picker. Call `present()` from an
+owner action. A selection starts a screen stream. The first complete frame
+after startup triggers a stop before [Vision](https://developer.apple.com/documentation/vision/vnrecognizetextrequest)
+checks a caller-supplied rectangle. Use normalized coordinates from the lower
+left of an upright frame. The entire shared frame reaches the app even when
+the rectangle is small. No frame or recognized text is saved or sent.
+
+Call `stop()` locally to cancel. Cancellation during startup requests closure
+as soon as startup returns. A ten-second deadline after selection also
+requests a stop. Neither guarantees a deadline for system callbacks. Discard
+late results. If closure fails, report `stopFailed` and have the owner check
+system sharing controls. Start a new probe for each new approval.
+
+A match means only that one high-confidence line in the rectangle read
+`7`. A keypad label can look the same. The probe cannot identify the app,
+verify orientation or occlusion, wait for a manual press or prove a change
+from the previous value. Even a correct reading cannot confirm an input.
+For a manual check, the owner can press 7 and inspect the display.
+
+## Why the computer path stays separate
+
+Apple describes [host pairing](https://support.apple.com/guide/security/physical-pairing-model-security-secadb5b6434/web)
+and [app isolation](https://support.apple.com/guide/security/sec15bfe098e/web).
+The [existing network path](../src/native.rs) reads a pairing file before
+opening developer services. [UI automation](https://developer.apple.com/documentation/xcuiautomation/recording-ui-automation-for-testing)
+uses a test environment. Neither gives an ordinary app permission to send
+touches to other apps. We found no public entitlement to add that ability.
+
+Local capture and recognition need no listener, VPN, Wi-Fi or cellular
+connection. An existing VPN can stay configured. We did not test coexistence.
+Wi-Fi may reach a paired host on the same LAN. Cellular alone provides no
+such LAN path. A reachable private network can carry traffic to a host on
+either connection, but the host and trust are still required. Network
+Extensions and Personal VPN require separate capabilities unavailable to
+a free team. Neither is required here.
+
+## What we checked without a phone
+
+Run [the checks](../phone-link/check.sh) on a Mac with Xcode using
+`phone-link/check.sh`. With Xcode 26.6 the iOS 26.5 SDK built the unsigned
+stream state and Vision reader. That SDK lacks ScreenCaptureKit for iOS,
+so the picker and stream adapter compiled only against macOS. No picker
+was presented. An Xcode 27 build and real iOS 27 permissions, frames,
+background operation and stopping remain unverified.
+
+On synthetic images, Vision revision 2 found a different value on a
+two-digit fixture and missed an isolated 7. The test prints that trial
+separately. Blank and nonmatching fixtures must never report a seven.
+The positive stream test injects a match to check reporting and cancellation.
+It provides no evidence that Calculator can be read.
+
+The [separate scheduling model](../phone-link/tests/FrameComparison.swift)
+uses numbered events and invented region versions. With and without each
+optimization, four observations still cost four frame acquisitions. Ignoring
+repeats reduced modeled reads from four to two when only a clock changed
+before the final value changed. Replacing queued work during a slow read
+also reduced four reads to two. Only the latest change was accepted.
+Rotation, occlusion, loss of permission, stop and a gap followed by a late
+event invalidate pending work. These are operation counts, with no timing,
+power or device measurements. The model assumes a trusted context check
+and a sequence covering every event. The stream provides no such guarantee.
+A missing final event cannot be detected from a sequence gap alone.
