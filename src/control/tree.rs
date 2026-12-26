@@ -1015,8 +1015,11 @@ impl Frame {
     }
 
     fn has(&self, place: Place) -> bool {
-        (self.x..=self.x + self.width).contains(&place.x)
-            && (self.y..=self.y + self.height).contains(&place.y)
+        self.covers(place.x, place.y)
+    }
+
+    fn covers(&self, x: f64, y: f64) -> bool {
+        (self.x..=self.x + self.width).contains(&x) && (self.y..=self.y + self.height).contains(&y)
     }
 }
 
@@ -1343,6 +1346,15 @@ impl Tree {
         Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
     }
 
+    /// Everything that the list has at this point.
+    pub(crate) fn at(&self, point: Point) -> impl Iterator<Item = &Element> {
+        let size = self.screen.width.zip(self.screen.height);
+        let place = size.map(|(width, height)| (point.x() * width, point.y() * height));
+        let is_there =
+            move |e: &&Element| place.zip(e.frame).is_some_and(|((x, y), f)| f.covers(x, y));
+        self.elements.iter().filter(is_there)
+    }
+
     /// Whether `other` is surely below something that is tapped, although both are in the
     /// same place.
     fn is_under(&self, other: &Element, tapped: &Element) -> bool {
@@ -1446,6 +1458,11 @@ impl Element {
     fn shown(&self) -> (u64, Option<&str>) {
         let says = sealed(self.kind, self.name.as_deref(), self.value.as_deref());
         (says, self.identifier.as_deref())
+    }
+
+    /// Whether a finger can move its value, as with a slider.
+    pub(crate) fn is_adjustable(&self) -> bool {
+        self.raw.bits.contains(&ADJUSTABLE.trailing_zeros())
     }
 
     /// Whether this is the same as in an earlier reading, in the same place.

@@ -70,7 +70,8 @@ printed, also with `--summary`.
 - A number is good for one swipe, and only until something else is sent. With `--read`, the answer has what the screen says
   afterwards and the next number. Otherwise read the screen again.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
-- Protected apps, parts that are off limits and `ohand take` count as for every swipe.
+- Protected apps, parts that are off limits and `ohand take` count as for every swipe. In Settings, when the owner lets
+  you open it, a swipe [only begins on some rows](access.md#protected-apps), and there is no picture afterwards.
 
 **Text without a picture:** `ohand type "Hello" --screen 7f3a9c21-14` works the same way. First tap the field by its name,
 then read the screen: the field says `focused`, or "has the cursor" with `--summary`.

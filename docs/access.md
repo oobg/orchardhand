@@ -283,9 +283,14 @@ You change the setting yourself. No other protected app can be opened like this.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back. The commands can also [wait until you turn on](reference/events.md#one-element) one of these switches.
+- The commands can also scroll there, with `ohand swipe up --screen`. The finger only goes down on a row that `ohand` knows
+  and that is no switch, with nothing else in the same place but text. Without such a row where a swipe begins, nothing
+  is sent, and never on a screen with a slider. So the screens of Wi-Fi and of Display & Brightness do not scroll. When something on the screen changed since it was read, nothing is sent
+  either, and the agent learns only that it changed. This was only tried with a pretend iPhone. Agents over MCP cannot
+  scroll in Settings yet.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
-- While you type there, they can tap nothing, not even the way back.
+- While you type there, they can tap and scroll nothing, not even the way back.
 - `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
   can land on that one. `ohand take` prevents that.
 - An agent over MCP can leave Settings only within 30 seconds after it opened it. When it reads the screen in that time and

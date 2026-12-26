@@ -452,9 +452,19 @@ impl Session {
                 }
             }
             Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
-            Request::SwipeRead { show, .. } | Request::TypeRead { show, .. } => {
-                self.by_reading(request, *show, timer).await
-            }
+            Request::SwipeRead {
+                way,
+                screen,
+                show,
+                read,
+            } => match self.by_reading(request, *show, timer).await {
+                // Nothing was sent yet.
+                Err(why) if self.is_guided(&why).await => {
+                    self.swipe_guided(*way, screen, *read, timer).await
+                }
+                swiped => swiped,
+            },
+            Request::TypeRead { show, .. } => self.by_reading(request, *show, timer).await,
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
             Request::Glance { named } => match self.glance(named, timer).await {
@@ -816,20 +826,9 @@ impl Session {
         if press != Press::Once {
             return Err(Why::new(Code::Protected, ONLY_ROWS));
         }
-        self.recheck_switcher(timer).await;
-        self.allowed(&Front::Home)?;
-        let policy = self.still_permitted()?;
-        let front = timer.time("front", self.control.front()).await;
-        let front = front.map_err(|r| Why::from(&r))?;
-        if !is_guided(&policy, &front) {
-            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
-        }
+        let (front, how) = self.before_guided(timer).await?;
         let tap = TapRead {
-            how: Read {
-                keep_out: policy.closed(),
-                reader: READER.into(),
-                ..Read::default()
-            },
+            how,
             seen: named.screen.clone(),
             expect: expected(&front),
             press: control::Press::Once,
@@ -846,8 +845,7 @@ impl Session {
         let mut done = timer
             .time("input", self.watched(control.tap_read(tap, pick)))
             .await;
-        // They could show more than is told.
-        (done.0.tree, done.0.screen, done.0.capture) = (None, None, None);
+        hide(&mut done.0);
         if matches!(done.0.reason, Some(Reason::Overlapped(_))) {
             done.0.reason = Some(Reason::Covered);
         }
@@ -859,6 +857,58 @@ impl Session {
             });
         }
         Ok(self.conclude(done, false, timer).await)
+    }
+
+    /// The app in front, and how to read it, for an input into a protected app that agents
+    /// may open.
+    async fn before_guided(&mut self, timer: &mut Timer) -> Result<(Front, Read), Why> {
+        self.recheck_switcher(timer).await;
+        self.allowed(&Front::Home)?;
+        let policy = self.still_permitted()?;
+        let front = timer.time("front", self.control.front()).await;
+        let front = front.map_err(|r| Why::from(&r))?;
+        if !is_guided(&policy, &front) {
+            return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
+        }
+        let how = Read {
+            keep_out: policy.closed(),
+            reader: READER.into(),
+            ..Read::default()
+        };
+        Ok((front, how))
+    }
+
+    /// Swipes only where that cannot change a setting, see [`guide`].
+    async fn swipe_guided(
+        &mut self,
+        way: Way,
+        screen: &str,
+        read: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let (_, how) = self.before_guided(timer).await?;
+        let swipe = SwipeRead {
+            how,
+            seen: screen.into(),
+            direction: direction(way),
+            // Never a picture.
+            wait: control::Wait::Drawn,
+        };
+        self.seen = None;
+        let control = self.asking();
+        let swiping = control.swipe_read_from(swipe, guide::may_swipe_from);
+        let mut done = timer.time("input", self.watched(swiping)).await;
+        hide(&mut done.0);
+        if let (None, Some(Reason::NotPicked(_))) = (&done.1, &done.0.reason) {
+            self.still_permitted()?;
+            done.1 = Some(Why::new(Code::Protected, NO_SWIPE));
+        }
+        let was_sent = done.0.outcome != Outcome::NotSent;
+        let mut answer = self.conclude(done, false, timer).await;
+        if was_sent && read {
+            tell_after(&mut answer, self.guided_tree(timer).await);
+        }
+        Ok(answer)
     }
 
     /// What is wrong on the screen for people who use it with VoiceOver, without the
@@ -1471,26 +1521,10 @@ impl Session {
         Ok(answer)
     }
 
-    /// What the screen says after an input. It only informs, so the outcome stays the same.
+    /// It only informs, so the outcome stays the same.
     async fn read_after(&mut self, answer: &mut Answer, timer: &mut Timer) {
-        match self.tree(false, false, timer).await {
-            Ok((front, tree)) => {
-                answer.app = name_of(&front);
-                answer.screen = Some(elements::text(&tree));
-                tree.told.set();
-            }
-            Err(why) => {
-                let first = answer.reason.take();
-                let before = first
-                    .as_ref()
-                    .map_or(String::new(), |w| format!("{}. ", w.message));
-                let message = format!("{before}The screen was not read: {}", why.message);
-                answer.reason = Some(match first {
-                    Some(first) => Why { message, ..first },
-                    None => Why { message, ..why },
-                });
-            }
-        }
+        let after = self.tree(false, false, timer).await;
+        tell_after(answer, after);
     }
 
     /// Works from any app and without a picture, but not on a locked iPhone.
@@ -2623,16 +2657,46 @@ fn glance_at(front: &Front, tree: &Tree, named: &Named) -> Result<Answer, Why> {
     Ok(answer)
 }
 
+/// Adds what the screen says after an input.
+fn tell_after(answer: &mut Answer, after: Result<(Front, Tree), Why>) {
+    match after {
+        Ok((front, tree)) => {
+            answer.app = name_of(&front);
+            answer.screen = Some(elements::text(&tree));
+            tree.told.set();
+        }
+        Err(why) => {
+            let first = answer.reason.take();
+            let before = first
+                .as_ref()
+                .map_or(String::new(), |w| format!("{}. ", w.message));
+            let message = format!("{before}The screen was not read: {}", why.message);
+            answer.reason = Some(match first {
+                Some(first) => Why { message, ..first },
+                None => Why { message, ..why },
+            });
+        }
+    }
+}
+
+/// Takes out what could show more of a protected app than is told.
+fn hide(report: &mut Report) {
+    (report.tree, report.screen, report.capture) = (None, None, None);
+}
+
 /// A protected app that agents may open.
 fn is_guided(policy: &Policy, front: &Front) -> bool {
     matches!(front, Front::App(id) if policy.protects(id) && policy.may_open(id))
 }
 
 const GUIDED: &str = "the owner protects the app in front, and lets you only show them the way in it. `ohand screen` \
-                      reads the rows that ohand knows, and `ohand tap --name` opens some of them. You can also go \
-                      home or open another app";
+                      reads the rows that ohand knows, `ohand tap --name` opens some of them, and `ohand swipe up \
+                      --screen` shows more. You can also go home or open another app";
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, and nothing while the \
                          owner types. Ask the owner to do the rest";
+
+const NO_SWIPE: &str = "in this app, a swipe only begins on a row that ohand knows and that is no switch, and never \
+                        where there is a slider or while the owner types. That is not so here. Ask the owner to scroll";
 
 fn text_of(tree: &Tree, part: &Part) -> Result<String, Why> {
     elements::part(tree, part, false).map_err(|none| match none {
