@@ -325,6 +325,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.release().await;
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        self.inner.focus(handle).await
+    }
+
     fn note(&mut self, what: String) {
         self.inner.note(what);
     }

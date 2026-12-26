@@ -1,4 +1,4 @@
-//! `ohand slide`, as real commands against a pretend iPhone.
+//! `ohand slide` and `ohand focus`, as real commands against a pretend iPhone.
 
 mod common;
 
@@ -407,4 +407,32 @@ async fn a_slider_is_not_moved_through_a_part_that_is_off_limits() {
     let (answer, _) = slide(&folder, "Size", "30").await;
     assert_eq!(answer["value"], 30.0, "{answer}");
     assert_eq!(phone.taps(), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_is_off_limits_is_not_shown_either() {
+    let mut size = slider("Size", "20%");
+    size.handle = Some(vec![7; 20]);
+    let (folder, phone) = setup(vec![size]).await;
+    phone.at().picture = screen(90);
+    let picture = folder.0.join("now.png");
+    let grid = ["grid", "screen", "--image", picture.to_str().unwrap()];
+    for args in [
+        &["labs", "on", "focus"][..],
+        &["focus", "--name", "Size"],
+        &[&grid[..], &["--size", "10"]].concat(),
+        &["zone", "set", "middle", "E8:F13", "--off-limits"],
+    ] {
+        let output = run(&folder, args).await;
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(phone.at().focused.len(), 1);
+    let output = run(&folder, &["focus", "--name", "Size", "--json"]).await;
+    assert_eq!(
+        answer(&output)["reason"]["code"],
+        "off_limits",
+        "{output:?}"
+    );
+    assert_eq!(phone.at().focused.len(), 1);
+    assert_eq!(phone.taps(), 0);
 }

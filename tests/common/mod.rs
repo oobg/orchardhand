@@ -87,6 +87,8 @@ pub struct Phone {
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
     pub touches: Vec<Touch>,
+    /// What the accessibility focus was moved to.
+    pub focused: Vec<Vec<u8>>,
     /// What the app does whenever a finger was lifted.
     pub on_lift: Option<OnLift>,
     pub keys: usize,
@@ -201,6 +203,7 @@ impl Fake {
             captured: None,
             picture: PNG.to_vec(),
             touches: Vec::new(),
+            focused: Vec::new(),
             on_lift: None,
             keys: 0,
             buttons: Vec::new(),
@@ -499,6 +502,11 @@ impl Device for Fake {
 
     fn is_flickering(&mut self) -> bool {
         self.at().flickers
+    }
+
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        self.at().focused.push(handle.to_vec());
+        Ok(())
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {

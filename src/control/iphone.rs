@@ -8,6 +8,7 @@
 
 mod archive;
 mod dtx;
+mod focus;
 mod listen;
 mod motion;
 mod processes;
@@ -1115,6 +1116,14 @@ impl Device for IPhone {
         self.buttons = None;
         self.unplug().await;
         end(self.stream.take(), self.listener.take()).await;
+    }
+
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        let service = self.rsd.services.get(listen::SERVICE);
+        let port = service.ok_or(Fault::Unsupported)?.port;
+        let mut opener = self.adapter.clone();
+        let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+        focus::on(open, handle).await
     }
 
     async fn unplug_keys(&mut self) -> bool {

@@ -24,7 +24,7 @@ pub const SERVICE: &str = "com.apple.accessibility.axAuditDaemon.remoteserver.sh
 const SWITCH: &str = "deviceSetAppMonitoringEnabled:";
 const CHANGED: &str = "hostAppStateChanged:";
 /// Any question with a short answer would do.
-const SIGN: &str = "deviceApiVersion";
+pub(super) const SIGN: &str = "deviceApiVersion";
 /// The value of `state` for an app in front, as seen on a phone.
 const IN_FRONT: i64 = 8;
 const HOME_SCREEN: &str = "com.apple.springboard";
@@ -433,7 +433,7 @@ fn change_from(argument: &[u8]) -> Option<Change> {
 }
 
 /// Services whose name ends in `.shim.remote` want this before their own messages.
-async fn check_in(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
+pub(super) async fn check_in(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
     let mut hello = Dictionary::new();
     for (key, value) in [
         ("Label", "ohand"),
@@ -477,7 +477,7 @@ async fn switch_off(
     Ok(())
 }
 
-async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+pub(super) async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
     timeout(SILENT, async {
         stream.write_all(bytes).await?;
         stream.flush().await

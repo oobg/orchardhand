@@ -254,6 +254,7 @@ impl Live {
             },
             Request::Apps
             | Request::Screen
+            | Request::Focus { .. }
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }

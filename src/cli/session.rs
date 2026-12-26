@@ -23,7 +23,7 @@ use super::{
     calls::{Calls, Measured},
     checks::{self, Kind},
     devices::Found,
-    labs::Used,
+    labs::{self, Used},
     links,
     logins::{self, Allowed, Went, screens},
     names, picture,
@@ -417,7 +417,10 @@ impl Session {
         let leaves = request.is_input()
             && !matches!(
                 request,
-                Request::Open { .. } | Request::TapNamed { .. } | Request::SwipeRead { .. }
+                Request::Open { .. }
+                    | Request::TapNamed { .. }
+                    | Request::SwipeRead { .. }
+                    | Request::Focus { .. }
             );
         let leaving = leaves.then(|| self.guiding.leaving());
         let mut answer = match self.work(request, say, &mut timer).await {
@@ -472,6 +475,11 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         request.check_size()?;
+        if matches!(request, Request::Focus { .. })
+            && !self.labs.tries(self.rules.folder(), &labs::FOCUS)
+        {
+            return Err(Why::new(Code::Invalid, FOCUS_IS_OFF));
+        }
         let always = request.only_locks();
         self.uses = Uses::default();
         if !always {
@@ -578,6 +586,11 @@ impl Session {
                 swiped => swiped,
             },
             Request::TypeRead { show, .. } => self.by_reading(request, *show, timer).await,
+            Request::Focus { named } => match self.focus(named, timer).await {
+                // Nothing was sent yet.
+                Err(why) if self.is_guided(&why).await => self.focus_guided(named, timer).await,
+                focused => focused,
+            },
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
             Request::Glance { named } => match self.glance(named, timer).await {
@@ -1039,6 +1052,77 @@ impl Session {
         }
         if let (None, Some(Reason::NotPicked(why))) = (&done.1, &done.0.reason) {
             self.still_permitted()?;
+            done.1 = Some(match unclear() {
+                Some(unclear) => Why::from(&unclear),
+                None => Why::new(Code::Protected, why.clone()),
+            });
+        }
+        Ok(self.conclude(done, false, timer).await)
+    }
+
+    /// Moves the accessibility focus to one element, and presses nothing.
+    async fn focus(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        self.recheck_switcher(timer).await;
+        let front = timer.time("front", self.front()).await?;
+        let how = Read {
+            keep_out: self.still_permitted()?.protected(),
+            quick: true,
+            reader: READER.into(),
+            ..Read::default()
+        };
+        self.focus_on(named, &front, how, false, timer).await
+    }
+
+    /// Only a row that agents are told, see [`guide`].
+    async fn focus_guided(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
+        let (front, how) = self.guided_front(false, timer).await?;
+        self.focus_on(named, &front, how, true, timer).await
+    }
+
+    async fn focus_on(
+        &mut self,
+        named: &Named,
+        front: &Front,
+        how: Read,
+        is_guided: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let tap = TapRead {
+            how,
+            seen: named.screen.clone(),
+            expect: expected(front),
+            press: control::Press::Once,
+            wait: control::Wait::Drawn,
+        };
+        let (mut pick, unclear) = elements::picker(Wanted::Named(named.clone()));
+        if is_guided {
+            self.guiding.tapped(READER);
+        }
+        let guiding = self.guiding.clone();
+        let pick = move |tree: &Tree| {
+            if !is_guided {
+                return pick(tree);
+            }
+            if guide::is_typing(tree) {
+                guiding.typing();
+            }
+            let picked = pick(&guide::told(tree))?;
+            guide::to_show(tree, &picked).ok_or_else(|| NOT_SHOWN.into())
+        };
+        self.seen = None;
+        let control = self.asking();
+        let mut done = timer
+            .time("input", self.watched(control.focus_read(tap, pick)))
+            .await;
+        if done.0.tree.as_ref().is_some_and(guide::is_typing) {
+            self.guiding.typing();
+        }
+        hide(&mut done.0);
+        if let (None, Some(Reason::NotPicked(why))) = (&done.1, &done.0.reason) {
+            self.still_permitted()?;
+            if !is_guided {
+                self.front().await?;
+            }
             done.1 = Some(match unclear() {
                 Some(unclear) => Why::from(&unclear),
                 None => Why::new(Code::Protected, why.clone()),
@@ -3194,6 +3278,10 @@ const GUIDED: &str = "the owner protects the app in front, and lets you only sho
 const ONLY_ROWS: &str = "only a row that opens another screen, or the way back, can be tapped here, when all of it is \
                          on the screen, and nothing while the owner types. Ask the owner to do the rest";
 
+const FOCUS_IS_OFF: &str =
+    "this is not finished yet. The owner can turn it on with `ohand labs on focus`";
+const NOT_SHOWN: &str =
+    "here only a row that is all on the screen can be shown, and nothing while the owner types";
 const NO_SWIPE: &str = "in this app, a swipe only begins on a row that is all on the screen, that ohand knows and that is no \
                         switch, and never where there is a slider or while the owner types. That is not so here. Ask \
                         the owner to scroll";

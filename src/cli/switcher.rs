@@ -634,6 +634,10 @@ impl<D: Device> Device for Watched<D> {
         self.watch.shown.keyboard_changes();
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        self.inner.focus(handle).await
+    }
+
     fn note(&mut self, what: String) {
         self.inner.note(what);
     }

@@ -230,6 +230,11 @@ impl<D: Device> Device for Measured<D> {
         self.inner.release().await;
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        let _running = self.calls.begin("focus");
+        self.inner.focus(handle).await
+    }
+
     fn note(&mut self, what: String) {
         let now = Instant::now();
         let mut list = self.calls.list();
