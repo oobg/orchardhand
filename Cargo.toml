@@ -20,6 +20,10 @@ test = true
 name = "home_names"
 test = true
 
+[[example]]
+name = "turn"
+test = true
+
 [dependencies]
 aho-corasick = "1"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }

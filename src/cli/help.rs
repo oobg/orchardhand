@@ -1454,6 +1454,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "array",
         "Names of the unfinished features from `ohand labs` that this used. Missing when it used none",
     ),
+    (
+        "repeated",
+        "integer",
+        "How often you did this same task, from `ohand open` to this step. Only at the 3rd time, and once. `ohand skill draft NAME` makes a draft of them, which only the owner accepts",
+    ),
     ("done", "integer", "How many steps were done"),
     (
         "apps",

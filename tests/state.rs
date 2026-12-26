@@ -425,3 +425,32 @@ async fn one_can_wait_for_the_loss_of_the_connection() {
         .unwrap()
         .unwrap();
 }
+
+/// It answers, so it is not lost, but the process does not stay for whoever only watches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_iphone_that_lets_nobody_in_ends_the_wait_and_the_process() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let keeping = keep(&folder, &phone, Duration::from_secs(8)).await;
+    tap(&folder).await;
+    let mut watch = tokio::process::Command::from(ohand(&folder));
+    watch.args(["state", "--watch"]).stdout(Stdio::null());
+    let _watching = watch.kill_on_drop(true).spawn().unwrap();
+    let wait = ["wait", "control.lost", "--timeout", "29", "--json"];
+    let (told, ()) = tokio::join!(run(&folder, &wait), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let break_it = || {
+            let mut phone = phone.at();
+            phone.breaks = true;
+            phone.reachable = false;
+            phone.unreachable = "the iPhone stayed locked; unlock it and try again";
+        };
+        break_it();
+        run(&folder, &["tap", "0.5", "0.5"]).await;
+    });
+    let told: Value = serde_json::from_slice(&told.stdout).unwrap();
+    assert_eq!(told["outcome"], "unknown", "{told}");
+    let reason = told["reason"].as_str().unwrap();
+    assert!(reason.contains("may be locked"), "{told}");
+    let ended = timeout(Duration::from_secs(60), keeping).await;
+    ended.expect("it goes on").unwrap().unwrap();
+}

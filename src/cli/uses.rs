@@ -16,6 +16,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use super::{
     history,
@@ -289,11 +290,20 @@ pub fn forget(dir: &Path, name: &str) {
 
 /// From now on nobody knows about earlier uses.
 pub fn begin(dir: &Path) -> Result<()> {
-    saved::write_private(&dir.join(SINCE), b"").map_err(|e| {
+    // A new mark each time, because the time of a file does not always change with it.
+    let mark = Uuid::new_v4().to_string();
+    saved::write_private(&dir.join(SINCE), mark.as_bytes()).map_err(|e| {
         Error::Invalid(format!(
             "cannot remember since when the uses of presets are known: {e}"
         ))
     })
+}
+
+/// The mark of the last [`begin`], only to compare it. `None` without one. Earlier versions
+/// wrote none.
+pub fn mark(dir: &Path) -> Option<Uuid> {
+    let mark = fs::read_to_string(dir.join(SINCE)).ok()?;
+    mark.parse().ok()
 }
 
 /// With the history.
