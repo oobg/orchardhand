@@ -3,7 +3,7 @@
 //! Text on the screen may be private, so nothing here has a `Debug` that shows it.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fmt,
     hash::{BuildHasher, RandomState},
     sync::{
@@ -400,7 +400,48 @@ impl std::fmt::Debug for FocusedField {
 pub(super) struct Rest {
     app: Option<String>,
     says: Vec<u64>,
+    /// Of the same elements.
+    kinds: Vec<Kind>,
     cursor: usize,
+}
+
+impl Rest {
+    /// What is different later, only in kinds and numbers. One that says something else
+    /// now counts as one that left and one that came.
+    pub(super) fn differs_from(&self, before: &Self) -> String {
+        let mut all: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        let count = |rest: &Self, kind: Kind, says: u64| {
+            let same = |(k, s): &(&Kind, &u64)| (**k, **s) == (kind, says);
+            rest.kinds.iter().zip(&rest.says).filter(same).count()
+        };
+        let mut seen = HashSet::new();
+        for rest in [self, before] {
+            for (&kind, &says) in rest.kinds.iter().zip(&rest.says) {
+                if seen.insert(says) {
+                    let (now, then) = (count(self, kind, says), count(before, kind, says));
+                    let of = all.entry(kind.to_string()).or_default();
+                    of.0 += now.saturating_sub(then);
+                    of.1 += then.saturating_sub(now);
+                }
+            }
+        }
+        let mut what = Vec::new();
+        if self.app != before.app {
+            what.push("another app".to_owned());
+        }
+        for (kind, (came, left)) in all {
+            if (came, left) != (0, 0) {
+                what.push(format!("{kind} +{came} -{left}"));
+            }
+        }
+        if what.is_empty() && self.says != before.says {
+            what.push("another order".into());
+        }
+        if self.says.get(self.cursor) != before.says.get(before.cursor) {
+            what.push("the cursor is in something else".into());
+        }
+        what.join(", ")
+    }
 }
 
 impl RawTree {
@@ -420,8 +461,19 @@ impl RawTree {
     /// What it says without the keyboard, which hides while keys come from a computer and
     /// moves the rest. `None` when the reading is not complete or has no one cursor.
     pub(super) fn rest(&self) -> Option<Rest> {
-        if self.has_gaps || !self.has_ids {
-            return None;
+        self.whole_rest().ok()
+    }
+
+    /// An error says why it is not certain what the screen says.
+    pub(super) fn whole_rest(&self) -> Result<Rest, &'static str> {
+        if self.elements.is_empty() {
+            return Err("nothing was on the screen");
+        }
+        if self.has_gaps {
+            return Err("a part could not be read");
+        }
+        if !self.has_ids {
+            return Err("the identifiers did not come");
         }
         let kind = |e: &RawElement| Kind::of(e.traits.unwrap_or_default());
         let keyboard = self.places_of_keyboard();
@@ -432,12 +484,13 @@ impl RawTree {
             |e: &RawElement| e.traits.unwrap_or_default() & FOCUSED != 0 && kind(e).is_field();
         let mut focused = beside.clone().enumerate().filter(|(_, e)| is_focused(e));
         let (Some((cursor, _)), None) = (focused.next(), focused.next()) else {
-            return None;
+            return Err("not exactly one field had the cursor");
         };
         let says = |e: &RawElement| sealed(kind(e), e.name.as_deref(), e.value.as_deref());
-        Some(Rest {
+        Ok(Rest {
             app: self.app_name.clone(),
-            says: beside.map(says).collect(),
+            says: beside.clone().map(says).collect(),
+            kinds: beside.map(kind).collect(),
             cursor,
         })
     }
@@ -2379,6 +2432,41 @@ mod tests {
             placed(&[KEY], Some("a"), [x, top + y, 40.0, 50.0])
         };
         (0..30).map(key).collect()
+    }
+
+    #[test]
+    fn what_is_different_is_told_in_kinds_and_numbers_only() {
+        const TEXT: u32 = 6;
+        let screen = |names: &[&str], value: &str, focused: usize| {
+            let mut all: Vec<_> = names
+                .iter()
+                .map(|n| element(&[TEXT], Some(n), None))
+                .collect();
+            for (i, name) in ["To", "Message"].into_iter().enumerate() {
+                let bits: &[u32] = if i == focused { &[FIELD, 21] } else { &[FIELD] };
+                all.push(element(bits, Some(name), Some(value)));
+            }
+            raw(all).whole_rest().unwrap()
+        };
+        let before = screen(&["One", "Two"], "", 1);
+        let differs = |now: Rest| now.differs_from(&before);
+        assert_eq!(differs(screen(&["One", "Two"], "", 1)), "");
+        assert_eq!(differs(screen(&["One"], "", 1)), "text +0 -1");
+        assert_eq!(differs(screen(&["One", "Two", "Two"], "", 1)), "text +1 -0");
+        assert_eq!(differs(screen(&["One", "Secret"], "", 1)), "text +1 -1");
+        assert_eq!(differs(screen(&["Two", "One"], "", 1)), "another order");
+        let elsewhere = "the cursor is in something else";
+        assert_eq!(differs(screen(&["One", "Two"], "", 0)), elsewhere);
+        let filled = format!("text_field +2 -2, {elsewhere}");
+        assert_eq!(differs(screen(&["One", "Two"], "Secret", 1)), filled);
+        // Why it cannot be compared.
+        let part = RawTree {
+            has_gaps: true,
+            ..raw(vec![element(&[TEXT], None, None)])
+        };
+        assert_eq!(part.whole_rest().err(), Some("a part could not be read"));
+        let nothing = raw(Vec::new()).whole_rest();
+        assert_eq!(nothing.err(), Some("nothing was on the screen"));
     }
 
     /// As a real iPhone gave a note, with the keyboard on the screen and without.

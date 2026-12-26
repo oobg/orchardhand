@@ -152,6 +152,8 @@ struct Phone {
     times_armed: usize,
     /// How often only the keyboard was let go.
     unplugged: usize,
+    /// What was told to whoever measures the calls.
+    notes: Vec<String>,
     /// Letting go of only the keyboard does not work.
     keeps_keys: bool,
     /// How many events had come by the time of each release.
@@ -814,6 +816,10 @@ impl Device for Line {
         (p.armed, p.has_keys) = (false, false);
     }
 
+    fn note(&mut self, what: String) {
+        at(&self.0).notes.push(what);
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let mut p = self.0.lock().unwrap();
         p.unplugged += 1;
@@ -981,6 +987,7 @@ fn phone() -> Shared {
         has_keys: false,
         times_armed: 0,
         unplugged: 0,
+        notes: Vec::new(),
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
@@ -10710,13 +10717,18 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         tree_of(p).has_ids = false;
         p.during_later_tree = Some((4, |p| tree_of(p).has_ids = true));
     };
-    for (has_board, change, before_the_keys) in [
-        (true, None, 2),
-        (true, Some(moves), 2),
+    for (has_board, change, before_the_keys, why) in [
+        (true, None, 2, None),
+        (true, Some(moves), 2, None),
         // Nothing tells that these keys are the keyboard, or the second one is not enough.
-        (false, None, 4),
-        (true, Some(is_cut), 4),
-        (true, Some(has_no_ids), 4),
+        (false, None, 4, Some("key +0 -")),
+        (true, Some(is_cut), 4, Some("a part could not be read")),
+        (
+            true,
+            Some(has_no_ids),
+            4,
+            Some("the identifiers did not come"),
+        ),
     ] {
         let (phone, control, typed) = before_a_text_by_reading(has_board).await;
         at(&phone).during_later_tree = change.map(|change| (3, change));
@@ -10725,6 +10737,9 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
         assert_eq!(written(&phone), "가");
         // The first was for the caller, and the last saw the text.
         assert_eq!(at(&phone).trees_read, 1 + before_the_keys + 1);
+        let notes = std::mem::take(&mut at(&phone).notes);
+        assert_eq!(notes.len(), usize::from(why.is_some()), "{notes:?}");
+        assert!(why.is_none_or(|why| notes[0].contains(why)), "{notes:?}");
         // Only the keyboard goes away, so the next tap does not have to wait.
         assert!(at(&phone).armed && !at(&phone).has_keys);
     }
@@ -10769,6 +10784,8 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
             assert_eq!(report.outcome, Outcome::NotSent, "{name}");
             assert_eq!(key_presses(&phone), 0, "{name}");
             assert!(!at(&phone).armed && !at(&phone).has_keys, "{name}");
+            let is_ascii = |note: &String| note.is_ascii() && !note.contains("Web");
+            assert!(at(&phone).notes.iter().all(is_ascii), "{name}");
         }
     }
 }

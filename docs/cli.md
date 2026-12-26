@@ -409,7 +409,8 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
-  With `--json` they are in `calls`. They hold no app names, no text and no positions.
+  With `--json` they are in `calls`. They hold no app names, no text and no positions. When `type --screen` has to connect the
+  keyboard a second time, a line `connects the keyboard twice` says what was different, such as `text +1 -0`.
 
 ## A grid over the picture
 
