@@ -498,13 +498,16 @@ pretend iPhone.
 
 `ohand vault list` shows what you allowed, and `ohand vault remove Shop` takes it back.
 
-In a terminal on a computer that is set to Korean, these three commands speak Korean. The answer is still `yes`. Most
+In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
 reasons for a failure are in English.
 
-**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, nothing
-is held back: pictures, readings and inputs go on as usual. So they can show how long the password is, or the password
-itself when the app shows it. This counts for every agent that may see the screen, also for those of `ohand serve`. The
-time that the command takes also says roughly how long it is, and so does the time that others wait for their turn.
+**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, the
+commands go on as usual: pictures, readings and inputs. So they can show how long the password is, or the password
+itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
+others wait for their turn.
+
+**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. The command says so
+at its end. `ohand vault share com.example.shop` lets them use it again. [More about that](serve.md#logins).
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
@@ -528,7 +531,10 @@ time that the command takes also says roughly how long it is, and so does the ti
   English (UK), so use English (US).
 - `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
   whole path are left out. If `op` moves, allow the entry again.
-- It works for commands on this computer only. Agents on the MCP server have no such tool.
+- What you allow like this is for commands on this computer. An agent on the MCP server needs
+  [an entry of its own](serve.md#logins), with `--agent`.
+- **Allow it only for an app that always logs in to the same service.** `ohand` does not know where the app sends the
+  password. If the server can be chosen in the app, it can go to another one.
 - **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
   then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
 - **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
@@ -537,7 +543,7 @@ time that the command takes also says roughly how long it is, and so does the ti
 - **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
   If you agree there afterwards, nothing is typed.
 - **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
-  `ohand vault allow`, and not the window of 1Password.
+  `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
 - `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
   in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
   `ohand stop` first, or start the server with it.

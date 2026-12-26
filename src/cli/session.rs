@@ -23,7 +23,7 @@ use super::{
     devices::Found,
     labs::Used,
     links,
-    logins::{self, Went},
+    logins::{self, Went, screens},
     names, picture,
     reason::Code,
     rules::{NO_LINK, Policy, Rules},
@@ -93,6 +93,16 @@ struct Seen {
     is_used: bool,
 }
 
+/// The agent that a login is for. Without one, it is for a command of this computer.
+#[derive(Clone)]
+pub(crate) struct For {
+    pub agent: logins::Agent,
+    /// Whether this agent may still see and control the iPhone. Asked before every few keys.
+    pub may_go_on: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// Cancelled right before the first key.
+    pub typing: CancellationToken,
+}
+
 pub struct Session {
     control: Control,
     calls: Calls,
@@ -129,6 +139,7 @@ pub struct Session {
     /// Stands for the place where a lab asks, because there is none yet.
     #[cfg(test)]
     pub(crate) tried: Option<&'static super::labs::Lab>,
+    login_for: Option<For>,
 }
 
 /// An app that was looked up by name.
@@ -266,6 +277,7 @@ impl Session {
             labs: Used::default(),
             #[cfg(test)]
             tried: None,
+            login_for: None,
         }
     }
 
@@ -278,6 +290,11 @@ impl Session {
     pub(crate) fn stop_with(&mut self, halt: Halt, ending: CancellationToken) {
         self.halt = halt;
         self.ending = ending;
+    }
+
+    /// For the next request.
+    pub(crate) fn log_in_for(&mut self, agent: Option<For>) {
+        self.login_for = agent;
     }
 
     /// Someone else has used the iPhone. After an input the last picture is worth
@@ -423,7 +440,8 @@ impl Session {
                 if !is_bundle_id(app) {
                     return Err(Why::new(Code::Invalid, "this needs a bundle ID"));
                 }
-                let url = links::read(url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
+                let url =
+                    links::read(app, url).map_err(|e| Why::new(Code::Invalid, e.to_string()))?;
                 self.open(app, Some(url.as_str()), *show, timer).await
             }
             Request::Batch {
@@ -2052,7 +2070,20 @@ impl Session {
     ) -> Result<Answer, Why> {
         let program = self.vault.clone();
         let dir = self.rules.folder().to_owned();
-        let allowed = logins::find(&dir, entry)?;
+        let allowed = logins::find(&dir, entry, self.login_for.as_ref().map(|by| &by.agent))?;
+        let by = self.login_for.as_ref().map(|by| by.agent.clone());
+        // An agent that may not use the app does not log in to it either.
+        let closed = match &by {
+            Some(_) => screens::closed_to(&dir, by.as_ref()),
+            None => Ok(Vec::new()),
+        };
+        let closed = closed.map_err(|e| Why::new(Code::RulesUnreadable, e.to_string()))?;
+        if closed
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(&allowed.app))
+        {
+            return Err(Why::new(Code::Protected, screens::CLOSED));
+        }
         self.recheck_switcher(timer).await;
         let front = self.front().await?;
         if front != Front::App(allowed.app.clone()) {
@@ -2068,10 +2099,13 @@ impl Session {
         // Asked again before the first key of every group.
         let (rules, before) = (self.rules.clone(), self.policy.clone());
         let (ending, folder, entry) = (self.ending.clone(), dir.clone(), allowed.clone());
+        let may_go_on = self.login_for.as_ref().map(|by| by.may_go_on.clone());
+        let goes_on = may_go_on.clone();
         let control = self.control.asking_first(move || {
             if ending.is_cancelled() {
                 return Err(ENDED.into());
             }
+            may_go_on.as_ref().map_or(Ok(()), |ask| ask())?;
             let still = still_permitted(&rules, before.as_ref());
             still.map_err(|why| why.message)?;
             logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
@@ -2102,13 +2136,25 @@ impl Session {
         if self.ending.is_cancelled() {
             return Err(ended());
         }
+        let unreadable = |e: crate::phone::Error| Why::new(Code::RulesUnreadable, e.to_string());
+        // Before the first key, so that it also holds when this process ends halfway.
+        let before = screens::close(&dir, &allowed.app, by.as_ref()).map_err(unreadable)?;
         // The owner may have taken it back meanwhile.
-        logins::begin(&dir, &allowed)?;
+        if let Err(why) = logins::begin(&dir, &allowed) {
+            screens::undo(&dir, before).map_err(unreadable)?;
+            return Err(why);
+        }
+        if let Some(by) = &self.login_for {
+            by.typing.cancel();
+        }
         self.seen = None;
         let typing = control.type_password(expect, secret, submit);
         let still_allowed = || {
+            let not_allowed = |why| Why::new(Code::NotAllowed, why);
+            let goes_on = goes_on.as_ref().map_or(Ok(()), |ask| ask());
+            goes_on.map_err(not_allowed)?;
             let still = logins::still_allowed(&dir, &allowed);
-            still.map_err(|e| Why::new(Code::NotAllowed, e.to_string()))
+            still.map_err(|e| not_allowed(e.to_string()))
         };
         let (report, stopped) = self.watched_with(typing, still_allowed).await;
         let went = match report.outcome {
@@ -2117,7 +2163,10 @@ impl Session {
             // It counts as cut off.
             Outcome::Unknown => None,
         };
-        let noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        let mut noted = went.map_or(Ok(()), |went| logins::ended(&dir, &allowed, went));
+        if went == Some(Went::Nowhere) {
+            noted = noted.and(screens::undo(&dir, before));
+        }
         if report.outcome != Outcome::NotSent && stopped.is_none() {
             // The login is not over yet. How it went is known, whatever ends this.
             tokio::select! {
