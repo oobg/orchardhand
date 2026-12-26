@@ -1,14 +1,18 @@
 //! What the owner's hooks, `ohand wait` and waiting agents are told about.
 //!
-//! A notice holds no typed text and names no app, because it leaves the control of
-//! whoever makes it. That is why these are not the events of the control module.
-//! The control module does not tell about other apps at any time yet. Once it does, it is
-//! passed on with [`Feed::tell`]. Only `ohand serve` tells about lost connections.
+//! A notice holds no typed text and nothing that is written on the screen, because it
+//! leaves the control of whoever makes it. Only the one about another app names an app,
+//! and never one that the owner protects. That is why these are not the events of the
+//! control module.
+//!
+//! Silence only counts as an answer when whoever tells could have told all the time. See
+//! [`Source`].
 
 use std::{
+    borrow::Cow,
     path::Path,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -24,7 +28,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::cli::{rules::Rules, screen_state::ScreenState, switcher::Memory};
+use crate::cli::{
+    rules::Rules,
+    screen_state::{HIDDEN, Place, ScreenState, Unknown},
+    switcher::Memory,
+};
 
 /// How often to look who has control. Apart from the look that stops an input, so
 /// that nothing here can delay that.
@@ -40,9 +48,15 @@ pub enum Kind {
     /// Another app came to the front
     #[serde(rename = "app.changed")]
     #[value(name = "app.changed")]
-    // Agents are told of it once it is in `KNOWN`.
-    #[schemars(skip)]
     AppChanged,
+    /// Something on the screen changed, in an app that is not protected
+    #[serde(rename = "screen.changed")]
+    #[value(name = "screen.changed")]
+    ScreenChanged,
+    /// The iPhone was locked
+    #[serde(rename = "phone.locked")]
+    #[value(name = "phone.locked")]
+    Locked,
     /// Something else is known about the screen. `ohand state` says what
     #[serde(rename = "screen.state")]
     #[value(name = "screen.state")]
@@ -72,8 +86,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::AppChanged,
+        Self::ScreenChanged,
+        Self::Locked,
         Self::ScreenState,
         Self::Taken,
         Self::Returned,
@@ -81,15 +97,14 @@ impl Kind {
         Self::Invited,
         Self::Reused,
     ];
-    /// What `ohand` finds out by itself.
+    /// What anyone can find out without the iPhone, or tells with [`Feed::tell`].
     const KNOWN: &[Self] = &[Self::ScreenState, Self::Taken, Self::Returned];
-    /// The same while `ohand serve` runs, which keeps its connection open.
-    const KNOWN_TO_THE_SERVER: &[Self] =
-        &[Self::ScreenState, Self::Taken, Self::Returned, Self::Lost];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::AppChanged => "app.changed",
+            Self::ScreenChanged => "screen.changed",
+            Self::Locked => "phone.locked",
             Self::ScreenState => "screen.state",
             Self::Taken => "control.taken",
             Self::Returned => "control.returned",
@@ -102,7 +117,7 @@ impl Kind {
     /// Whether it says something about the screen, which not every agent may see.
     pub fn is_about_the_screen(self) -> bool {
         match self {
-            Self::AppChanged | Self::ScreenState => true,
+            Self::AppChanged | Self::ScreenChanged | Self::Locked | Self::ScreenState => true,
             Self::Taken | Self::Returned | Self::Lost | Self::Invited | Self::Reused => false,
         }
     }
@@ -112,13 +127,111 @@ impl Kind {
         matches!(self, Self::Invited | Self::Reused)
     }
 
-    /// Whether a hook for it can run.
-    pub fn is_known(self) -> bool {
-        Self::KNOWN_TO_THE_SERVER.contains(&self) || self.is_for_hooks()
+    /// Whether only the process with the connection can tell.
+    pub fn needs_the_connection(self) -> bool {
+        self.source().is_some()
+    }
+
+    /// Whether the iPhone has to tell, which it only does for a while after an input.
+    pub fn can_be_missed(self) -> bool {
+        matches!(self.source(), Some(Source::Fronts | Source::Screen))
+    }
+
+    /// Who tells about it. `None` when the files of `ohand` do.
+    fn source(self) -> Option<Source> {
+        match self {
+            Self::AppChanged | Self::Locked => Some(Source::Fronts),
+            Self::ScreenChanged => Some(Source::Screen),
+            Self::Lost => Some(Source::Link),
+            Self::ScreenState | Self::Taken | Self::Returned | Self::Invited | Self::Reused => None,
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Who tells about something, and may be silent for a while without anyone being told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The iPhone, about what is in front.
+    Fronts,
+    /// The video of the screen.
+    Screen,
+    /// The connection.
+    Link,
+}
+
+/// Whether a source tells now, and how often it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Hearing {
+    is_live: bool,
+    gaps: u64,
+}
+
+#[derive(Debug, Default)]
+struct Senses {
+    fronts: Hearing,
+    screen: Hearing,
+    link: Hearing,
+    /// Whether these are so now, as far as a live source told.
+    is_locked: bool,
+    is_lost: bool,
+    /// What is in front, as far as anybody knows.
+    side: Option<Side>,
+}
+
+impl Senses {
+    fn of(&mut self, source: Source) -> &mut Hearing {
+        match source {
+            Source::Fronts => &mut self.fronts,
+            Source::Screen => &mut self.screen,
+            Source::Link => &mut self.link,
+        }
+    }
+}
+
+/// What is in front, for a notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Side {
+    Home,
+    App(String),
+    /// An app that the owner protects. All of them look the same from here.
+    Hidden,
+}
+
+impl Side {
+    fn is_hidden(&self, hides: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Home => false,
+            Self::App(app) => hides(app),
+            Self::Hidden => true,
+        }
+    }
+
+    fn without(self, hides: impl Fn(&str) -> bool) -> Self {
+        match self {
+            Self::App(app) if hides(&app) => Self::Hidden,
+            side => side,
+        }
+    }
+}
+
+/// Whether an input of `ohand` went out shortly before. It need not be the cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum AfterInput {
+    Known(bool),
+    /// Nobody saw when it happened.
+    Unknown(Unknown),
+}
+
+/// Something about the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sight {
+    pub from: Side,
+    pub to: Side,
+    pub after_input: AfterInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     /// Changes when a field changes its meaning.
     pub v: u32,
@@ -127,6 +240,17 @@ pub struct Notice {
     pub at: String,
     #[serde(rename = "type")]
     pub kind: Kind,
+    /// Where the iPhone is now. Only for another app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Place>,
+    /// The bundle ID or `hidden`, and none on the Home Screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_input: Option<AfterInput>,
+    /// For [`Notice::without`]. No app that the owner protects is in here either.
+    #[serde(skip)]
+    sides: Option<(Side, Side)>,
     /// How often the owner had taken control when it was noticed.
     #[serde(skip)]
     takes: Option<u64>,
@@ -140,6 +264,40 @@ impl Notice {
             Kind::Taken => takes <= seen,
             _ => takes < seen,
         })
+    }
+
+    /// The same for somebody who may not know about these apps. `None` when it says
+    /// something about nothing else.
+    pub(crate) fn without(mut self, hides: impl Fn(&str) -> bool) -> Option<Self> {
+        let Some((from, to)) = self.sides.take() else {
+            return Some(self);
+        };
+        let (from, to) = (from.without(&hides), to.without(&hides));
+        match self.kind {
+            Kind::AppChanged if from == to => return None,
+            Kind::AppChanged => self.goes_to(&to),
+            Kind::ScreenChanged if to == Side::Hidden => return None,
+            _ => {}
+        }
+        self.sides = Some((from, to));
+        Some(self)
+    }
+
+    /// Another app came, and one of the two is hidden.
+    fn goes_through(&self, hides: impl Fn(&str) -> bool) -> bool {
+        let sides = self
+            .sides
+            .as_ref()
+            .filter(|_| self.kind == Kind::AppChanged);
+        sides.is_some_and(|(from, to)| from.is_hidden(&hides) || to.is_hidden(&hides))
+    }
+
+    fn goes_to(&mut self, to: &Side) {
+        (self.place, self.app) = match to {
+            Side::Home => (Some(Place::Home), None),
+            Side::App(app) => (Some(Place::App), Some(app.clone())),
+            Side::Hidden => (Some(Place::App), Some(HIDDEN.into())),
+        };
     }
 }
 
@@ -156,7 +314,7 @@ pub enum Waited {
     Unknown(&'static str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// It happened while you waited.
@@ -170,14 +328,14 @@ pub enum Outcome {
 }
 
 /// The same for programs and agents.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Told {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<Notice>,
     /// Why nobody can tell.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<&'static str>,
+    pub reason: Option<Cow<'static, str>>,
 }
 
 impl From<Waited> for Told {
@@ -186,7 +344,7 @@ impl From<Waited> for Told {
             Waited::Came(notice) => (Outcome::Came, notice, None),
             Waited::Already => (Outcome::Already, None, None),
             Waited::TimedOut => (Outcome::TimedOut, None, None),
-            Waited::Unknown(why) => (Outcome::Unknown, None, Some(why)),
+            Waited::Unknown(why) => (Outcome::Unknown, None, Some(why.into())),
         };
         Self {
             outcome,
@@ -196,12 +354,15 @@ impl From<Waited> for Told {
     }
 }
 
-const NOT_YET: &str = "ohand cannot notice this yet";
+const ONLY_CONNECTED: &str = "only the process with the connection to the iPhone can tell";
 const FOR_HOOKS: &str = "only hooks are told about this";
 const MISSED: &str = "some events were missed";
 /// The owner can also take control twice, without returning it in between.
 const TOO_QUICK: &str = "control may have changed hands for a moment";
 const UNREADABLE: &str = "ohand cannot read who has control";
+/// The iPhone only tells for a while after an input.
+const NOT_ALL_THE_TIME: &str = "ohand did not hear from the iPhone all the time";
+pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not open all the time";
 const STOPPING: &str = "ohand is stopping";
 
 /// Passes notices on. Whoever listens too slowly loses some, and never holds up
@@ -210,6 +371,7 @@ const STOPPING: &str = "ohand is stopping";
 pub struct Feed {
     rules: Rules,
     known: &'static [Kind],
+    senses: Arc<Mutex<Senses>>,
     last: Arc<Mutex<u64>>,
     out: broadcast::Sender<Notice>,
     stop: CancellationToken,
@@ -221,27 +383,65 @@ impl Feed {
         Self {
             rules: Rules::in_folder(dir.to_owned()),
             known: Kind::KNOWN,
+            senses: Arc::default(),
             last: Arc::default(),
             out: broadcast::Sender::new(KEPT),
             stop,
         }
     }
 
-    /// For whoever tells about lost connections with [`Feed::tell`].
-    pub fn that_notices_a_loss(self) -> Self {
-        Self {
-            known: Kind::KNOWN_TO_THE_SERVER,
-            ..self
-        }
-    }
-
-    /// As if the control module told about everything.
-    #[cfg(test)]
-    pub fn that_knows_all(self) -> Self {
+    /// For the process with the connection. Its sources tell with [`Feed::tell`] and
+    /// [`Feed::hears`].
+    pub(crate) fn with_the_connection(self) -> Self {
         Self {
             known: &Kind::ALL,
             ..self
         }
+    }
+
+    /// As if every source told all the time.
+    #[cfg(test)]
+    pub(crate) fn that_knows_all(self) -> Self {
+        for source in [Source::Fronts, Source::Screen, Source::Link] {
+            self.hears(source, true);
+        }
+        self.with_the_connection()
+    }
+
+    fn senses(&self) -> MutexGuard<'_, Senses> {
+        self.senses.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this source would tell from now on. If not, silence means nothing.
+    pub(crate) fn hears(&self, source: Source, is_live: bool) {
+        let mut senses = self.senses();
+        let hearing = senses.of(source);
+        if hearing.is_live && !is_live {
+            hearing.gaps += 1;
+        }
+        hearing.is_live = is_live;
+    }
+
+    /// It may have missed something, but tells again.
+    pub(crate) fn missed(&self, source: Source) {
+        self.senses().of(source).gaps += 1;
+    }
+
+    /// There was a connection, and nobody was told that it is lost.
+    pub(crate) fn may_be_lost(&self) -> bool {
+        self.senses().link.is_live
+    }
+
+    pub(crate) fn is_locked(&self, is_locked: bool) {
+        self.senses().is_locked = is_locked;
+    }
+
+    pub(crate) fn shows(&self, side: Option<Side>) {
+        self.senses().side = side;
+    }
+
+    pub(crate) fn is_lost(&self, is_lost: bool) {
+        self.senses().is_lost = is_lost;
     }
 
     pub fn listen(&self) -> broadcast::Receiver<Notice> {
@@ -255,23 +455,35 @@ impl Feed {
 
     /// Never waits for a listener.
     pub fn tell(&self, kind: Kind) {
-        self.tell_after(kind, None);
+        self.tell_after(kind, None, None);
     }
 
-    fn tell_after(&self, kind: Kind, takes: Option<u64>) {
+    pub(crate) fn tell_seen(&self, kind: Kind, seen: Sight) {
+        self.tell_after(kind, None, Some(seen));
+    }
+
+    fn tell_after(&self, kind: Kind, takes: Option<u64>, seen: Option<Sight>) {
         // Held while sending, so that they come out in the order of their numbers.
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         *last += 1;
-        // Without listeners nobody needs it.
-        let _ = self.out.send(Notice {
+        let mut notice = Notice {
             v: 1,
             seq: *last,
             at: OffsetDateTime::now_utc()
                 .format(&Rfc3339)
                 .unwrap_or_default(),
             kind,
+            place: None,
+            app: None,
+            after_input: seen.as_ref().map(|seen| seen.after_input),
+            sides: seen.map(|seen| (seen.from, seen.to)),
             takes,
-        });
+        };
+        if let (Kind::AppChanged, Some((_, to))) = (kind, notice.sides.clone()) {
+            notice.goes_to(&to);
+        }
+        // Without listeners nobody needs it.
+        let _ = self.out.send(notice);
     }
 
     /// Tells when control changes hands. Never ends.
@@ -286,7 +498,7 @@ impl Feed {
             if let Some(before) = before {
                 changes(before, now)
                     .iter()
-                    .for_each(|kind| self.tell_after(*kind, Some(now.0)));
+                    .for_each(|kind| self.tell_after(*kind, Some(now.0), None));
             }
             before = Some(now);
         }
@@ -307,44 +519,68 @@ impl Feed {
 
     /// Whether it is so now, and how often the owner took control. `None` for what is
     /// no lasting state.
-    fn is_so(&self, kind: Kind) -> Result<Option<(bool, u64)>, Waited> {
+    fn is_so(&self, kind: Kind) -> Result<Option<(bool, u64)>, &'static str> {
         let awaited = match kind {
             Kind::Taken => true,
             Kind::Returned => false,
-            Kind::AppChanged | Kind::ScreenState | Kind::Lost | Kind::Invited | Kind::Reused => {
-                return Ok(None);
+            Kind::Locked => {
+                let senses = self.senses();
+                return Ok(Some((senses.fronts.is_live && senses.is_locked, 0)));
             }
+            Kind::Lost => return Ok(Some((self.senses().is_lost, 0))),
+            Kind::AppChanged
+            | Kind::ScreenChanged
+            | Kind::ScreenState
+            | Kind::Invited
+            | Kind::Reused => return Ok(None),
         };
         match self.rules.takes() {
             Ok((takes, taken)) => Ok(Some((taken == awaited, takes))),
-            Err(_) => Err(Waited::Unknown(UNREADABLE)),
+            Err(_) => Err(UNREADABLE),
         }
     }
 
-    pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
-        self.wait_for(kind, at_most, || true).await
+    /// What its source did so far. `None` when it has none that can be silent.
+    fn hearing(&self, kind: Kind) -> Option<Hearing> {
+        let source = kind.source()?;
+        Some(*self.senses().of(source))
     }
 
-    /// The same for somebody who may not hear of each one.
-    pub async fn wait_for(
+    pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
+        self.wait_for(kind, at_most, |_| false, || true).await
+    }
+
+    /// The same for somebody who may not know about these apps. What only says something
+    /// about them does not end the wait. `may_hear` is asked about each [`Kind::ScreenState`],
+    /// which does not say what it is about.
+    pub(crate) async fn wait_for(
         &self,
         kind: Kind,
         at_most: Duration,
+        hides: impl Fn(&str) -> bool,
         mut may_hear: impl FnMut() -> bool,
     ) -> Waited {
         if kind.is_for_hooks() {
             return Waited::Unknown(FOR_HOOKS);
         }
         if !self.known.contains(&kind) {
-            return Waited::Unknown(NOT_YET);
+            return Waited::Unknown(ONLY_CONNECTED);
         }
         // Before looking, so that nothing gets lost in between.
         let mut notices = self.listen();
+        let hearing = self.hearing(kind);
         let before = match self.is_so(kind) {
             Ok(Some((true, _))) => return Waited::Already,
-            Err(unknown) => return unknown,
+            Err(why) => return Waited::Unknown(why),
             Ok(before) => before,
         };
+        // For what happens on the screen of such an app, silence is no answer.
+        let is_hidden = self
+            .senses()
+            .side
+            .clone()
+            .is_some_and(|s| s.is_hidden(&hides));
+        let was_hidden = AtomicBool::new(is_hidden);
         // Known from its own look. Nothing that comes later can change that.
         let is_seen = AtomicBool::new(false);
         let is_old = |notice: &Notice| before.is_some_and(|(_, takes)| notice.is_older_than(takes));
@@ -352,8 +588,19 @@ impl Feed {
             loop {
                 match notices.recv().await {
                     Ok(notice) if is_old(&notice) => {}
-                    Ok(notice) if notice.kind == kind && may_hear() => {
-                        return Waited::Came(Some(notice));
+                    Ok(notice) if notice.kind == Kind::ScreenState && kind == notice.kind => {
+                        if may_hear() {
+                            return Waited::Came(Some(notice));
+                        }
+                    }
+                    Ok(notice) if notice.kind == kind => {
+                        if let Some(notice) = notice.without(&hides) {
+                            return Waited::Came(Some(notice));
+                        }
+                    }
+                    // Whatever happens in there is not told.
+                    Ok(notice) if notice.goes_through(&hides) => {
+                        was_hidden.store(true, Ordering::Relaxed);
                     }
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
@@ -378,8 +625,17 @@ impl Feed {
             come = timeout(at_most, come) => come.unwrap_or_else(|_| match self.is_so(kind) {
                 // It came at the last moment.
                 Ok(Some((true, _))) => Waited::Came(None),
-                Err(unknown) => unknown,
+                Err(why) => Waited::Unknown(why),
                 Ok(now) if now != before => Waited::Unknown(TOO_QUICK),
+                Ok(_) if hearing != self.hearing(kind) || hearing.is_some_and(|h| !h.is_live) => {
+                    Waited::Unknown(match kind {
+                        Kind::Lost => NOT_CONNECTED,
+                        _ => NOT_ALL_THE_TIME,
+                    })
+                }
+                Ok(_) if kind == Kind::ScreenChanged && was_hidden.load(Ordering::Relaxed) => {
+                    Waited::Unknown(NOT_ALL_THE_TIME)
+                }
                 Ok(_) => Waited::TimedOut,
             }),
             came = is_so => came,
@@ -575,6 +831,10 @@ mod tests {
                 seq: 1,
                 at: String::new(),
                 kind,
+                place: None,
+                app: None,
+                after_input: None,
+                sides: None,
                 takes: Some(takes),
             };
             assert_eq!(notice.is_older_than(seen), is_older, "{kind:?} {takes}");
@@ -585,13 +845,10 @@ mod tests {
     async fn never_takes_silence_for_an_answer_when_it_cannot_tell() {
         let store = temporary();
         let feed = feed(&store);
-        for kind in [Kind::AppChanged, Kind::Lost] {
-            assert_eq!(feed.wait(kind, LONG).await, Waited::Unknown(NOT_YET));
+        for kind in Kind::ALL.into_iter().filter(|k| k.needs_the_connection()) {
+            let told = feed.wait(kind, LONG).await;
+            assert_eq!(told, Waited::Unknown(ONLY_CONNECTED));
         }
-        let server = feed.clone().that_notices_a_loss();
-        assert_eq!(server.wait(Kind::Lost, SHORT).await, Waited::TimedOut);
-        let app = server.wait(Kind::AppChanged, LONG).await;
-        assert_eq!(app, Waited::Unknown(NOT_YET));
         let all = feed.clone().that_knows_all();
         assert_eq!(all.wait(Kind::Lost, SHORT).await, Waited::TimedOut);
         // Too many at once for whoever waits.
@@ -606,5 +863,168 @@ mod tests {
         feed.stop.cancel();
         let lost = all.wait(Kind::Lost, LONG).await;
         assert_eq!(lost, Waited::Unknown(STOPPING));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn silence_only_counts_when_the_source_told_all_the_time() {
+        let store = temporary();
+        let feed = feed(&store).with_the_connection();
+        for (kind, source, why) in [
+            (Kind::AppChanged, Source::Fronts, NOT_ALL_THE_TIME),
+            (Kind::Locked, Source::Fronts, NOT_ALL_THE_TIME),
+            (Kind::ScreenChanged, Source::Screen, NOT_ALL_THE_TIME),
+            (Kind::Lost, Source::Link, NOT_CONNECTED),
+        ] {
+            let unknown = Waited::Unknown(why);
+            feed.hears(source, false);
+            assert_eq!(feed.wait(kind, SHORT).await, unknown, "{kind:?}");
+            // It begins or ends meanwhile, or was away for a moment.
+            for (before, then) in [
+                (false, &[true][..]),
+                (true, &[false]),
+                (true, &[false, true]),
+            ] {
+                feed.hears(source, before);
+                let (told, ()) = tokio::join!(feed.wait(kind, 4 * SHORT), async {
+                    sleep(SHORT).await;
+                    then.iter().for_each(|is_live| feed.hears(source, *is_live));
+                });
+                assert_eq!(told, unknown, "{kind:?} {before} {then:?}");
+            }
+            feed.hears(source, true);
+            assert_eq!(feed.wait(kind, SHORT).await, Waited::TimedOut, "{kind:?}");
+            // Whatever comes is still told.
+            feed.hears(source, false);
+            let (told, ()) = tokio::join!(feed.wait(kind, LONG), async {
+                sleep(SHORT).await;
+                feed.tell(kind);
+            });
+            assert!(matches!(told, Waited::Came(Some(_))), "{kind:?} {told:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn says_at_once_that_it_is_locked_or_lost_already() {
+        let store = temporary();
+        let feed = feed(&store).that_knows_all();
+        feed.is_locked(true);
+        assert_eq!(feed.wait(Kind::Locked, LONG).await, Waited::Already);
+        // By now somebody may have unlocked it.
+        feed.hears(Source::Fronts, false);
+        let told = feed.wait(Kind::Locked, SHORT).await;
+        assert_eq!(told, Waited::Unknown(NOT_ALL_THE_TIME));
+        feed.is_lost(true);
+        assert_eq!(feed.wait(Kind::Lost, LONG).await, Waited::Already);
+    }
+
+    const NOTES: &str = "com.example.notes";
+    const BANK: &str = "com.example.bank";
+    const SHOP: &str = "com.example.shop";
+
+    #[tokio::test(start_paused = true)]
+    async fn somebody_who_may_not_know_an_app_hears_nothing_about_it() {
+        let store = temporary();
+        let feed = feed(&store).that_knows_all();
+        let app = |id: &str| Side::App(id.into());
+        let hears = async |kind, from, to, hidden: &[&str]| {
+            let hides = |app: &str| hidden.contains(&app);
+            let (told, ()) = tokio::join!(feed.wait_for(kind, 4 * SHORT, hides, || true), async {
+                sleep(SHORT).await;
+                let after_input = AfterInput::Known(true);
+                feed.tell_seen(
+                    kind,
+                    Sight {
+                        from,
+                        to,
+                        after_input,
+                    },
+                );
+            });
+            match told {
+                Waited::Came(Some(notice)) => {
+                    let told = serde_json::to_value(notice).unwrap();
+                    Some((told["place"].clone(), told["app"].clone()))
+                }
+                Waited::TimedOut => None,
+                Waited::Unknown(NOT_ALL_THE_TIME) if kind == Kind::ScreenChanged => None,
+                told => panic!("{told:?}"),
+            }
+        };
+        let (moved, null) = (Kind::ScreenChanged, serde_json::Value::Null);
+        let changed = Kind::AppChanged;
+        let is = |place: &str, app: &str| Some((place.into(), app.into()));
+        assert_eq!(
+            hears(changed, Side::Home, app(NOTES), &[]).await,
+            is("app", NOTES)
+        );
+        let home = hears(changed, app(BANK), Side::Home, &[BANK]).await;
+        assert_eq!(home, Some(("home".into(), null.clone())));
+        let bank = hears(changed, app(NOTES), app(BANK), &[BANK]).await;
+        assert_eq!(bank, is("app", HIDDEN));
+        // One that is hidden from everybody looks the same as one hidden from this one.
+        for from in [app(SHOP), Side::Hidden] {
+            assert_eq!(hears(changed, from, app(BANK), &[BANK, SHOP]).await, None);
+        }
+        let notes = hears(moved, app(NOTES), app(NOTES), &[BANK]).await;
+        assert_eq!(notes, Some((null.clone(), null)));
+        assert_eq!(hears(moved, app(BANK), app(BANK), &[BANK]).await, None);
+        // It was in front for a part of the time, whether anything moved there or not.
+        let hides = |app: &str| app == BANK;
+        let waits = || feed.wait_for(moved, 4 * SHORT, hides, || true);
+        feed.shows(Some(app(NOTES)));
+        assert_eq!(waits().await, Waited::TimedOut);
+        let (told, ()) = tokio::join!(waits(), async {
+            sleep(SHORT).await;
+            for (from, to) in [(NOTES, BANK), (BANK, NOTES)] {
+                let after_input = AfterInput::Known(false);
+                let (from, to) = (app(from), app(to));
+                let seen = Sight {
+                    from,
+                    to,
+                    after_input,
+                };
+                feed.tell_seen(changed, seen);
+            }
+        });
+        assert_eq!(told, Waited::Unknown(NOT_ALL_THE_TIME));
+        feed.shows(Some(app(BANK)));
+        assert_eq!(waits().await, Waited::Unknown(NOT_ALL_THE_TIME));
+    }
+
+    #[test]
+    fn a_notice_only_has_the_fields_that_fit_it() {
+        let store = temporary();
+        let feed = feed(&store);
+        let mut heard = feed.listen();
+        let mut line = || {
+            let mut notice = heard.try_recv().unwrap();
+            notice.at = "now".into();
+            let line = serde_json::to_string(&notice).unwrap();
+            // The commands read it again.
+            let again: Notice = serde_json::from_str(&line).unwrap();
+            assert_eq!(serde_json::to_string(&again).unwrap(), line);
+            line
+        };
+        feed.tell(Kind::Taken);
+        assert_eq!(
+            line(),
+            r#"{"v":1,"seq":1,"at":"now","type":"control.taken"}"#
+        );
+        let seen = |to, after_input| Sight {
+            from: Side::Home,
+            to,
+            after_input,
+        };
+        let unknown = AfterInput::Unknown(Unknown::Unknown);
+        feed.tell_seen(Kind::AppChanged, seen(Side::App(NOTES.into()), unknown));
+        assert_eq!(
+            line(),
+            r#"{"v":1,"seq":2,"at":"now","type":"app.changed","place":"app","app":"com.example.notes","after_input":"unknown"}"#
+        );
+        let no_input = AfterInput::Known(false);
+        feed.tell_seen(Kind::Locked, seen(Side::Hidden, no_input));
+        assert_eq!(
+            line(),
+            r#"{"v":1,"seq":3,"at":"now","type":"phone.locked","after_input":false}"#
+        );
     }
 }

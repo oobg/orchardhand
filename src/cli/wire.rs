@@ -17,6 +17,7 @@ use super::{
     screen_state::ScreenState,
     steps::{Draft, Kept},
 };
+use crate::notices::{self, Told};
 
 /// Changes with the source, so that another build of `ohand` replaces the process in the
 /// background instead of misunderstanding it. `build.rs` makes the second part.
@@ -58,6 +59,14 @@ pub enum ToKeeper {
     Moves {
         version: String,
         address: Address,
+    },
+    /// Waits for an event that only the process with the connection knows. Nothing is asked
+    /// of the iPhone.
+    Await {
+        version: String,
+        address: Address,
+        event: notices::Kind,
+        millis: u64,
     },
     /// Reads what a Safari tab sends and receives.
     Net {
@@ -125,6 +134,8 @@ pub enum FromKeeper {
     State(Box<ScreenState>),
     /// Something on the screen moved. Not what.
     Moved,
+    /// How the wait for an event ended.
+    Told(Told),
     Drafted(Draft),
     LeftOut(Option<Kept>),
     Stopping,

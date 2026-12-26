@@ -137,6 +137,15 @@ pub fn closed_to(dir: &Path, agent: Option<&Agent>) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether somebody logged in to it, so that notices for the programs of this computer do not
+/// name it. Also when the list cannot be read.
+pub(crate) fn is_closed(dir: &Path, app: &str) -> bool {
+    let closed = closed_to(dir, None);
+    closed.map_or(true, |apps| {
+        apps.iter().any(|a| a.eq_ignore_ascii_case(app))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

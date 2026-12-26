@@ -126,6 +126,16 @@ impl Uses {
         }
     }
 
+    /// Whether the app is another one than the first time. Without its version, as it was
+    /// known before.
+    fn is_other(&self, version: Option<&Version>) -> bool {
+        let first = self.version.as_ref().and_then(|known| known.hash.as_ref());
+        match (first, version.and_then(Version::hash)) {
+            (Some(first), Some(now)) => *first != now,
+            _ => self.updated,
+        }
+    }
+
     /// Whether it helps to know the version of the app after this.
     fn needs_version(&self, went: Went, now: u64) -> bool {
         match (went, &self.version) {
@@ -209,6 +219,66 @@ fn note_at(
             });
         }
     }
+    saved::replace_record(&file(dir, name), &uses)
+}
+
+/// An agent got a note about an app. A note has nothing that can fail, so the version of the
+/// app at its first use stays, and another one is why it is not trusted until the owner says
+/// so with [`trust`].
+pub fn note_told(dir: &Path, name: &str, text: &str, version: Option<&Version>) -> Result<()> {
+    let _lock = saved::lock(dir, FOLDER)?;
+    if !history::is_on(dir) {
+        return Ok(());
+    }
+    let steps = [text.to_owned()];
+    let mut uses = load(dir, name, &steps).unwrap_or_else(|| Uses {
+        steps: hash(&steps),
+        ..Uses::default()
+    });
+    uses.last = now();
+    uses.worked += 1;
+    uses.updated = uses.is_other(version);
+    let first = uses.version.as_ref().and_then(|known| known.hash.as_ref());
+    if let (None, Some(hash)) = (first, version.and_then(Version::hash)) {
+        uses.version = Some(Known {
+            hash: Some(hash),
+            asked: uses.last,
+        });
+    }
+    saved::replace_record(&file(dir, name), &uses)
+}
+
+/// Remembers that the app of a note was updated, and counts nothing. The owner has to see at
+/// once what an agent heard.
+pub fn note_updated(dir: &Path, name: &str, text: &str, version: Option<&Version>) -> Result<()> {
+    let _lock = saved::lock(dir, FOLDER)?;
+    let Some(mut uses) = load(dir, name, &[text.to_owned()]) else {
+        return Ok(());
+    };
+    if uses.updated || !uses.is_other(version) || !history::is_on(dir) {
+        return Ok(());
+    }
+    uses.updated = true;
+    saved::replace_record(&file(dir, name), &uses)
+}
+
+/// Whether the app has another version than at the first use of the note, as far as that is
+/// known. `version`: the one of now.
+pub fn is_updated(dir: &Path, name: &str, text: &str, version: Option<&Version>) -> bool {
+    load(dir, name, &[text.to_owned()]).is_some_and(|uses| uses.is_other(version))
+}
+
+/// The owner says that the note is right. The next version that is known counts as the first.
+pub fn trust(dir: &Path, name: &str, text: &str) -> Result<()> {
+    let _lock = saved::lock(dir, FOLDER)?;
+    let Some(uses) = load(dir, name, &[text.to_owned()]) else {
+        return Ok(());
+    };
+    let uses = Uses {
+        version: None,
+        updated: false,
+        ..uses
+    };
     saved::replace_record(&file(dir, name), &uses)
 }
 
