@@ -11,7 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use super::own::Person;
-use super::{answer::Why, reason::Code, saved, setup::words::Language, terminal::letter};
+use super::{
+    Answer, Ending, answer::Why, reason::Code, saved, setup::words::Language, terminal::letter,
+};
 use crate::{
     check::is_hidden,
     phone::{Error, Result},
@@ -476,6 +478,29 @@ pub fn describe(dir: &Path, language: Language) -> Result<String> {
         heard::closed(&plain(app), whose.as_ref(), language)
     }));
     Ok(lines.join("\n"))
+}
+
+/// What a command says after its login, if agents cannot use the app now. `answer` is that of
+/// the login. When it was lost, the app can be closed all the same.
+pub fn after(
+    dir: &Path,
+    entry: &str,
+    answer: &Result<Answer>,
+    language: Language,
+) -> Option<String> {
+    if matches!(answer, Ok(answer) if answer.outcome == Ending::NotSent) {
+        return None;
+    }
+    let allowed = load(dir).ok()?.allowed;
+    let app = allowed
+        .into_iter()
+        .find(|a| a.entry == entry && a.agent.is_none())?
+        .app;
+    let is_closed = screens::all(dir)
+        .ok()?
+        .iter()
+        .any(|(closed, by)| by.is_none() && closed.eq_ignore_ascii_case(&app));
+    is_closed.then(|| heard::after(&plain(&app), language))
 }
 
 /// Lets every agent see an app again after a login. Only a person at a terminal can.

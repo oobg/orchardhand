@@ -1503,7 +1503,18 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         None => by.carry_out(&dir, &request, &|| {}).await,
     };
     let kind = history::kind(&request);
-    finish(&dir, kind, answer, image.as_deref(), out, began)
+    let after = match &request {
+        Request::Login { entry, .. } => {
+            let language = terminal::Terminal::of_a_command().language();
+            logins::after(&dir, entry, &answer, language)
+        }
+        _ => None,
+    };
+    let ended = finish(&dir, kind, answer, image.as_deref(), out, began);
+    if let Some(after) = after {
+        eprintln!("{after}");
+    }
+    ended
 }
 
 /// What the owner should know about a newly saved iPhone.

@@ -506,8 +506,8 @@ commands go on as usual: pictures, readings and inputs. So they can show how lon
 itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
 others wait for their turn.
 
-**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. `ohand vault share
-com.example.shop` lets them use it again. [More about that](serve.md#logins).
+**Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. The command says so
+at its end. `ohand vault share com.example.shop` lets them use it again. [More about that](serve.md#logins).
 
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known

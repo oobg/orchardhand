@@ -26,6 +26,7 @@ use orchardhand::{
         tree::{RawElement, RawTree},
     },
     elements::Part,
+    phone::Error,
     vault::{Asked, Entry, Failure, Place, Secret, Vault},
 };
 use serde_json::Value;
@@ -282,6 +283,30 @@ async fn a_process_with_a_password_leaves_no_core_dump() {
     #[cfg(target_os = "linux")]
     // SAFETY: it only reads a mark of this process.
     assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+}
+
+/// It names the app of the entry, whatever is in front by then.
+#[tokio::test(start_paused = true)]
+async fn the_command_says_at_its_end_that_agents_cannot_use_the_app() {
+    let mut all = Setting::new().await;
+    let dir = all.folder.0.clone();
+    let says = |answer, language| logins::after(&dir, "Shop", &answer, language);
+    let lost = || Err(Error::Invalid("lost".into()));
+    assert_eq!(says(lost(), English), None);
+
+    let mut answer = all.log_in().await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    answer.app = Some(BANK.into());
+    for language in [English, Korean] {
+        let said = says(Ok(answer.clone()), language).unwrap();
+        let share = format!("`ohand vault share {APP}`");
+        assert!(said.contains(&share) && !said.contains('\n'), "{said}");
+    }
+    // Also when the answer did not arrive.
+    assert!(says(lost(), English).is_some());
+    // This one changed nothing.
+    answer.outcome = Ending::NotSent;
+    assert_eq!(says(Ok(answer), English), None);
 }
 
 #[tokio::test(start_paused = true)]

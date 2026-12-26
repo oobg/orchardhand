@@ -272,6 +272,20 @@ pub(super) fn closed(app: &str, by: Option<&Whose>, language: Language) -> Strin
     }
 }
 
+/// After the login of a command.
+pub(super) fn after(app: &str, language: Language) -> String {
+    match language {
+        English => format!(
+            "Agents of `ohand serve` cannot use this app now. To let them use it again, the owner runs \
+             `ohand vault share {app}`."
+        ),
+        Korean => format!(
+            "이제 `ohand serve`에 연결한 에이전트는 이 앱을 쓸 수 없습니다. 다시 쓰게 하려면 `ohand vault \
+             share {app}` 명령을 직접 실행하세요."
+        ),
+    }
+}
+
 pub(super) fn share(app: &str, by: Option<&Whose>, language: Language) -> String {
     let now = closed(app, by, language);
     match language {
@@ -380,6 +394,7 @@ mod tests {
             all.push(allowed("Mine", "com.example.shop", l));
             all.push(allowed_for_agent("Mine", "com.example.shop", l));
             all.extend([none_listed(l), removed(l), shared(l)].map(String::from));
+            all.push(after("com.example.shop", l));
             for by in [None, Some(whose(true)), Some(whose(false))] {
                 all.push(closed("com.example.shop", by.as_ref(), l));
                 all.push(share("com.example.shop", by.as_ref(), l));
