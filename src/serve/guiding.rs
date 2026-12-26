@@ -12,9 +12,12 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+use tokio_util::task::AbortOnDropHandle;
+
 use super::state::SETTINGS;
 use crate::{
-    control::{Control, Front, tree::Tree},
+    cli::switcher::Memory,
+    control::{Control, Front, Fronts, Heard, tree::Tree},
     guide,
 };
 
@@ -25,6 +28,8 @@ const OPENED: Duration = Duration::from_secs(30);
 const READ: Duration = Duration::from_secs(5 * 60);
 /// How long it counts that the owner gave control back in Settings.
 const GIVEN: Duration = Duration::from_secs(5 * 60);
+/// What the iPhone tells on its own can be this late, see [`crate::control::Limits::news`].
+const LATE: Duration = Duration::from_secs(2);
 /// For the question about what is in front when the owner gives control back.
 const ANSWER: Duration = Duration::from_secs(10);
 
@@ -34,6 +39,8 @@ pub(crate) struct Grants {
     opened: Option<Opened>,
     /// The owner gave control back, and whether that was in Settings.
     given: Option<Given>,
+    /// How often the iPhone had told by then that something else came.
+    departures: u64,
 }
 
 #[derive(Clone)]
@@ -83,6 +90,50 @@ impl Drop for Leaving {
     }
 }
 
+/// What one connection to the iPhone tells about what is in front.
+struct Teller {
+    fronts: Fronts,
+    /// The last that was clear.
+    last: Option<Heard>,
+}
+
+impl Teller {
+    /// Goes on with the one from before while it is the same.
+    fn next(before: Option<Self>, now: Option<Fronts>) -> Option<Self> {
+        let now = now?;
+        match before {
+            Some(before) if before.fronts.same_channel(&now) => Some(before),
+            _ => Some(Self {
+                fronts: now,
+                last: None,
+            }),
+        }
+    }
+
+    /// While Settings opens, the iPhone can still tell of the app before it or of the Home
+    /// Screen. So that only counts once it had told of Settings, or later than any late news.
+    fn pass_on(&mut self, guiding: &Guiding) {
+        let Some(heard) = self.fronts.borrow_and_update().clone() else {
+            return;
+        };
+        // Two apps at once say nothing yet. What comes next does.
+        if matches!(heard.front, Front::Hidden | Front::Unclear(_)) {
+            return;
+        }
+        let was_there = self.last.as_ref().filter(|last| is_settings(&last.front));
+        let has_left = if is_settings(&heard.front) {
+            // Only the latest news is kept, so this may be all that shows it.
+            was_there.is_some_and(|last| last.since != heard.since)
+        } else {
+            was_there.is_some() || guiding.is_newer(heard.asked)
+        };
+        if has_left {
+            guiding.departed();
+        }
+        self.last = Some(heard);
+    }
+}
+
 pub(crate) fn is_settings(front: &Front) -> bool {
     matches!(front, Front::App(id) if id.eq_ignore_ascii_case(SETTINGS))
 }
@@ -100,12 +151,72 @@ impl Guiding {
 
     /// From now on nobody may leave it.
     pub fn end(&self) -> Grants {
-        std::mem::take(&mut *self.grants())
+        let mut grants = self.grants();
+        let departures = grants.departures;
+        std::mem::replace(
+            &mut *grants,
+            Grants {
+                departures,
+                ..Grants::default()
+            },
+        )
     }
 
     /// When what [`Self::end`] was for did not happen.
-    pub fn go_on(&self, grants: Grants) {
-        *self.grants() = grants;
+    pub fn go_on(&self, before: Grants) {
+        let mut grants = self.grants();
+        if grants.departures == before.departures {
+            *grants = before;
+        }
+    }
+
+    /// Hears what the iPhone tells on its own, also while nobody asks. It ends with what
+    /// this returns.
+    pub fn follow(&self, screen: &Memory) -> AbortOnDropHandle<()> {
+        let (guiding, shown) = (self.clone(), screen.shown().clone());
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            let mut news = shown.news();
+            let mut teller: Option<Teller> = None;
+            loop {
+                news.borrow_and_update();
+                // Also the last word of one that has ended.
+                if let Some(teller) = &mut teller {
+                    teller.pass_on(&guiding);
+                }
+                let now = shown.signs().fronts;
+                teller = Teller::next(teller, now);
+                if let Some(teller) = &mut teller {
+                    teller.pass_on(&guiding);
+                }
+                let tells = async {
+                    match &mut teller {
+                        Some(teller) => drop(teller.fronts.changed().await),
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = tells => {}
+                    _ = news.changed() => {}
+                }
+            }
+        }))
+    }
+
+    /// The iPhone told that something else is in front, or was since Settings came.
+    fn departed(&self) {
+        let mut grants = self.grants();
+        *grants = Grants {
+            departures: grants.departures + 1,
+            ..Grants::default()
+        };
+    }
+
+    /// Whether what was asked for at this time is surely from after the last grant.
+    fn is_newer(&self, asked: Instant) -> bool {
+        let grants = self.grants();
+        let opened = grants.opened.as_ref().map(|opened| opened.at);
+        let given = grants.given.as_ref().map(|given| given.at);
+        opened.max(given).is_some_and(|at| at + LATE < asked)
     }
 
     /// From now on nobody may, unless it turns out that nothing was sent.
@@ -116,15 +227,14 @@ impl Guiding {
     /// Settings was not in front before.
     pub fn opened(&self, connection: &str, takes: u64) {
         let now = Instant::now();
-        *self.grants() = Grants {
-            opened: Some(Opened {
-                by: connection.to_owned(),
-                takes,
-                at: now,
-                known: now,
-            }),
-            given: None,
-        };
+        let mut grants = self.grants();
+        grants.given = None;
+        grants.opened = Some(Opened {
+            by: connection.to_owned(),
+            takes,
+            at: now,
+            known: now,
+        });
     }
 
     /// Somebody types there, so an agent may no longer leave because it opened it.
@@ -163,14 +273,13 @@ impl Guiding {
             let front = timeout(ANSWER, control.front()).await;
             tx.send_replace(Some(matches!(front, Ok(Ok(front)) if is_settings(&front))));
         });
-        *self.grants() = Grants {
-            opened: None,
-            given: Some(Given {
-                at: Instant::now(),
-                takes,
-                was_there: answer,
-            }),
-        };
+        let mut grants = self.grants();
+        grants.opened = None;
+        grants.given = Some(Given {
+            at: Instant::now(),
+            takes,
+            was_there: answer,
+        });
     }
 
     /// Whether this connection may read Settings, which is in front. The owner may need a
@@ -330,6 +439,84 @@ mod tests {
         guiding.grants().given = Some(given(answer));
         guiding.read("one", 0, Instant::now(), &typing);
         assert!(guiding.may_act("one", 0).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_iphone_tells_on_its_own_ends_it() {
+        let settings = || Front::App(SETTINGS.into());
+        let notes = || Front::App("com.example.notes".into());
+        let unclear = || Front::Unclear("two".into());
+        let heard = |front, since, is_moving: bool| {
+            Some(Heard {
+                front,
+                since,
+                asked: Instant::now(),
+                moving_since: is_moving.then_some(since),
+            })
+        };
+        // What it tells after the agent opened Settings, and whether that ends it.
+        let cases = [
+            (
+                "it opens",
+                vec![notes(), Front::Home, unclear(), settings()],
+                false,
+            ),
+            ("it stays", vec![settings(), unclear()], false),
+            ("Home", vec![settings(), Front::Home], true),
+            ("the lock", vec![settings(), Front::Locked], true),
+            ("another app", vec![settings(), unclear(), notes()], true),
+            (
+                "away and back",
+                vec![settings(), Front::Home, settings()],
+                true,
+            ),
+        ];
+        for (name, fronts, ends) in cases {
+            let guiding = Guiding::default();
+            guiding.opened("one", 0);
+            let (tx, told) = watch::channel(None);
+            let mut teller = Teller::next(None, Some(told)).unwrap();
+            for front in fronts {
+                advance(Duration::from_millis(100)).await;
+                tx.send_replace(heard(front, Instant::now(), true));
+                teller.pass_on(&guiding);
+            }
+            assert_eq!(guiding.may_read("one", 0).await, !ends, "{name}");
+        }
+
+        // Nobody looked while something else was there.
+        let guiding = Guiding::default();
+        guiding.opened("one", 0);
+        let (tx, told) = watch::channel(heard(settings(), Instant::now(), false));
+        let mut teller = Teller::next(None, Some(told)).unwrap();
+        teller.pass_on(&guiding);
+        assert!(guiding.may_read("one", 0).await);
+        advance(Duration::from_secs(1)).await;
+        tx.send_replace(heard(settings(), Instant::now(), false));
+        teller.pass_on(&guiding);
+        assert!(!guiding.may_read("one", 0).await);
+
+        // Too late to be from before it was opened.
+        guiding.opened("one", 0);
+        advance(LATE + Duration::from_secs(1)).await;
+        let (_tx, told) = watch::channel(heard(Front::Home, Instant::now(), false));
+        let mut teller = Teller::next(None, Some(told)).unwrap();
+        teller.pass_on(&guiding);
+        assert!(!guiding.may_read("one", 0).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_input_that_was_not_sent_does_not_bring_back_what_ended_meanwhile() {
+        let guiding = Guiding::default();
+        guiding.opened("one", 0);
+        let grants = guiding.end();
+        assert!(!guiding.may_act("one", 0).await);
+        guiding.go_on(grants);
+        assert!(guiding.may_act("one", 0).await);
+        let grants = guiding.end();
+        guiding.departed();
+        guiding.go_on(grants);
+        assert!(!guiding.may_act("one", 0).await);
     }
 
     #[tokio::test(start_paused = true)]

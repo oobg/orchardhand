@@ -2497,3 +2497,45 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     let hidden = status().await;
     assert!(!hidden.to_string().contains("orchard"), "{hidden}");
 }
+
+/// The same rules as without a server, see [`crate::serve::guiding`].
+#[tokio::test]
+async fn commands_open_read_and_tap_settings_while_the_server_runs() {
+    let phone = Fake::default();
+    phone.shows(settings_tree());
+    let both = both(phone).await;
+    let store = &both.server.store;
+    store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let open = Request::Open {
+        app: state::SETTINGS.into(),
+        show: false,
+    };
+    assert_eq!(both.ask(open.clone()).await.outcome, Ending::Sent);
+    let read = async || both.ask(self::read(false, false)).await;
+    // More than once, because no tap ends it.
+    for _ in 0..2 {
+        let text = read().await.text.expect("the rows that are known");
+        assert!(text.contains("General") && !text.contains("Somebody"));
+        let tapped = both.ask(named("General", Some(&number(&text)))).await;
+        assert_eq!(tapped.outcome, Ending::Sent, "{:?}", tapped.reason);
+    }
+
+    // An agent did not open it.
+    let refused = both.server.call("iphone_read_screen", json!({}));
+    assert_eq!(result(refused).await["isError"], true);
+    assert!(read().await.text.is_some());
+
+    // The owner gave control back in it.
+    store.update(|s| s.take()).unwrap();
+    assert_eq!(read().await.outcome, Ending::Failed);
+    store.update(|s| s.give()).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    let text = read().await.text.expect("the owner gave control back");
+    let tapped = both.ask(named("General", Some(&number(&text)))).await;
+    assert_eq!(tapped.outcome, Ending::Sent, "{:?}", tapped.reason);
+
+    // Any other input leaves it.
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    both.server.phone.show(app_in_front(state::SETTINGS));
+    assert_eq!(read().await.outcome, Ending::Failed);
+}

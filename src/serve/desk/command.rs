@@ -516,9 +516,6 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         session.log_in_for(coming.agent.as_ref().map(|agent| agent.by.clone()));
         // Before anything is asked, and until the last key is up.
         let login = ask.ends.as_ref().map(|_| self.logins.begin());
-        if request.is_input() {
-            self.guiding.end();
-        }
         self.live.work(Some(Working {
             agent: coming.who().app,
             is_command: coming.agent.is_none(),
