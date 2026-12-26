@@ -65,11 +65,8 @@ const LONGEST_SIDE: usize = 1600;
 /// About one pixel for each point of an iPhone.
 const SMALL_SIDE: usize = 960;
 
-const NO_CAPTURE: &str = "this needs `capture`, the number of your newest screenshot. Take one with \
-iphone_screenshot, look at it, and give its number";
-
 const INSTRUCTIONS: &str = "Controls one real iPhone that belongs to the user. Every screenshot has a \
-number, its capture. Every scroll and tap at a point names the capture you decided on, which must be \
+number, its capture. A tap at a point and a scroll without `screen` name the capture you decided on, which must be \
 your newest one, less than a minute old and not used for another input. Look at it first: the app you mean must be in front and \
 nothing like Control Center may cover it. Most actions answer with a new capture. Every action \
 reports an outcome. \"sent\": it was handed to the iPhone, which does not confirm the effect, so \
@@ -79,8 +76,8 @@ different. Look, and then send only what is missing. The shortest way through an
 `answer` \"choices\" and a `goal`, which says in a few words what you want to do next. The answer is a list of at most 12 \
 things to tap. Tap one with `pick` and `screen`, and let each answer be the next choices. What is not in the \
 list can still be on the screen: then read all of it with iphone_read_screen. That lists the texts and \
-buttons. It is no capture, but with the number of that screen iphone_tap taps one of them by its name and \
-iphone_enter_text types. Prefer that to a picture. \
+buttons. It is no capture, but with the number of that screen iphone_tap taps one of them by its name, \
+iphone_scroll scrolls and iphone_enter_text types. Prefer that to a picture. \
 `answer` can also be \"picture\", \"text\" as from iphone_read_screen, or \"nothing\", which is the fastest. `small` \
 gives a smaller picture, in which small text may be hard to read. When you know the screens, send several steps at once with \
 iphone_batch. The user can take control at any time: the reason is then \"taken_over\", nothing \
@@ -318,8 +315,12 @@ enum Direction {
 #[derive(Deserialize, JsonSchema)]
 struct Scroll {
     direction: Direction,
-    /// The number of your newest screenshot.
-    #[schemars(required)]
+    /// The number after "screen" in your newest reading. It scrolls only if the screen still
+    /// says the same.
+    #[serde(default)]
+    screen: Option<String>,
+    /// Instead of `screen`: the number of your newest screenshot.
+    #[serde(default)]
     capture: Option<u64>,
     /// What to show afterwards. The default is "picture".
     #[serde(default)]
@@ -1106,7 +1107,8 @@ impl Tools {
     }
 
     #[tool(
-        description = "Scroll the middle of the iPhone's screen by about a third of its height.",
+        description = "Scroll the middle of the iPhone's screen by about a third of its height. With \
+                       `screen`, no picture is needed, but the permission to see the screen is.",
         annotations(title = "Scroll", read_only_hint = false, idempotent_hint = false)
     )]
     async fn iphone_scroll(
@@ -1115,19 +1117,26 @@ impl Tools {
         left: CancellationToken,
         Parameters(Scroll {
             direction,
+            screen,
             capture,
             answer,
             goal,
             small,
         }): Parameters<Scroll>,
     ) -> CallToolResult {
-        let Some(capture) = capture else {
-            return refused(NO_CAPTURE.into());
-        };
-        let order = Order::Scroll {
-            direction: direction.into(),
-            capture,
-            then: then(answer, goal, true),
+        let (direction, then) = (direction.into(), then(answer, goal, true));
+        let order = match (screen, capture) {
+            (Some(screen), None) => Order::ScrollRead {
+                direction,
+                screen,
+                then,
+            },
+            (None, Some(capture)) => Order::Scroll {
+                direction,
+                capture,
+                then,
+            },
+            _ => return refused(NO_SCREEN.into()),
         };
         self.submit(&parts, left, order, small).await
     }

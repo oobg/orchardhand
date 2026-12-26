@@ -329,6 +329,14 @@ const REASONS: &[(&str, &str)] = &[
         "보호하는 앱이고, 이 일은 다른 화면을 여는 것으로 끝나지 않습니다.",
     ),
     (
+        "The screen changed before the scroll.",
+        "넘기기 전에 화면이 바뀌었습니다.",
+    ),
+    (
+        "You protect this app, and scrolling there could change a setting.",
+        "보호하는 앱이고, 거기서 넘기면 설정이 바뀔 수 있습니다.",
+    ),
+    (
         "You protect this app, and it may be you who opened it.",
         "보호하는 앱이고, 직접 여신 것일 수 있습니다.",
     ),

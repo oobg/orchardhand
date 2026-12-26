@@ -103,7 +103,7 @@ pub(super) fn ended(trail: &mut Trail, order: &Order, report: &Report, opened: O
         Order::Type { keyboard, .. } => trail.typed(Some(named(*keyboard))),
         Order::TypeRead { keyboard, .. } => trail.typed(keyboard.map(named)),
         Order::Tap { .. } => trail.other("it tapped a point. Tap by name or with pick instead"),
-        Order::Scroll { .. } => trail.other(SWIPED),
+        Order::Scroll { .. } | Order::ScrollRead { .. } => trail.other(SWIPED),
         // A new kind of input may not go missing without a word.
         _ => trail.other("a preset cannot do this"),
     }

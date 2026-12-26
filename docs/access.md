@@ -106,7 +106,7 @@ Over plain HTTP, `ohand` cannot tell whether a browser really shows a page, so h
 
 Every connected agent may [wait](reference/events.md#wait-and-hooks) until control changes hands or the connection is lost.
 
-A tap at a point and a scroll need a screenshot first. A tap by name, and a text without a screenshot, need both permissions. So an agent with only the control permission can only open apps.
+A tap at a point needs a screenshot first. A tap by name, and a scroll or a text without a screenshot, need both permissions. So an agent with only the control permission can only open apps.
 
 `ohand approve <number> --only see` or `--only control` gives only one of them. To change permissions, disconnect the
 agent and connect it again. Renewing a token always returns all the permissions you approved, even if the app asks for
@@ -296,11 +296,11 @@ While it is on:
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
   [wait until you turn on](reference/events.md#one-element) one of these switches.
-- The commands can also scroll there, with `ohand swipe up --screen`. The finger only goes down on a row that `ohand` knows,
-  that is all on the screen and that is no switch, with nothing else in the same place but text. Without such a row where a
+- They can also scroll there, with `ohand swipe up --screen` or `iphone_scroll` with `screen`. The finger only goes down
+  on a row that `ohand` knows, that is all on the screen and that is no switch, with nothing else in the same place but text. Without such a row where a
   swipe begins, nothing is sent, and never on a screen with a slider. So the screens of Wi-Fi and of Display & Brightness
   do not scroll. When something on the screen changed since it was read, nothing is sent either, and the agent learns
-  only that it changed. This was only tried with a pretend iPhone. Agents over MCP cannot scroll in Settings yet.
+  only that it changed, or over MCP the rows that are there now. This was only tried with a pretend iPhone.
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap and scroll nothing, not even the way back.

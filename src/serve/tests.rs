@@ -2220,6 +2220,104 @@ async fn agents_read_a_part_of_settings_and_open_its_screens() {
     assert_eq!(server.phone.actions(), before);
 }
 
+/// With a known row where a swipe begins.
+fn long_settings_tree() -> RawTree {
+    let mut tree = settings_tree();
+    tree.elements[2].frame = Some([20.0, 540.0, 350.0, 50.0]);
+    tree
+}
+
+/// The rest of the rules is tested with the commands and in [`crate::guide`].
+#[tokio::test]
+async fn agents_scroll_in_settings_only_from_a_known_row() {
+    let server = start(Fake::default()).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let open = async || {
+        server.phone.show(app_in_front(APP));
+        server.phone.shows(long_settings_tree());
+        let open = json!({ "app": state::SETTINGS });
+        assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+    };
+    let scroll = async |screen: &str, answer: Option<&str>| {
+        let mut scroll = json!({ "direction": "down", "screen": screen });
+        if let Some(answer) = answer {
+            scroll["answer"] = answer.into();
+        }
+        let done = result(server.call("iphone_scroll", scroll)).await;
+        assert_eq!(images(&done), 0, "{done}");
+        assert!(!done.to_string().contains("Somebody"), "{done}");
+        done
+    };
+    open().await;
+    for (answer, told) in [(None, "show them the way"), (Some("text"), "General")] {
+        let before = server.phone.actions().len();
+        let done = scroll(&read_now(&server).await, answer).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        assert!(done.to_string().contains(told), "{done}");
+        assert!(server.phone.actions().len() > before);
+    }
+
+    let refused = async |screen: &str, why: &str| {
+        let before = server.phone.actions();
+        let got = scroll(screen, Some("text")).await;
+        assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{got}");
+        assert!(got.to_string().contains(why), "{why}: {got}");
+        assert_eq!(server.phone.actions(), before, "{why}");
+        got
+    };
+    type Change = fn(&mut RawTree);
+    let changes: [(Change, &str); 4] = [
+        (|t| t.elements[2].traits = Some(1 | 1 << 53), "no switch"),
+        (|t| t.elements[2].traits = Some(1 << 12), "a slider"),
+        (
+            |t| t.elements[2].frame = Some([20.0, 300.0, 350.0, 50.0]),
+            "only begins on a row",
+        ),
+        (
+            |t| {
+                t.elements.push(RawElement {
+                    name: Some("a".into()),
+                    frame: Some([20.0, 700.0, 30.0, 40.0]),
+                    traits: Some(1 << 5),
+                    ..RawElement::default()
+                });
+            },
+            // The reading showed it already.
+            "open it yourself to begin",
+        ),
+    ];
+    for (change, why) in changes {
+        let mut tree = long_settings_tree();
+        change(&mut tree);
+        server.phone.shows(tree);
+        refused(&read_now(&server).await, why).await;
+    }
+    // Somebody typed there.
+    server.phone.shows(long_settings_tree());
+    assert!(!is_guided(&server).await);
+
+    // It says something else than what the agent has read, also where that is not told.
+    open().await;
+    let screen = read_now(&server).await;
+    let mut other = long_settings_tree();
+    other.elements[0].name = Some("Else".into());
+    server.phone.shows(other);
+    let got = refused(&screen, "the screen changed before it").await;
+    assert!(got.to_string().contains("General"), "{got}");
+    assert!(!got.to_string().contains("Else"), "{got}");
+
+    // The owner opened it.
+    open().await;
+    let screen = read_now(&server).await;
+    server.phone.show(app_in_front(APP));
+    server.look().await;
+    server.phone.show(app_in_front(state::SETTINGS));
+    refused(&screen, "open it yourself to begin").await;
+    // Another protected app.
+    server.phone.show(app_in_front(VAULT));
+    refused(&screen, "the user protects the app").await;
+}
+
 #[tokio::test]
 async fn an_agent_can_still_leave_settings_after_it_opened_a_screen_there() {
     let server = start(Fake::default()).await;
@@ -2756,17 +2854,13 @@ async fn a_refusal_says_what_to_do_next() {
     }
     assert!(server.phone.actions().is_empty());
 
-    // Agents are still told beforehand that it is needed.
+    // Agents are told beforehand what is needed.
     let tools = result(server.modern(Some(&server.tokens.access), "tools/list", json!({}))).await;
     for tool in tools["tools"].as_array().unwrap() {
         let schema = &tool["inputSchema"];
         match tool["name"].as_str().unwrap() {
-            "iphone_scroll" => {
-                let required = schema["required"].as_array().unwrap();
-                assert!(required.contains(&json!("capture")), "{schema}");
-                assert_eq!(schema["properties"]["capture"]["type"], "integer");
-            }
             // Either of the two ways.
+            "iphone_scroll" => assert_eq!(schema["required"], json!(["direction"])),
             "iphone_enter_text" => assert_eq!(schema["required"], json!(["text"])),
             _ => {}
         }
@@ -3709,6 +3803,45 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     server.look().await;
     let opened = result(server.call("iphone_open_app", open_app())).await;
     assert_eq!(detail(&opened), "", "{opened}");
+}
+
+#[tokio::test]
+async fn an_agent_scrolls_on_a_screen_that_it_has_read() {
+    let server = start(keypad()).await;
+    let scroll = async |arguments: Value| {
+        let mut scroll = json!({ "direction": "down", "answer": "text" });
+        let more = arguments.as_object().unwrap().clone();
+        scroll.as_object_mut().unwrap().extend(more);
+        result(server.call("iphone_scroll", scroll)).await
+    };
+    let screen = read_now(&server).await;
+    let done = scroll(json!({ "screen": screen })).await;
+    assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+    assert_eq!(images(&done), 0);
+    assert!(done.to_string().contains("Secret plan"), "{done}");
+
+    let refused = async |arguments: Value, why: &str| {
+        let before = server.phone.actions();
+        let got = scroll(arguments).await;
+        assert_eq!(got["structuredContent"]["outcome"], "not_sent", "{got}");
+        assert!(got.to_string().contains(why), "{why}: {got}");
+        assert_eq!(server.phone.actions(), before, "{why}");
+        got
+    };
+    // One number is good for one scroll.
+    let why = "something was sent since that screen was read";
+    refused(json!({ "screen": screen }), why).await;
+    let both = json!({ "screen": screen, "capture": server.look().await });
+    refused(both, "but not both").await;
+    refused(json!({}), "but not both").await;
+
+    // It gets the new screen when that says something else.
+    let screen = read_now(&server).await;
+    let mut other = keypad_tree();
+    other.elements[2].name = Some("Another plan".into());
+    server.phone.shows(other);
+    let got = refused(json!({ "screen": screen }), "changed before it").await;
+    assert!(got.to_string().contains("Another plan"), "{got}");
 }
 
 #[tokio::test]
