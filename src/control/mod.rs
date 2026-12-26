@@ -229,10 +229,12 @@ pub enum Button {
     VolumeDown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct App {
     pub name: String,
     pub bundle_id: String,
+    /// Only to tell whether it is another one than before. `None` when the phone names none.
+    pub version: Option<String>,
 }
 
 /// What a phone must be able to do. Every call may be dropped halfway when it

@@ -692,6 +692,7 @@ impl Session {
             .map(|a| Installed {
                 name: shown(&a.name),
                 bundle_id: a.bundle_id,
+                version: a.version.as_deref().map(shown),
             })
             .collect();
         apps.sort_by_cached_key(|a| a.name.to_lowercase());
