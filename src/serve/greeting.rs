@@ -61,6 +61,8 @@ pub(super) struct Start<'a> {
     pub address: &'a str,
     /// For the shortcut on the iPhone, if there is one.
     pub shortcut: Option<&'a str>,
+    /// Whether the shortcut that asks by voice can reach the server.
+    pub has_voice: bool,
     /// Whether `ohand view` works.
     pub has_view: bool,
     /// The owner has control.
@@ -102,6 +104,12 @@ impl Start<'_> {
             "If your own agent shows you a number instead, run `ohand approve <number>`.",
             "내 에이전트가 초대 대신 숫자를 보여 주면 `ohand approve <숫자>` 명령을 실행하세요.",
         );
+        if self.has_voice {
+            add(
+                "You can ask by voice with the shortcut on the iPhone. To end that, run `ohand ask off`.",
+                "아이폰의 단축어에 말로 부탁할 수 있습니다. 끄려면 `ohand ask off` 명령을 실행하세요.",
+            );
+        }
         if let Some(address) = self.shortcut {
             add(
                 &format!("The shortcut on the iPhone uses {address}"),
@@ -125,6 +133,7 @@ mod tests {
         let start = Start {
             address: "https://100.64.0.1:7717/mcp",
             shortcut: Some("https://100.64.0.1:7718/take"),
+            has_voice: true,
             has_view: true,
             is_taken: true,
         };
@@ -134,6 +143,7 @@ mod tests {
             "`ohand invite`",
             "`ohand view`",
             "`ohand approve <",
+            "`ohand ask off`",
             start.shortcut.unwrap(),
             start.address,
         ];
@@ -150,6 +160,7 @@ mod tests {
         }
         let short = Start {
             shortcut: None,
+            has_voice: false,
             has_view: false,
             is_taken: false,
             ..start

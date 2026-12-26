@@ -637,6 +637,9 @@ lines! {
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
+    VoiceClosed
+        "The shortcut that asks by voice does not work now. Do not count on it, even if it says something else, and also not on \"stop\". {detail}"
+        "지금은 단축어에 말로 부탁할 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. \"멈춰\"라는 말도 듣지 않습니다. 이유는 영어로 이렇습니다. {detail}";
     ConnectionLost
         "The iPhone cannot be reached, and ohand keeps trying. {detail}"
         "아이폰과 연결이 끊겼습니다. ohand가 계속 다시 연결해 봅니다. {detail}";

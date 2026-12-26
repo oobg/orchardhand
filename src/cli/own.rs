@@ -406,7 +406,7 @@ impl Own {
     }
 
     /// The blanks in the order of the values.
-    pub(super) fn blanks(&self) -> Vec<&str> {
+    pub(crate) fn blanks(&self) -> Vec<&str> {
         let mut blanks = Vec::new();
         for step in &self.steps {
             if let Step::Type { blank, .. } = step
@@ -567,9 +567,14 @@ fn seen(dir: &Path, name: &str, own: &Own) -> uses::Seen {
     uses::seen(dir, name, &own.lines, saved_at(dir, name))
 }
 
+/// Whether it went on not fitting its app, so that only a person at a terminal may run it.
+pub(crate) fn is_doubted(dir: &Path, name: &str, own: &Own) -> bool {
+    uses::doubt(dir, name, &own.lines).is_some()
+}
+
 /// Whether agents may hear of it, if the owner chose that.
 pub(super) fn is_offered(dir: &Path, name: &str, own: &Own) -> bool {
-    !is_away(dir, name, own) && uses::doubt(dir, name, &own.lines).is_none()
+    !is_away(dir, name, own) && !is_doubted(dir, name, own)
 }
 
 /// What tells its steps from others. `None` without such a preset.

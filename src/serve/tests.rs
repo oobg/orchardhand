@@ -22,7 +22,7 @@ use super::{
     *,
 };
 use crate::{
-    cli::setup::words::Language,
+    cli::{saved::Address, setup::words::Language},
     control::{
         App, Asks, Direction, Front, Outcome, Power, Press,
         keys::Layout,
@@ -43,6 +43,7 @@ mod presets;
 mod speed;
 mod times;
 mod typing;
+mod voice;
 mod welcome;
 
 const NAME: &str = "orchard.example.ts.net";
@@ -67,6 +68,7 @@ struct Server {
     phone: Fake,
     store: Store,
     feed: Feed,
+    voice: Voice,
     /// A connection with all permissions.
     id: String,
     tokens: Tokens,
@@ -81,7 +83,7 @@ async fn start(phone: Fake) -> Server {
 async fn start_with(phone: Fake, allow: fn(IpAddr, IpAddr) -> bool) -> Server {
     let store = temporary();
     let desk = desk_for(&phone, store.clone());
-    start_at(phone, allow, store, desk).await
+    start_at(phone, allow, store, desk, None).await
 }
 
 async fn start_at(
@@ -89,6 +91,7 @@ async fn start_at(
     allow: fn(IpAddr, IpAddr) -> bool,
     store: Store,
     desk: Desk,
+    address_of: Option<Address>,
 ) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -97,7 +100,9 @@ async fn start_at(
     let (id, tokens) = connect(&store, Rights::ALL, &site.resource());
     let stop = CancellationToken::new();
     let feed = Feed::new(store.dir(), stop.clone()).that_knows_all();
-    let app = app(sites, desk, store.clone(), feed.clone(), store.dir().into());
+    let voice = Voice::new(store.clone(), address_of, feed.clone(), stop.clone());
+    let (runs, asked) = (store.dir().into(), voice.clone());
+    let app = app(sites, desk, store.clone(), feed.clone(), runs, asked);
     let listener = TailnetOnly {
         listener,
         allow,
@@ -110,6 +115,7 @@ async fn start_at(
         phone,
         store,
         feed,
+        voice,
         id,
         tokens,
         stop,
@@ -241,11 +247,13 @@ async fn result(request: reqwest::RequestBuilder) -> Value {
     message["result"].take()
 }
 
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 14] = [
+    "iphone_answer_request",
     "iphone_batch",
     "iphone_draft_skill",
     "iphone_enter_text",
     "iphone_names",
+    "iphone_next_request",
     "iphone_open_app",
     "iphone_propose_note",
     "iphone_read_screen",
@@ -316,13 +324,11 @@ async fn an_agent_does_not_have_to_read_much_before_it_begins() {
     // Only what ohand notices. Another one still gets an answer that says why.
     let is_waiting = |tool: &&Value| tool["name"] == "iphone_wait_event";
     let wait = tools.iter().find(is_waiting).unwrap();
-    let kinds = wait["inputSchema"]["$defs"]["Kind"]["oneOf"]
-        .as_array()
-        .unwrap();
-    let kinds: Vec<_> = kinds
-        .iter()
-        .map(|kind| kind["const"].as_str().unwrap())
-        .collect();
+    let event = &wait["inputSchema"]["properties"]["event"];
+    let kinds = event["enum"].as_array().unwrap();
+    let kinds: Vec<_> = kinds.iter().map(|kind| kind.as_str().unwrap()).collect();
+    let about = event["description"].as_str().unwrap();
+    assert!(kinds.iter().all(|kind| about.contains(kind)), "{about}");
     let known = crate::notices::Kind::ALL.into_iter();
     let known = known.filter(|kind| !kind.is_for_hooks());
     assert_eq!(kinds, known.map(|kind| kind.name()).collect::<Vec<_>>());
@@ -539,7 +545,7 @@ async fn says_that_only_apps_get_no_answer() {
     };
     let from = phone.clone();
     let desk = Desk::open(move || from.clone(), Arc::new(store.clone()), limits, None).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let server = start_at(phone, tailnet::allow, store, desk, None).await;
     let capture = server.look().await;
     let open = json!({ "app": "com.example.other", "capture": capture });
     let opened = result(server.call("iphone_open_app", open)).await;
@@ -633,7 +639,7 @@ async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message(
     };
     let (used, access) = (phone.clone(), Arc::new(store.clone()));
     let desk = Desk::open(move || used.clone(), access, limits, None).unwrap();
-    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let server = start_at(phone, tailnet::allow, store, desk, None).await;
     let status = status_after_connecting(&server).await;
     let iphone = &status["structuredContent"]["iphone"];
     assert_eq!(iphone["stops"], json!(["unreachable"]));
@@ -3935,7 +3941,13 @@ async fn an_agent_scrolls_on_a_screen_that_it_has_read() {
     refused(json!({ "screen": screen }), why).await;
     let both = json!({ "screen": screen, "capture": server.look().await });
     refused(both, "but not both").await;
-    refused(json!({}), "but not both").await;
+    let omitted = refused(json!({}), "but not both").await;
+    let neither = json!({ "screen": null, "capture": null });
+    let nulls = refused(neither, "but not both").await;
+    assert_eq!(
+        nulls["structuredContent"]["detail"],
+        omitted["structuredContent"]["detail"]
+    );
 
     // It gets the new screen when that says something else.
     let screen = read_now(&server).await;
@@ -4365,7 +4377,8 @@ async fn serves_https_with_a_certificate() {
         only: None,
     };
     let feed = Feed::new(store.dir(), stop.clone());
-    let app = app(sites, desk, store.clone(), feed, store.dir().into());
+    let voice = Voice::new(store.clone(), None, feed.clone(), stop.clone());
+    let app = app(sites, desk, store.clone(), feed, store.dir().into(), voice);
     let done = tokio::spawn(connections::serve(
         listener,
         Some(config),
@@ -6131,7 +6144,7 @@ async fn an_agent_hears_of_another_app_but_not_which_protected_one() {
     phone.tells();
     let desk = desk_for(&phone, store.clone());
     let (screen, logins) = (desk.screen_memory(), desk.logins().clone());
-    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let server = start_at(phone, tailnet::allow, store, desk, None).await;
     let rules = crate::cli::rules::Rules::in_folder(server.store.dir().to_owned());
     let following = crate::cli::arrivals::follow(screen, rules, logins, server.feed.clone());
     let _following = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(following));
@@ -6257,6 +6270,7 @@ async fn an_agent_that_may_not_see_only_hears_who_has_control() {
         ("control.lost", "timed_out"),
         // Only hooks are told.
         ("invitation.used", "unknown"),
+        ("invitation.reused", "unknown"),
     ] {
         let told = result(wait(event.into())).await;
         assert_eq!(told["structuredContent"]["outcome"], outcome, "{event}");

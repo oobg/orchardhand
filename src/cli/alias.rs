@@ -19,7 +19,7 @@ const LONGEST: usize = 200;
 /// The last two are what take and give were called before.
 const SAFETY: [&str; 6] = ["take", "give", "stop", "lock", "pause", "resume"];
 /// Commands of the program that are not in this module.
-const OTHER_COMMANDS: [&str; 22] = [
+const OTHER_COMMANDS: [&str; 23] = [
     "help",
     "lock",
     "pair",
@@ -40,6 +40,7 @@ const OTHER_COMMANDS: [&str; 22] = [
     "links",
     "hook",
     "shortcut",
+    "ask",
     "view",
     "activity",
 ];

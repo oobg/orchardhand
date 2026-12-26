@@ -25,8 +25,8 @@ Do not read the source, tests, commits or diffs of similar tools. If you already
 
 ## Change the documentation
 
-- Write in English, in plain Markdown, with relative links. The exception is `README.ko.md`, which
-  changes together with `README.md` when a fact there changes.
+- Write in English, in plain Markdown, with relative links. The exceptions are `README.ko.md` and
+  `docs/guides/ask-by-voice.ko.md`, which change together with the English page when a fact there changes.
 - Describe only what is in `main`. Link planned work to its issue.
 - Say what was tried on a real iPhone and what only on a pretend one.
 - A pull request that adds a feature changes the page for it. Change the main README only when the first steps change.
