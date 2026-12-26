@@ -16,7 +16,7 @@ use orchardhand::{
         session::Session,
     },
     control::{
-        Button, Front, Limits, Touch,
+        Asks, Button, Front, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, Language, List, NOTE, Named, Part},
@@ -2639,6 +2639,37 @@ async fn a_link_is_sent_only_once() {
     // Not even the Home Screen in between, as when an app is opened without a link.
     let phone = phone.at();
     assert_eq!((phone.launched.len(), phone.buttons.len()), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preset_stops_when_ios_asks_for_the_location() {
+    // What `ohand do weather` and `ohand do maps coffee` ask for.
+    let weather = Request::Open {
+        app: "com.apple.weather".into(),
+        show: true,
+    };
+    let maps = Request::Link {
+        app: "com.apple.Maps".into(),
+        url: "https://maps.apple.com/?q=coffee".into(),
+        show: true,
+    };
+    for (name, request) in [("weather", weather), ("maps", maps)] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut session = start(&phone, &folder);
+        // The question is over the app that was opened.
+        phone.at().front = Front::Unclear(Asks::Location.as_str().into());
+        phone.at().stuck = true;
+        let answer = ask(&mut session, request).await;
+        assert_ne!(answer.outcome, Ending::Sent, "{name}");
+        assert!(answer.png.is_none(), "{name}");
+        let why = answer.reason.unwrap();
+        assert_eq!(why.code, "ios_asks", "{name}");
+        assert!(why.message.contains("location"), "{}", why.message);
+        // Neither a button nor another try.
+        let phone = phone.at();
+        assert_eq!((phone.launched.len(), phone.buttons.len()), (1, 0));
+        assert_eq!(phone.touches.len(), 0, "{name}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

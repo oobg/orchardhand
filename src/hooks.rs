@@ -191,6 +191,7 @@ fn failed(why: impl std::fmt::Display, otherwise: impl FnOnce()) {
 }
 
 async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration) {
+    let rules = Rules::in_folder(dir.clone());
     let places = Arc::new(Semaphore::new(AT_ONCE));
     let mut running = JoinSet::new();
     loop {
@@ -204,20 +205,22 @@ async fn run_for(dir: PathBuf, mut notices: Receiver<Notice>, longest: Duration)
             Err(RecvError::Closed) => return,
         };
         while running.try_join_next().is_some() {}
-        let Some(notice) = notice.without(|app| screens::is_closed(&dir, app)) else {
-            continue;
-        };
         // Read each time, so that a change counts at once.
         let hooks = list(&dir).unwrap_or_else(|e| {
             failed(&e, || complain!("warning: {e}"));
             Vec::new()
         });
-        let Ok(line) = serde_json::to_string(&notice) else {
-            continue;
-        };
         for hook in hooks.into_iter().filter(|hook| hook.on == notice.kind) {
             let Ok(place) = places.clone().acquire_owned().await else {
                 return;
+            };
+            // The owner may have protected an app while others ran.
+            let notice = notice.clone();
+            let Some(notice) = notice.without(|app| screens::is_unnamed(&rules, app)) else {
+                break;
+            };
+            let Ok(line) = serde_json::to_string(&notice) else {
+                break;
             };
             let line = format!("{line}\n");
             running.spawn(async move {
@@ -619,6 +622,47 @@ pub(crate) mod tests {
         let text = until(|| fs::read_to_string(&file).ok().filter(|t| t.ends_with('\n'))).await;
         assert!(text.contains(r#""app":"hidden""#), "{text}");
         assert!(!text.to_ascii_lowercase().contains("shop"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_waited_for_its_turn_goes_by_the_rules_of_now() {
+        let store = temporary();
+        let dir = store.dir().to_owned();
+        let [counted, protected, closed, after] =
+            ["counted", "protected", "closed", "after"].map(|name| dir.join(name));
+        fs::create_dir(&counted).unwrap();
+        add(&dir, Kind::Lost, hook("count", &counted)).unwrap();
+        add(&dir, Kind::AppChanged, hook("copy", &protected)).unwrap();
+        add(&dir, Kind::ScreenChanged, hook("copy", &closed)).unwrap();
+        add(&dir, Kind::Returned, hook("copy", &after)).unwrap();
+        let feed = Feed::new(&dir, CancellationToken::new());
+        let longest = Duration::from_secs(5);
+        let running = run_for(dir.clone(), feed.listen(), longest);
+        let _running = AbortOnDropHandle::new(tokio::spawn(running));
+        (0..AT_ONCE).for_each(|_| feed.tell(Kind::Lost));
+        let shop = || Side::App("com.example.Shop".into());
+        let bank = || Side::App("com.example.Bank".into());
+        let seen = |from, to| Sight {
+            from,
+            to,
+            after_input: AfterInput::Known(false),
+        };
+        feed.tell_seen(Kind::AppChanged, seen(Side::Home, shop()));
+        // This one says nothing any more.
+        feed.tell_seen(Kind::ScreenChanged, seen(bank(), bank()));
+        feed.tell(Kind::Returned);
+        until(|| (fs::read_dir(&counted).unwrap().count() == AT_ONCE).then_some(())).await;
+        assert!(!protected.exists());
+        store
+            .update(|s| s.protect("com.example.Shop".into()))
+            .unwrap();
+        screens::close(&dir, "com.example.Bank", None).unwrap();
+        let read = |file: &Path| fs::read_to_string(file).ok().filter(|t| t.ends_with('\n'));
+        let text = until(|| read(&protected)).await;
+        assert!(text.contains(r#""app":"hidden""#), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("shop"), "{text}");
+        until(|| read(&after)).await;
+        assert!(!closed.exists());
     }
 
     #[tokio::test]

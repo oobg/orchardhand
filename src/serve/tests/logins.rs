@@ -1847,7 +1847,7 @@ async fn no_news_come_from_an_app_that_somebody_else_logged_in_to() {
             }
             both.server.feed.tell(crate::notices::Kind::ScreenState);
         });
-        heard["structuredContent"].to_string().contains("\"seq\"")
+        heard["structuredContent"].to_string().contains("\"came\"")
     };
     let mine = &both.server.tokens;
     assert!(tell(mine, None, 30).await);
