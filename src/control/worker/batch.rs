@@ -4,7 +4,7 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, Condition, Gate, Go, Next, Picker, Step, Stopped, Unpicked, batch_begun,
+    Batch, BatchReport, Condition, Next, Picker, Step, Stopped, Unpicked, batch_begun,
     event::Evidence, tree::Tapped,
 };
 
@@ -109,6 +109,7 @@ pub(super) struct Run {
     turns: Option<Turns>,
     /// Set when all steps are taps on points of one reading.
     pub ground: Option<Ground>,
+    gate: Option<Arc<dyn Gate>>,
 }
 
 /// The reading that the points of a row of taps come from.
@@ -133,6 +134,7 @@ impl Run {
             holds: None,
             turns: None,
             ground: Some(ground),
+            gate: None,
         }
     }
 
@@ -171,6 +173,7 @@ impl<C: Connect> Worker<C> {
             holds: None,
             turns: None,
             ground: None,
+            gate: batch.gate.clone(),
         };
         let input = self.tracks.batch.as_ref().map(|track| track.input);
         let mut report = batch_begun(input);
@@ -723,7 +726,7 @@ impl<C: Connect> Worker<C> {
             Step::Open(app) => {
                 // Any app may be in front, but not the lock screen.
                 let fallback = Expect::App(app.app.clone());
-                let report = self.open(app).await?;
+                let report = self.open(app, run.gate.as_deref()).await?;
                 run.expect = Some(match &report.front {
                     Some(Front::App(opened)) => Expect::App(opened.clone()),
                     _ => fallback,

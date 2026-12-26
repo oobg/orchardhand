@@ -86,6 +86,9 @@ codes! {
     AppSwitcher "app_switcher"
         "The app switcher may be open. It can show protected apps, so there is no picture and no input."
         "Open an app with `ohand open`, and another one if that is not enough. `ohand home` only counts when an app was in front before.";
+    LinkNotAllowed "link_not_allowed"
+        "This link may not be opened in this app. Some can never be, and others only when the owner allows them."
+        "Open the app without a link, or ask the owner. The message says whether they can allow it.";
     Protected "protected"
         "The owner protects this app: no pictures and no input."
         "Do not look for a way around it. Leave with `ohand home` and tell the owner.";

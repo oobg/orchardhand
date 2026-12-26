@@ -23,11 +23,14 @@ It goes through these steps:
 5. Developer Mode is on and Apple's developer image is there.
 6. It looks at the screen once. The picture is not kept.
 7. In a terminal, it starts the server for agents in this window, and [invites your agent](../access.md#invite-an-agent).
+   It first says that the computer of your agent has to reach this one over Tailscale. For an agent in the cloud, see
+   [Use a cloud agent](../guides/cloud-agent.md).
    You make the invitation yourself, on the iPhone or by typing `c`. Setup never makes one unasked.
    The first one also tells the agent to open the Calculator and press 7, once, right after it connects. Setup and the page
    on the iPhone say so before you paste it. The usual rules hold for this: protected apps, and whether you have control. An
    invitation from `ohand invite` never does that.
-8. When your agent has used the iPhone for the first time, it asks whether the server should start by itself when you log in.
+8. When the first tap or other input of your agent arrived, not only the opening of an app, setup says that you are all set. If none
+   comes within 90 seconds after the first action, it says that too. Then it asks whether the server should start by itself when you log in.
    The answer is no unless you type `y`. Without that, the server runs as long as the window is open.
 
 When you have to do something, it says one thing, and where it is on the iPhone. You do not have to come back to the
@@ -40,8 +43,8 @@ seconds.
 
 For the pairing it waits until you stop it. **Type the passcode of the iPhone only on the iPhone.** `ohand` never asks for
 it. There are 5 minutes for the passcode, and then 5 minutes for the digits. After wrong or old digits, choose **Pair with
-orchardhand** on the iPhone again and new ones appear. If no iPhone comes, setup says what can be the reason. After 3 minutes
-it also looks for an iPhone on the cable and asks it to show Developer Mode, as `ohand pair --show-developer-mode` does.
+orchardhand** on the iPhone again and new ones appear. If no iPhone comes, setup says what can be the reason. **If a menu or the button is not there, press
+Return** to hear at once what helps. After 3 minutes, or when it has told you about the cable, it also looks for an iPhone on the cable and asks it to show Developer Mode, as `ohand pair --show-developer-mode` does.
 
 - After three wrong tries it waits 30 seconds, then 1 minute, 2, 4 and 8. After that it goes on only when you press Return.
 - If a pairing stops again and again before anybody types digits, it no longer says every new number. Press Return to hear
@@ -53,7 +56,8 @@ Without a terminal it does not wait. It ends with exit code 1, and you run it ag
 waits up to 5 minutes.
 
 It speaks English or Korean, like the computer. To choose, set `LC_ALL`, for example `LC_ALL=en_US.UTF-8 ohand setup`.
-Reasons that come from other parts of `ohand` are in English in both.
+Reasons that come from other parts of `ohand` are in English in both, after what you can do. In Korean, the menus of the
+iPhone get their English names too when you press Return to hear them again.
 
 If a server for this iPhone runs already, setup uses that one and does not ask about the login. `--at-login` changes
 nothing then, and setup says so. If an agent was let in before, it invites no other one. Use `ohand invite` for that.

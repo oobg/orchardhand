@@ -107,6 +107,8 @@ pub enum Request {
         way: Way,
         screen: String,
         show: bool,
+        /// Read the screen afterwards.
+        read: bool,
     },
     /// The same for a text. Only into the field that had the cursor there.
     TypeRead {
@@ -148,6 +150,12 @@ pub enum Request {
     Link {
         app: String,
         url: String,
+        show: bool,
+    },
+    /// The same with a link, as an agent may give one. See [`crate::app_link`].
+    Follow {
+        app: String,
+        link: String,
         show: bool,
     },
     Go {
@@ -205,6 +213,8 @@ pub enum Move {
     },
     Open {
         app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     Go {
         to: Go,

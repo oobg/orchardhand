@@ -33,7 +33,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Event, MAGIC, NAME};
+use super::{AGENT_NAME, Event, MAGIC};
 use crate::{
     phone::{Error, Result},
     serve::state::secret,
@@ -230,7 +230,7 @@ pub(super) fn outcome(answered: bool) -> String {
     match answered {
         false => "Nothing was paired".into(),
         true => format!(
-            "The iPhone may have been paired all the same, so look for {NAME} in its list of \
+            "The iPhone may have been paired all the same, so look for {AGENT_NAME} in its list of \
              paired computers"
         ),
     }

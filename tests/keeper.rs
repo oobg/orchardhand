@@ -28,6 +28,7 @@ use orchardhand::{
     },
 };
 use tokio::{
+    io::{AsyncBufReadExt, BufReader},
     task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout, timeout_at},
 };
@@ -1748,10 +1749,14 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
         command.stderr(std::process::Stdio::piped());
         command.kill_on_drop(true).spawn().unwrap()
     };
-    let first = start(&["home"]);
-    wait_while!(phone.at().waits.is_some());
-    // The first one has its turn now, and waits for the owner.
-    sleep(Duration::from_secs(1)).await;
+    let mut first = start(&["home"]);
+    // It says so once it has its turn, and then waits for the owner.
+    let mut says = BufReader::new(first.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(30), says.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.unwrap().contains("Unlock it to continue"));
     let began = Instant::now();
     let second = timeout(
         Duration::from_secs(90),
@@ -1768,13 +1773,17 @@ async fn a_command_that_waits_says_why_once_and_gives_up() {
     assert!(text(&second.stdout).contains("not_sent"));
 
     // One that gets its turn does what it should, and only says why it was late.
-    let third = start(&["home"]);
-    sleep(Duration::from_secs(4)).await;
+    let mut third = start(&["home"]);
+    let mut tells = BufReader::new(third.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(30), tells.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.unwrap().contains("This command waits"));
     assert!(phone.at().buttons.is_empty());
     unlocks.send(()).unwrap();
     let third = third.wait_with_output().await.unwrap();
     assert_eq!(third.status.code(), Some(0), "{}", text(&third.stdout));
-    assert!(text(&third.stderr).contains("This command waits"));
     assert_eq!(
         first.wait_with_output().await.unwrap().status.code(),
         Some(0)

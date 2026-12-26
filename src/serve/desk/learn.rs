@@ -83,6 +83,10 @@ pub(super) fn ended(trail: &mut Trail, order: &Order, report: &Report, opened: O
         return;
     }
     let is_sent = report.outcome == Outcome::Sent && !report.is_partial();
+    // It leads to a screen that opening the app alone does not.
+    if let Order::Open { link: Some(_), .. } = order {
+        return trail.forget();
+    }
     if let Order::Open { .. } = order {
         // With a reason, it is not certain that the app is in front.
         return trail.opened(opened.filter(|_| is_sent && report.reason.is_none()));
@@ -123,7 +127,7 @@ pub(super) fn batch_ended(trail: &mut Trail, steps: &[Move], report: &BatchRepor
     for (i, step) in steps.iter().enumerate().filter(|(i, _)| is_done(*i)) {
         match step {
             // Whether it is in front was not said for each step.
-            Move::Open(_) => trail.forget(),
+            Move::Open(_) | Move::Follow(..) => trail.forget(),
             Move::Home => trail.left(),
             Move::Back => trail.elsewhere(),
             Move::Scroll(_) => trail.other(SWIPED),

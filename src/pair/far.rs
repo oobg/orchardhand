@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 pub use super::link::{Invitation, Tried};
 use super::{
-    Door, Event, Limits, MODEL, NAME, NOBODY, PATIENT, TOO_MANY, accept,
+    AGENT_NAME, Door, Event, Limits, MODEL, NOBODY, PATIENT, TOO_MANY, accept,
     link::{
         GREETING, LIFE, PHONES, ToFar, ToNear, VERSION, Why, binding, client, number, outcome,
         promise, read_message, receive, send, write_message,
@@ -201,7 +201,7 @@ pub(super) async fn over(
     }
     // See `wait` for the name.
     let pairing = RpPairingFile::generate(&Uuid::new_v4().to_string());
-    let host = PairableHostInfo::generate(NAME, MODEL);
+    let host = PairableHostInfo::generate(AGENT_NAME, MODEL);
     let id = &pairing.identifier;
     let mut records = host.mdns_txt_records(id).into_iter();
     let tag = records.find(|(key, _)| key == "authTag");

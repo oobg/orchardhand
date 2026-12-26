@@ -4532,6 +4532,39 @@ async fn quick_taps_end_at_once_when_paused_or_without_an_answer() {
     }
 }
 
+/// A stop asks the phone nothing more. So a tap is certain only when the phone has already
+/// said what was in front after it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_leaves_a_quick_tap_certain_only_after_its_answer() {
+    for (name, events, front_delay, outcome, done) in [
+        ("while the finger is down", 3, 0, Outcome::Unknown, 1),
+        ("before the answer", 4, 100, Outcome::Unknown, 1),
+        ("after the answer", 4, 0, Outcome::NotSent, 2),
+    ] {
+        let phone = phone();
+        let control = start(&phone);
+        let batch = many_points(&phone, &control, 6).await;
+        let before = at(&phone).events.len();
+        let task = tokio::spawn({
+            let control = control.clone();
+            async move { control.batch(batch).await }
+        });
+        let sent = || at(&phone).events.len() - before;
+        wait_while!(sent() < 3, Duration::from_millis(1));
+        at(&phone).front_delay = Duration::from_millis(front_delay);
+        wait_while!(sent() < events, Duration::from_millis(1));
+        // Less than a finger stays down, and less than the time between two taps.
+        sleep(Duration::from_millis(20)).await;
+        assert!(control.stop().await);
+        let report = task.await.unwrap();
+        let stopped = report.stopped.unwrap();
+        assert_eq!(stopped.report.reason, Some(Reason::Interrupted), "{name}");
+        assert_eq!(stopped.report.outcome, outcome, "{name}");
+        assert_eq!(report.done.len(), done, "{name}");
+        assert_eq!(sent(), 4, "{name}");
+    }
+}
+
 // --- Handing over ---
 
 const DONE: HandOver = HandOver {
@@ -7107,6 +7140,7 @@ async fn without_a_stream_a_text_takes_two_readings_and_the_rest_stays_the_same(
         let mut counts = Vec::new();
         for how in [Read::default(), keep_out(WEB)] {
             let phone = phone();
+            tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
             if !is_on {
                 at(&phone).stream = None;
                 at(&phone).at_arm = [streams].into();
@@ -7969,6 +8003,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
     for expect in [here(), None] {
         let phone = phone();
         at(&phone).covered = None;
+        tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
         let control = start(&phone);
         let tap = TapRead {
             expect,
@@ -8207,6 +8242,81 @@ async fn a_swipe_goes_out_once_for_each_reading() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_was_read_shortly_before_a_swipe_is_read_only_once_more() {
+    let same: Then = |_| {};
+    // The caller did not get this value.
+    let withheld: Then = |p| tree_of(p).elements[0].value = Some("hunter33".into());
+    for (name, wait, change, readings) in [
+        ("recent", 5, same, 1),
+        ("old", 11, same, 2),
+        ("something else that is withheld", 5, withheld, 2),
+    ] {
+        let phone = phone();
+        at(&phone).stream = None;
+        {
+            let mut phone = at(&phone);
+            let first = &mut tree_of(&mut phone).elements[0];
+            first.name = Some("암호".into());
+            first.value = Some("hunter22".into());
+            // A field for a password.
+            first.traits = Some(1 << 24);
+        }
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap();
+        assert_eq!(seen.elements[0].value_status, tree::ValueStatus::Withheld);
+        sleep(Duration::from_secs(wait)).await;
+        change(&mut at(&phone));
+        let before = at(&phone).trees_read;
+        let report = swiped(&control, &seen.screen_id).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        assert_eq!(at(&phone).trees_read - before, readings, "{name}");
+        let now = control.read_tree(Read::default()).await.unwrap();
+        let status = now.elements[0].value_status;
+        assert_eq!(status, tree::ValueStatus::Withheld, "{name}");
+    }
+    // The new reading is not good enough when the screen moved after it. A stream that broke
+    // says nothing, so two readings count only when both are recent.
+    let breaks_off: Then = |p| p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let ends: Then = |p| p.stream = None;
+    for (name, wait, then, readings) in [
+        ("moved", 5, flicker as Then, 2),
+        ("a new stream", 5, breaks_off, 1),
+        ("a new stream", 11, breaks_off, 2),
+        ("no stream", 5, ends, 1),
+        ("no stream", 11, ends, 2),
+    ] {
+        let phone = watched();
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        sleep(Duration::from_secs(wait)).await;
+        let before = at(&phone).trees_read;
+        at(&phone).at_arm = [then].into();
+        let report = swiped(&control, &seen).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        let read = at(&phone).trees_read - before;
+        assert_eq!(read, readings, "{name} after {wait} s");
+    }
+    // The stream ended after the caller had read, and the screen is another one.
+    let ended = watched();
+    let control = start(&ended);
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    ends(&mut at(&ended));
+    tree_of(&mut at(&ended)).elements[0].name = Some("삭제".into());
+    let report = swiped(&control, &seen).await;
+    assert_eq!(report.reason, Some(Reason::Moved));
+    assert_not_sent(&report, &ended);
+    // Another app says the same.
+    let phone = phone();
+    at(&phone).stream = None;
+    let control = start(&phone);
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    at(&phone).front = other_app();
+    let report = swiped(&control, &seen).await;
+    assert_ne!(report.outcome, Outcome::Sent);
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     let changes: [(Then, Reason); 5] = [
         (
@@ -8281,6 +8391,8 @@ fn watched() -> Shared {
     };
     at(&phone).stream = Some(Arc::new(watch::Sender::new(still)));
     at(&phone).read_delay = Duration::from_secs(1);
+    // Nothing that is always read twice.
+    tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
     phone
 }
 
@@ -8398,6 +8510,42 @@ async fn a_watched_screen_is_read_again_only_after_a_change() {
     assert_eq!(at(&phone).trees_read, 3);
 }
 
+#[tokio::test(start_paused = true)]
+async fn what_has_a_number_or_a_risk_is_read_again_before_the_tap() {
+    let named: fn(&mut Phone, &str) = |p, name| tree_of(p).elements[0].name = Some(name.into());
+    let question: Then = |p| add(p, "계정을 삭제할까요?", TOP);
+    for (name, value, around, readings) in [
+        ("사진", None, None, 1),
+        ("사진 3장", None, None, 2),
+        ("사진", Some("12"), None, 2),
+        ("삭제", None, None, 2),
+        ("확인", None, None, 2),
+        ("사진", None, Some(question), 2),
+    ] {
+        let phone = watched();
+        named(&mut at(&phone), name);
+        tree_of(&mut at(&phone)).elements[0].value = value.map(str::to_owned);
+        if let Some(around) = around {
+            around(&mut at(&phone));
+        }
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{name} {:?}", report.reason);
+        assert_eq!(at(&phone).trees_read, readings, "{name} {value:?}");
+    }
+    // Another number, and nothing told that the screen changed.
+    let of_the_name: Then = |p| tree_of(p).elements[0].name = Some("90달러".into());
+    let of_the_value: Then = |p| tree_of(p).elements[0].value = Some("90달러".into());
+    for change in [of_the_name, of_the_value] {
+        let phone = watched();
+        named(&mut at(&phone), "10달러");
+        tree_of(&mut at(&phone)).elements[0].value = Some("10달러".into());
+        at(&phone).at_arm = [change].into();
+        let report = start(&phone).tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Moved));
+    }
+}
+
 /// A watched phone that takes this long for each answer about the app in front, and was
 /// tapped by name a while ago.
 async fn tapped_before(answers: u64) -> (Shared, Control) {
@@ -8498,6 +8646,70 @@ async fn an_app_that_comes_right_after_an_answer_is_not_tapped() {
             }
         })
         .await;
+    }
+}
+
+/// The same for a swipe up or down on a reading from just before it, whose finger moves for
+/// a while. So this counts when it goes down.
+async fn questions_of_a_swipe(phone: &Shared, control: &Control) -> usize {
+    let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+    let before = at(phone).questions;
+    let events = at(phone).events.len();
+    let looks = phone.clone();
+    let counted = tokio::spawn(async move {
+        while at(&looks).events.len() == events {
+            sleep(Duration::from_millis(1)).await;
+        }
+        at(&looks).questions
+    });
+    let report = swiped(control, &seen).await;
+    assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+    counted.await.unwrap() - before
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answer_at_the_end_of_a_reading_is_enough_for_a_swipe_up_or_down() {
+    let (phone, control) = tapped_before(900).await;
+    assert_eq!(questions_of_a_swipe(&phone, &control).await, 2);
+    let slow_to_answer: Then = |p| p.front_delay = Duration::from_millis(1600);
+    let slow_to_get_ready: Then = |p| p.arm_delay = Duration::from_millis(150);
+    for (name, change) in [("answer", slow_to_answer), ("ready", slow_to_get_ready)] {
+        let (phone, control) = tapped_before(900).await;
+        change(&mut at(&phone));
+        let count = questions_of_a_swipe(&phone, &control).await;
+        assert!(count > 2, "{name}: {count}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_comes_right_after_an_answer_gets_no_swipe() {
+    for (tells, moves) in [(true, false), (false, true), (true, true)] {
+        let (phone, control) = tapped_before(900).await;
+        at(&phone).arm_delay = Duration::from_millis(20);
+        if tells {
+            let heard = watch::Sender::new(None);
+            tell(&heard, Front::App(APP.into()));
+            at(&phone).heard = Some(heard);
+        }
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        let sent = at(&phone).events.len();
+        let after = if tells { 1910 } else { 2810 };
+        let other = phone.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(after)).await;
+            let mut p = at(&other);
+            p.front = other_app();
+            if let Some(heard) = &p.heard {
+                tell(heard, p.front.clone());
+            }
+            if moves {
+                flicker(&mut p);
+            }
+        });
+        let report = swiped(&control, &seen).await;
+        assert_eq!(at(&phone).front, other_app());
+        assert_ne!(report.outcome, Outcome::Sent, "{tells} {moves}");
+        assert_eq!(at(&phone).events.len(), sent);
     }
 }
 

@@ -2,8 +2,8 @@
 //! same as for a tap by name.
 
 use super::{
-    SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, Shown, TAP_READINGS, Worker, after_keys,
-    after_tap, check_text,
+    READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, Shown, TAP_READINGS, Worker,
+    after_keys, after_tap, check_text,
     checking::{First, Found, Planned, Ready},
     unread_to_tap,
 };
@@ -112,6 +112,8 @@ impl<C: Connect> Worker<C> {
         let expect = kept.expect()?;
         let (shows, cursor) = (kept.shows.clone(), kept.cursor);
         let held = kept.holds.clone();
+        let is_recent = touches && kept.began.elapsed() <= READ_BEFORE;
+        let before = is_recent.then(|| kept.says.clone());
         // With identifiers, less is withheld.
         how.quick &= kept.is_quick;
         let mut says = None;
@@ -120,7 +122,7 @@ impl<C: Connect> Worker<C> {
         // The second is only known from a reading with identifiers.
         let (mut is_compared, mut is_other_text) = (touches, false);
         loop {
-            let (shown, raw) = if is_whole {
+            let (mut shown, raw) = if is_whole {
                 let (shown, raw) = self.read_to_type(&how, &expect).await?;
                 (shown, Some(raw))
             } else {
@@ -173,14 +175,18 @@ impl<C: Connect> Worker<C> {
                     None => return Err(Reason::OrientationUnknown),
                     _ => return Err(Reason::Landscape),
                 }
-                self.get_ready(&expect, Press::Once, None).await?;
+                // The same as for a tap by name.
+                let said = shown.said.take();
+                self.get_ready(&expect, Press::Once, said.as_ref()).await?;
             }
             if let (Some(raw), Some(text)) = (raw, text)
                 && let Some(found) = found_in(raw, text, &how)
             {
                 return Ok(Again::Same(expect, Box::new(shown), Some(Box::new(found))));
             }
-            if is_compared && self.may_go(&shown, readings) {
+            // Also what was withheld from the caller has to be the same.
+            let is_second = readings == 1 && before == says;
+            if is_compared && self.may_go(&shown, readings + u32::from(is_second)) {
                 return Ok(Again::Same(expect, Box::new(shown), None));
             }
             if readings == TAP_READINGS {

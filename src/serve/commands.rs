@@ -105,6 +105,7 @@ impl Door {
         };
         let reply = match message {
             ToKeeper::Stop | ToKeeper::HandOver { .. } => refused(RUNNING),
+            ToKeeper::EndLogin => FromKeeper::LoginEnded(self.desk.logins().end()),
             ToKeeper::Describe => FromKeeper::Described(self.describe().await),
             ToKeeper::Work { address, .. }
             | ToKeeper::Watch { address, .. }
@@ -125,7 +126,7 @@ impl Door {
             ToKeeper::Follow { .. } => {
                 let memory = self.desk.screen_memory();
                 tokio::select! {
-                    () = tell_states(&memory, &self.rules, client) => {}
+                    () = tell_states(&memory, &self.rules, self.desk.logins(), client) => {}
                     () = self.stop.cancelled() => {}
                 }
                 return;
@@ -133,7 +134,7 @@ impl Door {
             ToKeeper::Moves { .. } => {
                 let memory = self.desk.screen_memory();
                 tokio::select! {
-                    () = tell_moves(&memory, client) => {}
+                    () = tell_moves(&memory, self.desk.logins(), client) => {}
                     () = self.stop.cancelled() => {}
                 }
                 return;

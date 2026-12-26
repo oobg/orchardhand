@@ -612,10 +612,13 @@ fn read(dir: &Path) -> Option<Report> {
     is_fresh(&mut file).then(|| serde_json::from_reader(file).ok())?
 }
 
+/// The line with the time is never longer.
+const LINE: u64 = 25;
+
 fn is_fresh(file: &mut impl BufRead) -> bool {
     let mut until = String::new();
     // Also not when the clock was changed.
-    io::Read::take(file, 25).read_line(&mut until).is_ok()
+    io::Read::take(file, LINE).read_line(&mut until).is_ok()
         && until.trim_end().parse().is_ok_and(|until: u64| {
             let now = now();
             (now + 1..=now + MOST_MINUTES * 60).contains(&until)
@@ -623,11 +626,16 @@ fn is_fresh(file: &mut impl BufRead) -> bool {
 }
 
 /// Whoever comes first deletes it: the next `ohand net`, or the process in the
-/// background.
+/// background. A file whose first line has no end yet is just being written, and there is
+/// nothing of the report in it.
 pub(super) fn forget_old(dir: &Path) {
-    if let Ok(file) = fs::File::open(dir.join(FILE))
-        && !is_fresh(&mut BufReader::new(file))
-    {
+    let Ok(file) = fs::File::open(dir.join(FILE)) else {
+        return;
+    };
+    let mut start = Vec::new();
+    let is_read = io::Read::read_to_end(&mut io::Read::take(file, LINE), &mut start).is_ok();
+    let is_begun = is_read && start.len() < LINE as usize && !start.contains(&b'\n');
+    if !is_begun && !is_fresh(&mut &*start) {
         forget(dir);
     }
 }
@@ -1031,8 +1039,8 @@ mod tests {
         assert!(file.exists());
         let far = now() + 100 * MOST_MINUTES * 60;
         for until in [
-            "",
             "x\n{}",
+            "a report without a time in front of it",
             &format!("{}\n{{}}", now()),
             &format!("{far}\n{{}}"),
         ] {
@@ -1040,6 +1048,13 @@ mod tests {
             assert!(read(&dir).is_none());
             forget_old(&dir);
             assert!(!file.exists(), "{until}");
+        }
+        // It is just being written.
+        for begun in ["", "17"] {
+            fs::write(&file, begun).unwrap();
+            assert!(read(&dir).is_none());
+            forget_old(&dir);
+            assert!(file.exists(), "{begun}");
         }
         fs::remove_dir_all(dir).unwrap();
     }
