@@ -72,6 +72,8 @@ fn name(request: &Request) -> String {
         // Not the text only to learn that it is one.
         Request::Type { .. } | Request::TypeRead { .. } => return "type".into(),
         Request::Batch { .. } => return "batch".into(),
+        // Not the steps only to learn what it is.
+        Request::CheckRun { .. } => return "check_run".into(),
         Request::Keys { .. } => return "keys".into(),
         Request::Glance { .. } => return "wait".into(),
         request => serde_json::to_value(request),
@@ -196,7 +198,7 @@ impl Desk {
         if let Err(why) = request.check_size() {
             return refused(why);
         }
-        if let Request::Batch { steps, .. } = request {
+        if let Request::Batch { steps, .. } | Request::CheckRun { steps, .. } = request {
             let (least, most) = (at_least(steps, &self.limits), batch_time());
             if least > most {
                 return refused(Why::new(

@@ -254,6 +254,8 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::CheckRun { .. }
+            | Request::CheckLogin { .. }
             | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };

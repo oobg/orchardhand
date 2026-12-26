@@ -174,6 +174,15 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
+    /// What a [`Request::Batch`] with these would say before its first step. Nothing is sent.
+    CheckRun {
+        steps: Vec<Move>,
+        capture: Option<String>,
+    },
+    /// Whether a [`Request::Login`] could begin now. The vault is never asked.
+    CheckLogin {
+        entry: String,
+    },
 }
 
 /// A step of [`Request::Batch`].
@@ -235,6 +244,8 @@ impl Request {
                 | Self::Spot { .. }
                 | Self::Glance { .. }
                 | Self::Check { .. }
+                | Self::CheckRun { .. }
+                | Self::CheckLogin { .. }
         )
     }
 
@@ -737,6 +748,49 @@ pub struct Step {
     pub ms: u64,
 }
 
+/// What is known before some steps or a login. It is no promise, and no permission either:
+/// whatever follows is checked again from the start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    /// At most one for each step.
+    pub problems: Vec<Problem>,
+    pub not_checked: Vec<Unchecked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// Counted from 1.
+    pub step: usize,
+    /// Of the file.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub line: Option<usize>,
+    #[serde(flatten)]
+    pub why: Why,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unchecked {
+    /// Counted from 1. Not for a login, which has no steps.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub step: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl Checked {
+    /// Adds where each step is in the file.
+    pub fn in_lines(&mut self, lines: &[usize]) {
+        let line = |step: usize| lines.get(step.checked_sub(1)?).copied();
+        for problem in &mut self.problems {
+            problem.line = line(problem.step);
+        }
+        for unchecked in &mut self.not_checked {
+            unchecked.line = unchecked.step.and_then(line);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub outcome: Ending,
@@ -781,6 +835,9 @@ pub struct Answer {
     /// For [`Request::Glance`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub glance: Option<Glance>,
+    /// For [`Request::CheckRun`] and [`Request::CheckLogin`].
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub check: Option<Checked>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// The calls to the iPhone behind these times.
@@ -818,12 +875,25 @@ impl Answer {
             value: None,
             spot: None,
             glance: None,
+            check: None,
             timing: Vec::new(),
             calls: Vec::new(),
             found_by_sound: None,
             png: None,
             text: None,
         }
+    }
+
+    /// Only a check without a problem is [`Ending::Ok`].
+    pub fn checked(check: Checked) -> Self {
+        let first = check.problems.first().map(|problem| problem.why.clone());
+        let ending = match first {
+            Some(_) => Ending::Failed,
+            None => Ending::Ok,
+        };
+        let mut answer = Self::new(ending, first);
+        answer.check = Some(check);
+        answer
     }
 
     /// Nothing was sent, for this reason.

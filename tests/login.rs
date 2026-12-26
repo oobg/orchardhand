@@ -379,6 +379,127 @@ async fn only_the_allowed_app_gets_it() {
     all.assert_refused(&answer, "not_allowed");
 }
 
+fn check() -> Request {
+    Request::CheckLogin {
+        entry: "Shop".into(),
+    }
+}
+
+impl Setting {
+    /// Neither the vault nor the iPhone noticed anything.
+    #[track_caller]
+    fn assert_untouched(&self) {
+        assert_eq!(self.vault.asked.load(Ordering::SeqCst), 0);
+        let phone = self.phone.at();
+        assert_eq!((phone.keys, phone.captures), (0, 0));
+        assert!(phone.touches.is_empty() && phone.buttons.is_empty());
+        assert!(phone.launched.is_empty());
+    }
+
+    fn saved(&self) -> Vec<u8> {
+        std::fs::read(self.folder.0.join("vault.json")).unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_never_asks_the_vault() {
+    let mut all = Setting::new().await;
+    let before = all.saved();
+    let answer = all.ask(check()).await;
+    assert_eq!((answer.outcome, &answer.reason), (Ending::Ok, &None));
+    let checked = answer.check.as_ref().unwrap();
+    assert!(checked.problems.is_empty());
+    // It says so, and promises nothing.
+    assert_eq!(checked.not_checked.len(), 1);
+    assert!(checked.not_checked[0].message.contains("was not asked"));
+    assert!(answer.timing.is_empty() && answer.calls.is_empty());
+    all.assert_untouched();
+    // It used up no try and noted none.
+    assert_eq!(all.saved(), before);
+    let answer = all.log_in().await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
+
+    let keys = all.phone.at().keys;
+    let again = all.ask(check()).await;
+    assert_eq!(again.outcome, Ending::Failed);
+    assert_eq!(again.reason.unwrap().code, "tried_already");
+    assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(all.phone.at().keys, keys);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_of_a_login_has_the_reasons_of_the_login() {
+    let no_field = || page(vec![element("Name", FIELD, 100.0)]);
+    let changes: [fn(&mut common::Phone); 4] = [
+        |p| p.front = Front::App("com.example.other".into()),
+        |p| p.front = Front::Home,
+        |p| p.front = Front::Locked,
+        |_| {},
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut all = Setting::new().await;
+        change(&mut all.phone.at());
+        if i == 3 {
+            all.phone.at().tree = Some(no_field());
+        }
+        let checked = all.ask(check()).await;
+        let real = all.log_in().await;
+        assert_eq!((checked.outcome, &checked.check), (Ending::Failed, &None));
+        assert!(checked.reason.is_some());
+        assert_eq!(checked.reason, real.reason, "{i}");
+        all.assert_untouched();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_does_not_tell_which_entries_there_are() {
+    let mut all = Setting::new().await;
+    let mut said = Vec::new();
+    // The vault has the first one, but the owner allowed neither.
+    for entry in ["shop1", "Nothing"] {
+        let answer = all.ask(Request::CheckLogin {
+            entry: entry.into(),
+        });
+        let answer = answer.await;
+        assert_eq!(answer.outcome, Ending::Failed);
+        let why = answer.reason.unwrap();
+        assert_eq!(why.code, "not_allowed");
+        said.push(why.message.replace(entry, "-"));
+    }
+    assert_eq!(said[0], said[1]);
+    all.assert_untouched();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_good_check_does_not_let_a_later_login_through() {
+    let mut all = Setting::new().await;
+    assert_eq!(all.ask(check()).await.outcome, Ending::Ok);
+    logins::remove(&all.folder.0, "Shop", English).unwrap();
+    let answer = all.log_in().await;
+    all.assert_refused(&answer, "not_allowed");
+    all.assert_untouched();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_login_can_only_be_checked_so_often() {
+    let mut all = Setting::new().await;
+    for _ in 0..5 {
+        assert_eq!(all.ask(check()).await.outcome, Ending::Ok);
+    }
+    let trees = all.phone.at().trees;
+    // Whatever it is about.
+    for entry in ["Shop", "Nothing"] {
+        let answer = all.ask(Request::CheckLogin {
+            entry: entry.into(),
+        });
+        assert_eq!(answer.await.reason.unwrap().code, "too_many_checks");
+    }
+    assert_eq!(all.phone.at().trees, trees);
+    all.assert_untouched();
+    assert_eq!(all.log_in().await.outcome, Ending::Sent);
+}
+
 #[tokio::test(start_paused = true)]
 async fn what_changes_while_the_owner_agrees_counts() {
     let slow = || Pretend {

@@ -174,6 +174,11 @@ pub fn find(dir: &Path, entry: &str) -> std::result::Result<Allowed, Why> {
     Ok(found)
 }
 
+/// What [`asking`] would say now. Nothing is noted.
+pub fn may_ask(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
+    load(dir).map_err(|e| unreadable(&e))?.ready(asked)
+}
+
 /// Right before the vault asks the owner. Until [`came`], the owner is not asked again soon,
 /// also when nobody waits for the answer any more.
 pub fn asking(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {

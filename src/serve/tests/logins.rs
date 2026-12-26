@@ -192,6 +192,34 @@ async fn a_password_is_typed_while_the_server_runs() {
 }
 
 #[tokio::test]
+async fn a_check_of_a_login_asks_no_vault_and_leaves_no_entry_in_the_log() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = ready(vault.clone()).await;
+    let phone = &both.server.phone;
+    let armed = phone.preparations();
+    for (entry, ending) in [("Shop", Ending::Ok), ("Bank", Ending::Failed)] {
+        let check = Request::CheckLogin {
+            entry: entry.into(),
+        };
+        let answer = both.ask(check).await;
+        assert_eq!(answer.outcome, ending, "{answer:?}");
+        let events = serde_json::to_string(&both.desk.live().events()).unwrap();
+        assert!(!events.contains(entry), "{events}");
+    }
+    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(phone.actions().is_empty());
+    assert_eq!(phone.preparations(), armed);
+    let logged = both.logged();
+    let names: Vec<_> = logged
+        .iter()
+        .map(|(_, action, _)| action.as_str())
+        .collect();
+    assert_eq!(names, ["check_login"; 2]);
+    // The check did not use up the one try.
+    assert_eq!(both.ask(login()).await.outcome, Ending::Sent);
+}
+
+#[tokio::test]
 async fn an_entry_that_is_not_allowed_is_refused_by_the_server_too() {
     let vault = Pretend::new(Duration::ZERO);
     let both = ready(vault.clone()).await;
