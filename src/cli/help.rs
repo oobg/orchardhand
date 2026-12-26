@@ -372,7 +372,7 @@ pub const MORE: &[More] = &[
             "Uses the last recording. Only taps by ohand in Safari are known. Add any missing steps.",
             "Read it before sharing. Names of servers and fields can still be private.",
         ],
-        examples: &["ohand net report", "ohand net save bug.md"],
+        examples: &["ohand net report"],
         ..NONE
     },
     More {
@@ -382,6 +382,7 @@ pub const MORE: &[More] = &[
             "Names of fields can still be private, so read the file before you pass it on.",
         ],
         examples: &[
+            "ohand net save bug.md",
             "ohand net save bug.html",
             "ohand net save bug.har",
             "ohand net save before.json",
