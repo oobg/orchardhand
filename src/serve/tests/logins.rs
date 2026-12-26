@@ -2151,6 +2151,8 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
         ..sign_in()
     });
     goes_to(&both, MAPS_APP).await;
+    let read = call(&both, &other, "iphone_read_screen", json!({})).await;
+    assert_ne!(read["isError"], true, "{read}");
     sleep(Duration::from_millis(500)).await;
     let mut turns = Vec::new();
     while let Ok(notice) = heard.try_recv() {

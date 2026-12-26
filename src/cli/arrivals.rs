@@ -47,8 +47,6 @@ struct Known {
     stamp: Option<u64>,
     side: Option<Side>,
     is_locked: Option<bool>,
-    /// Which way the screen was turned, in an app that everybody may hear about.
-    turned: Option<Turned>,
     /// Nothing from before this time counts any more.
     at: Instant,
 }
@@ -59,7 +57,6 @@ impl Known {
             stamp,
             side: None,
             is_locked: None,
-            turned: None,
             at: Instant::now(),
         }
     }
@@ -109,6 +106,23 @@ impl Known {
         (seen.from != seen.to).then_some((Kind::AppChanged, seen))
     }
 
+    /// The app whose screen may be spoken of. Not one that the owner protects.
+    fn open_side(&self) -> Option<&Side> {
+        let side = self.side.as_ref().filter(|side| **side != Side::Hidden);
+        side.filter(|_| self.is_locked == Some(false))
+    }
+}
+
+/// Which way the screen was turned when it was last seen in an app that everybody may hear
+/// about.
+#[derive(Default)]
+struct Last {
+    /// Of the owner's rules. It stays the same while a login runs.
+    stamp: Option<u64>,
+    turned: Option<Turned>,
+}
+
+impl Last {
     /// What is in front, and which way the screen was turned before and is now. What was so
     /// in a protected app or in one that somebody logged in to is not even remembered.
     fn turns(&mut self, state: &ScreenState, rules: &Rules) -> Option<(Side, Turned, Turned)> {
@@ -123,12 +137,6 @@ impl Known {
         };
         let from = self.turned.replace(to)?;
         Some((side, from, to))
-    }
-
-    /// The app whose screen may be spoken of. Not one that the owner protects.
-    fn open_side(&self) -> Option<&Side> {
-        let side = self.side.as_ref().filter(|side| **side != Side::Hidden);
-        side.filter(|_| self.is_locked == Some(false))
     }
 }
 
@@ -175,6 +183,7 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
     let shown = screen.shown();
     let mut news = shown.news();
     let mut known = Known::nothing(None);
+    let mut last = Last::default();
     let mut teller: Option<Teller> = None;
     let mut flickered = None;
     let mut moved: Pin<Box<dyn Future<Output = ()> + Send + '_>> =
@@ -186,7 +195,15 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
         teller = Teller::next(teller, signs.fronts.clone());
         let told = teller.as_mut().and_then(Teller::says);
         // Read last, so that nothing is told by rules that are over.
-        let policy = rules.permit().ok().filter(|_| !logins.is_running());
+        let permitted = rules.permit().ok();
+        let now = permitted.as_ref().and_then(Policy::stamp);
+        if now.is_none() || now != last.stamp {
+            last = Last {
+                stamp: now,
+                turned: None,
+            };
+        }
+        let policy = permitted.filter(|_| !logins.is_running());
         let stamp = policy.as_ref().and_then(Policy::stamp);
         if stamp.is_none() || stamp != known.stamp {
             known = Known::nothing(stamp);
@@ -204,7 +221,7 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
                 feed.is_locked(kind == Kind::Locked);
                 feed.tell_seen(kind, seen);
             }
-            if let Some((side, from, to)) = known.turns(&screen.state(&rules), &rules) {
+            if let Some((side, from, to)) = last.turns(&screen.state(&rules), &rules) {
                 feed.tell_turned(side, from, to);
             }
         }
@@ -591,6 +608,12 @@ mod tests {
         assert_eq!(desk.reads(LandscapeLeft).await, [""; 0]);
         desk.store.update(|state| state.give()).unwrap();
         assert_eq!(desk.reads(LandscapeRight).await, [""; 0]);
+
+        // A login tells nothing, and what was told before it still counts after it.
+        let login = desk.logins.begin(&desk.screen);
+        assert_eq!(desk.reads(Portrait).await, [""; 0]);
+        drop(login);
+        assert_eq!(desk.reads(Portrait).await, ["landscape_right portrait"]);
     }
 
     #[tokio::test(start_paused = true)]
