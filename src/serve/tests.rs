@@ -122,7 +122,7 @@ fn desk_for(phone: &Fake, access: impl Access) -> Desk {
     Desk::open(move || phone.clone(), Arc::new(access), quick(), None).unwrap()
 }
 
-fn connect(store: &Store, rights: Rights, resource: &str) -> (String, Tokens) {
+pub(super) fn connect(store: &Store, rights: Rights, resource: &str) -> (String, Tokens) {
     let (now, resource) = (store.now(), resource.to_owned());
     store
         .update(|s| s.connect(now, "Test".into(), "test".into(), rights, resource))
@@ -2224,10 +2224,72 @@ async fn agents_read_a_part_of_settings_and_open_its_screens() {
 }
 
 /// With a known row where a swipe begins.
-fn long_settings_tree() -> RawTree {
+pub(super) fn long_settings_tree() -> RawTree {
     let mut tree = settings_tree();
     tree.elements[2].frame = Some([20.0, 540.0, 350.0, 50.0]);
     tree
+}
+
+async fn open_long_settings(server: &Server) {
+    server.phone.show(app_in_front(APP));
+    server.phone.shows(long_settings_tree());
+    let open = json!({ "app": state::SETTINGS });
+    assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
+}
+
+async fn settings_scroll(server: &Server) -> Value {
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    open_long_settings(server).await;
+    json!({ "direction": "down", "screen": read_now(server).await, "answer": "text" })
+}
+
+#[tokio::test]
+async fn scrolling_in_settings_needs_both_permissions() {
+    let server = start(Fake::default()).await;
+    let scroll = settings_scroll(&server).await;
+    let before = server.phone.actions();
+    // Keep the same connection and screen number. Only its permissions change.
+    for read in [true, false] {
+        server
+            .store
+            .update(|s| {
+                s.connections.get_mut(&server.id).unwrap().rights = Rights {
+                    read,
+                    control: !read,
+                };
+            })
+            .unwrap();
+        let call = server.call("iphone_scroll", scroll.clone());
+        if read {
+            assert_eq!(call.send().await.unwrap().status(), 403);
+        } else {
+            let refused = result(call).await;
+            let said = &refused["structuredContent"];
+            assert_eq!(said["outcome"], "not_sent", "{said}");
+            assert_eq!(said["detail"], access::NO_PERMISSION, "{said}");
+            assert_eq!(read_after(&refused), None);
+            assert_eq!(images(&refused), 0);
+        }
+        assert_eq!(server.phone.actions(), before);
+    }
+}
+
+#[tokio::test]
+async fn taking_control_while_settings_is_read_again_stops_the_scroll() {
+    let server = start(Fake::default()).await;
+    let scroll = settings_scroll(&server).await;
+    let before = server.phone.actions();
+    let store = server.store.clone();
+    server.phone.after_reading(move || {
+        store.update(|s| s.take()).unwrap();
+    });
+    let refused = result(server.call("iphone_scroll", scroll)).await;
+    let said = &refused["structuredContent"];
+    assert_eq!(said["outcome"], "not_sent", "{said}");
+    assert_eq!(said["reason"], "taken_over", "{said}");
+    assert_eq!(read_after(&refused), None);
+    assert_eq!(images(&refused), 0);
+    assert_eq!(server.phone.actions(), before);
 }
 
 /// The rest of the rules is tested with the commands and in [`crate::guide`].
@@ -2235,12 +2297,6 @@ fn long_settings_tree() -> RawTree {
 async fn agents_scroll_in_settings_only_from_a_known_row() {
     let server = start(Fake::default()).await;
     server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
-    let open = async || {
-        server.phone.show(app_in_front(APP));
-        server.phone.shows(long_settings_tree());
-        let open = json!({ "app": state::SETTINGS });
-        assert_eq!(server.outcome("iphone_open_app", open).await.0, "sent");
-    };
     let scroll = async |screen: &str, answer: Option<&str>| {
         let mut scroll = json!({ "direction": "down", "screen": screen });
         if let Some(answer) = answer {
@@ -2251,7 +2307,7 @@ async fn agents_scroll_in_settings_only_from_a_known_row() {
         assert!(!done.to_string().contains("Somebody"), "{done}");
         done
     };
-    open().await;
+    open_long_settings(&server).await;
     for (answer, told) in [(None, "show them the way"), (Some("text"), "General")] {
         let before = server.phone.actions().len();
         let done = scroll(&read_now(&server).await, answer).await;
@@ -2300,7 +2356,7 @@ async fn agents_scroll_in_settings_only_from_a_known_row() {
     assert!(!is_guided(&server).await);
 
     // It says something else than what the agent has read, also where that is not told.
-    open().await;
+    open_long_settings(&server).await;
     let screen = read_now(&server).await;
     let mut other = long_settings_tree();
     other.elements[0].name = Some("Else".into());
@@ -2310,7 +2366,7 @@ async fn agents_scroll_in_settings_only_from_a_known_row() {
     assert!(!got.to_string().contains("Else"), "{got}");
 
     // The owner opened it.
-    open().await;
+    open_long_settings(&server).await;
     let screen = read_now(&server).await;
     server.phone.show(app_in_front(APP));
     server.look().await;
@@ -2693,7 +2749,10 @@ async fn read_now(server: &Server) -> String {
 
 /// The number of the screen that an agent read.
 fn screen_of(read: &Value) -> String {
-    let text = read["content"][0]["text"].as_str().unwrap();
+    screen_number(read["content"][0]["text"].as_str().unwrap())
+}
+
+pub(super) fn screen_number(text: &str) -> String {
     let screen = text.split("screen ").nth(1).unwrap();
     screen.split(' ').next().unwrap().into()
 }
