@@ -295,7 +295,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Show the owner one thing on the screen, found by its name, without pressing it. A lab
+    /// Ask the iPhone to focus on a named element without pressing it. A lab
     Focus {
         /// What has exactly this name in `ohand screen`. Needs no picture
         #[arg(long, value_name = "NAME")]

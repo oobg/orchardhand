@@ -1,7 +1,7 @@
-//! Moves the accessibility focus to one element, without pressing it.
+//! Requests accessibility focus without pressing the element.
 //!
-//! Written from `docs/spec/screen-reading-protocol.md`, sections 5.2 and 9.2. The focus moved
-//! once like this on a phone. This code itself was only tried with a pretend one.
+//! Based on `docs/spec/screen-reading-protocol.md`, sections 5.2 and 9.2. The request was
+//! sent in Calculator on a real iPhone. See the Labs section of `docs/cli.md` for what was observed.
 
 use std::{io, time::Duration};
 

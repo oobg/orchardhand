@@ -535,10 +535,10 @@ pub const MORE: &[More] = &[
         fields: INPUT,
         notes: &[
             "Off until the owner runs `ohand labs on focus`.",
-            "It moves the accessibility focus to what has this name. A green border should show up around it. Nothing is pressed.",
-            "`sent` means that the iPhone was asked. Nobody can tell whether the border is there, so ask the owner.",
+            "It asks the iPhone to move accessibility focus to the named element without pressing it.",
+            "`sent` confirms the request. Ask the owner whether a border appeared.",
             "In Settings, only for the rows that `ohand screen` tells, and not while the owner types.",
-            "Only tried with a pretend iPhone.",
+            labs::FOCUS.problems,
         ],
         examples: &["ohand focus --name General"],
         ..NONE

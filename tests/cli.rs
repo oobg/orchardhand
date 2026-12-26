@@ -3023,7 +3023,10 @@ fn labs_are_listed_and_turned_on_and_off() {
     assert!(out.status.success());
     let list = String::from_utf8(out.stdout).unwrap();
     assert!(
-        list.contains("focus  off") && list.contains("pretend iPhone"),
+        list.contains("focus  off")
+            && list.contains("Calculator")
+            && list.contains("`sent`")
+            && list.contains("four checks found no green border"),
         "{list}"
     );
     assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));

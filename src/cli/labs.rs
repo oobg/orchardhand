@@ -28,10 +28,10 @@ pub struct Lab {
 /// `ohand focus`.
 pub const FOCUS: Lab = Lab {
     name: "focus",
-    about: "`ohand focus --name` shows the owner one element of the screen, without pressing it.",
-    problems: "Only tried with a pretend iPhone. A green border should show up, and nobody knows yet for how long, \
-               whether VoiceOver follows, whether anything is different for a finger afterwards, or whether it works \
-               outside of Settings.",
+    about: "`ohand focus --name` asks the iPhone to focus on an element without pressing it.",
+    problems: "In Calculator, ohand reported `sent`, but four checks found no green border. The first was about 1.9 seconds \
+               after the reply, so a brief border could have been missed. Settings, VoiceOver and finger input \
+               remain untested on a real iPhone.",
     issue: 31,
 };
 
