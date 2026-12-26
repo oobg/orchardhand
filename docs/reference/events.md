@@ -246,7 +246,7 @@ When a command waits for the owner's answer in a terminal, `ohand events` tells 
   So read the question in the terminal before you answer. You may not have started that command yourself.
 - Nothing tells how the question ended or that it did.
 - It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update`, `approve` and
-  `setup`. Not yet for the choice between several devices with the same name in `ohand use`.
+  `setup`. It also comes when `ohand use` asks which of several devices with the same name to save.
 - Questions that follow each other at once can be told as one. One that is open when `ohand events` starts is told too.
 - Hooks, `ohand wait` and `iphone_wait_event` do not have it, so no agent of `ohand serve` is told. A program that runs as
   your user can read it, like all of `ohand events`.
