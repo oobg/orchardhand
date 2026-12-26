@@ -126,7 +126,9 @@ impl<C: Connect> Worker<C> {
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
             Focus::Field(now)
-                if now.is_same_field(&written.field) || now.is_only_one_like(&written.field) =>
+                if now.is_same_field(&written.field)
+                    || now.is_only_one_like(&written.field)
+                    || now.is_as_nameless_as(&written.field) =>
             {
                 match now.value == written.value {
                     true => Ok(()),
@@ -432,7 +434,7 @@ impl<C: Connect> Worker<C> {
         let up = self.keyboard_on_screen().await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
-        match self.wait_until(field, |_| true, |_| false).await? {
+        match self.wait_until(field, |_| true, |_, _| false).await? {
             Some(_) => Ok(up),
             None => Err(Reason::NotConfirmed),
         }
@@ -464,7 +466,7 @@ impl<C: Connect> Worker<C> {
             self.press_all(expect, &[Stroke::BACKSPACE], None).await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
-            let Some(value) = self.wait_until(field, is_done, |_| false).await? else {
+            let Some(value) = self.wait_until(field, is_done, |_, _| false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match find(&value) {
@@ -499,18 +501,21 @@ impl<C: Connect> Worker<C> {
                 || is_hint(value) && is_corrected("", value, text)
         };
         let says_enough = text.chars().filter(|c| c.is_alphanumeric()).count() >= SAYS_ENOUGH;
-        let is_ours = |value: &str| says_enough && (is_done(value) || is_end && is_nearly(value));
+        let is_ours = |value: &str, is_in_place: bool| {
+            (says_enough || is_in_place) && (is_done(value) || is_end && is_nearly(value))
+        };
         self.wait_until(field, is_done, is_ours).await
     }
 
     /// Read the field until it is as wanted or stays the same. Gives what it holds,
     /// or `None` when it cannot be read. A field that has moved has to be `is_ours` by
-    /// then; the last letters may still be on their way.
+    /// then; the last letters may still be on their way. So does one without a name that is
+    /// told in another way now, also when it is still in its place, which `is_ours` gets.
     async fn wait_until(
         &mut self,
         field: &FocusedField,
         is_done: impl Fn(&str) -> bool,
-        is_ours: impl Fn(&str) -> bool,
+        is_ours: impl Fn(&str, bool) -> bool,
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
@@ -521,13 +526,16 @@ impl<C: Connect> Worker<C> {
             match self.wait_for_tree(reading).await?.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 Some(Focus::Field(now))
-                    if !now.is_same_field(field) && !now.may_have_moved_from(field) =>
+                    if !now.is_same_field(field)
+                        && !now.may_have_moved_from(field)
+                        && !now.is_as_nameless_as(field) =>
                 {
                     return Err(Reason::FieldChanged);
                 }
                 Some(Focus::Field(now)) => {
                     let is_same = now.is_same_field(field) || now.is_only_one_like(field);
-                    is_another = !is_same && !is_ours(&now.value);
+                    let is_in_place = now.is_as_nameless_as(field) && now.is_as_high_as(field);
+                    is_another = !is_same && !is_ours(&now.value, is_in_place);
                     if !is_another && is_done(&now.value) {
                         return Ok(Some(now.value));
                     }

@@ -94,6 +94,10 @@ and empty, or the cursor was at the start of a line, and the keyboard was Korean
 | `ohand type`, with Shift about 20 ms after Caps Lock | The capitals were locked (4 of 4). One was a program from before the changes of that day |
 | The next text, after the keyboard was removed and connected again | The capitals were not locked any more (3 of 3) |
 
+On 2026-12-26, in a field with several lines on a web page in Safari that has no label: once it held a text, the iPhone told its
+name in another way (8 of 8). Both ways show as an empty name, so it was an empty one and none at all, in an order that was not
+noted. Its kind, left edge and width stayed the same.
+
 **No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.

@@ -20,6 +20,7 @@ There are four ways to hear what happens, besides the Rust module:
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app or the Home Screen came to the front | [While the iPhone tells](#what-the-iphone-tells) |
 | `screen.changed` | Something on the screen changed, in an app that is not protected | [While the iPhone tells](#what-the-iphone-tells) |
+| `orientation.changed` | The screen turned | [When something reads the screen](#orientation) |
 | `phone.locked` | The iPhone was locked | [While the iPhone tells](#what-the-iphone-tells) |
 | `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | While there is a connection |
 
@@ -107,6 +108,25 @@ for them.
   connection of the commands can end before the 10 seconds are over. `ohand wait` and `ohand serve` still tell it.
 
 **How it was tested:** only with a pretend iPhone.
+
+## Orientation
+
+```json
+{"v":1,"seq":9,"at":"2026-01-02T03:04:05.678Z","type":"orientation.changed","from":"portrait","to":"landscape_left"}
+```
+
+`from` and `to` are `portrait`, `landscape_left`, `landscape_right` or `upside_down`, as in [`ohand state`](state.md#json).
+
+- **It comes only when a command or an agent reads the screen**, such as `ohand screen` without `--image`. `ohand` does not ask
+  the iPhone for it otherwise. So it can be late, and a turn there and back between two readings is missed.
+- A wait for it never says `timed_out`. Without the event it ends with `unknown`.
+- The first orientation that is known is no event. The same after you had control, or changed the protected apps.
+- It is not told in a protected app, nor in one that somebody [logged in](../serve.md#logins) to. **Unlike `screen.changed`, the
+  agent that logged in does not get it there either**, but it sees `orientation` in the state. In the next app, `from` is
+  what was told before the hidden one.
+- Taps and swipes in landscape are still refused with `landscape`.
+
+**How it was tested:** only with a pretend iPhone. Which way `landscape_left` is on a real one was not checked.
 
 ## One element
 

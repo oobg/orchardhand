@@ -28,9 +28,7 @@ use super::{
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
     Go, Input, Launch, Listing, Next, Powering, Reading, Reason, Report, Say, Scene, Shot, Step,
-    Touch, TreeReading,
-    tree::{RawTree, Tree},
-    watching::Film,
+    Touch, TreeReading, tree::Tree, watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -185,7 +183,8 @@ impl Memory {
     /// A reading that nothing speaks against, for somebody who may see it.
     pub(crate) fn was_told(&self, tree: &Tree, asked: When) {
         if let Some(surface) = tree.surface() {
-            self.watch.shown.was_read(surface, asked);
+            let turned = tree.screen.orientation;
+            self.watch.shown.was_read(surface, turned, asked);
         }
     }
 
@@ -577,9 +576,10 @@ impl<D: Device> Device for Watched<D> {
         Box::pin(async move {
             let tree = reading.await;
             if asked.is_open
-                && let Some(surface) = tree.as_ref().ok().and_then(RawTree::surface)
+                && let Ok(tree) = &tree
+                && let Some(surface) = tree.surface()
             {
-                shown.was_read(surface, asked);
+                shown.was_read(surface, tree.orientation, asked);
             }
             tree
         })

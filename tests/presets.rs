@@ -599,7 +599,13 @@ async fn nothing_goes_on_after_the_owner_had_control_between_two_requests() {
 async fn it_says_that_an_app_was_protected_while_a_key_is_pressed_and_after_the_last() {
     /// Long after the rules are read again, but not too long for the iPhone.
     const SLOW: Duration = Duration::from_millis(1500);
-    for taps in [2, 4] {
+    // Another app than the one with the keys, and that one itself.
+    for (taps, protected, expected) in [
+        (2, "com.example.more", "protected another app meanwhile"),
+        (4, "com.example.more", "protected another app meanwhile"),
+        (2, CALC, "protected an app that this uses"),
+        (4, CALC, "protected an app that this uses"),
+    ] {
         let (phone, folder) = (Fake::new(), Folder::new());
         let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(keypad(ENGLISH));
@@ -614,7 +620,7 @@ async fn it_says_that_an_app_was_protected_while_a_key_is_pressed_and_after_the_
                     _ => phone.tree_time = SLOW,
                 }
                 let mut state = State::default();
-                state.protected = [BANK, "com.example.more"].map(String::from).into();
+                state.protected = [BANK, protected].map(String::from).into();
                 common::write_state(&dir, &state);
             }
         }));
@@ -623,7 +629,7 @@ async fn it_says_that_an_app_was_protected_while_a_key_is_pressed_and_after_the_
         assert_eq!(answer["outcome"], "unknown", "{answer}");
         assert_eq!(answer["reason"]["code"], "protected", "{answer}");
         let why = answer["reason"]["message"].as_str().unwrap();
-        assert!(why.contains("protected another app meanwhile"), "{why}");
+        assert!(why.contains(expected), "{why}");
         assert_eq!(phone.taps(), taps, "{answer}");
         assert!(taps == 4 || answer["done"] == 1, "{answer}");
         assert!(!phone.is_held());

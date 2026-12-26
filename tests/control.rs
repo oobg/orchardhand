@@ -494,6 +494,10 @@ struct Page {
     switches: bool,
     /// How far the app has moved the field in from the left and down.
     moved: f64,
+    /// The same, but only down.
+    lower: f64,
+    /// Its names while it is empty and while it holds something, in place of `name`.
+    unnamed: Option<[Option<&'static str>; 2]>,
 }
 
 impl Page {
@@ -577,12 +581,19 @@ impl Page {
     }
 
     fn element(&self, keyboard: Option<Layout>) -> RawElement {
+        let text = self.text(keyboard);
+        let name = match self.unnamed {
+            Some([empty, filled]) => {
+                if text.is_empty() { empty } else { filled }.map(str::to_owned)
+            }
+            None => self.name.clone(),
+        };
         RawElement {
-            name: self.name.clone(),
-            value: Some(self.text(keyboard)),
+            name,
+            value: Some(text),
             frame: Some([
                 20.0 + self.moved,
-                100.0 + self.moved,
+                100.0 + self.moved + self.lower,
                 300.0 - self.moved,
                 40.0,
             ]),
@@ -2969,6 +2980,98 @@ async fn a_field_that_moves_is_known_by_the_text_it_holds() {
             .await;
         assert_eq!((report.outcome, report.reason), (outcome, reason), "{text}");
         assert_eq!(at(&phone).page.as_ref().unwrap().moved, 40.0);
+    }
+}
+
+/// As on a web page in Safari, where the field had an empty name or none, and the other one
+/// once it held something.
+const UNNAMED: [[Option<&str>; 2]; 2] = [[Some(""), None], [None, Some("")]];
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_a_name_is_the_same_one_with_a_text_in_it() {
+    for unnamed in UNNAMED {
+        for text in ["Hello 안녕 ok", "a 가", "a"] {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            let report = control
+                .type_text(vouched(text, Layout::English, seen))
+                .await;
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert_eq!(written(&phone), text);
+            // Return is only for what was typed there.
+            at(&phone).page.as_mut().unwrap().behind = " more".into();
+            let seen = control.capture().await.unwrap().id;
+            let enter = KeyPress {
+                seen: Some(seen),
+                ..key(Key::Return)
+            };
+            let report = control.press_key(enter).await;
+            assert_eq!(report.reason, Some(Reason::ChangedSince), "{text}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_field_without_a_name_gets_nothing_more() {
+    const TEXT: &str = "a 가 and more";
+    // Once the first letters after Caps Lock are out: it is in the same place, or only as
+    // wide, and holds nothing, something else, or too little to tell.
+    for (holds, lower) in [
+        ("", 0.0),
+        ("b 나", 0.0),
+        ("", 60.0),
+        ("b 나", 60.0),
+        ("a 가", 60.0),
+    ] {
+        for unnamed in UNNAMED {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            // It says that it has no name in the other way, so that way tells nothing.
+            let other = Page {
+                unnamed: Some([unnamed[1]; 2]),
+                lower,
+                ..Page::holding(holds)
+            };
+            at(&phone).next_page = Some((other, |_| {}));
+            at(&phone).during_second_tree = Some(show_page);
+            let before = pressed(&phone).len();
+            let report = control
+                .type_text(vouched(TEXT, Layout::English, seen))
+                .await;
+            assert_eq!(report.outcome, Outcome::Unknown, "{holds} {lower}");
+            assert_eq!(report.reason, Some(Reason::FieldChanged), "{holds} {lower}");
+            // Only the first letters went out, and not the rest.
+            assert!(pressed(&phone).len() - before < 8, "{holds} {lower}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_a_name_may_grow_upwards_with_its_text() {
+    let grows: Then = |p| p.page.as_mut().unwrap().lower = -20.0;
+    for unnamed in UNNAMED {
+        for (text, outcome, reason) in [
+            ("wait 가 and more", Outcome::Sent, None),
+            // Too short to tell it from the field above.
+            ("ab", Outcome::Unknown, Some(Reason::FieldChanged)),
+        ] {
+            let page = Page {
+                unnamed: Some(unnamed),
+                ..Page::default()
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            at(&phone).during_second_tree = Some(grows);
+            let report = control
+                .type_text(vouched(text, Layout::English, seen))
+                .await;
+            assert_eq!((report.outcome, report.reason), (outcome, reason), "{text}");
+        }
     }
 }
 
@@ -8447,7 +8550,7 @@ async fn an_element_that_was_just_read_can_be_tapped_without_a_capture() {
 #[tokio::test(start_paused = true)]
 async fn nothing_is_tapped_unless_the_reading_shows_where() {
     type Case = (fn(&mut RawTree), fn(&Reason) -> bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         // Control Center, while the app below still counts as in front.
         (
             |t| t.app_name = Some(" ".into()),
@@ -8468,7 +8571,15 @@ async fn nothing_is_tapped_unless_the_reading_shows_where() {
             |r| *r == Reason::OrientationUnknown,
         ),
         (
-            |t| t.orientation = Some(Orientation::Landscape),
+            |t| t.orientation = Some(Orientation::UpsideDown),
+            |r| *r == Reason::OrientationUnknown,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeLeft),
+            |r| *r == Reason::Landscape,
+        ),
+        (
+            |t| t.orientation = Some(Orientation::LandscapeRight),
             |r| *r == Reason::Landscape,
         ),
         (
@@ -8769,7 +8880,9 @@ async fn a_swipe_is_refused_when_the_reading_does_not_show_the_same_app() {
     // It lay on its side already.
     for (orientation, reason) in [
         (None, Reason::OrientationUnknown),
-        (Some(Orientation::Landscape), Reason::Landscape),
+        (Some(Orientation::UpsideDown), Reason::OrientationUnknown),
+        (Some(Orientation::LandscapeLeft), Reason::Landscape),
+        (Some(Orientation::LandscapeRight), Reason::Landscape),
     ] {
         let phone = phone();
         tree_of(&mut at(&phone)).orientation = orientation;
@@ -8844,7 +8957,7 @@ async fn a_screen_nobody_watched_is_read_again_before_the_tap() {
             Reason::CoveredBySystem,
         ),
         (
-            |p| tree_of(p).orientation = Some(Orientation::Landscape),
+            |p| tree_of(p).orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
         // The same button, but of another dialog.
@@ -10174,7 +10287,7 @@ async fn without_a_field_that_surely_takes_text_no_key_goes_out() {
         ),
         (
             message(""),
-            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::Landscape),
+            |p| p.tree.as_mut().unwrap().orientation = Some(Orientation::LandscapeLeft),
             Reason::Landscape,
         ),
     ];

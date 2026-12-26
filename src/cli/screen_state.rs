@@ -21,7 +21,7 @@ use super::{
 use crate::control::{
     Changes, Front, Fronts, Scene,
     keys::Layout,
-    tree::{Keys, Surface},
+    tree::{Keys, Orientation, Surface},
 };
 
 /// It changes when a field changes its meaning.
@@ -46,6 +46,8 @@ pub struct ScreenState {
     pub app: Option<String>,
     pub covered_by: Option<Cover>,
     pub keyboard: Option<Keyboard>,
+    /// Which way the screen was turned.
+    pub orientation: Turned,
     /// The screen was watched ever since, did not change, and nothing was sent.
     pub sure: bool,
     /// Why nothing is said.
@@ -93,6 +95,29 @@ pub enum Keyboard {
     Unknown,
 }
 
+/// The same as [`Orientation`], for everyone who does not send inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turned {
+    Portrait,
+    LandscapeLeft,
+    LandscapeRight,
+    UpsideDown,
+    Unknown,
+}
+
+impl From<Option<Orientation>> for Turned {
+    fn from(orientation: Option<Orientation>) -> Self {
+        match orientation {
+            Some(Orientation::Portrait) => Self::Portrait,
+            Some(Orientation::LandscapeLeft) => Self::LandscapeLeft,
+            Some(Orientation::LandscapeRight) => Self::LandscapeRight,
+            Some(Orientation::UpsideDown) => Self::UpsideDown,
+            None => Self::Unknown,
+        }
+    }
+}
+
 impl ScreenState {
     pub fn nothing(reason: Option<Why>) -> Self {
         Self {
@@ -103,6 +128,7 @@ impl ScreenState {
             app: Some(UNKNOWN.into()),
             covered_by: Some(Cover::Unknown),
             keyboard: Some(Keyboard::Unknown),
+            orientation: Turned::Unknown,
             sure: false,
             reason,
         }
@@ -142,6 +168,9 @@ impl ScreenState {
         }
         if now.keyboard != Some(Keyboard::Unknown) {
             self.keyboard = now.keyboard;
+        }
+        if now.orientation != Turned::Unknown {
+            self.orientation = now.orientation;
         }
         *self != before
     }
@@ -199,6 +228,13 @@ impl ScreenState {
             Some(Keyboard::Other) => "another one",
             Some(Keyboard::Unknown) => UNKNOWN,
         };
+        let turned = match self.orientation {
+            Turned::Portrait => "portrait",
+            Turned::LandscapeLeft => "landscape, left",
+            Turned::LandscapeRight => "landscape, right",
+            Turned::UpsideDown => "upside down",
+            Turned::Unknown => UNKNOWN,
+        };
         let since = match self.sure {
             true => "Nothing has changed since.",
             false => "It may have changed since.",
@@ -207,7 +243,9 @@ impl ScreenState {
             Age::Known(age) => format!("{} s old. {since}", age / 1000),
             Age::Unknown(_) => "How old this is is not shown either.".into(),
         };
-        format!("In front: {place}\nCovered: {cover}\nKeyboard: {keyboard}\n{age}")
+        format!(
+            "In front: {place}\nCovered: {cover}\nKeyboard: {keyboard}\nOrientation: {turned}\n{age}"
+        )
     }
 }
 
@@ -245,6 +283,8 @@ struct Inner {
     front: Option<(Front, When)>,
     /// Since the last answer that named something else in front.
     read: Option<(Surface, When)>,
+    /// Which way the same reading said that the screen is turned.
+    turned: Option<Orientation>,
     /// When the last input went out.
     sent: Option<Instant>,
     /// When the keyboard on the screen last hid or came back because of ours.
@@ -385,7 +425,7 @@ impl Shown {
         inner.front = Some((front.clone(), asked));
     }
 
-    pub(crate) fn was_read(&self, surface: Surface, asked: When) {
+    pub(crate) fn was_read(&self, surface: Surface, turned: Option<Orientation>, asked: When) {
         if !self.may_keep(asked) {
             return;
         }
@@ -395,7 +435,7 @@ impl Shown {
             inner.switcher = None;
         }
         if inner.read.is_none_or(|(_, at)| at.at <= asked.at) {
-            inner.read = Some((surface, asked));
+            (inner.read, inner.turned) = (Some((surface, asked)), turned);
         }
     }
 
@@ -540,17 +580,22 @@ impl Inner {
                 // When the owner used it is not said either.
                 return state;
             }
-        } else if let Some((surface, at)) =
-            read.filter(|(_, at)| is_after(self.keyboard_changed, *at))
-            && let Some(keyboard) = surface.keyboard
-        {
-            uses(at);
-            state.keyboard = match keyboard {
-                Keys::None => None,
-                Keys::Known(Layout::Korean) => Some(Keyboard::Korean),
-                Keys::Known(Layout::English) => Some(Keyboard::English),
-                Keys::Other => Some(Keyboard::Other),
-            };
+        } else if let Some((surface, at)) = read {
+            if self.turned.is_some() {
+                uses(at);
+                state.orientation = self.turned.into();
+            }
+            if is_after(self.keyboard_changed, at)
+                && let Some(keyboard) = surface.keyboard
+            {
+                uses(at);
+                state.keyboard = match keyboard {
+                    Keys::None => None,
+                    Keys::Known(Layout::Korean) => Some(Keyboard::Korean),
+                    Keys::Known(Layout::English) => Some(Keyboard::English),
+                    Keys::Other => Some(Keyboard::Other),
+                };
+            }
         }
         if let Some(oldest) = oldest {
             state.at = OffsetDateTime::from(oldest.clock)
@@ -655,7 +700,7 @@ mod tests {
     /// Something else is in front before, during and after the reading.
     fn look(shown: &Shown, front: &Front, surface: Surface) {
         shown.is_in_front(front, shown.asks());
-        shown.was_read(surface, shown.asks());
+        shown.was_read(surface, Some(Orientation::Portrait), shown.asks());
         shown.is_in_front(front, shown.asks());
     }
 
@@ -736,7 +781,7 @@ mod tests {
         assert_eq!(state.covered_by, Some(Cover::Unknown));
         assert_eq!(state.keyboard, Some(Keyboard::Unknown));
         // What was asked for before it says nothing new.
-        shown.was_read(SYSTEM, before);
+        shown.was_read(SYSTEM, None, before);
         assert_eq!(now(&shown).covered_by, Some(Cover::Unknown));
 
         look(&shown, &app(NOTES), APP);
@@ -756,7 +801,7 @@ mod tests {
                 keyboard: Some(Keys::Other),
                 ..APP
             };
-            shown.was_read(surface, shown.asks());
+            shown.was_read(surface, None, shown.asks());
             sleep(Duration::from_millis(1)).await;
             if is_answered {
                 shown.is_in_front(&app("com.example.other"), shown.asks());
@@ -772,6 +817,41 @@ mod tests {
         let state = now(&shown);
         assert_eq!(state.keyboard, Some(Keyboard::Unknown));
         assert_eq!(state.covered_by, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn says_which_way_the_last_reading_found_the_screen_turned() {
+        let shown = Owned::new(&[BANK]);
+        let turned = |front: &Front, turned| {
+            shown.is_in_front(front, shown.asks());
+            shown.was_read(APP, turned, shown.asks());
+            shown.is_in_front(front, shown.asks());
+            now(&shown).orientation
+        };
+        for (told, is) in [
+            (Some(Orientation::Portrait), Turned::Portrait),
+            (Some(Orientation::LandscapeLeft), Turned::LandscapeLeft),
+            (Some(Orientation::LandscapeRight), Turned::LandscapeRight),
+            (Some(Orientation::UpsideDown), Turned::UpsideDown),
+            (None, Turned::Unknown),
+        ] {
+            assert_eq!(turned(&app(NOTES), told), is);
+        }
+        let sideways = Some(Orientation::LandscapeLeft);
+        assert_eq!(turned(&Front::Home, sideways), Turned::LandscapeLeft);
+        for front in [app(BANK), Front::Locked, Front::Hidden] {
+            assert_eq!(turned(&front, sideways), Turned::Unknown, "{front:?}");
+        }
+        // Nothing of the reading holds in the next app, or after an input.
+        turned(&app(NOTES), sideways);
+        let is_closed = |app: &str| app == NOTES;
+        assert_eq!(now(&shown).without(is_closed).orientation, Turned::Unknown);
+        shown.is_in_front(&Front::Home, shown.asks());
+        assert_eq!(now(&shown).orientation, Turned::Unknown);
+        turned(&app(NOTES), sideways);
+        sleep(Duration::from_millis(1)).await;
+        shown.sending();
+        assert_eq!(now(&shown).orientation, Turned::Unknown);
     }
 
     #[tokio::test(start_paused = true)]
@@ -905,6 +985,7 @@ mod tests {
         let has_nothing_else = |state: &ScreenState| {
             assert_eq!(state.covered_by, Some(Cover::Unknown));
             assert_eq!(state.keyboard, Some(Keyboard::Unknown));
+            assert_eq!(state.orientation, Turned::Unknown);
         };
         look(&shown, &app(BANK), SYSTEM);
         let state = shown.says(false, false);
@@ -950,7 +1031,7 @@ mod tests {
                 let asked = shown.asks();
                 change(&shown);
                 if is_late {
-                    shown.was_read(APP, asked);
+                    shown.was_read(APP, None, asked);
                     shown.is_in_front(&app(NOTES), asked);
                 }
                 assert_eq!(now(&shown), nothing);
@@ -981,7 +1062,7 @@ mod tests {
         let state = serde_json::to_value(ScreenState::nothing(None)).unwrap();
         let wanted = serde_json::json!({"v": 1, "at": "unknown", "age_ms": "unknown",
             "place": "unknown", "app": "unknown", "covered_by": "unknown",
-            "keyboard": "unknown", "sure": false, "reason": null});
+            "keyboard": "unknown", "orientation": "unknown", "sure": false, "reason": null});
         assert_eq!(state, wanted);
         let back: ScreenState = serde_json::from_value(state).unwrap();
         assert_eq!(back, ScreenState::nothing(None));
@@ -1013,7 +1094,7 @@ mod tests {
         assert!(typing.is_like(&older) && !typing.is_like(&after));
         assert_eq!(
             older.line(),
-            format!("In front: {NOTES}, Covered: unknown, Keyboard: Korean")
+            format!("In front: {NOTES}, Covered: unknown, Keyboard: Korean, Orientation: unknown")
         );
     }
 }
