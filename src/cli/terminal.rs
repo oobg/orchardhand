@@ -11,6 +11,9 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::setup::words::{self, Language, Line, Words};
 
+#[cfg(test)]
+type Hears = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Terminal {
     language: Language,
     /// How to call this program here.
@@ -21,6 +24,9 @@ pub struct Terminal {
     lines: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
     /// The owner knows that nothing more can be typed.
     is_told: AtomicBool,
+    /// Hears what is shown, in place of a real terminal.
+    #[cfg(test)]
+    hears: Option<Hears>,
 }
 
 impl Terminal {
@@ -31,6 +37,24 @@ impl Terminal {
             is_there: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             lines: Mutex::default(),
             is_told: AtomicBool::new(false),
+            #[cfg(test)]
+            hears: None,
+        }
+    }
+
+    /// One where these lines are typed and `hears` gets what is shown, in English.
+    #[cfg(test)]
+    pub fn pretend(
+        is_there: bool,
+        lines: mpsc::UnboundedReceiver<String>,
+        hears: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            language: Language::English,
+            is_there,
+            lines: Mutex::new(Some(lines)),
+            hears: Some(Box::new(hears)),
+            ..Self::new()
         }
     }
 
@@ -66,6 +90,10 @@ impl Terminal {
     /// What is to be copied or seen, as it is. Nothing of `ohand` may fail because
     /// the terminal is gone.
     pub fn show(&self, text: &str) {
+        #[cfg(test)]
+        if let Some(hears) = &self.hears {
+            return hears(text);
+        }
         print(text);
     }
 

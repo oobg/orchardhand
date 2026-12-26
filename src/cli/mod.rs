@@ -51,6 +51,7 @@ mod waiting;
 pub mod way;
 pub mod why;
 pub mod wire;
+pub mod wrong;
 pub mod zones;
 
 use std::{
@@ -2883,7 +2884,7 @@ fn swipe_path(words: &[String], seconds: Option<f64>, hold: Option<f64>) -> Resu
     let wrong = |text: &str| Error::Invalid(text.into());
     if let [way] = words {
         let way = <Way as clap::ValueEnum>::from_str(way, false)
-            .map_err(|_| wrong("swipe up, down, or from X1 Y1 to X2 Y2"))?;
+            .map_err(|_| why::SWIPE_WHERE.error(&[]))?;
         if seconds.is_some() || hold.is_some() {
             return Err(wrong(
                 "--time and --hold are only for a swipe between two points",

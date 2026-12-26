@@ -14,7 +14,7 @@ use super::{
     reason::Code,
     rules::Rules,
     saved::Address,
-    script,
+    script, why,
 };
 use crate::{
     control::Limits,
@@ -2447,14 +2447,10 @@ pub fn unknown(root: &clap::Command, word: &str) -> Error {
         .filter(|(far, name)| *far <= 1 || !SWITCHES.contains(name))
         .min()
         .filter(|(far, name)| *far <= 2 && *far < name.len().min(word.chars().count()));
-    Error::Invalid(match near {
-        Some((_, name)) => {
-            format!("there is no command or alias {word}. Did you mean `ohand {name}`?")
-        }
-        None => format!(
-            "there is no command or alias {word}. `ohand help` lists the commands, `ohand alias list` your own names"
-        ),
-    })
+    match near {
+        Some((_, name)) => why::NEAR_COMMAND.error(&[word, name]),
+        None => why::NO_COMMAND.error(&[word]),
+    }
 }
 
 /// How many letters have to be added, removed, changed, or swapped with the next.
