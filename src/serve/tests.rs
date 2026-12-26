@@ -272,11 +272,12 @@ fn names(list: &Value) -> Vec<&str> {
     names
 }
 
+/// In characters. There is a little room for one or two more tools.
+const TOOLS_AT_MOST: usize = 22_500;
+
 /// Every agent reads all of this before it does anything, in each new chat.
 #[tokio::test]
 async fn an_agent_does_not_have_to_read_much_before_it_begins() {
-    /// In characters. There is a little room for one or two more tools.
-    const TOOLS_AT_MOST: usize = 22_500;
     const INSTRUCTIONS_AT_MOST: usize = 2_200;
     let server = start(Fake::default()).await;
     let ask = |method| result(server.modern(Some(&server.tokens.access), method, json!({})));

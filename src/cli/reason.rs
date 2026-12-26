@@ -167,6 +167,9 @@ codes! {
     TriedAlready "tried_already"
         "The password of this entry was typed a moment ago, the vault did not give it a moment ago, or the last try was cut off. ohand does not repeat that so soon, under any name of the item."
         "Look at the app. If it did not accept the password, leave it to the owner.";
+    TooManyChecks "too_many_checks"
+        "Steps were checked 20 times in 10 minutes, or logins 5 times. Nothing was looked at."
+        "Do not wait for it. `ohand run` and `ohand login` check everything themselves before they send anything.";
     VaultFailed "vault_failed"
         "The password vault did not give the password, so nothing was typed."
         "Read the message, and ask the owner. 1Password may be waiting for them on this computer.";
