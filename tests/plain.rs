@@ -74,3 +74,53 @@ async fn plain_changes_nothing_for_programs_and_no_text_that_is_typed() {
     );
     assert!(help.contains("unexpected argument"), "{help}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn who_listens_gets_no_columns_and_only_in_a_terminal() {
+    use common::in_terminal;
+    let folder = Folder::new();
+    let home = || {
+        let mut command = ohand(&folder);
+        command.env("LC_ALL", "en_US.UTF-8");
+        command
+    };
+    let shown = |args: &[&str], plain: Option<&str>| {
+        let mut command = home();
+        command.args(args);
+        if let Some(plain) = plain {
+            command.env("OHAND_PLAIN", plain);
+        }
+        in_terminal(command)
+    };
+    let list = ["alias", "list"];
+    let usual = shown(&list, None);
+    let piped = text(&run(&folder, &list).await.stdout);
+    let json = shown(&["devices", "--json"], None);
+    assert!(has_columns(&usual), "{usual}");
+    assert!(shown(&["listening"], None).contains("prints as usual"));
+
+    let on = shown(&["listening", "on"], None);
+    assert!(on.contains("You listen to the screen."), "{on}");
+    assert_eq!(shown(&["listening"], None), on);
+    let said = shown(&list, None);
+    assert!(!said.is_empty() && !has_columns(&said), "{said}");
+    // What was given this time counts more.
+    assert_eq!(shown(&list, Some("0")), usual);
+    assert_eq!(shown(&list, Some("")), said);
+    // Nothing changes for programs, and they are not told.
+    assert_eq!(text(&run(&folder, &list).await.stdout), piped);
+    assert_eq!(shown(&["devices", "--json"], None), json);
+    for args in [&["listening"][..], &["listening", "off"]] {
+        let out = run(&folder, args).await;
+        assert_eq!((out.status.code(), &out.stdout[..]), (Some(1), &b""[..]));
+        let said = text(&out.stderr);
+        assert!(said.contains("only the owner"), "{said}");
+    }
+    let history = run(&folder, &["history", "--json"]).await;
+    assert_eq!(text(&history.stdout), "");
+
+    let off = shown(&["listening", "off"], None);
+    assert!(off.contains("prints as usual"), "{off}");
+    assert_eq!(shown(&list, None), usual);
+}

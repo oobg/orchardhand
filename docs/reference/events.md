@@ -245,8 +245,8 @@ When a command waits for the owner's answer in a terminal, `ohand events` tells 
 - It does not say what is asked, which command asks, or about which app. It has no `seq`.
   So read the question in the terminal before you answer. You may not have started that command yourself.
 - Nothing tells how the question ended or that it did.
-- It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update` and `approve`. Not
-  yet for those of `ohand setup`, nor for the choice between several devices with the same name.
+- It comes for the questions of `do`, `preset`, `skill`, `note`, `zone`, `vault`, `links`, `update`, `approve` and
+  `setup`. Not yet for the choice between several devices with the same name in `ohand use`.
 - Questions that follow each other at once can be told as one. One that is open when `ohand events` starts is told too.
 - Hooks, `ohand wait` and `iphone_wait_event` do not have it, so no agent of `ohand serve` is told. A program that runs as
   your user can read it, like all of `ohand events`.
@@ -271,7 +271,8 @@ question, the name of an app or typed text.
 - `ohand` only stops its own words. With `spd-say` it cannot, so there it finishes its sentence first. Refusals, changes of
   control and what went wrong can interrupt a screen reader there. "Working" and "Done" are left out while it speaks.
 - When the voice does not work, a warning comes once in the terminal.
-- It is off unless you ask for it, and ends with Control-C or when the connection is closed.
+- It is off unless you ask for it, or said that you [listen to the screen](../cli.md#output-for-screen-readers).
+  `--no-speak` keeps it quiet then. It ends with Control-C or when the connection is closed.
 - It uses `say` on macOS, `spd-say` or `espeak` on Linux, and the voice of Windows.
 - While `ohand serve` runs, it says who has control and what agents do, like "An agent tapped." or "Agents typed 3 times."
   It never says the name of an agent or an app, typed text or anything from the screen. It does not tell when an agent
