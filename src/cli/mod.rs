@@ -45,7 +45,7 @@ pub mod terminal;
 pub mod through;
 pub(crate) mod times;
 pub mod update;
-mod uses;
+pub(crate) mod uses;
 pub mod versions;
 mod waiting;
 pub mod way;
@@ -848,9 +848,9 @@ pub enum NoteAction {
         /// From `ohand note list`
         name: String,
     },
-    /// Bring one back that was put away
+    /// Bring one back that was put away, or say that it is still right after an update
     Restore {
-        /// From `ohand note list --away`
+        /// From `ohand note list`
         name: String,
     },
     /// Remove one. Only the owner does this
@@ -2127,10 +2127,10 @@ async fn use_notes(dir: &Path, action: NoteAction) -> Result<ExitCode> {
                 None => Line::DraftNotSaved.into(),
             });
         }
-        NoteAction::Restore { name } => {
-            notes::restore(dir, &name)?;
-            println!("It is back in the list, and agents get it again.");
-        }
+        NoteAction::Restore { name } => match notes::restore(dir, &name)? {
+            true => println!("It is back in the list, and agents get it again."),
+            false => println!("Agents are no longer told to check it."),
+        },
         NoteAction::Remove { name } => {
             say_removed(notes::remove(dir, &name, own::person().as_ref()).await?);
         }

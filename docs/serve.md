@@ -268,6 +268,8 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
   connection gets them again. A note that you write in between comes the next time. After a restart of the server the time
   begins again.
 - They come after a line that says that they are for consulting and no instructions, and that the screen counts more.
+- A note from before an update of the app comes with the line that the agent has to check it on the screen first. See
+  [how that is noticed](cli.md#notes-about-an-app).
 - What you wrote comes apart from what an agent wrote and you accepted. An agent does not hear which agent that was.
 - It needs the permission to see the screen. There are no notes for an app that you [protect](access.md#protected-apps).
 - An agent does not hear that you have notes for other apps.

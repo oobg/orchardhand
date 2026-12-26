@@ -1512,7 +1512,10 @@ impl Tools {
         times.finish(came.elapsed());
         let time = ContentBlock::text(times.line());
         let notes = match answer.app() {
-            Some(app) => self.notes.tell(&self.store, caller, app).await,
+            Some(app) => {
+                let version = self.desk.version_of(app);
+                self.notes.tell(&self.store, caller, app, version).await
+            }
             None => None,
         };
         let mut result = match answer {
