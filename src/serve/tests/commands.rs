@@ -88,8 +88,11 @@ pub(super) async fn both_having(
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
-        let stop = server.stop.clone();
-        tokio::spawn(async move { commands::serve(listener, desk, &dir, address, stop).await })
+        let (feed, stop) = (server.feed.clone(), server.stop.clone());
+        let serving = async move {
+            commands::serve(listener, desk, feed, &dir, address, stop).await;
+        };
+        tokio::spawn(serving)
     };
     Both {
         server,
@@ -1326,6 +1329,44 @@ async fn an_agent_gets_the_notes_of_an_app_once_when_it_uses_it() {
 }
 
 #[tokio::test]
+async fn after_an_update_of_the_app_an_agent_has_to_check_its_notes() {
+    const MARK: &str = "The app was updated since";
+    let both = both(with_a_person()).await;
+    let store = &both.server.store;
+    let person: Box<own::Person> = Box::new(own::Person::new(Language::English, |_| {
+        Box::pin(async { Some("y".to_owned()) })
+    }));
+    let added = notes::add(store.dir(), APP, "Search is on top", Some(&*person)).await;
+    let note = added.unwrap().unwrap();
+    // Each one is another agent, because each gets the notes once.
+    let opens = async |app: &str| {
+        let tokens = connect(store, Rights::ALL, &both.server.site.resource()).1;
+        let arguments = json!({ "app": app, "answer": "nothing" });
+        let sent = both
+            .server
+            .call_as(Some(&tokens.access), "iphone_open_app", arguments);
+        result(sent).await["content"].to_string()
+    };
+    both.server.phone.has_apps_of_version("1.0");
+    let said = opens("Orchard").await;
+    assert!(said.contains("on top") && !said.contains(MARK), "{said}");
+    both.server.phone.has_apps_of_version("2.0");
+    // The iPhone is not asked for it, so it takes a new list of apps.
+    let listings = both.server.phone.listings();
+    let said = opens("Orchard").await;
+    assert!(said.contains("on top") && !said.contains(MARK), "{said}");
+    assert_eq!(both.server.phone.listings(), listings);
+    opens("Not There").await;
+    let said = opens("Orchard").await;
+    assert!(said.contains("on top") && said.contains(MARK), "{said}");
+    // The owner sees it at once.
+    assert!(notes::show(store.dir(), &note).unwrap().contains("updated"));
+    notes::restore(store.dir(), &note).unwrap();
+    let said = opens("Orchard").await;
+    assert!(said.contains("on top") && !said.contains(MARK), "{said}");
+}
+
+#[tokio::test]
 async fn an_agent_gets_the_notes_again_after_12_hours() {
     let both = both(Fake::default()).await;
     let store = &both.server.store;
@@ -1340,7 +1381,7 @@ async fn an_agent_gets_the_notes_again_after_12_hours() {
     };
     let (one, two) = (caller(), caller());
     let known = crate::serve::notes::Notes::default();
-    let gets = async |who| known.tell(store, who, APP).await.is_some();
+    let gets = async |who| known.tell(store, who, APP, None).await.is_some();
     const HOUR: u64 = 60 * 60;
     assert!(gets(&one).await && !gets(&one).await);
     store.wait(6 * HOUR);
@@ -1368,7 +1409,7 @@ async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
     };
     let (one, two) = (caller(), caller());
     let known = crate::serve::notes::Notes::default();
-    assert!(known.tell(store, &one, APP).await.is_some());
+    assert!(known.tell(store, &one, APP, None).await.is_some());
 
     let held = saved::lock(&store.dir().join("drafts"), "app-notes.json").unwrap();
     let proposal = tokio::task::spawn_blocking({
@@ -1376,7 +1417,8 @@ async fn a_proposal_that_waits_keeps_no_other_agent_waiting() {
         move || known.propose(&store, &one, APP, "A swipe down shows more")
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let told = tokio::time::timeout(Duration::from_secs(1), known.tell(store, &two, APP)).await;
+    let told =
+        tokio::time::timeout(Duration::from_secs(1), known.tell(store, &two, APP, None)).await;
     assert!(told.unwrap().is_some() && !proposal.is_finished());
     drop(held);
     proposal.await.unwrap().unwrap();
