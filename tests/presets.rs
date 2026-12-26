@@ -675,6 +675,8 @@ async fn status_checks_the_display_after_one_seven_and_never_clears() {
         ("incomplete", Ending::Unknown, 1),
         ("lost", Ending::Unknown, 1),
         ("left", Ending::Unknown, 1),
+        ("covered after tap", Ending::Unknown, 1),
+        ("second display after tap", Ending::Unknown, 1),
     ] {
         let (phone, folder) = (Fake::new(), Folder::new());
         let mut page = display("0");
@@ -706,6 +708,10 @@ async fn status_checks_the_display_after_one_seven_and_never_clears() {
                 "incomplete" => next.has_ids = false,
                 "lost" => p.no_tree = Some(Unread::Disconnected("lost".into())),
                 "left" => p.front = Front::App(common::APP.into()),
+                "covered after tap" => next.app_name = Some(" ".into()),
+                "second display after tap" => {
+                    next.elements.push(next.elements.last().unwrap().clone())
+                }
                 _ => {}
             }
             p.tree = Some(next);
@@ -724,6 +730,9 @@ async fn status_checks_the_display_after_one_seven_and_never_clears() {
             assert!(phone.at().trees <= 2, "{case}");
         }
         assert!(answer.text.is_none() && answer.png.is_none());
+        assert_eq!(phone.at().captures, 0, "{case}");
+        assert_eq!(phone.at().keys, 0, "{case}");
+        assert!(phone.at().buttons.is_empty());
         assert!(phone.at().launched.is_empty());
         session.close().await;
     }

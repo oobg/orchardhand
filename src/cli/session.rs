@@ -1895,7 +1895,14 @@ impl Session {
             && stopped.is_none()
             && report.taps.stopped.is_none()
             && report.unsure.is_none()
-            && report.taps.done.len() == 1;
+            && matches!(
+                report.taps.done.as_slice(),
+                [Report {
+                    outcome: Outcome::Sent,
+                    reason: None,
+                    ..
+                }]
+            );
         let (taps, unsure) = (report.taps, report.unsure);
         let done = taps.done.len();
         let mut last = match (taps.stopped, unsure) {

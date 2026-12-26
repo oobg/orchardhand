@@ -605,10 +605,14 @@ async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
     };
     use std::io::{BufRead, Write};
 
-    for (reply, changed, wanted) in [
-        ("n", None, "Input not checked."),
-        ("y", None, "Tap unconfirmed."),
-        ("y", Some(true), "Calculator changed from zero to seven."),
+    for (reply, result, wanted) in [
+        ("n", "declined", "Input not checked."),
+        ("", "declined", "Input not checked."),
+        ("y", "sent", "Tap unconfirmed."),
+        ("y", "lost", "Tap unconfirmed."),
+        ("y", "handover", "Tap unconfirmed."),
+        ("y", "refused", "No tap sent."),
+        ("y", "changed", "Calculator changed from zero to seven."),
     ] {
         let folder = Folder::new();
         common::save(&folder);
@@ -663,9 +667,26 @@ async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
                         ..
                     } => {
                         calls.push("tap");
-                        let mut answer = Answer::new(Ending::Sent, None);
-                        answer.done = Some(1);
-                        answer.calculator_changed = changed;
+                        assert_eq!(calls.len(), 3, "a second request after {result}");
+                        match result {
+                            "lost" => continue,
+                            "handover" => {
+                                wire::send(&mut client, &FromKeeper::HandingOver(None), &[])
+                                    .await
+                                    .unwrap();
+                                continue;
+                            }
+                            "declined" => panic!("a tap was requested without agreement"),
+                            _ => {}
+                        }
+                        let outcome = if result == "refused" {
+                            Ending::NotSent
+                        } else {
+                            Ending::Sent
+                        };
+                        let mut answer = Answer::new(outcome, None);
+                        answer.done = Some(usize::from(outcome == Ending::Sent));
+                        answer.calculator_changed = (result == "changed").then_some(true);
                         FromKeeper::Done(Box::new(answer))
                     }
                     _ => panic!("unexpected request"),

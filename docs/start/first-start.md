@@ -8,10 +8,14 @@ Before you begin, you need:
 - An iPhone with iOS 27 or later, but not of the iPhone 18 family yet, and a computer with macOS, Windows or Linux.
 - [Tailscale](https://tailscale.com) on both, with the same account.
 - The same Wi-Fi for both, once.
-- An AI agent that can run commands. Let it run on another computer, or as another user of this one.
+- Only for step 3 and later, an AI agent that can run commands. Let it run on another computer, or as another user of this one.
   [Why](../safety.md)
 - If the agent runs on another computer, that computer in the same Tailscale network. For one in the cloud, follow way 1 of [Use a
   cloud agent](../guides/cloud-agent.md) first.
+
+You can [check the iPhone from this computer](../reference/status.md#before-inviting-an-agent) before signing in to
+an AI service or sharing anything with an agent. Connecting can [download developer files and ask Apple for a
+signature](../reference/status.md#what-the-computer-requests) before you agree to a tap.
 
 ## 1. Install `ohand`
 

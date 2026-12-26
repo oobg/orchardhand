@@ -54,15 +54,26 @@ check Calculator before doing anything else. It does not retry or undo the tap.
 
 The result covers this computer and this connection only. It does not establish pairing on the iPhone alone,
 a VPN running there or access over cellular data. Use [pairing and Tailscale](../start/connect.md#3-pair-for-tailscale)
-on the computer first. When the developer image needs mounting, the computer can
-[download missing files](../start/connect.md#2-check-the-cable-connection-optional). If the iPhone has no saved
-signature, the computer [asks Apple for one](../../src/image_restore.rs) using the image manifest and the
-iPhone's chip ID. The background process also follows the usual [update setting](../cli.md#new-versions).
+on the computer first.
 
 The exit code still describes the connection. `--read --json` adds `checks.screen` (`read`, `blocked`,
 `unconfirmed`, `unchecked` or `needs_network_pairing`) and `checks.input` (`unchecked`).
 `--try-seven` is interactive and cannot be combined with `--json` or `--read`.
 Both optional checks were tested with a pretend iPhone only.
+
+## What the computer requests
+
+These requests can happen while connecting, **before the question about tapping**. They also apply to plain
+`ohand status` on a paired iPhone. If the developer image is already mounted, both steps are skipped.
+
+1. If the computer lacks a valid cached copy of the image, trust cache or manifest, it
+   [downloads those files](../../src/developer_image.rs) from a [public mirror](../start/connect.md#2-check-the-cable-connection-optional)
+   and checks their hashes. The file requests use fixed addresses.
+2. If the iPhone has no saved signature for this image, the computer [asks Apple to sign it](../../src/image_restore.rs)
+   using the image manifest and the iPhone's chip ID.
+
+Separately, the background connection follows the usual [update setting](../cli.md#new-versions).
+The screen check and tap send no screen contents to the mirror, Apple or an agent.
 
 ## JSON
 
