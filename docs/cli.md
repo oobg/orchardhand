@@ -625,7 +625,9 @@ swipe up
   Lock changes the keyboard, it looks at the keyboard on the screen before the text, which takes longer once.
 - The `tap` before a `type` has to be on a field. When no field is at that point, nothing is tapped (`field_unclear`).
   The same when another field of the same type has the same name and left edge. Then send one `tap` on its own, look at a
-  picture and use `type`, for each field. If the app moves the cursor to such a field later, nobody notices.
+  picture and use `type`, for each field. A field with a unique name can move and change width when the keyboard appears.
+  The run waits for the cursor but stops as soon as two fields match the tap. Before the first key, it checks the
+  field and its text again. It cannot tell when one field replaces another and they look identical in every reading.
 - A `tap` at a point before a `type` has to be the first step. After any other step the field may be in another place, also
   after `open`, because an app can open with its keyboard up. Such a run is refused before the first step goes out. Tap by
   name instead. Or end the run before that `tap`, look at a new picture, and send the rest then.

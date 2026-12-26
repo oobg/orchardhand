@@ -73,8 +73,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 **A `Selector` finds nothing on a real iPhone yet.** There, a step or condition that needs one stops the batch.
 That leaves taps on points, `TapRead`, moving between apps, pauses, and typing with `Field::Focused`. That one reads the text of the
 screen. The tap before it has to be on a field, and only that field gets the text. When another one of the same type has
-the same name and left edge, nothing is tapped. If the app moves the cursor to such a field later, nobody notices. With
-`into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
+the same name and left edge, nothing is tapped. A field with a unique name can move and change width as the keyboard
+appears. The batch waits for the cursor but stops as soon as two fields match the tap. Before the first key, it checks
+the field and its text again. It cannot tell when one field replaces another and they look identical in every reading.
+
+With `into`, the text goes into the field that your `Picker` chooses, and the tap before may be on a button that opens it. The
 batch goes on only when the field shows the text. It was only tried with a pretend iPhone.
 
 A tap at a point can lead to a text only as the first step. After any other step, also after `Open` or `Go`, the batch is

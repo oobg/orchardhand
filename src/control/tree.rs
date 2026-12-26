@@ -216,23 +216,28 @@ impl Tapped {
         })
     }
 
-    /// Whether this field, which has the keyboard now, is the same.
-    pub(super) fn is(&self, now: &FocusedField) -> bool {
-        match self.by_name {
-            true => (self.field.kind, &self.field.name) == (now.kind, &now.name),
-            false => now.is_tapped(&self.field) || now.is_only_one_like(&self.field),
+    /// A field with a unique name can move. Otherwise a point also needs its left edge.
+    fn matches(&self, now: &FocusedField) -> bool {
+        if self.by_name || self.field.is_only_one {
+            now.may_have_moved_from(&self.field)
+        } else {
+            now.is_tapped(&self.field)
         }
     }
 
-    /// Whether another field with this name came after the tap. Then nobody can tell which
-    /// one has the keyboard.
+    /// A reading with gaps cannot confirm that a name is still unique.
+    pub(super) fn is(&self, now: &FocusedField) -> bool {
+        self.matches(now) && (!self.field.is_only_one || now.is_only_one)
+    }
+
+    /// Two matches make the tap ambiguous. No match may just mean the field is still coming.
     pub(super) fn has_twin(&self, tree: &RawTree) -> bool {
         let fields = tree
             .elements
             .iter()
             .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
-        let same = fields.filter(|e| self.is(&FocusedField::from((*e).clone())));
-        self.by_name && same.count() > 1
+        let mut same = fields.filter(|e| self.matches(&FocusedField::from((*e).clone())));
+        same.nth(1).is_some()
     }
 }
 
@@ -297,11 +302,15 @@ impl FocusedField {
 
     /// The same before anything was typed, so it has to hold the same too.
     pub(super) fn is_still(&self, other: &Self) -> bool {
-        let value = |field: &Self| match field.is_hint {
-            true => String::new(),
-            false => field.value.clone(),
+        fn value(field: &FocusedField) -> &str {
+            if field.is_hint { "" } else { &field.value }
+        }
+        let same = if other.is_only_one {
+            self.is_only_one_like(other)
+        } else {
+            self.is_same_field(other)
         };
-        self.is_same_field(other) || self.is_only_one_like(other) && value(self) == value(other)
+        same && value(self) == value(other)
     }
 
     /// The same, but it may be anywhere on the screen.
