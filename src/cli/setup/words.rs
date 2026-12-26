@@ -639,13 +639,13 @@ lines! {
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
     ConnectionLost
         "The iPhone cannot be reached, and ohand keeps trying. {detail}"
-        "아이폰과 연결이 끊겼습니다. ohand가 계속 다시 연결해 봅니다. {detail}";
+        "아이폰과 통신할 수 없습니다. ohand가 계속 시도합니다. {detail}";
     IphoneWaits
         "The iPhone waits for you. {detail}"
         "아이폰에서 할 일이 있습니다. {detail}";
     ConnectionBack
-        "The iPhone is connected."
-        "아이폰이 연결됐습니다.";
+        "The iPhone is responding again. Before repeating an action, check whether it worked."
+        "아이폰이 다시 응답합니다. 같은 작업을 반복하기 전에 결과를 확인하세요.";
     NoView
         "The page that shows the iPhone in a browser does not work now. {detail}"
         "아이폰을 브라우저에서 보는 페이지가 지금 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";

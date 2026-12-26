@@ -32,7 +32,8 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
 - When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
-  back. It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
+  back. Before repeating an action, check whether it already worked. The iPhone may have acted before the connection broke.
+  It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How
   long a real iPhone stays silent then is not measured yet. An iPhone that is only being prepared, as after a restart, is
   not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
