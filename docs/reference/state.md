@@ -73,5 +73,11 @@ can be controlled, it asks for the app in front anyway. So `app` is new then, an
 
 It does not count as a look. A tap, a scroll or a text still needs a new picture or a new reading.
 
+## On your page
+
+`ohand view` shows it in one line, such as `Calculator, Korean keyboard, 4 s ago`. The page asks the iPhone nothing for that,
+so the line can be old. It is empty while you have control. A screen reader only reads it when the app changes or something
+covers it and that stays so for 3 seconds, not every second.
+
 **How it was tested:** `ohand state` and `--watch` only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
 `system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.
