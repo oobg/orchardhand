@@ -206,6 +206,40 @@ impl<C: Connect> Worker<C> {
         self.press_sequence(expect, strokes, known, &mut None).await
     }
 
+    // Submission has one budget, including any recheck after unclear news.
+    fn return_limit(&self, start: Instant) -> (Instant, Reason) {
+        let limit = start + FOR_SHORTCUTS.min(self.limits.fresh);
+        if self.deadline <= limit {
+            (self.deadline, Reason::OutOfTime)
+        } else {
+            (limit, Reason::TooSlow)
+        }
+    }
+
+    async fn verify_return(&mut self, expect: &Expect, start: Instant) -> Result<(), Reason> {
+        let (until, expired) = self.return_limit(start);
+        if Instant::now() >= until {
+            return Err(expired);
+        }
+        self.still_wanted()?;
+        let asked = Instant::now();
+        let mut question = self.question()?;
+        let answer = self
+            .answer(
+                &mut question,
+                until.saturating_duration_since(Instant::now()),
+            )
+            .await;
+        if Instant::now() >= until {
+            return Err(expired);
+        }
+        let front = answer?.ok_or(expired)?.map_err(Reason::Phone)?;
+        self.still_wanted()?;
+        self.judge(front, expect)?;
+        self.saw(expected_front(expect), asked);
+        Ok(())
+    }
+
     pub(super) async fn press_sequence(
         &mut self,
         expect: &Expect,
@@ -224,7 +258,11 @@ impl<C: Connect> Worker<C> {
             Some(known) => known,
             None => {
                 let asked = Instant::now();
-                self.check_front(expect).await?;
+                if continuity.as_ref().is_some_and(|span| span.submitting) {
+                    self.verify_return(expect, asked).await?;
+                } else {
+                    self.check_front(expect).await?;
+                }
                 asked
             }
         };
@@ -244,6 +282,16 @@ impl<C: Connect> Worker<C> {
                 &mut behind,
             )
             .await;
+        // A refused Return needs no new rest period. Leave the body's
+        // existing cleanup deadline alone.
+        if result.is_err()
+            && down.is_empty()
+            && continuity
+                .as_ref()
+                .is_some_and(|s| s.submitting && !s.return_started)
+        {
+            return result;
+        }
         let written = Instant::now() + behind;
         self.keys_until = Some(written + self.limits.key_rest);
         if !down.is_empty() {
@@ -288,6 +336,7 @@ impl<C: Connect> Worker<C> {
             cleared: None,
             is_text,
         };
+        let submitting = continuity.as_ref().is_some_and(|span| span.submitting);
         let mut last = Instant::now();
         for frame in frames {
             // From when the last one went out, so nothing has to catch up.
@@ -297,7 +346,7 @@ impl<C: Connect> Worker<C> {
             // News may also be missing altogether.
             let is_due = Instant::now() >= proof.next_question
                 && (!self.keeps_up(&proof) || proof.asked.elapsed() >= self.limits.recheck_news);
-            if proof.question.is_none() && is_due {
+            if !submitting && proof.question.is_none() && is_due {
                 self.ask_about(&mut proof)?;
             }
             if proof.is_answered() {
@@ -308,14 +357,34 @@ impl<C: Connect> Worker<C> {
             let adds = frame.down.iter().any(|k| !down.contains(k));
             loop {
                 if adds && let Some(state) = continuity {
-                    self.check_continuity(state, &mut proof, expect, down, frame.starts == 0)
-                        .await?;
+                    self.check_continuity(
+                        state,
+                        &mut proof,
+                        expect,
+                        down,
+                        frame.starts == 0,
+                        known,
+                    )
+                    .await?;
                 }
                 if frame.starts == 0 || !self.has_doubt(&proof, frame.starts) {
                     break;
                 }
                 self.set_keys(&[], down).await?;
-                self.make_sure(&mut proof, expect, frame.starts).await?;
+                if submitting {
+                    let (until, expired) = self.return_limit(known);
+                    let result = tokio::time::timeout_at(
+                        until,
+                        self.make_sure(&mut proof, expect, frame.starts),
+                    )
+                    .await;
+                    if Instant::now() >= until {
+                        return Err(expired);
+                    }
+                    result.map_err(|_| expired)??;
+                } else {
+                    self.make_sure(&mut proof, expect, frame.starts).await?;
+                }
             }
             if adds && let Some(state) = continuity {
                 state.started = true;
@@ -336,12 +405,24 @@ impl<C: Connect> Worker<C> {
             if frame.starts > 0 {
                 proof.went.push_back((last, proof.sent));
             }
+            if adds && submitting {
+                let (until, expired) = self.return_limit(known);
+                if Instant::now() >= until {
+                    return Err(expired);
+                }
+            }
             self.begin_input();
             self.input_at = None;
             self.keyboard_left |= frame.down.contains(&Stroke::SWITCH.key)
                 || *frame.down == [keys::LEFT_CONTROL, Stroke::SPACE.key];
             // An arrow key on its own is what the caller wants.
             self.cursor_left |= is_text && *frame.down == [Stroke::LEFT.key];
+            if adds
+                && let Some(span) = continuity
+                && span.submitting
+            {
+                span.return_started = true;
+            }
             self.set_keys(&frame.down, down).await?;
             self.cursor_left &= *frame.down != [Stroke::RIGHT.key];
             if was_caps && since.elapsed() > SHORT_PRESS {
@@ -380,6 +461,8 @@ impl<C: Connect> Worker<C> {
             revision,
             legacy,
             since,
+            submitting: false,
+            return_started: false,
             started: false,
             closed: false,
         }
@@ -412,6 +495,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         down: &mut Vec<u8>,
         chord: bool,
+        start: Instant,
     ) -> Result<(), Reason> {
         loop {
             self.still_wanted()?;
@@ -428,6 +512,38 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Interrupted);
             }
             let current = self.device.as_ref().and_then(Device::front_revision);
+            if state.submitting {
+                // With a log, require positive evidence from the same source.
+                // Devices without a log retain their normal foreground checks.
+                if let Some(now) = &current
+                    && (state.revision.is_none()
+                        || now.provisional
+                        || now.unclear
+                        || !now
+                            .last
+                            .as_deref()
+                            .is_some_and(|front| is_expected(front, expect)))
+                {
+                    return Err(Reason::ReturnHeldBack);
+                }
+                // No history support is different from a new channel that
+                // appeared after the body began. Do not adopt it at submit.
+                if state.revision.is_none()
+                    && state.legacy.is_none()
+                    && self.device.as_mut().and_then(Device::fronts).is_some()
+                {
+                    return Err(Reason::ReturnHeldBack);
+                }
+                if let Some(rx) = &state.legacy
+                    && (rx.has_changed().is_err()
+                        || !rx
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|h| is_expected(&h.front, expect)))
+                {
+                    return Err(Reason::ReturnHeldBack);
+                }
+            }
             match (&state.revision, &current) {
                 (Some(old), Some(now)) => {
                     if old.source != now.source
@@ -467,6 +583,9 @@ impl<C: Connect> Worker<C> {
                         if current.as_ref().is_some_and(|rx| !rx.same_channel(fronts)) {
                             return Err(Reason::Interrupted);
                         }
+                        if state.submitting && current.is_none() {
+                            return Err(Reason::ReturnHeldBack);
+                        }
                         if !state.closed && current.is_none() {
                             state.closed = true;
                             state.pending = true;
@@ -494,6 +613,11 @@ impl<C: Connect> Worker<C> {
             }
             if !down.is_empty() {
                 self.set_keys(&[], down).await?;
+            }
+            if state.submitting {
+                self.verify_return(expect, start).await?;
+                state.pending = false;
+                continue;
             }
             // Drain an earlier question but never let it clear this doubt.
             let fresh = proof.question.is_none();
@@ -629,6 +753,8 @@ pub(super) struct Continuity {
     revision: Option<crate::control::FrontRevision>,
     legacy: Option<crate::control::Fronts>,
     since: Option<Instant>,
+    pub(super) submitting: bool,
+    pub(super) return_started: bool,
     started: bool,
     closed: bool,
     pending: bool,

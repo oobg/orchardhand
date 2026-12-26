@@ -490,6 +490,9 @@ pub(super) struct Worker<C: Connect> {
     named: Option<(ShotId, Instant)>,
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
+    // A later answer cannot make a protected submission safe to show.
+    protected_seen: bool,
+    submission_batch: bool,
     permit: Option<Permit>,
     avoid: Arc<OnceLock<Avoid>>,
     halt: Halt,
@@ -617,6 +620,8 @@ impl<C: Connect> Worker<C> {
             basis: None,
             named: None,
             keep_out: Vec::new(),
+            protected_seen: false,
+            submission_batch: false,
             permit: None,
             avoid: Arc::default(),
             halt: Halt::default(),
@@ -1104,6 +1109,8 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
         self.keep_out = job.keep_out;
+        self.protected_seen = false;
+        self.submission_batch = false;
         self.permit = job.permit;
         self.reached = None;
         self.agreed = None;
@@ -1251,11 +1258,13 @@ impl<C: Connect> Worker<C> {
                 self.finish(result, tx).await;
             }
             Ask::Type(text, wait, tx) => {
+                let submit = text.submit;
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait), None, None)).await;
                 let result = self.explain(result).await;
                 self.after_text(&result, after_keys(wait).is_shown()).await;
-                self.finish(result, tx).await;
+                self.finish(self.submission_result(submit, result), tx)
+                    .await;
             }
             Ask::PasswordField(expect, tx) => {
                 let found = self.find_password_field(&expect).await;
@@ -1382,6 +1391,8 @@ impl<C: Connect> Worker<C> {
         if report.outcome == Outcome::Unknown {
             self.distrust();
         }
+        // The tap track may publish immediately, before the gate sees the step.
+        self.protect_record(&mut report);
         if let Some(track) = &self.track {
             report.input = Some(track.input);
             track.ended(&report);
@@ -2153,6 +2164,9 @@ impl<C: Connect> Worker<C> {
             return Ok(None);
         };
         let result = result.unwrap_or_else(|e| Err(Fault::Failed(e.to_string())));
+        if let Ok(front) = &result {
+            self.protected_seen |= self.allowed(front).is_err();
+        }
         self.note(&result);
         Ok(Some(result))
     }
@@ -3508,6 +3522,7 @@ impl<C: Connect> Worker<C> {
 
     /// Remember what is in front, and the app before it.
     fn saw(&mut self, front: Front, asked: Instant) {
+        self.protected_seen |= self.allowed(&front).is_err();
         if let Front::App(app) = &front
             && self.last_seen.as_ref() != Some(app)
         {
@@ -3763,8 +3778,14 @@ impl<C: Connect> Worker<C> {
                 self.press_all(&expect, &[Stroke::PASTE], known.take())
                     .await?;
             } else if let (Some(field), Some(known)) = (&field, known) {
-                let checked =
-                    self.type_checked(&expect, &request.text, planned, field, known, continuity);
+                let checked = self.type_checked(
+                    &expect,
+                    &request.text,
+                    planned,
+                    field,
+                    known,
+                    &mut continuity,
+                );
                 (seen, layout) = checked.await?;
                 cleanup_unconfirmed = seen.is_none();
             } else {
@@ -3827,19 +3848,126 @@ impl<C: Connect> Worker<C> {
         if request.submit {
             if report.outcome == Outcome::Unknown {
                 // Nothing to add to the reason.
-            } else if report.reason.is_some() || report.front_changed != Some(false) {
+            } else if report.reason.is_some()
+                || report.front_changed != Some(false)
+                || typed.verdict != Verdict::Exact
+            {
                 report.outcome = Outcome::Unknown;
                 report.reason = Some(Reason::ReturnHeldBack);
             } else {
-                self.press_all(&expect, &[Stroke::RETURN], None).await?;
+                // Treat the submission as a separate attempt. Before the first
+                // down report the confirmed text is still known, even on error.
+                if let Some(span) = &mut continuity {
+                    span.submitting = true;
+                }
+                let checking = Instant::now();
+                if let Err(reason) = self
+                    .press_sequence(&expect, &[Stroke::RETURN], None, &mut continuity)
+                    .await
+                {
+                    if continuity.as_ref().is_none_or(|span| span.return_started) {
+                        // A report already in flight may have reached the phone.
+                        return Err(reason);
+                    }
+                    // The field was read before this check. It is not a new
+                    // screen or evidence of the app that is now in front.
+                    let mut reason = self.why(reason);
+                    let mut stopped = Report::new(Outcome::Unknown, None);
+                    if let Reason::WrongApp { actual, .. } = &reason {
+                        if checking.elapsed() > self.limits.fresh {
+                            reason = Reason::TooSlow;
+                        } else if matches!(actual, Front::Home | Front::App(_))
+                            && self.allowed(actual).is_ok()
+                        {
+                            stopped.front = Some(actual.clone());
+                            stopped.front_changed = Some(true);
+                        } else {
+                            reason = Reason::AppNotChecked;
+                        }
+                    }
+                    stopped.reason = Some(reason);
+                    stopped.typed = Some(typed);
+                    return Ok(stopped);
+                }
                 self.show_keyboard().await;
+                typed.returned = true;
                 report = self
                     .aftermath(&expect, report.screen.as_ref(), After::Settled)
-                    .await?;
-                typed.returned = true;
+                    .await
+                    .unwrap_or_else(|why| Report::new(Outcome::Unknown, Some(why)));
             }
         }
         report.typed = Some(typed);
+        Ok(report)
+    }
+
+    // Check again after keyboard cleanup, which can outlive permission.
+    fn submission_result(
+        &self,
+        submit: bool,
+        result: Result<Report, Reason>,
+    ) -> Result<Report, Reason> {
+        if !submit {
+            return result;
+        }
+        let expired = self.unwanted().is_some() || self.protected_seen;
+        let safe_reason = |why: Option<&Reason>| match why {
+            Some(Reason::Refused(_)) => Reason::Refused("permission ended".into()),
+            Some(Reason::TooSlow) => Reason::TooSlow,
+            Some(Reason::OutOfTime) => Reason::OutOfTime,
+            _ => Reason::Interrupted,
+        };
+        let private = |reason: &Reason| {
+            matches!(
+                reason,
+                Reason::KeptOut(_)
+                    | Reason::AppHidden
+                    | Reason::Refused(_)
+                    | Reason::CallerLeft
+                    | Reason::Stopped
+                    | Reason::StoppedBecause(_)
+            ) || reason.front().is_some_and(|f| self.allowed(f).is_err())
+        };
+        let mut report = match result {
+            Err(reason) if expired || private(&reason) => {
+                // Returning Err would let conclude restore a private stop message.
+                let outcome = if self.touched {
+                    Outcome::Unknown
+                } else {
+                    Outcome::NotSent
+                };
+                return Ok(Report::new(outcome, Some(safe_reason(Some(&reason)))));
+            }
+            Err(reason) => return Err(reason),
+            Ok(report) => report,
+        };
+        let restricted = report.reason.as_ref().is_some_and(private)
+            || report
+                .front
+                .as_ref()
+                .is_some_and(|f| self.allowed(f).is_err())
+            || report
+                .screen
+                .as_ref()
+                .is_some_and(|s| self.allowed(&s.front).is_err());
+        if expired
+            || restricted
+            || (!self.keep_out.is_empty() && report.outcome == Outcome::Unknown)
+        {
+            let reason = if report.typed.as_ref().is_some_and(|typed| typed.returned) {
+                Reason::AppNotChecked
+            } else {
+                safe_reason(report.reason.as_ref())
+            };
+            let mut safe = Report::new(Outcome::Unknown, Some(reason));
+            if let Some(mut typed) = report.typed.take() {
+                typed.before = None;
+                typed.after = None;
+                typed.layout = None;
+                safe.typed = Some(typed);
+            }
+            return Ok(safe);
+        }
         Ok(report)
     }
 

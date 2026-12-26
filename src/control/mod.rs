@@ -401,6 +401,7 @@ pub struct FrontRevision {
     observed: u64,
     // Most recent observation different from the current definite value.
     different: u64,
+    provisional: bool,
     gaps: u64,
     doubts: u64,
     unclear: bool,
@@ -418,6 +419,7 @@ impl Default for FrontLog {
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
             different: 0,
+            provisional: false,
             gaps: 0,
             doubts: 0,
             unclear: false,
@@ -429,7 +431,13 @@ impl Default for FrontLog {
 impl FrontLog {
     /// Call inside the watch write, including when returning to the same app.
     pub fn record(&self, front: &Front) {
+        self.observe(front, false);
+    }
+
+    // A partial list can disprove the target but cannot authorize Return.
+    fn observe(&self, front: &Front, provisional: bool) {
         let mut revision = self.0.lock().unwrap();
+        revision.provisional = provisional;
         let unclear = matches!(front, Front::Unclear(_));
         if unclear && !revision.unclear {
             revision.doubts += 1;
