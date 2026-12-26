@@ -32,8 +32,7 @@ pub const RECOMMENDED: f64 = 44.0;
 /// An element has to be this much higher than the one before it, in points, to
 /// count as a jump back up. Less is common within a row.
 const JUMP: f64 = 44.0;
-/// The trait of a picture. The tree gives it the type `unknown`, because this was only
-/// reported and not yet seen on a real iPhone.
+/// Seen on pictures in Safari. The screen tree still calls them `unknown`.
 const PICTURE: u32 = 2;
 /// The trait of what a person can turn up and down, such as a slider.
 const ADJUSTABLE: u32 = 12;
@@ -991,9 +990,9 @@ mod tests {
         tree::{RawElement, RawTree, Tree},
     };
 
-    /// Made-up trees can have types that no reading gives, so this one is read.
+    /// Synthetic input through the same tree conversion as a quick screen reading.
     #[test]
-    fn asks_about_a_picture_in_a_real_reading() {
+    fn checks_only_pictures_that_have_their_own_element() {
         let element = |name: &str, y, traits| RawElement {
             name: Some(name.into()),
             frame: Some([20.0, y, 60.0, 60.0]),
@@ -1004,8 +1003,11 @@ mod tests {
             size: Some((390.0, 844.0)),
             app_name: Some("Shop".into()),
             elements: vec![
+                // In Safari, omitting alt gave an empty name on a picture.
                 element("", 100.0, 1 << 2),
                 element("A red shoe", 200.0, 1 << 2),
+                // With alt="", only the row label could be matched.
+                element("Row C", 250.0, 1 << 6),
                 // A button with a picture as its face is a button.
                 element("", 300.0, 1 << 2 | 1),
                 element("", 400.0, 0),
@@ -1016,10 +1018,15 @@ mod tests {
         let front = Front::App("com.example.shop".into());
         // Quick, like for the command.
         let tree = Tree::new(raw, true, Some(&front));
+        for picture in &tree.elements[..2] {
+            assert_eq!(picture.kind, crate::control::tree::Kind::Unknown);
+            assert_eq!(picture.raw.bits, [2]);
+        }
         let none: [&str; 0] = [];
-        let report = check(&serde_json::to_string(&tree).unwrap(), none).unwrap();
+        let report = check(&tree.json(), none).unwrap();
         let found: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
         assert_eq!(found, [Rule::NoName, Rule::PictureWithoutName]);
+        assert_eq!(report.findings[1].elements[0].id, tree.elements[0].id);
         assert_eq!(report.pictures, 2);
         assert_eq!(report.not_fully_judged(), 1);
     }
