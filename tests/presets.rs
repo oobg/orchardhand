@@ -127,8 +127,6 @@ async fn the_key_that_clears_may_change_its_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_pressed_unless_every_key_is_there_once() {
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
     let change = |change: &dyn Fn(&mut RawTree)| {
         let mut page = keypad(ENGLISH);
         change(&mut page);
@@ -163,7 +161,10 @@ async fn nothing_is_pressed_unless_every_key_is_there_once() {
         ),
         ("did not arrive", change(&|page| page.has_gaps = true)),
     ];
-    for (why, page) in pages {
+    // Together, because each waits for the keys for a while.
+    let looks = pages.map(|(why, page)| async move {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(page);
         let (answer, code) = calc(&folder, &["1+1"]).await;
         assert_eq!(code, Some(3), "{why}: {answer}");
@@ -177,8 +178,9 @@ async fn nothing_is_pressed_unless_every_key_is_there_once() {
         let out = run(&folder, &["preset", "check", "calc"]).await;
         assert_eq!(out.status.code(), Some(1), "{why}");
         assert!(text(&out.stdout).contains(why), "{why}");
-    }
-    assert_eq!(phone.taps(), 0);
+        assert_eq!(phone.taps(), 0, "{why}");
+    });
+    futures_util::future::join_all(looks).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -928,21 +928,28 @@ mod tests {
             offs.extend([200, 1000, 2500].map(|by| Off::Jumps(by, with_reports)));
             offs.extend([26, 97, 103, 150, 375].map(|speed| Off::Speed(speed, with_reports)));
         }
-        for off in offs {
-            for from in [12_000, 19_000, 19_500, 20_500, 22_900] {
-                for news_late in [300, 1000, 1900] {
-                    for stall in [
-                        None,
-                        Some((18_500, 5000)),
-                        Some((21_500, 1700)),
-                        Some((22_000, 4500)),
-                    ] {
-                        let (secret, _) = goes_out(off, from, news_late, stall);
-                        assert_eq!(secret, 0, "{off:?} {from} {news_late} {stall:?}");
+        // This only computes, which takes one processor half a minute.
+        std::thread::scope(|at_once| {
+            for offs in offs.chunks(offs.len().div_ceil(3)) {
+                at_once.spawn(move || {
+                    for &off in offs {
+                        for from in [12_000, 19_000, 19_500, 20_500, 22_900] {
+                            for news_late in [300, 1000, 1900] {
+                                for stall in [
+                                    None,
+                                    Some((18_500, 5000)),
+                                    Some((21_500, 1700)),
+                                    Some((22_000, 4500)),
+                                ] {
+                                    let (secret, _) = goes_out(off, from, news_late, stall);
+                                    assert_eq!(secret, 0, "{off:?} {from} {news_late} {stall:?}");
+                                }
+                            }
+                        }
                     }
-                }
+                });
             }
-        }
+        });
     }
 
     #[test]

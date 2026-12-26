@@ -603,7 +603,14 @@ async fn the_status_says_what_would_stop_a_task_and_touches_nothing() {
 
 #[tokio::test]
 async fn the_status_of_an_iphone_that_is_not_there_says_why_without_the_message() {
-    let server = start(Fake::with(Trouble::Unreachable)).await;
+    let (phone, store) = (Fake::with(Trouble::Unreachable), temporary());
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..quick()
+    };
+    let (used, access) = (phone.clone(), Arc::new(store.clone()));
+    let desk = Desk::open(move || used.clone(), access, limits, None).unwrap();
+    let server = start_at(phone, tailnet::allow, store, desk).await;
     let status = async || result(server.call("iphone_status", json!({}))).await;
     while status().await["structuredContent"]["iphone"]["cause"]["code"] == "connecting" {
         sleep(Duration::from_millis(20)).await;
@@ -803,6 +810,8 @@ async fn a_request_that_waits_too_long_is_given_up() {
     let phone = Fake::with(Trouble::Silence);
     let limits = Limits {
         queue: Duration::from_secs(1),
+        // The one that gets no answer is given up only after the others.
+        open: Duration::from_secs(8),
         ..quick()
     };
     let desk = {
@@ -838,6 +847,8 @@ async fn requests_that_were_given_up_leave_their_place() {
     let phone = Fake::with(Trouble::Silence);
     let limits = Limits {
         queue: Duration::from_secs(1),
+        // The one that gets no answer is given up only after the others.
+        open: Duration::from_secs(8),
         ..quick()
     };
     let desk = {
@@ -4941,30 +4952,11 @@ async fn the_app_switcher_is_shown_to_nobody_until_it_is_gone() {
 }
 
 #[tokio::test]
-async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
-    let (phone, store) = (Fake::default(), temporary());
-    let (id, _) = connect(&store, Rights::ALL, "test");
-    let me = || Caller {
-        connection: id.clone(),
-        app: "Test".into(),
-    };
-    // The owner leaves it on the iPhone, and nobody there may open an app.
-    let (looker, _) = connect(
-        &store,
-        Rights {
-            control: false,
-            ..Rights::ALL
-        },
-        "looker",
-    );
-    let looker = || Caller {
-        connection: looker.clone(),
-        app: "Looker".into(),
-    };
+async fn the_app_switcher_can_be_left_by_hand() {
     let (before, other) = ("com.example.before", "com.example.other");
     // Where the owner goes, when the screen changes after that, and when it may be
     // seen at the earliest.
-    for (fronts, change, earliest) in [
+    let left = [
         (vec![Front::App(other.into())], None, Some(3000)),
         (vec![Front::App(other.into())], Some(200), Some(1700)),
         (vec![Front::App(other.into())], Some(2000), Some(3000)),
@@ -4976,7 +4968,22 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
             None,
             None,
         ),
-    ] {
+    ]
+    .map(|(fronts, change, earliest)| async move {
+        let (phone, store) = (Fake::default(), temporary());
+        // The owner leaves it on the iPhone, and nobody there may open an app.
+        let (looker, _) = connect(
+            &store,
+            Rights {
+                control: false,
+                ..Rights::ALL
+            },
+            "looker",
+        );
+        let looker = || Caller {
+            connection: looker.clone(),
+            app: "Looker".into(),
+        };
         let desk = after_recents(&phone, &store).await;
         hides_switcher(&desk.submit(looker(), Order::Screenshot).await);
         let (last, first) = fronts.split_last().unwrap();
@@ -5003,9 +5010,18 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
             None => hides_switcher(&seen),
         }
         desk.close().await;
-    }
+    });
+    futures_util::future::join_all(left).await;
+}
 
-    // Without protected apps there is nothing to hide.
+#[tokio::test]
+async fn without_protected_apps_the_app_switcher_is_shown() {
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
     let desk = after_recents(&phone, &store).await;
     store.update(|s| s.protected.clear()).unwrap();
     let last = desk.submit(me(), Order::Screenshot).await;
@@ -5019,8 +5035,16 @@ async fn the_app_switcher_can_be_left_by_hand_or_without_protected_apps() {
     assert!(is_view(&desk.submit(me(), Order::Screenshot).await));
     assert!(began.elapsed() >= Duration::from_millis(1500));
     desk.close().await;
+}
 
-    // A screen that kept moving is shown once it is still.
+#[tokio::test]
+async fn after_the_app_switcher_a_moving_screen_is_shown_once_it_is_still() {
+    let (phone, store) = (Fake::default(), temporary());
+    let (id, _) = connect(&store, Rights::ALL, "test");
+    let me = || Caller {
+        connection: id.clone(),
+        app: "Test".into(),
+    };
     let desk = after_recents(&phone, &store).await;
     phone.trouble(Trouble::Playing);
     match desk.submit(me(), open("com.example.before")).await {
