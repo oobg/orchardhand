@@ -969,6 +969,24 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
   answer nothing is printed, and the next question is a day later.
 - An `ohand` made without `--release` never asks by itself.
 
+### How the owner is asked
+
+**Only a yes that the owner gives themselves counts. What an agent says is no permission,** also when it says that the
+owner agreed. An agent only passes on that there is a new version.
+
+| Where | You hear of a new version | You can say yes |
+| --- | --- | --- |
+| In a terminal | Yes: once after a command, and in `ohand status` | Yes: `ohand update` asks, and you type a letter |
+| On the page on the iPhone | Not yet | Not yet |
+| By voice | Not yet. `ohand events --speak` does not mention it | Not yet |
+| From an agent | It can tell you, because `ohand status --json` has `new_version` | No, and this stays so |
+
+- The question in the terminal is plain text, with one letter as the answer. It was not tried with a screen reader.
+- For the page and the voice, it is not decided yet how `ohand` makes sure that the owner answers. Until then, both leave
+  the answer to the terminal.
+- `ohand` cannot tell who types in a terminal, so this is a rule for agents and not a lock.
+- On the computer of an agent in the cloud, `ohand update` only tells. How the owner says yes there is not decided yet.
+
 ### Install a new version
 
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, do not look any more, or say what is
