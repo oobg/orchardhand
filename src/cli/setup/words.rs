@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::pair::AGENT_NAME;
+
 /// Follows the settings of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -24,6 +26,9 @@ const MENUS: &[(&str, &str, &str)] = &[
     ("{privacy}", "Privacy & Security", "개인정보 보호 및 보안"),
     ("{developer_mode}", "Developer Mode", "개발자 모드"),
 ];
+
+/// The button on the iPhone for a pairing with this computer.
+const BUTTON: &str = "Pair with orchardhand";
 
 macro_rules! lines {
     ($($name:ident $english:literal $korean:literal;)*) => {
@@ -88,19 +93,25 @@ lines! {
     // Pairing.
     SameWifi
         "Now pair the iPhone, only this once. Put it on the same Wi-Fi as this computer."
-        "이제 아이폰을 페어링합니다. 한 번만 하면 됩니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
+        "이제 아이폰을 한 번만 페어링합니다. 아이폰을 이 컴퓨터와 같은 와이파이에 연결하세요.";
+    OpenMenu
+        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}."
+        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요.";
     Choose
-        "On the iPhone, open {settings}, then {privacy}, then {developer_mode}. In the list of other devices there, choose \"Pair with orchardhand\", and confirm."
-        "아이폰에서 {settings}, {privacy}, {developer_mode} 순서로 여세요. 그 화면의 \"다른 기기\" 목록에서 영어로 된 \"Pair with orchardhand\" 단추를 누르고, 이어서 \"페어링\" 단추를 누르세요.";
+        "In the list of other devices there, choose \"Pair with orchardhand\", and confirm."
+        "거기 \"다른 기기\" 목록에서 영어로 된 \"Pair with orchardhand\" 단추를 누르고, 이어서 \"페어링\" 단추를 누르세요.";
     PasscodeOnIphone
         "If the iPhone asks for its passcode, type it on the iPhone, never on this computer. Then six digits appear here."
-        "아이폰이 암호를 물으면 이 컴퓨터가 아니라 아이폰에만 넣으세요. 그다음 여기에 숫자 여섯 개가 나옵니다.";
+        "암호를 물으면 이 컴퓨터가 아니라 아이폰에만 넣으세요. 그다음 여기에 숫자 여섯 개가 나옵니다.";
+    NotThere
+        "If a menu or the button is not there, press Return here."
+        "메뉴나 단추가 없으면 여기서 Return을 누르세요.";
     PairedBefore
         "The list of paired devices may show an orchardhand from before. Leave that one alone."
         "\"페어링된 기기\" 목록에 전에 페어링한 orchardhand가 있을 수 있습니다. 그것은 그대로 두세요.";
     Came
-        "An iPhone answered. If yours asks for its passcode, type it there. If yours shows nothing, this may be another device. Then press Return here."
-        "아이폰이 응답했습니다. 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다. 그때는 여기서 Return을 누르세요.";
+        "An iPhone answered. If yours asks for its passcode, type it there. If yours shows nothing, press Return here, because this may be another device."
+        "아이폰이 응답했습니다. 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있으니 여기서 Return을 누르세요.";
     CameAlone
         "An iPhone answered. If yours asks for its passcode, type it there. If yours shows nothing, this may be another device."
         "아이폰이 응답했습니다. 암호를 물으면 아이폰에 넣으세요. 아이폰에 아무것도 나오지 않으면 다른 기기일 수 있습니다.";
@@ -147,8 +158,8 @@ lines! {
         "An iPhone came, but the pairing did not start. Choose \"Pair with orchardhand\" there again."
         "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
     OtherWifi
-        "Is orchardhand not in the list? Then the iPhone is on another Wi-Fi. Guest networks also keep devices apart."
-        "목록에 orchardhand가 없나요? 그러면 아이폰이 다른 와이파이에 있습니다. 손님용 와이파이에서도 서로 보이지 않습니다.";
+        "Is orchardhand not in the list? Check that both are on the same Wi-Fi, and that this terminal may find devices on the local network. Guest networks also keep devices apart."
+        "목록에 orchardhand가 없나요? 둘이 같은 와이파이인지, 이 터미널이 로컬 네트워크의 기기를 찾아도 되는지 확인하세요. 손님용 와이파이에서도 서로 보이지 않습니다.";
     DeveloperModeFirst
         "If there is no list of devices, turn on Developer Mode on the same page. The iPhone restarts. Unlock it, and go back to that page. I keep waiting."
         "기기 목록이 없으면 같은 화면에서 개발자 모드 스위치를 켜세요. 아이폰이 다시 시작됩니다. 잠금을 풀고 그 화면으로 돌아가세요. 저는 계속 기다립니다.";
@@ -171,8 +182,8 @@ lines! {
         "The pairing did not work: {detail}"
         "페어링이 되지 않았습니다. 이유는 영어로 이렇습니다. {detail}";
     NotSaved
-        "The pairing could not be saved: {detail} The iPhone now lists a pairing that this computer lost. Remove it there."
-        "페어링을 저장하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 아이폰의 목록에 남은 페어링은 쓸 수 없으니 지우세요.";
+        "The pairing could not be saved. The iPhone now lists a pairing that this computer lost. Remove it there. {detail}"
+        "페어링을 저장하지 못했습니다. 아이폰의 목록에 남은 페어링은 쓸 수 없으니 지우세요. 이유는 영어로 이렇습니다. {detail}";
     Paired
         "Paired. You will not need digits again."
         "페어링했습니다. 숫자는 다시 넣지 않아도 됩니다.";
@@ -189,8 +200,8 @@ lines! {
         "The iPhone refused this pairing. Only if you removed the pairing on the iPhone or erased it, run `{ohand} setup --pair-again`."
         "아이폰이 이 페어링을 거절했습니다. 아이폰에서 페어링을 지웠거나 아이폰을 초기화했을 때만 `{ohand} setup --pair-again` 명령을 실행하세요.";
     PairingFile
-        "The saved pairing cannot be used. {detail} To pair again, run `{ohand} setup --pair-again`."
-        "저장된 페어링을 쓸 수 없습니다. 이유는 영어로 이렇습니다. {detail} 새로 페어링하려면 `{ohand} setup --pair-again` 명령을 실행하세요.";
+        "The saved pairing cannot be used. To pair again, run `{ohand} setup --pair-again`. {detail}"
+        "저장된 페어링을 쓸 수 없습니다. 새로 페어링하려면 `{ohand} setup --pair-again` 명령을 실행하세요. 이유는 영어로 이렇습니다. {detail}";
     ManyIphones
         "Several of your iPhones are in Tailscale. Which one did you pair? Type its number and press Return."
         "Tailscale에 아이폰이 여러 대 있습니다. 어느 것을 페어링했나요? 번호를 넣고 Return을 누르세요.";
@@ -278,8 +289,8 @@ lines! {
         "Only the first of two connections worked. Often a firewall is on the way. Allow the connection there."
         "연결 두 개 중 첫 번째만 됐습니다. 방화벽이 막는 일이 많습니다. 방화벽에서 이 연결을 허용하세요.";
     Unknown
-        "That did not work yet. {detail} Keep the iPhone unlocked and on Wi-Fi."
-        "아직 되지 않았습니다. 이유는 영어로 이렇습니다. {detail} 아이폰을 와이파이에 연결하고 잠기지 않게 두세요.";
+        "That did not work yet. Keep the iPhone unlocked and on Wi-Fi. {detail}"
+        "아직 되지 않았습니다. 아이폰을 와이파이에 연결하고 잠기지 않게 두세요. 이유는 영어로 이렇습니다. {detail}";
     Failed
         "Setup cannot go on. {detail}"
         "더 이어 갈 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
@@ -323,27 +334,33 @@ lines! {
     WillTry
         "When you paste the invitation, your agent opens the Calculator and presses 7. Keep the iPhone unlocked for that."
         "초대를 붙여 넣으면 에이전트가 계산기를 열고 7을 누릅니다. 그때까지 아이폰이 잠기지 않게 두세요.";
+    MustReach
+        "Your agent's computer has to reach this one over Tailscale."
+        "에이전트의 컴퓨터에서 Tailscale로 이 컴퓨터에 연결할 수 있어야 합니다.";
     PressReturn
         "Unlock the iPhone and press Return here. The invitation opens on the iPhone."
         "아이폰의 잠금을 풀고 여기서 Return을 누르세요. 아이폰에 초대 화면이 열립니다.";
     OtherWays
-        "If you talk to your agent on this computer, type c and press Return instead. That copies the invitation here. In the same way, a tells you a short address, and q shows a QR code."
-        "이 컴퓨터에서 에이전트와 대화한다면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 같은 방법으로 a를 넣으면 짧은 주소를 알려 주고, q를 넣으면 QR 코드를 보여 줍니다.";
+        "If you talk to your agent on this computer, type c and press Return instead. That copies the invitation here. For more ways, type h."
+        "이 컴퓨터에서 에이전트와 대화한다면 대신 c를 넣고 Return을 누르세요. 초대를 여기서 복사합니다. 다른 방법은 h를 넣으면 말합니다.";
+    MoreWays
+        "Type a and press Return for a short address to open on the iPhone. Type q for a QR code, which someone has to see."
+        "아이폰에서 열 짧은 주소를 들으려면 a를 넣고 Return을 누르세요. 눈으로 봐야 하는 QR 코드는 q를 넣으면 나옵니다.";
     NoPage
-        "The iPhone cannot open the invitation. {detail} To copy it here, type c and press Return."
-        "아이폰에서 초대 화면을 열 수 없습니다. 이유는 영어로 이렇습니다. {detail} 여기서 복사하려면 c를 넣고 Return을 누르세요.";
+        "The iPhone cannot open the invitation. To copy it here, type c and press Return. {detail}"
+        "아이폰에서 초대 화면을 열 수 없습니다. 여기서 복사하려면 c를 넣고 Return을 누르세요. 이유는 영어로 이렇습니다. {detail}";
     Opening
         "Opening the invitation on the iPhone."
         "아이폰에 초대 화면을 여는 중입니다.";
     IsOpen
-        "The invitation is open on the iPhone. Choose Invite an agent there."
-        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기를 누르세요.";
+        "The invitation is open on the iPhone. Press the button Invite an agent there."
+        "아이폰에 초대 화면이 열렸습니다. 거기서 에이전트 초대하기 단추를 누르세요.";
     PageLocked
         "The iPhone is locked. Unlock it, and the invitation opens."
         "아이폰이 잠겨 있습니다. 잠금을 풀면 초대 화면이 열립니다.";
     NotOpen
-        "The invitation did not open on the iPhone. {detail} To copy it here instead, type c and press Return. To try again, only press Return."
-        "아이폰에 초대 화면이 열리지 않았습니다. 이유는 영어로 이렇습니다. {detail} 대신 여기서 복사하려면 c를 넣고 Return을 누르세요. 다시 열어 보려면 Return만 누르세요.";
+        "The invitation did not open on the iPhone. To try again, press Return. To copy it here instead, type c and press Return. {detail}"
+        "아이폰에 초대 화면이 열리지 않았습니다. 다시 열려면 Return을 누르세요. 대신 여기서 복사하려면 c를 넣고 Return을 누르세요. 이유는 영어로 이렇습니다. {detail}";
     Invited
         "The invitation is made on the iPhone. Choose Copy there, and paste it to your agent."
         "아이폰에서 초대를 만들었습니다. 거기서 복사하기를 누르고 에이전트에게 붙여 넣으세요.";
@@ -351,8 +368,11 @@ lines! {
         "Copied. Paste it to your agent. It works once, for 10 minutes."
         "복사했습니다. 에이전트에게 붙여 넣으세요. 10분 동안 한 번만 쓸 수 있습니다.";
     GiveText
-        "This computer has no clipboard. Give your agent the text below. It works once, for 10 minutes."
-        "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
+        "This computer has no clipboard. Give your agent the text that comes next. It works once, for 10 minutes."
+        "이 컴퓨터에서는 복사할 수 없습니다. 이제 나오는 글을 에이전트에게 주세요. 10분 동안 한 번만 쓸 수 있습니다.";
+    TextEnds
+        "That was the end of the text for your agent."
+        "에이전트에게 줄 글은 여기까지입니다.";
     OnlyOnce
         "The invitation is made already, and I give its text only once. To start again, press Control-C and run the same command again."
         "초대는 이미 만들었고, 글은 한 번만 드립니다. 다시 시작하려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
@@ -366,8 +386,8 @@ lines! {
         "Letter by letter, the address is {detail}."
         "주소를 한 글자씩 말하면 {detail}입니다.";
     QrBelow
-        "Point the camera of the iPhone at the QR code below."
-        "아이폰의 카메라로 아래 QR 코드를 비추세요.";
+        "A QR code comes next. Point the camera of the iPhone at it."
+        "이제 QR 코드가 나옵니다. 아이폰의 카메라로 비추세요.";
     AgentConnected
         "Your agent is connected."
         "에이전트가 연결됐습니다.";
@@ -387,8 +407,8 @@ lines! {
         "I cannot hear what you type here any more. To go on, press Control-C and run the same command again."
         "여기에 입력하는 글을 더는 받지 못합니다. 이어 가려면 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     NobodyCameIn
-        "The invitation is over, and nobody used it."
-        "초대가 끝났고, 아무도 쓰지 않았습니다.";
+        "The invitation is over, and nobody used it. If your agent could not connect, check that its computer is in the same Tailscale network, and that the access rules there let it reach this one."
+        "초대가 끝났고, 아무도 쓰지 않았습니다. 에이전트가 연결하지 못했다면 에이전트의 컴퓨터가 같은 Tailscale 네트워크에 있는지, Tailscale의 접근 규칙이 막지 않는지 확인하세요.";
     GuessedOut
         "The invitation is over, because a wrong code was entered on the iPhone five times."
         "아이폰에서 틀린 숫자를 다섯 번 넣어 초대가 끝났습니다.";
@@ -408,8 +428,8 @@ lines! {
         "You allowed it. The agent on your other computer gets the invitation. If it does not connect, press Control-C here and run the same command again."
         "허용했습니다. 다른 컴퓨터의 에이전트가 초대를 받습니다. 연결되지 않으면 여기서 Control-C를 누르고 같은 명령을 다시 실행하세요.";
     MayNotHaveStopped
-        "Agents have control again, but it is not known whether the one that used the iPhone stopped before. Look at the iPhone."
-        "에이전트가 다시 아이폰을 쓸 수 있습니다. 다만 전에 아이폰을 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 아이폰을 확인하세요.";
+        "Agents have control again. It is not known whether the one that used the iPhone stopped before. To stop everything, run `{ohand} take`."
+        "에이전트가 다시 아이폰을 쓸 수 있습니다. 전에 쓰던 에이전트가 멈췄는지는 알 수 없습니다. 모두 멈추려면 `{ohand} take` 명령을 실행하세요.";
     AgentStays
         "Stopped. Your agent stays connected. To disconnect it, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
         "멈췄습니다. 에이전트는 계속 연결돼 있습니다. 끊으려면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
@@ -419,14 +439,14 @@ lines! {
 
     // Pairing for an agent on another computer.
     ForAgent
-        "I help your agent on another computer to pair with your iPhone. Afterwards it connects to the iPhone by itself, and this computer can be off. Do this only on a computer that you trust."
-        "다른 컴퓨터에 있는 에이전트를 아이폰과 페어링합니다. 그다음에는 에이전트가 아이폰에 직접 연결하므로 이 컴퓨터는 꺼도 됩니다. 믿을 수 있는 컴퓨터에서만 하세요.";
+        "I help your agent on another computer to pair with your iPhone. Then it connects by itself, and this computer can be off. Do this only on a computer that you trust."
+        "다른 컴퓨터의 에이전트를 아이폰과 페어링합니다. 그다음에는 에이전트가 직접 연결하니 이 컴퓨터는 꺼도 됩니다. 믿을 수 있는 컴퓨터에서만 하세요.";
     OnlyMistakes
         "The rules of ohand, for example for protected apps, are then on the agent's computer. They prevent mistakes. They cannot stop an agent that wants to get around them."
-        "보호한 앱 같은 ohand의 규칙은 에이전트의 컴퓨터에 있게 됩니다. 이 규칙은 실수를 막아 줍니다. 에이전트가 일부러 어기는 것까지 막지는 못합니다.";
+        "보호한 앱 같은 ohand의 규칙은 에이전트의 컴퓨터에 있게 됩니다. 실수는 막지만, 에이전트가 일부러 어기는 것은 막지 못합니다.";
     HowToStop
-        "What stops it for sure is on the iPhone. Turn off Tailscale there, and the agent cannot reach the iPhone. To end it for good, remove its pairing, called orchardhand, on the iPhone."
-        "확실하게 멈추는 방법은 아이폰에 있습니다. 아이폰에서 Tailscale을 끄면 에이전트가 아이폰에 연결할 수 없습니다. 아주 끝내려면 아이폰에서 orchardhand라는 이름의 페어링을 지우세요.";
+        "To stop it for sure, turn off Tailscale on the iPhone. To end it for good, remove its pairing, called orchardhand agent, on the iPhone."
+        "확실하게 멈추려면 아이폰에서 Tailscale을 끄세요. 아주 끝내려면 아이폰에서 orchardhand agent라는 이름의 페어링을 지우세요.";
     ReadyForAgent
         "Your agent needs ohand on its own computer first. When it has that, and you want to go on, press Return here. Then you have 10 minutes."
         "먼저 에이전트의 컴퓨터에 ohand가 있어야 합니다. 준비가 됐고 이어 가려면 여기서 Return을 누르세요. 그때부터 10분 안에 끝내야 합니다.";
@@ -434,11 +454,11 @@ lines! {
         "Copied. Paste it to your agent. The text is a secret and works once. To copy it again, press Return here."
         "복사했습니다. 에이전트에게 붙여 넣으세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다. 다시 복사하려면 여기서 Return을 누르세요.";
     TextForAgent
-        "This computer has no clipboard. Give your agent the text below. It is a secret and works once."
-        "이 컴퓨터에서는 복사할 수 없습니다. 아래 글을 에이전트에게 주세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다.";
+        "This computer has no clipboard. Give your agent the text that comes next. It is a secret and works once."
+        "이 컴퓨터에서는 복사할 수 없습니다. 이제 나오는 글을 에이전트에게 주세요. 이 글은 비밀이고 한 번만 쓸 수 있습니다.";
     WhichNumber
-        "An agent asks for the key to your iPhone. Which number does your agent tell you? Type it here and press Return. A wrong number ends this. If your agent tells you none, press Control-C."
-        "에이전트가 아이폰의 열쇠를 받으려고 합니다. 에이전트가 알려 준 숫자를 여기에 넣고 Return을 누르세요. 숫자가 틀리면 여기서 끝납니다. 에이전트가 알려 준 숫자가 없으면 Control-C를 누르세요.";
+        "An agent asks for the key to your iPhone. Type the number that your agent tells you, and press Return. A wrong number ends this. If your agent tells you none, press Control-C."
+        "에이전트가 아이폰의 열쇠를 받으려고 합니다. 에이전트가 알려 준 숫자를 넣고 Return을 누르세요. 틀리면 여기서 끝납니다. 알려 준 숫자가 없으면 Control-C를 누르세요.";
     OtherNumber
         "That is not the number of the agent that asks, so I stopped. If your agent told you exactly this number, someone else may have the text. It is worth nothing now."
         "지금 묻는 에이전트의 숫자가 아니어서 멈췄습니다. 에이전트가 알려 준 숫자가 정말 그것이면 다른 사람이 글을 가지고 있을 수 있습니다. 그 글은 이제 쓸 수 없습니다.";
@@ -452,11 +472,11 @@ lines! {
         "Your agent is connected to your iPhone by itself. You can turn this computer off now. To stop the agent, turn off Tailscale on the iPhone."
         "에이전트가 아이폰에 직접 연결했습니다. 이제 이 컴퓨터는 꺼도 됩니다. 에이전트를 멈추려면 아이폰에서 Tailscale을 끄세요.";
     AgentNotYet
-        "Your agent has the pairing, but it did not reach the iPhone yet. Unlock the iPhone, and check that Tailscale is on there. Then ask your agent to run ohand status. This computer is not needed for that."
+        "Your agent has the pairing, but did not reach the iPhone yet. Unlock the iPhone, and check that Tailscale is on there. Then ask your agent to run ohand status. This computer is not needed for that."
         "에이전트가 페어링을 받았지만 아직 아이폰에 연결하지 못했습니다. 아이폰의 잠금을 풀고 Tailscale이 켜져 있는지 확인하세요. 그다음 에이전트에게 ohand status를 실행해 달라고 하세요. 이 컴퓨터는 없어도 됩니다.";
     AgentLostIt
-        "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand on the iPhone. To try again, run `{ohand} pair --for-agent`."
-        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand agent on the iPhone. To try again, run `{ohand} pair --for-agent`."
+        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand agent를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     AgentSilent
         "The iPhone is paired with your agent's computer, but I did not hear if the agent reached the iPhone. Ask your agent to run ohand status."
         "아이폰과 에이전트의 컴퓨터를 페어링했지만, 에이전트가 아이폰에 연결했는지는 듣지 못했습니다. 에이전트에게 ohand status를 실행해 달라고 하세요.";
@@ -485,8 +505,8 @@ lines! {
         "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
         "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     MaybePaired
-        "The iPhone may have been paired all the same. First look on the iPhone for a new orchardhand in its list of paired computers. If there is one, and your agent is not connected or you are not sure, remove it there. To try again, run `{ohand} pair --for-agent`."
-        "그래도 아이폰은 페어링됐을 수 있습니다. 먼저 아이폰에서 페어링한 컴퓨터 목록에 새로 생긴 orchardhand가 있는지 보세요. 있는데 에이전트가 연결되지 않았거나 확실하지 않으면 거기서 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "The iPhone may have been paired all the same. Look there for a new orchardhand agent in the list of paired computers. Remove it, unless you are sure that your agent is connected. To try again, run `{ohand} pair --for-agent`."
+        "그래도 아이폰은 페어링됐을 수 있습니다. 아이폰의 페어링한 컴퓨터 목록에 새로 생긴 orchardhand agent가 있는지 보세요. 에이전트가 연결된 것이 확실하지 않으면 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     ForAgentStopped
         "Stopped. The text for your agent is worth nothing now."
         "멈췄습니다. 에이전트에게 준 글은 이제 쓸 수 없습니다.";
@@ -519,15 +539,18 @@ lines! {
     AllSet
         "Your agent just used your iPhone, so you are all set. To take the iPhone back at any time, run `{ohand} take`."
         "에이전트가 방금 아이폰을 썼습니다. 준비가 끝났습니다. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
+    OnlyBegan
+        "Your agent used your iPhone, but I did not see that it pressed 7. Ask it what happened. To take the iPhone back at any time, run `{ohand} take`."
+        "에이전트가 아이폰을 썼지만, 7을 눌렀는지는 확인하지 못했습니다. 어떻게 됐는지 에이전트에게 물어보세요. 언제든 아이폰을 되찾으려면 `{ohand} take` 명령을 실행하세요.";
     AtLogin
         "Start ohand by itself when you log in to this computer? Then you can close this window. For yes, type y and press Return. For no, only press Return."
-        "이 컴퓨터에 로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
+        "로그인하면 ohand가 저절로 시작되게 할까요? 그러면 이 창을 닫아도 됩니다. 그렇게 하려면 y를 넣고 Return을 누르세요. 아니면 Return만 누르세요.";
     CannotStartAtLogin
-        "ohand cannot start by itself yet, and nothing was changed. {detail} When that is solved, run `{ohand} setup --at-login`."
-        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 이유는 영어로 이렇습니다. {detail} 해결한 뒤 `{ohand} setup --at-login` 명령을 실행하세요.";
+        "ohand cannot start by itself yet, and nothing was changed. When the reason is solved, run `{ohand} setup --at-login`. {detail}"
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 이유를 해결한 뒤 `{ohand} setup --at-login` 명령을 실행하세요. 이유는 영어로 이렇습니다. {detail}";
     OtherProgram
-        "ohand cannot start by itself yet, and nothing was changed. This ohand was not put there by the install script, for example because cargo installed it. Move it away, install ohand with the script, and run its setup with --at-login."
-        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 지금 있는 ohand는 설치 스크립트로 넣은 것이 아닙니다. cargo로 설치했을 때 그렇습니다. 그것을 다른 곳으로 옮기고, 설치 스크립트로 다시 설치한 뒤, setup에 --at-login을 붙여 실행하세요.";
+        "ohand cannot start by itself yet, and nothing was changed. This ohand was not put there by the install script. Move it away, install ohand with the script, and run its setup with --at-login."
+        "아직 ohand가 저절로 시작되게 할 수 없습니다. 바뀐 것은 없습니다. 지금 있는 ohand는 설치 스크립트로 넣은 것이 아닙니다. 다른 곳으로 옮기고, 설치 스크립트로 다시 설치한 뒤, setup에 --at-login을 붙여 실행하세요.";
     KeepOpen
         "Then keep this window open. To stop ohand, press Control-C."
         "그러면 이 창을 열어 두세요. ohand를 멈추려면 Control-C를 누르세요.";
@@ -535,8 +558,8 @@ lines! {
         "ohand runs now, and starts by itself when you log in. You can close this window. To turn that off, run `{ohand} setup --not-at-login`."
         "ohand가 실행 중이고, 로그인하면 저절로 시작됩니다. 이 창은 닫아도 됩니다. 끄려면 `{ohand} setup --not-at-login` 명령을 실행하세요.";
     NotAtLogin
-        "ohand could not be made to start by itself. {detail} To let your agent go on, run `{ohand} serve` and keep that window open."
-        "ohand가 저절로 시작되게 하지 못했습니다. 이유는 영어로 이렇습니다. {detail} 에이전트가 계속 쓰게 하려면 `{ohand} serve` 명령을 실행하고 그 창을 열어 두세요.";
+        "ohand could not be made to start by itself. To let your agent go on, run `{ohand} serve` and keep that window open. {detail}"
+        "ohand가 저절로 시작되게 하지 못했습니다. 에이전트가 계속 쓰게 하려면 `{ohand} serve` 명령을 실행하고 그 창을 열어 두세요. 이유는 영어로 이렇습니다. {detail}";
     LoginUnchanged
         "A server for this iPhone runs already, so nothing was changed about the login. If it does not start by itself yet, stop it and run `{ohand} setup --at-login` again."
         "이 아이폰의 서버가 이미 실행 중이라서 로그인 설정은 바꾸지 않았습니다. 아직 저절로 시작되지 않는다면, 서버를 멈추고 `{ohand} setup --at-login` 명령을 다시 실행하세요.";
@@ -552,8 +575,8 @@ lines! {
         "An invitation was used just now, from {detail}. If that was not your agent, run `{ohand} connections`, and then `{ohand} disconnect` with the ID from there."
         "방금 {detail}에서 초대를 썼습니다. 내 에이전트가 아니라면 `{ohand} connections` 명령을 실행하고, 거기에 나온 ID를 넣어 `{ohand} disconnect` 명령을 실행하세요.";
     MayBeHeld
-        "The iPhone did not confirm that the finger or key was lifted. Look at its screen."
-        "아이폰에서 손가락이나 키를 뗐는지 확인되지 않았습니다. 아이폰 화면을 확인하세요.";
+        "A finger or key may still be down on the iPhone, because the iPhone did not confirm that it was lifted. If you cannot see the screen, restart the iPhone. Otherwise look at it."
+        "아이폰에 손가락이나 키가 눌린 채로 남았을 수 있습니다. 화면을 볼 수 없으면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인하세요.";
     StillKeptOut
         "Agents may still be kept out. To let them in again, run `{ohand} give`."
         "에이전트가 아직 아이폰을 쓰지 못할 수 있습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
@@ -582,8 +605,8 @@ lines! {
         "The iPhone may not show its own keyboard for a moment."
         "아이폰 키보드가 잠시 나오지 않을 수 있습니다.";
     TakeUnsure
-        "You took the iPhone back, but the command for that may not say whether everything stopped. Look at the screen of the iPhone."
-        "아이폰을 되찾았지만, 모두 멈췄는지 그 명령이 알려 주지 못할 수 있습니다. 아이폰 화면을 확인하세요.";
+        "You took the iPhone back, but the command for that may not say whether everything stopped. To be sure, restart the iPhone, or look at its screen."
+        "아이폰을 되찾았지만, 모두 멈췄는지 그 명령이 알려 주지 못할 수 있습니다. 확실히 멈추려면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인해도 됩니다.";
     CommandLost
         "A command from another window did not reach ohand. {detail}"
         "다른 창에서 실행한 명령이 ohand에 닿지 못했습니다. 이유는 영어로 이렇습니다. {detail}";
@@ -599,12 +622,21 @@ lines! {
     ShortcutClosed
         "The shortcut on the iPhone cannot stop your agents now. Do not count on it, even if it says something else. {detail}"
         "지금은 아이폰의 단축어로 에이전트를 멈출 수 없습니다. 단축어가 다르게 말해도 믿지 마세요. 이유는 영어로 이렇습니다. {detail}";
+    ConnectionLost
+        "The iPhone cannot be reached, and ohand keeps trying. {detail}"
+        "아이폰과 연결이 끊겼습니다. ohand가 계속 다시 연결해 봅니다. {detail}";
+    IphoneWaits
+        "The iPhone waits for you. {detail}"
+        "아이폰에서 할 일이 있습니다. {detail}";
+    ConnectionBack
+        "The iPhone is connected."
+        "아이폰이 연결됐습니다.";
     NoView
         "The page that shows the iPhone in a browser does not work now. {detail}"
         "아이폰을 브라우저에서 보는 페이지가 지금 작동하지 않습니다. 이유는 영어로 이렇습니다. {detail}";
     NotServed
-        "ohand stopped. {detail} To start it again, run `{ohand} serve`."
-        "ohand가 멈췄습니다. 이유는 영어로 이렇습니다. {detail} 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
+        "ohand stopped. To start it again, run `{ohand} serve`. {detail}"
+        "ohand가 멈췄습니다. 다시 시작하려면 `{ohand} serve` 명령을 실행하세요. 이유는 영어로 이렇습니다. {detail}";
     Ended
         "ohand stopped. To start it again, run `{ohand} serve`."
         "ohand가 멈췄습니다. 다시 시작하려면 `{ohand} serve` 명령을 실행하세요.";
@@ -614,8 +646,11 @@ lines! {
 
     // `ohand take`, `ohand give` and who is connected.
     TookIt
-        "You have control. Agents can do nothing until you run `{ohand} give`."
-        "이제 에이전트는 아이폰을 쓸 수 없습니다. 다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
+        "You have control. Agents that use the iPhone through this computer can do nothing now."
+        "이제 이 컴퓨터를 거치는 에이전트는 아이폰을 쓸 수 없습니다.";
+    ToGiveBack
+        "To let agents use it again, run `{ohand} give`."
+        "다시 쓰게 하려면 `{ohand} give` 명령을 실행하세요.";
     GiveNeeds
         "Before you can give control back, something has to be solved. {detail}"
         "에이전트가 다시 쓰게 하기 전에 해결할 것이 있습니다. 이유는 영어로 이렇습니다. {detail}";
@@ -623,23 +658,23 @@ lines! {
         "Waiting until everything has stopped."
         "모두 멈출 때까지 기다리고 있습니다.";
     NothingRan
-        "No server and no background process was running, so nothing had to stop. A command with --runner that is running goes on until it ends."
-        "실행 중인 서버나 다른 작업이 없어서 멈출 것이 없었습니다. --runner를 붙인 명령이 실행 중이면 그 명령은 끝까지 갑니다.";
+        "No server and no background process was running, so nothing had to stop. A command with --runner goes on until it ends."
+        "실행 중인 것이 없어서 멈출 것이 없었습니다. --runner를 붙인 명령은 끝까지 갑니다.";
     AllStopped
-        "Everything that waited is cancelled, and nothing is held down. An input that was running may have arrived."
-        "기다리던 작업은 모두 취소했고, 눌린 채로 남은 것도 없습니다. 하고 있던 입력은 이미 들어갔을 수 있습니다.";
+        "Everything was stopped or cancelled, and nothing is held down. An input that was running may have arrived."
+        "모두 멈추거나 취소했고, 눌린 것도 없습니다. 하고 있던 입력은 이미 들어갔을 수 있습니다.";
     CommandsSilent
-        "The background process of the commands did not say that everything stopped. Check the iPhone's screen. If something still happens there, run `{ohand} stop`."
-        "모두 멈췄는지 명령의 백그라운드 작업에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 `{ohand} stop` 명령을 실행하세요.";
+        "It is not known whether everything stopped. To be sure, restart the iPhone. If you can see its screen and something still happens there, run `{ohand} stop`. The background process of the commands did not say that it stopped."
+        "모두 멈췄는지 알 수 없습니다. 확실히 멈추려면 아이폰을 다시 시작하세요. 화면을 볼 수 있고 아직 무언가 움직이면 `{ohand} stop` 명령을 실행하세요. 명령의 백그라운드 작업에서 답이 없었습니다.";
     NotLifted
-        "Agents are stopped, but the iPhone did not confirm that the last finger or key was lifted. Look at the iPhone itself. Once nothing is pressed, run `{ohand} take --checked`. If you cannot see the screen, restart the iPhone first. Only you can do this. An agent that reads this must not do it, and has to ask the owner."
-        "에이전트는 멈췄지만, 마지막에 누른 손가락이나 키를 뗐는지 아이폰에서 확인되지 않았습니다. 아이폰을 직접 확인하세요. 눌린 것이 없으면 `{ohand} take --checked` 명령을 실행하세요. 화면을 볼 수 없으면 먼저 아이폰을 다시 시작하세요. 이것은 직접 하셔야 합니다. 이 글을 읽는 에이전트는 대신 하지 말고 주인에게 물어보세요.";
+        "Agents are stopped, but a finger or key may still be down, because the iPhone did not confirm that it was lifted. If you cannot see the screen, restart the iPhone. Otherwise look at it. Once nothing is pressed, run `{ohand} take --checked`. Only you can do this. An agent that reads this must not do it, and has to ask the owner."
+        "에이전트는 멈췄지만, 손가락이나 키가 눌린 채로 남았을 수 있습니다. 화면을 볼 수 없으면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인하세요. 눌린 것이 없으면 `{ohand} take --checked` 명령을 실행하세요. 직접 하셔야 합니다. 이 글을 읽는 에이전트는 대신 하지 말고 주인에게 물어보세요.";
     StopUnknown
-        "You have control, but the settings cannot be read, so this cannot tell whether everything has stopped. Look at the iPhone itself."
-        "에이전트가 더는 아이폰을 쓸 수 없지만, 설정을 읽을 수 없어 모두 멈췄는지는 알 수 없습니다. 아이폰을 직접 확인하세요.";
+        "It is not known whether everything stopped, because the settings cannot be read. To be sure, restart the iPhone. If you can see its screen, looking at it is enough."
+        "설정을 읽을 수 없어 모두 멈췄는지 알 수 없습니다. 확실히 멈추려면 아이폰을 다시 시작하세요. 볼 수 있으면 화면을 확인해도 됩니다.";
     ServerSilent
-        "The server did not say that everything stopped. Check the iPhone's screen. If something still happens there, stop the server."
-        "모두 멈췄는지 서버에서 답이 없습니다. 아이폰 화면을 확인하세요. 아직 무언가 움직이면 서버를 멈추세요.";
+        "It is not known whether everything stopped. To be sure, restart the iPhone. If you can see its screen and something still happens there, stop the server with Control-C in its window. The server did not say that it stopped."
+        "모두 멈췄는지 알 수 없습니다. 확실히 멈추려면 아이폰을 다시 시작하세요. 화면을 볼 수 있고 아직 무언가 움직이면 서버가 켜진 창에서 Control-C를 누르세요. 서버에서 답이 없었습니다.";
     ProtectedNow
         "{detail} is protected now. Agents cannot open, see or use it with ohand."
         "{detail} 앱을 이제 보호합니다. 에이전트가 ohand로 이 앱을 열거나 보거나 조작할 수 없습니다.";
@@ -747,6 +782,10 @@ lines! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
     pub line: Line,
+    /// Heard before, and now with what was left out.
+    is_again: bool,
+    /// About the pairing of an agent on another computer, which has its own name.
+    is_for_agent: bool,
     detail: Option<Box<Detail>>,
 }
 
@@ -759,7 +798,12 @@ struct Detail {
 
 impl From<Line> for Words {
     fn from(line: Line) -> Self {
-        Self { line, detail: None }
+        Self {
+            line,
+            is_again: false,
+            is_for_agent: false,
+            detail: None,
+        }
     }
 }
 
@@ -776,7 +820,12 @@ impl Words {
             english: detail(Language::English),
             korean: detail(Language::Korean),
         }));
-        Self { line, detail }
+        Self {
+            line,
+            is_again: false,
+            is_for_agent: false,
+            detail,
+        }
     }
 
     /// The reason is only known in English.
@@ -784,14 +833,34 @@ impl Words {
         Self::with(line, super::sentence(&why.to_string()))
     }
 
+    /// The same for someone who asked to hear it again.
+    pub fn again(&self) -> Self {
+        Self {
+            is_again: true,
+            ..self.clone()
+        }
+    }
+
+    /// The same about the pairing of an agent on another computer.
+    pub fn for_agent(&self) -> Self {
+        Self {
+            is_for_agent: true,
+            ..self.clone()
+        }
+    }
+
     /// `ohand` is how the owner has to call this program.
     pub fn told_in(&self, language: Language, ohand: &str) -> String {
         let mut text = self.line.text(language).to_owned();
+        if self.is_for_agent {
+            text = text.replace(BUTTON, &format!("Pair with {AGENT_NAME}"));
+        }
         for (place, english, korean) in MENUS {
             let name = match language {
                 Language::English => (*english).to_owned(),
-                // Also in English, for an iPhone that speaks it.
-                Language::Korean => format!("{korean}({english})"),
+                // Also in English, for an iPhone that speaks it. It is long to hear.
+                Language::Korean if self.is_again => format!("{korean}({english})"),
+                Language::Korean => (*korean).to_owned(),
             };
             text = text.replace(place, &name);
         }
@@ -931,11 +1000,28 @@ mod tests {
         }
     }
 
+    /// Otherwise nobody could tell which pairing is the one to remove.
+    #[test]
+    fn the_pairing_of_an_agent_has_its_own_name() {
+        for language in [Language::English, Language::Korean] {
+            let words = Words::from(Line::Choose);
+            let own = words.told_in(language, "ohand");
+            let of_agent = words.for_agent().told_in(language, "ohand");
+            let button = format!("\"Pair with {AGENT_NAME}\"");
+            assert!(own.contains("\"Pair with orchardhand\""), "{own}");
+            assert!(of_agent.contains(&button), "{of_agent}");
+            for line in [Line::HowToStop, Line::AgentLostIt, Line::MaybePaired] {
+                assert!(line.text(language).contains(AGENT_NAME), "{line:?}");
+            }
+        }
+    }
+
     #[test]
     fn every_line_is_for_the_ear() {
         for language in [Language::English, Language::Korean] {
             for line in Line::ALL {
-                let said = Words::with(*line, "Why.").told_in(language, "ohand");
+                let said = Words::with(*line, "Why.").again();
+                let said = said.told_in(language, "ohand");
                 assert!(said.ends_with(['.', '?']), "{said}");
                 for odd in ["{", "}", "|", ">", "\n", "  ", "(", "—", ";"] {
                     // Only the English name of a menu is in brackets.
@@ -963,6 +1049,30 @@ mod tests {
                     ends.iter().any(|end| part.ends_with(end)) || part.ends_with("tailscale")
                 });
             assert!(is_whole, "{line:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_english_names_of_menus_come_only_when_it_is_said_again() {
+        let words = Words::from(Line::OpenMenu);
+        let first = words.told_in(Language::Korean, "ohand");
+        assert!(!first.contains("Settings"), "{first}");
+        let again = words.again().told_in(Language::Korean, "ohand");
+        assert!(again.contains("설정(Settings)"), "{again}");
+    }
+
+    /// Whoever only listens would wait for the end of the reason before the next step.
+    #[test]
+    fn a_reason_comes_last() {
+        for line in Line::ALL {
+            let korean = line.text(Language::Korean);
+            if korean.contains("이유는 영어로") {
+                assert!(korean.ends_with("{detail}"), "{line:?}");
+                assert!(
+                    line.text(Language::English).ends_with("{detail}"),
+                    "{line:?}"
+                );
+            }
         }
     }
 

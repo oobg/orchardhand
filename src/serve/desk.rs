@@ -1715,7 +1715,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         access.record(&caller, action, &result);
         if held.get() {
             warn(Line::MayBeHeld, || {
-                complain!("warning: {HELD}. Check its screen")
+                complain!("warning: {HELD}. Check its screen, or restart the iPhone")
             });
         }
     }
@@ -1828,20 +1828,20 @@ struct Hands<'a> {
 
 /// What Tailscale is asked about.
 #[derive(Clone, Copy)]
-enum Reach {
+pub(super) enum Reach {
     Tailscale(IpAddr),
     Proxy,
 }
 
 impl Reach {
-    fn of(address: &Address) -> Self {
+    pub(super) fn of(address: &Address) -> Self {
         match address.proxy {
             Some(_) => Self::Proxy,
             None => Self::Tailscale(address.host),
         }
     }
 
-    async fn way(self) -> Way {
+    pub(super) async fn way(self) -> Way {
         match self {
             Self::Tailscale(host) => way::find(host).await,
             Self::Proxy => Way {
