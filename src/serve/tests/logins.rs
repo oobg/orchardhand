@@ -963,6 +963,156 @@ async fn whoever_follows_the_screen_hears_of_a_login_once_it_is_over() {
     assert!(during == 0 && after <= 2, "{during} {after}");
 }
 
+/// What `ohand state` and a new `ohand state --watch` say again and again: before `login`,
+/// while keys go out, and for a second after it.
+async fn states_around(
+    dir: &Path,
+    address: &Address,
+    phone: &Fake,
+    login: impl Future<Output = Told>,
+) -> [Vec<Value>; 3] {
+    let (version, address) = (wire::VERSION.to_owned(), address.clone());
+    let one = async |message: &ToKeeper| {
+        let mut client = wire::connect(dir).await.unwrap();
+        wire::send(&mut client, message, &[]).await.unwrap();
+        let heard = wire::receive::<FromKeeper>(&mut client).await.unwrap().0;
+        let FromKeeper::State(state) = heard else {
+            panic!("no state");
+        };
+        serde_json::to_value(state).unwrap()
+    };
+    let state = ToKeeper::State {
+        version: version.clone(),
+        address: address.clone(),
+    };
+    let follow = ToKeeper::Follow { version, address };
+    let (before, during, after) = (vec![one(&state).await], Mutex::new(Vec::new()), async {
+        let mut after = Vec::new();
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < until {
+            after.push(one(&state).await);
+            after.push(one(&follow).await);
+        }
+        after
+    });
+    let polling = async {
+        loop {
+            for message in [&state, &follow] {
+                let said = one(message).await;
+                // From the first key until before the last one.
+                if (1..PASSWORD.len()).contains(&phone.actions().len()) {
+                    during.lock().unwrap().push(said);
+                }
+            }
+        }
+    };
+    let answer = tokio::select! {
+        answer = login => answer,
+        () = polling => unreachable!("never ends"),
+    };
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    let after = after.await;
+    [before, during.into_inner().unwrap(), after]
+}
+
+fn assert_stands_still([before, during, after]: [Vec<Value>; 3]) {
+    // How old it is grew until the login began.
+    let but_age = |state: &Value| {
+        let mut state = state.clone();
+        state["age_ms"].take();
+        state
+    };
+    assert_eq!(before[0]["app"], APP);
+    assert!(during.len() > 10, "{}", during.len());
+    assert!(during.iter().all(|state| *state == during[0]));
+    assert_eq!(but_age(&during[0]), but_age(&before[0]));
+    // Then it says one more thing, and that is all.
+    let one = but_age(&after[0]);
+    assert!(after.iter().all(|state| but_age(state) == one), "{after:?}");
+    assert_eq!(one["app"], APP);
+    assert_ne!(one["at"], before[0]["at"]);
+}
+
+#[tokio::test]
+async fn the_state_stands_still_while_a_login_runs() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let phone = &both.server.phone;
+    slow_keys(phone, Duration::from_millis(100));
+    both.ask(Request::Screen).await;
+    let states = states_around(&both.dir, &both.address, phone, both.ask(login())).await;
+    assert_stands_still(states);
+}
+
+#[tokio::test]
+async fn the_state_stands_still_while_a_login_runs_without_the_server() {
+    let (dir, phone) = (folder(), Fake::default());
+    phone.shows(sign_in());
+    allow(&dir).await;
+    slow_keys(&phone, Duration::from_millis(100));
+    let address = address(&dir);
+    let idle = Duration::from_secs(60);
+    let vault = Pretend::new(Duration::ZERO);
+    let keeping = keeper::keep_with(&dir, address.clone(), phone.clone(), idle, vault);
+    let ask = async |request: Request| {
+        let answer = keeper::ask(&dir, &address, &request, &|_| {}, &|| {});
+        answer.await.unwrap()
+    };
+    let asking = async {
+        wait_while!(keeper::describe(&dir).await.is_none());
+        ask(Request::Screen).await;
+        states_around(&dir, &address, &phone, ask(login())).await
+    };
+    let states = tokio::select! {
+        ended = keeping => panic!("{ended:?}"),
+        states = asking => states,
+    };
+    assert_stands_still(states);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// It says what was known only as long as the owner's rules are the same.
+#[tokio::test]
+async fn a_state_that_stands_still_keeps_to_the_rules() {
+    type Change = fn(&mut state::State);
+    let ways: [(Change, Option<&str>); 3] = [
+        (
+            |s| {
+                s.take();
+            },
+            Some("taken_over"),
+        ),
+        (
+            |s| {
+                s.take();
+                s.give();
+            },
+            None,
+        ),
+        (
+            |s| {
+                s.protected.insert(APP.into());
+            },
+            None,
+        ),
+    ];
+    for (change, reason) in ways {
+        let both = ready(Pretend::new(Duration::ZERO)).await;
+        both.ask(Request::Screen).await;
+        let (memory, rules) = (
+            both.desk.screen_memory(),
+            Rules::in_folder(both.dir.clone()),
+        );
+        let running = both.desk.logins().begin(&memory);
+        assert_eq!(memory.state(&rules).app.as_deref(), Some(APP));
+        both.server.store.update(change).unwrap();
+        let state = memory.state(&rules);
+        assert_eq!(state.app.as_deref(), Some("unknown"), "{state:?}");
+        let code = state.reason.as_ref().map(|why| &*why.code);
+        assert_eq!(code, reason, "{state:?}");
+        drop(running);
+    }
+}
+
 /// Three keys next to each other.
 fn calculator() -> RawTree {
     let key = |(n, name): (u8, &str)| RawElement {
