@@ -35,6 +35,8 @@ pub(super) struct Schedule {
     behind: Duration,
     /// Since the last Control-Space.
     since_switch: Option<Duration>,
+    /// Since the last Caps Lock.
+    since_caps: Option<Duration>,
 }
 
 impl Schedule {
@@ -55,6 +57,10 @@ impl Schedule {
                 && let Some(since) = plan.since_switch
             {
                 before = before.max(limits.switch_to_space.saturating_sub(since));
+            }
+            let has_shift = s == Stroke::SHIFT || s.modifier == Some(keys::LEFT_SHIFT);
+            if has_shift && let Some(since) = plan.since_caps {
+                before = before.max(limits.caps_to_shift.saturating_sub(since));
             }
             let is_apart = !before.is_zero() || s.modifier.is_some();
             // The same key again, or a key that has to stand alone.
@@ -93,6 +99,9 @@ impl Schedule {
             if s == Stroke::SLOW_SWITCH {
                 plan.since_switch = Some(Duration::ZERO);
             }
+            if s == Stroke::SWITCH {
+                plan.since_caps = Some(Duration::ZERO);
+            }
             down = None;
             wait = match s {
                 // The next letter already goes in with the other keyboard.
@@ -108,8 +117,8 @@ impl Schedule {
 
     fn push(&mut self, wait: Duration, down: Vec<u8>) {
         self.behind = self.behind.saturating_sub(wait);
-        if let Some(since) = &mut self.since_switch {
-            *since += wait;
+        for since in [&mut self.since_switch, &mut self.since_caps] {
+            *since = since.map(|since| since + wait);
         }
         self.frames.push(Frame {
             wait,
@@ -178,6 +187,10 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn plug_in(&mut self) -> Result<(), Reason> {
+        if self.reached.is_some() {
+            // The keyboard on the screen would go.
+            return self.permitted();
+        }
         self.armed_at = Some(Instant::now());
         self.has_keyboard = true;
         ask!(self, self.limits.open, arm(Input::Keys)).map_err(Reason::Phone)
@@ -558,5 +571,38 @@ mod tests {
         assert_eq!(frames[caps + 1].wait, limits.key_hold);
         let waited: Duration = frames[caps + 1..=space].iter().map(|f| f.wait).sum();
         assert!(waited <= Duration::from_millis(50), "{waited:?}");
+    }
+
+    #[test]
+    fn shift_waits_after_caps_lock_and_only_then() {
+        let limits = Limits::default();
+        let capital = Stroke {
+            modifier: Some(keys::LEFT_SHIFT),
+            ..B
+        };
+        let waited = |strokes: &[Stroke]| -> Duration {
+            let frames = Schedule::of(strokes, &limits).frames;
+            let first = strokes[0].key;
+            let begin = frames.iter().position(|f| *f.down == [first]).unwrap();
+            let shift = frames
+                .iter()
+                .position(|f| *f.down == [keys::LEFT_SHIFT])
+                .unwrap();
+            // From when the first key goes up.
+            frames[begin + 2..=shift].iter().map(|f| f.wait).sum()
+        };
+        for shift in [capital, Stroke::SHIFT] {
+            assert!(waited(&[Stroke::SWITCH, shift]) >= limits.caps_to_shift);
+            // Also when other letters are in between.
+            assert!(waited(&[Stroke::SWITCH, A, shift]) >= limits.caps_to_shift);
+            assert!(waited(&[A, shift]) <= Duration::from_millis(50));
+        }
+        // It waited long enough already.
+        let mut late = vec![Stroke::SWITCH];
+        late.extend([A, B].repeat(20));
+        let without = Schedule::of(&late, &limits).time();
+        late.push(capital);
+        let more = Schedule::of(&late, &limits).time() - without;
+        assert!(more <= Duration::from_millis(100), "{more:?}");
     }
 }

@@ -6,13 +6,12 @@ mod common;
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
-use common::{BANK, Fake, Folder, keep, ohand, run, text};
+use common::{BANK, Fake, Folder, keep, ohand, program::write_program, run, text};
 use orchardhand::{
     control::{
         Front,
@@ -67,8 +66,7 @@ fn listen_to(folder: &Folder, rest: &str, warnings: &Path) -> Listener {
     );
     for name in ["say", "spd-say"] {
         let file = folder.0.join("bin").join(name);
-        fs::write(&file, &script).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&file, &script);
     }
     Listener(command.spawn().unwrap())
 }
@@ -240,8 +238,7 @@ async fn speaks_korean_when_asked_and_english_without_such_a_voice() {
         );
         for name in ["say", "spd-say"] {
             let file = bin.join(name);
-            fs::write(&file, &script).unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+            write_program(&file, &script);
         }
         let (warnings, printed) = (folder.0.join("warnings"), folder.0.join("printed"));
         command
@@ -293,8 +290,7 @@ async fn reads_aloud(folder: &Folder, summary: &str, voice: &str) -> (Output, St
     );
     for name in ["say", "spd-say"] {
         let file = bin.join(name);
-        fs::write(&file, &script).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&file, &script);
     }
     let mut command = ohand(folder);
     command

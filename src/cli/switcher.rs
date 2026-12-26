@@ -21,7 +21,7 @@ use tokio::{
 };
 
 use super::{
-    rules::Rules,
+    rules::{Policy, Rules},
     saved,
     screen_state::{ScreenState, Shown, When},
 };
@@ -62,6 +62,24 @@ pub struct Memory {
     folder: Option<PathBuf>,
     is_open: Arc<AtomicBool>,
     pub watch: Watch,
+    /// Said instead of what is known. See [`Memory::stands_still`].
+    still: Arc<Mutex<Option<Said>>>,
+}
+
+struct Said {
+    state: ScreenState,
+    /// Of the rules at that time, see [`Policy::stamp`].
+    rules: Option<u64>,
+}
+
+/// Until this is dropped, [`Memory::state`] stands still.
+pub(crate) struct Still(Memory);
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        *self.0.still() = None;
+        self.0.watch.shown.has_news();
+    }
 }
 
 impl Memory {
@@ -78,6 +96,7 @@ impl Memory {
             folder,
             is_open: Arc::new(AtomicBool::new(is_open)),
             watch,
+            still: Arc::default(),
         }
     }
 
@@ -89,12 +108,42 @@ impl Memory {
     pub fn state(&self, rules: &Rules) -> ScreenState {
         match rules.permit() {
             Ok(policy) => {
-                let front = self.watch.shown.front_since();
-                let has_left = front.is_some_and(|asked| self.watch.has_left_before(asked));
-                self.watch.shown.state(&policy, self.is_open(), has_left)
+                let now = self.state_under(&policy);
+                // Looked at last, or it could have begun to stand still meanwhile.
+                match &*self.still() {
+                    None => now,
+                    Some(said) if said.rules.is_some() && said.rules == policy.stamp() => {
+                        said.state.clone()
+                    }
+                    // What was known under other rules may be the owner's own business.
+                    Some(_) => ScreenState::nothing(None),
+                }
             }
             Err(why) => ScreenState::nothing(Some(why)),
         }
+    }
+
+    fn state_under(&self, policy: &Policy) -> ScreenState {
+        let front = self.watch.shown.front_since();
+        let has_left = front.is_some_and(|asked| self.watch.has_left_before(asked));
+        self.watch.shown.state(policy, self.is_open(), has_left)
+    }
+
+    fn still(&self) -> MutexGuard<'_, Option<Said>> {
+        self.still.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// From now on [`Self::state`] says what is known now, with the same time and age,
+    /// whatever happens on the screen. Only the owner's rules still count.
+    pub(crate) fn stands_still(&self) -> Still {
+        let rules = self.folder.clone().map(Rules::in_folder);
+        let policy = rules.and_then(|rules| rules.permit().ok());
+        let state = policy.as_ref().map(|policy| self.state_under(policy));
+        *self.still() = Some(Said {
+            state: state.unwrap_or_else(|| ScreenState::nothing(None)),
+            rules: policy.as_ref().and_then(Policy::stamp),
+        });
+        Still(self.clone())
     }
 
     /// Comes back as soon as something else is known than `last`. It asks the iPhone

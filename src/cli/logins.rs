@@ -222,6 +222,11 @@ pub fn find(dir: &Path, entry: &str, agent: Option<&Agent>) -> std::result::Resu
     Ok(found)
 }
 
+/// What [`asking`] would say now. Nothing is noted.
+pub fn may_ask(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
+    load(dir).map_err(|e| unreadable(&e))?.ready(asked)
+}
+
 /// Whether the owner allowed this agent anything. `false` when nobody can tell.
 pub fn has_any(dir: &Path, agent: &Agent) -> bool {
     load(dir).is_ok_and(|saved| {
