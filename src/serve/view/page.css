@@ -178,7 +178,13 @@ main {
   pointer-events: none;
 }
 canvas, #still { display: block; width: 100%; height: 100%; object-fit: contain; }
-[data-state="lost"] :is(canvas, #still) { filter: grayscale(1) brightness(.55); }
+#before { width: min(100%, 380px); }
+#before h2 { font-size: 21px; }
+#before p { margin-bottom: 14px; }
+.view { display: flex; gap: 12px; align-items: center; max-width: 380px; }
+#view-state { font-weight: 650; color: var(--leaf); }
+#stop { background: var(--ink); color: var(--ground); }
+#stop:hover { background: var(--leaf); }
 #nothing {
   position: absolute;
   inset: 0;
@@ -246,15 +252,24 @@ li small {
 li.odd :nth-child(2) { color: var(--warn); }
 li.owner { color: var(--leaf); font-weight: 600; }
 
-@media (max-width: 760px) {
+@media (max-width: 1100px) {
   header { flex-wrap: wrap; }
-  .control { flex: 1 0 100%; order: -1; }
+  .view { flex: 1 0 100%; max-width: none; justify-content: space-between; }
+  .control { flex: 1 0 100%; flex-wrap: wrap; }
+  .phone { --height: min(max(280px, calc(100dvh - 280px)), 720px); }
   .control button { flex: 1; padding: 0 8px; }
+}
+
+@media (max-width: 760px) {
   main { flex-direction: column; align-items: center; }
   .side { display: contents; }
   #question, .log { width: 100%; }
   #question { order: -1; padding-bottom: 0; }
-  .phone { --height: min(calc(100dvh - 210px), 720px, calc((100vw - 58px) * 1278 / 590)); }
+  .phone { --height: min(max(280px, calc(100dvh - 280px)), 720px, calc((100vw - 58px) * 1278 / 590)); }
+}
+
+@media (max-height: 500px) {
+  header { position: static; }
 }
 
 @media (prefers-reduced-motion: reduce) {

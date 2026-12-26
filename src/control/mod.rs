@@ -2065,6 +2065,13 @@ impl Control {
         self.link.borrow().clone()
     }
 
+    /// A viewer must notice even a loss followed immediately by a new connection.
+    pub(crate) fn current_link(&self) -> watch::Receiver<Link> {
+        let mut link = self.link.clone();
+        link.mark_unchanged();
+        link
+    }
+
     /// The last request to open an app got no answer in time, while the iPhone still said
     /// what is in front. False again after any answer about apps, and over a new
     /// connection until it is noticed there. A list of apps without an answer does not

@@ -4494,7 +4494,33 @@ async fn window_showing(
     window
 }
 
+/// The streaming reply to an explicit start stays open while the page watches.
+struct Pictures<'a> {
+    window: &'a Window,
+    live: reqwest::Response,
+}
+
+impl Pictures<'_> {
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.window
+            .get(path)
+            .header("x-ohand-view", &self.live.headers()["x-ohand-view"])
+    }
+}
+
 impl Window {
+    async fn watch(&self) -> Pictures<'_> {
+        self.until(|now| now["connected"] == true).await;
+        let live = self
+            .post("/live")
+            .header("Origin", &self.origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live.status(), 200);
+        Pictures { window: self, live }
+    }
+
     async fn trade(&self, code: &str) -> reqwest::Response {
         let request = http().post(format!("{}/open", self.origin));
         let request = request.header("Origin", &self.origin);
@@ -4548,7 +4574,8 @@ async fn the_address_of_the_page_works_once_and_not_for_long() {
     window.store.wait(120);
     assert_eq!(window.trade(&late).await.status(), 403, "too late");
     // The page that is open already stays open.
-    let still = window.get("/still").send().await.unwrap();
+    let pictures = window.watch().await;
+    let still = pictures.get("/still").send().await.unwrap();
     assert_eq!(still.status(), 200);
 }
 
@@ -4805,8 +4832,9 @@ async fn the_owner_can_close_every_page() {
     let window = window().await;
     let code = |address: String| address.split_once("/#").unwrap().1.to_owned();
     let unused = code(view::address(&window.store).unwrap());
-    let live = window.get("/live").send().await.unwrap();
-    let video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let video = pictures.get("/video").send().await.unwrap();
+    let live = pictures.live;
     assert_eq!(
         (live.status(), video.status()),
         (StatusCode::OK, StatusCode::OK)
@@ -4858,7 +4886,8 @@ const EVER: Duration = Duration::from_secs(20);
 
 /// The first frame that the page gets, if there is one by then.
 async fn frame(window: &Window, longest: Duration) -> Option<u8> {
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     let first = async { first_frame(&mut video).await[0] };
     timeout(longest, first).await.ok()
 }
@@ -4877,6 +4906,112 @@ async fn first_frame(video: &mut reqwest::Response) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn viewing_begins_with_a_choice_and_ends_with_the_page_connection() {
+    let window = window().await;
+    let activity = window.get("/live").send().await.unwrap();
+    assert!(!activity.headers().contains_key("x-ohand-view"));
+    for path in ["/still", "/video"] {
+        assert_eq!(window.get(path).send().await.unwrap().status(), 403);
+    }
+    assert_eq!(window.post("/live").send().await.unwrap().status(), 403);
+
+    let pictures = window.watch().await;
+    let video = pictures.get("/video").send().await.unwrap();
+    assert_eq!(video.status(), 200);
+    assert_eq!(pictures.get("/video").send().await.unwrap().status(), 409);
+    let late = pictures.get("/still");
+    drop(pictures);
+    ends(video).await;
+    // Reading activity again never starts pictures.
+    window.until(|now| now["control"] == "agent").await;
+    assert_eq!(late.send().await.unwrap().status(), 403);
+    assert_eq!(frame(&window, EVER).await, Some(1));
+}
+
+#[tokio::test]
+async fn a_new_connection_to_the_iphone_needs_a_new_choice() {
+    let window = window().await;
+    let pictures = window.watch().await;
+    let video = pictures.get("/video").send().await.unwrap();
+    let (connection, _) = connect(&window.store, Rights::ALL, "test");
+    let caller = Caller {
+        connection,
+        app: "Test".into(),
+    };
+    let connections = window.phone.connections();
+    window.phone.trouble(Trouble::AfterAction);
+    window.desk.submit(caller, open(APP)).await;
+    window.phone.trouble(Trouble::None);
+    wait_while!(window.phone.connections() == connections);
+    window.until(|now| now["connected"] == true).await;
+    ends(video).await;
+    for path in ["/still", "/video"] {
+        assert_eq!(pictures.get(path).send().await.unwrap().status(), 403);
+    }
+    assert_eq!(frame(&window, EVER).await, Some(1));
+}
+
+#[tokio::test]
+async fn a_waiting_picture_ends_on_take_close_or_expiry() {
+    for stop in ["take", "close", "expire"] {
+        let window = window().await;
+        let pictures = window.watch().await;
+        window.phone.show(Front::Hidden);
+        let still = pictures.get("/still").send();
+        let back = async {
+            window.until(|now| now["hidden"] == "unclear").await;
+            match stop {
+                "take" => {
+                    window.store.update(|s| (s.take(), s.give())).unwrap();
+                }
+                "close" => assert!(view::close(&window.store).unwrap()),
+                _ => window.store.wait(12 * 60 * 60),
+            }
+            window.phone.show(Front::Home);
+        };
+        let (still, ()) = tokio::join!(still, back);
+        assert_eq!(still.unwrap().status(), 403, "{stop}");
+        let expected = if stop == "take" { 403 } else { 401 };
+        assert_eq!(
+            pictures.get("/video").send().await.unwrap().status(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_view_skips_late_frames_from_before_it_started() {
+    let film = Film::default();
+    let (phone, store) = (Fake::default(), temporary());
+    store.update(|s| s.protected.clear()).unwrap();
+    let desk = desk_for(&phone, store.clone());
+    let screen = Arc::new(film.clone());
+    let window = window_showing(screen, Language::English, phone, store, desk).await;
+    let old = window.watch().await;
+    let late = old.get("/video");
+    let before = tokio::time::Instant::now();
+    let pictures = window.watch().await;
+    assert_eq!(late.send().await.unwrap().status(), 403);
+    let mut video = pictures.get("/video").send().await.unwrap();
+    let began = std::time::Instant::now();
+    loop {
+        for (number, made) in [(1, before), (2, tokio::time::Instant::now())] {
+            film.show(VideoFrame {
+                is_key: true,
+                data: [number].into(),
+                made: Some(made),
+                came: tokio::time::Instant::now(),
+            });
+        }
+        if let Ok(first) = timeout(Duration::from_millis(200), first_frame(&mut video)).await {
+            assert_eq!(first[5], 2);
+            break;
+        }
+        assert!(began.elapsed() < EVER);
+    }
+}
+
+#[tokio::test]
 async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
     let film = Film::default();
     let (phone, store) = (Fake::default(), temporary());
@@ -4892,7 +5027,8 @@ async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
             came: tokio::time::Instant::now(),
         });
     };
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     let begins = async {
         loop {
             show(1);
@@ -4910,11 +5046,14 @@ async fn nothing_goes_to_the_page_once_the_owner_took_the_iphone_back() {
     show(2);
     film.pause(true);
     show(3);
-    let none = timeout(Duration::from_secs(1), first_frame(&mut video)).await;
-    assert!(none.is_err(), "{none:?}");
+    let next = timeout(EVER, video.chunk()).await.unwrap().unwrap();
+    assert!(next.is_none(), "{next:?}");
     window.until(|now| now["hidden"] == "taken").await;
     film.pause(false);
     window.until(|now| now["hidden"].is_null()).await;
+    assert_eq!(pictures.get("/video").send().await.unwrap().status(), 403);
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     show(4);
     let next = timeout(EVER, first_frame(&mut video)).await.unwrap();
     assert_eq!(next[5..], [4]);
@@ -4928,7 +5067,10 @@ async fn protected_apps_are_not_on_the_page() {
         .store
         .update(|s| s.protected = [bank()].into())
         .unwrap();
-    let still = async || window.get("/still").send().await.unwrap().status();
+    let still = async || {
+        let pictures = window.watch().await;
+        pictures.get("/still").send().await.unwrap().status()
+    };
     assert_eq!(
         (still().await.as_u16(), frame(&window, EVER).await),
         (200, Some(1))
@@ -4941,12 +5083,15 @@ async fn protected_apps_are_not_on_the_page() {
             _ => "protected",
         };
         window.phone.show(front);
+        let pictures = window.watch().await;
+        let mut video = pictures.get("/video").send().await.unwrap();
         let (still, frame, now) = tokio::join!(
-            still(),
-            frame(&window, SOON),
+            pictures.get("/still").send(),
+            timeout(SOON, first_frame(&mut video)),
             window.until(|now| now["hidden"] == why),
         );
-        assert_eq!((still.as_u16(), frame), (404, None));
+        assert_eq!(still.unwrap().status(), 404);
+        assert!(frame.is_err());
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
@@ -4956,7 +5101,8 @@ async fn protected_apps_are_not_on_the_page() {
     );
 
     // It comes to the front while someone watches.
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     first_frame(&mut video).await;
     window.phone.show(Front::App(bank()));
     window.until(|now| now["hidden"] == "protected").await;
@@ -5183,7 +5329,8 @@ async fn the_page_says_so_too_when_the_owner_never_took_control() {
 #[tokio::test]
 async fn the_picture_comes_as_video_and_as_an_image() {
     let window = window().await;
-    let mut video = window.get("/video").send().await.unwrap();
+    let pictures = window.watch().await;
+    let mut video = pictures.get("/video").send().await.unwrap();
     let mut data = first_frame(&mut video).await;
     assert_eq!(data[0], 1, "it starts with a key frame");
     let length = u32::from_be_bytes(data[1..5].try_into().unwrap()) as usize;
@@ -5191,7 +5338,7 @@ async fn the_picture_comes_as_video_and_as_an_image() {
         data.extend(video.chunk().await.unwrap().unwrap());
     }
     assert!(data[5..].starts_with(&[0, 0, 0, 1]));
-    let still = window.get("/still").send().await.unwrap();
+    let still = pictures.get("/still").send().await.unwrap();
     assert_eq!(still.headers()["content-type"], "image/png");
     assert!(still.bytes().await.unwrap().starts_with(b"\x89PNG"));
 }

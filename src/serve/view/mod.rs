@@ -27,11 +27,12 @@ use axum::{
     Extension, Router,
     body::Body,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncWriteExt, DuplexStream},
@@ -61,7 +62,7 @@ use crate::{
         why,
     },
     control::{
-        Fronts, Heard,
+        Fronts, Heard, Link,
         watching::{Film, VideoFrame, Viewer},
     },
     phone::{Error, Result},
@@ -265,12 +266,12 @@ impl Curtain {
     async fn follow(&self, desk: &Desk, screen: &dyn Screen) {
         // When pictures were last forbidden for a reason that the iPhone does not tell.
         let mut forbidden = None;
-        let mut watched = Instant::now();
+        let mut watched = None;
         loop {
             let now = Instant::now();
             if self.watching.load(Ordering::SeqCst) > 0 {
-                watched = now;
-            } else if watched.elapsed() > LINGER {
+                watched = Some(now);
+            } else if watched.is_none_or(|at| at.elapsed() > LINGER) {
                 self.seen.send_replace(Seen::NOTHING);
                 sleep(LOOK).await;
                 continue;
@@ -377,6 +378,38 @@ struct Opened {
     at: u64,
     /// What [`Door::pages`] was.
     pages: String,
+    watching: Option<Arc<Session>>,
+}
+
+const SESSION: &str = "x-ohand-view";
+
+/// Only the POST that starts viewing gets this id. It lasts at most as long as
+/// that response and belongs to one page and one connection to the iPhone.
+struct Session {
+    id: String,
+    began: Instant,
+    takes: u64,
+    link: watch::Receiver<Link>,
+    video_started: AtomicBool,
+    stop: CancellationToken,
+}
+
+impl Session {
+    fn active(&self, page: &Page) -> bool {
+        if self.stop.is_cancelled() {
+            return false;
+        }
+        let ok = matches!(self.link.has_changed(), Ok(false))
+            && page.screen.as_ref().is_some_and(|s| !s.is_paused())
+            && page
+                .store
+                .read()
+                .is_ok_and(|s| !s.is_taken() && s.takes() == self.takes);
+        if !ok {
+            self.stop.cancel();
+        }
+        ok
+    }
 }
 
 /// The hash of the token that a request came with.
@@ -449,7 +482,7 @@ fn router(page: Page) -> Router {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
     };
     Router::new()
-        .route("/live", get(live))
+        .route("/live", get(live).post(live))
         .route("/video", get(video))
         .route("/still", get(still))
         .route("/take", post(take))
@@ -554,7 +587,14 @@ async fn trade(State(page): State<Page>, code: String) -> Response {
         let oldest = oldest.0.clone();
         tokens.remove(&oldest);
     }
-    tokens.insert(hash(&token), Opened { at: now, pages });
+    tokens.insert(
+        hash(&token),
+        Opened {
+            at: now,
+            pages,
+            watching: None,
+        },
+    );
     token.into_response()
 }
 
@@ -578,8 +618,23 @@ fn done<T>(result: Result<T>) -> Response {
     }
 }
 
-async fn still(State(page): State<Page>) -> Response {
-    match timeout(STILL, page.still()).await {
+async fn still(
+    State(page): State<Page>,
+    Extension(token): Extension<Token>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(session) = page.watching(&token, &headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let result = tokio::select! {
+        biased;
+        () = session.stop.cancelled() => return StatusCode::FORBIDDEN.into_response(),
+        result = timeout(STILL, page.still()) => result,
+    };
+    if !page.is_open(&token) || !session.active(&page) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match result {
         Ok(Some(png)) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -632,6 +687,38 @@ impl Page {
         tokens.iter().any(|(known, opened)| {
             same(known, token) && opened.pages == door.pages && opened.is_fresh(now)
         })
+    }
+
+    fn start(&self, token: &Token) -> Option<Arc<Session>> {
+        let link = self.desk.control()?.current_link();
+        if *link.borrow() != Link::Up {
+            return None;
+        }
+        let session = Arc::new(Session {
+            id: secret(),
+            began: Instant::now(),
+            takes: self.store.read().ok()?.takes(),
+            link,
+            video_started: AtomicBool::new(false),
+            stop: self.stop.child_token(),
+        });
+        if !session.active(self) {
+            return None;
+        }
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = tokens.get_mut(&token.0)?;
+        if let Some(before) = opened.watching.replace(session.clone()) {
+            before.stop.cancel();
+        }
+        Some(session)
+    }
+
+    fn watching(&self, token: &Token, headers: &HeaderMap) -> Option<Arc<Session>> {
+        let id = only(headers, header::HeaderName::from_static(SESSION))?;
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = tokens.get(&token.0)?.watching.clone()?;
+        drop(tokens);
+        (same(&session.id, id) && session.active(self)).then_some(session)
     }
 
     /// The next still picture that may be shown.
@@ -697,25 +784,47 @@ impl Page {
     }
 
     /// Answers with whatever `write` sends, for as long as the page is open.
-    fn stream<F>(&self, token: Token, write: impl FnOnce(DuplexStream) -> F) -> Response
+    fn stream<F>(
+        &self,
+        token: Token,
+        session: Option<Arc<Session>>,
+        write: impl FnOnce(DuplexStream) -> F,
+    ) -> Response
     where
         F: Future<Output = io::Result<()>> + Send + 'static,
     {
         let (tx, rx) = tokio::io::duplex(BUFFER);
-        let (page, write) = (self.clone(), write(tx));
+        let stop = session
+            .as_ref()
+            .map_or_else(|| self.stop.child_token(), |s| s.stop.clone());
+        let page = self.clone();
+        let valid =
+            move || page.is_open(&token) && session.as_ref().is_none_or(|s| s.active(&page));
+        let check = valid.clone();
+        let write = write(tx);
+        let closed = stop.clone();
         tokio::spawn(async move {
             let is_closed = async {
-                while page.is_open(&token) {
+                while check() {
                     sleep(STILL_OPEN).await;
                 }
             };
             tokio::select! {
-                () = page.stop.cancelled() => {}
+                biased;
+                () = closed.cancelled() => {}
                 () = is_closed => {}
                 _ = write => {}
             }
+            closed.cancel();
         });
-        Body::from_stream(ReaderStream::new(rx)).into_response()
+        // Dropping either response stops both producers. Check again at the
+        // HTTP boundary so bytes waiting in the duplex buffer cannot follow.
+        let guard = stop.clone().drop_guard();
+        let data = ReaderStream::with_capacity(rx, BUFFER).take_while(move |_| {
+            let _keep = &guard;
+            std::future::ready(!stop.is_cancelled() && valid())
+        });
+        Body::from_stream(data).into_response()
     }
 }
 
@@ -725,9 +834,21 @@ async fn send(to: &mut DuplexStream, data: &[u8]) -> io::Result<()> {
 
 /// One JSON object per line, whenever something changed. An empty line is a sign
 /// of life.
-async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> Response {
+async fn live(
+    State(page): State<Page>,
+    Extension(token): Extension<Token>,
+    method: Method,
+) -> Response {
+    let session = if method == Method::POST {
+        let Some(session) = page.start(&token) else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        Some(session)
+    } else {
+        None
+    };
     let shown = page.clone();
-    page.stream(token, |mut to| async move {
+    let mut response = page.stream(token, session.clone(), |mut to| async move {
         let mut last = Vec::new();
         let mut sent = Instant::now();
         loop {
@@ -745,13 +866,31 @@ async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> R
             }
             sleep(REFRESH).await;
         }
-    })
+    });
+    if let Some(session) = session {
+        response
+            .headers_mut()
+            .insert(SESSION, HeaderValue::from_str(&session.id).unwrap());
+    }
+    response
 }
 
 /// Every frame comes after a byte that says if it is a key frame, and its length
 /// in four bytes. A length of zero is a sign of life. After the byte 2 comes the size of the
 /// screen, which counts for all frames after it.
-async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> Response {
+async fn video(
+    State(page): State<Page>,
+    Extension(token): Extension<Token>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(session) = page.watching(&token, &headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    // A reconnect can arrive before the server learns that the old stream ended.
+    if session.video_started.swap(true, Ordering::SeqCst) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let began = session.began;
     let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -760,7 +899,7 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
     let mut viewer = screen.watch();
     let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
-    page.stream(token, |mut to| async move {
+    page.stream(token, Some(session), |mut to| async move {
         let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
@@ -802,7 +941,9 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                 && let Some(frame) = held.pop_front()
             {
                 // Asked right before it goes out, because the curtain can be a moment late.
-                let is_fine = is_fine && logins.may_show(made, came);
+                let is_fine = is_fine
+                    && made.unwrap_or(came).min(came) >= began
+                    && logins.may_show(made, came);
                 is_undated.store(made.is_none() && logins.needs_times(), Ordering::SeqCst);
                 if !is_fine || needs_key && !frame.is_key {
                     needs_key = true;
