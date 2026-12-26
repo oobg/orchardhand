@@ -1792,6 +1792,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                 )
                 .with_vault(self.vault.clone())
                 .agreeing_within(AGREEING)
+                .ending_after(self.limits.last_letter)
             });
             let _ = self.started.set(control.clone());
             self.control = Some(control);
