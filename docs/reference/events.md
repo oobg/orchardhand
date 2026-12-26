@@ -125,7 +125,8 @@ for them.
 - It is not told in a protected app, nor in one that somebody [logged in](../serve.md#logins) to. **Unlike `screen.changed`, the
   agent that logged in does not get it there either**, but it sees `orientation` in the state. In the next app, `from` is
   what was told before the hidden one.
-- Taps and swipes in landscape are still refused with `landscape`.
+- In landscape, a tap or swipe on something found by name or in a reading is still refused with `landscape`. **A tap at a
+  place in a picture is not refused** on a real iPhone, and where it lands was not checked.
 
 **How it was tested:** only with a pretend iPhone. Which way `landscape_left` is on a real one was not checked.
 
