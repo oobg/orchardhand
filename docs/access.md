@@ -304,8 +304,8 @@ While it is on:
 - They get no picture. Your account, passcode, networks and devices are left out, and of any other screen only the
   way back is there.
 - While you type there, they can tap and scroll nothing, not even the way back.
-- `ohand` reads the screen right before it taps. If you go to another screen in the very moment between the two, the tap
-  can land on that one. `ohand take` prevents that.
+- `ohand` reads the screen right before it taps or scrolls. If you go to another screen in the very moment between the
+  two, the finger can land on that one, also on a switch. `ohand take` prevents that.
 - When an agent over MCP may not leave Settings any more, you leave it yourself.
 - The rows were seen on iOS 27.2.1 in Korean. With another version, fewer of them may be there.
 - Turn it off before you go back to an older version of `ohand`. An older one that does not know this cannot read the
