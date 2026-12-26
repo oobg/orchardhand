@@ -898,6 +898,12 @@ async fn a_preset_opens_a_page_only_where_the_owner_allows_it() {
         };
         assert_eq!(both.ask(odd).await.outcome, Ending::NotSent, "{url}");
     }
+    let elsewhere = Request::Link {
+        app: "com.example.notes".into(),
+        url: "https://example.com/".into(),
+        show: false,
+    };
+    assert_eq!(both.ask(elsewhere).await.outcome, Ending::NotSent);
     both.server
         .store
         .update(|state| state.protected.insert(safari.into()))

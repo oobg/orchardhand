@@ -322,6 +322,16 @@ impl Feed {
     }
 
     pub async fn wait(&self, kind: Kind, at_most: Duration) -> Waited {
+        self.wait_for(kind, at_most, || true).await
+    }
+
+    /// The same for somebody who may not hear of each one.
+    pub async fn wait_for(
+        &self,
+        kind: Kind,
+        at_most: Duration,
+        mut may_hear: impl FnMut() -> bool,
+    ) -> Waited {
         if kind.is_for_hooks() {
             return Waited::Unknown(FOR_HOOKS);
         }
@@ -342,7 +352,9 @@ impl Feed {
             loop {
                 match notices.recv().await {
                     Ok(notice) if is_old(&notice) => {}
-                    Ok(notice) if notice.kind == kind => return Waited::Came(Some(notice)),
+                    Ok(notice) if notice.kind == kind && may_hear() => {
+                        return Waited::Came(Some(notice));
+                    }
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => return Waited::Unknown(MISSED),
                     Err(RecvError::Closed) => return Waited::Unknown(STOPPING),

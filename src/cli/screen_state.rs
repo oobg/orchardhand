@@ -146,6 +146,22 @@ impl ScreenState {
         *self != before
     }
 
+    /// The same for an agent that may not see some apps because of a login. It says no more
+    /// about them than about a protected one.
+    pub(crate) fn without(self, is_closed: impl Fn(&str) -> bool) -> Self {
+        let nothing = Self::nothing(self.reason.clone());
+        match self.place {
+            Place::Home | Place::Locked => self,
+            Place::App if self.names().is_some_and(|app| !is_closed(app)) => self,
+            Place::App => Self {
+                place: Place::App,
+                app: Some(HIDDEN.into()),
+                ..nothing
+            },
+            Place::AppSwitcher | Place::Unknown => nothing,
+        }
+    }
+
     /// For a person who watches.
     pub fn line(&self) -> String {
         match &self.reason {

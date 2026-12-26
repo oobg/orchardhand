@@ -2027,6 +2027,11 @@ impl Control {
         self.hub.tell(kind, reason);
     }
 
+    /// The same for its end, with the labs that it used.
+    pub(crate) fn tell_end(&self, kind: EventKind, reason: Option<String>, labs: Vec<String>) {
+        self.hub.tell_end(kind, reason, labs);
+    }
+
     /// Like [`Control::stop`], and then close the screen stream and the
     /// connection for good. Every later request is refused. A list of apps that is still
     /// arriving gets a moment to do so.

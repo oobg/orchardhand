@@ -616,7 +616,7 @@ pub const MORE: &[More] = &[
             "ohand types the password a few keys at a time, once, and never repeats it. In between, and before Return, it reads the field again. If that is another one, it stops and says unknown, but the last few keys may be there.",
             "The same item works again after 10 minutes, also after the owner refused in 1Password. After a try that was cut off or unknown, the owner has to allow it again.",
             "sent means that the keys went out. It does not say that the app accepted them, so look afterwards.",
-            "It never prints the password. But nothing is held back after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out.",
+            "It never prints the password. But commands go on as usual after typing: a picture, a reading or the time it took can show how long the password is, or the password itself when the app shows it. Do not try to find it out. Agents of `ohand serve` cannot use the app afterwards, until the owner allows that with `ohand vault share`.",
             "Never for apps from Apple, browsers, web pages, banks, payments, wallets or the Apple account.",
             "It also works while `ohand serve` runs. Agents wait meanwhile, and the owner has 30 seconds to agree in 1Password. `ohand stop` ends a login that is running.",
         ],
@@ -1023,9 +1023,23 @@ pub const MORE: &[More] = &[
         notes: &[
             "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
             "It needs the 1Password command `op`. ohand saves where that and the entry are, and never the password. The question shows the site of the entry, and says when it replaces another one, or lets another name of the same item be typed again at once.",
-            "From then on, everyone who can run ohand here can have it typed into that app. It can show on the iPhone afterwards, so an agent may see it.",
+            "From then on, everyone who can run ohand here can have it typed into that app. With --agent it is only for that agent on the MCP server, as long as it stays connected, and not for commands.",
+            "It can show on the iPhone afterwards. Then the agent that logged in can see it, and so can the commands and the page of `ohand view`. Other agents of `ohand serve` cannot use that app until `ohand vault share`.",
+            "Only for apps that always log in to the same service. If the server can be chosen in the app, the password could go to another one.",
         ],
-        examples: &["ohand vault allow Shop --app com.example.shop"],
+        examples: &[
+            "ohand vault allow Shop --app com.example.shop",
+            "ohand vault allow Shop --app com.example.shop --agent a1b2c3d4",
+        ],
+        ..NONE
+    },
+    More {
+        command: "vault share",
+        notes: &[
+            "Only the owner runs this, at a terminal, because it asks a question. An agent must not.",
+            "After a login with the vault, only the agent that asked for it can use that app over `ohand serve`. This lets every agent use it again, until the next login.",
+        ],
+        examples: &["ohand vault share com.example.shop"],
         ..NONE
     },
     More {
@@ -1420,6 +1434,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "value",
         "number",
         "For `slide`: what the slider says now, in percent. Missing when it is not known",
+    ),
+    (
+        "labs",
+        "array",
+        "Names of the unfinished features from `ohand labs` that this used. Missing when it used none",
     ),
     ("done", "integer", "How many steps were done"),
     (
