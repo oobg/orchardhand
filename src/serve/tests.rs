@@ -5647,7 +5647,7 @@ async fn waiting_holds_up_no_input_and_what_nobody_saw_has_no_more_fields() {
         .keys()
         .collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["at", "seq", "type", "v"]);
+    assert_eq!(fields, ["at", "type", "v"]);
     let nothing = server.wait_event("control.lost", 1).await;
     assert_eq!(
         nothing["structuredContent"],
