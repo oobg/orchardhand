@@ -66,6 +66,7 @@ use crate::{
     phone::{Error, Result},
 };
 
+mod rounds;
 mod stop;
 mod words;
 
@@ -336,11 +337,13 @@ struct Known {
 struct Running {
     id: u64,
     preset: String,
+    cancel: CancellationToken,
 }
 
 #[derive(Default)]
 struct Board {
     count: u64,
+    session: Option<rounds::Session>,
     jobs: VecDeque<Job>,
     running: Option<Running>,
     /// For "repeat".
@@ -378,6 +381,12 @@ impl Board {
     fn end(&mut self, at: usize, said: &Said, until: Instant) {
         if let Some(mut job) = self.jobs.remove(at) {
             let reply = said.reply(job.language);
+            if let Some(tell) = job.tell.take() {
+                let _ = tell.send(reply.clone());
+            }
+            if self.finish_round(job.id, &reply) {
+                return;
+            }
             let known = || Known {
                 of: job.id,
                 name: plain(&job.text),
@@ -390,9 +399,6 @@ impl Board {
             // The others say that nothing was done, or that the owner stopped it.
             if matches!(said, Said::Agent(_) | Said::Unclear) {
                 self.keep(known());
-            }
-            if let Some(tell) = job.tell.take() {
-                let _ = tell.send(reply);
             }
         }
     }
@@ -468,7 +474,11 @@ impl Voice {
             loop {
                 sleep(LOOK).await;
                 let mut board = self.board();
-                if !board.jobs.is_empty() || board.last.is_some() || !board.unheard.is_empty() {
+                if board.session.is_some()
+                    || !board.jobs.is_empty()
+                    || board.last.is_some()
+                    || !board.unheard.is_empty()
+                {
                     self.tidy(&mut board);
                 }
             }
@@ -503,6 +513,7 @@ impl Voice {
     /// when nothing of it can have been done. An agent that may only get no more requests
     /// can still use the iPhone, so nobody else gets the one that it has.
     fn tidy(&self, board: &mut Board) {
+        self.check_session(board);
         self.forget(board);
         if board.jobs.is_empty() {
             return self.note_waiting(board);
@@ -554,7 +565,8 @@ impl Voice {
 
     fn note_waiting(&self, board: &Board) {
         let waiting = board.jobs.iter().filter(|job| job.by.is_none());
-        self.feed.requests_until(waiting.map(|job| job.until).max());
+        self.feed
+            .requests_until(waiting.map(|job| board.deadline(job)).max());
     }
 
     // --- For agents ---
@@ -742,7 +754,8 @@ impl Voice {
         let mut logs = None;
         let begun = {
             let mut board = self.board();
-            let begun = match self.decide(&mut board, heard, &mut logs) {
+            self.tidy(&mut board);
+            let begun = match self.decide(&mut board, heard, &mut logs, None) {
                 Ok(begun) => Ok(begun),
                 Err(Refused::Said(said)) => Err(said.reply(heard.language)),
                 Err(Refused::Before(reply)) => Err(reply),
@@ -765,12 +778,12 @@ impl Voice {
         board: &mut Board,
         heard: Heard<'_>,
         logs: &mut Option<&'static str>,
+        session_takes: Option<u64>,
     ) -> std::result::Result<Begun, Refused> {
         let state = self.store.read().map_err(|_| Said::NoSettings)?;
-        if state.is_taken() {
+        if state.is_taken() || session_takes.is_some_and(|takes| state.takes() != takes) {
             return Err(Said::YouHaveControl.into());
         }
-        self.tidy(board);
         let name = heard.name;
         if let Some(at) = board.unheard.iter().position(|one| one.name == name)
             && let Some(before) = board.unheard.remove(at)
@@ -808,6 +821,11 @@ impl Voice {
             distance(&one, name) <= most
         };
         let near = all.iter().find(is_near).cloned();
+        if session_takes.is_some()
+            && let Some(name) = near
+        {
+            return Err(Said::Similar(name).into());
+        }
         if allowed(&self.store).is_empty() {
             *logs = Some("unknown");
             return Err(Said::Unknown { near }.into());
@@ -869,7 +887,9 @@ impl Voice {
             });
         }
         let id = board.next_id();
+        let cancel = CancellationToken::new();
         board.running = Some(Running {
+            cancel: cancel.clone(),
             id,
             preset: preset.to_owned(),
         });
@@ -881,6 +901,7 @@ impl Voice {
         tokio::spawn(async move {
             let said = tokio::select! {
                 biased;
+                () = cancel.cancelled() => Said::Stopped,
                 () = voice.stop.cancelled() => Said::Stopped,
                 () = voice.over_since(takes, &key) => Said::Stopped,
                 went = own::run(&dir, &address, &own, &[], false, None) => match went {
@@ -901,14 +922,29 @@ impl Voice {
                 language,
                 key: &key,
             };
-            voice.ended(&mut voice.board(), id, heard, &said, &reply);
+            let mut board = voice.board();
+            voice.check_session(&mut board);
+            board.running.take_if(|running| running.id == id);
+            if cancel.is_cancelled() {
+                return;
+            }
+            if board.finish_round(id, &reply) {
+                if matches!(
+                    said,
+                    Said::Failed(_, Some(Code::NotConnected))
+                        | Said::Partly(_, Some(Code::NotConnected))
+                ) {
+                    voice.end_session(&mut board);
+                }
+            } else {
+                voice.ended(&mut board, id, heard, &said, &reply);
+            }
             let _ = tell.send(reply);
         });
         Ok(Begun { id, came, now })
     }
 
     fn ended(&self, board: &mut Board, id: u64, heard: Heard<'_>, said: &Said, reply: &Reply) {
-        board.running.take_if(|running| running.id == id);
         let is_stopped = matches!(said, Said::Stopped);
         // "Stop" had an answer of its own.
         let last = board.last.as_ref();
@@ -937,6 +973,7 @@ impl Voice {
     }
 
     async fn stop_all(&self, language: Language) -> Reply {
+        self.end_session(&mut self.board());
         let (store, longest) = (self.store.clone(), self.times.answer);
         let stopping =
             tokio::task::spawn_blocking(move || match handover::take_from(&store, NAME) {
@@ -1012,6 +1049,7 @@ pub(super) fn routes(voice: Voice) -> Router {
     Router::new()
         .route(&format!("{PATH}/{{key}}"), post(text))
         .route(&format!("{PATH}/{{key}}/json"), post(json))
+        .route(&format!("{PATH}/{{key}}/rounds"), post(rounds::respond))
         .with_state(voice)
 }
 
@@ -1041,21 +1079,33 @@ async fn json(
     (status, Json(reply)).into_response()
 }
 
-async fn answer(voice: &Voice, key: &str, claim: &Claim, body: Body) -> (StatusCode, Reply) {
+/// The same key, limit and generic errors for both kinds of shortcut.
+async fn receive<T: serde::de::DeserializeOwned>(
+    voice: &Voice,
+    key: &str,
+    claim: &Claim,
+    body: Body,
+) -> std::result::Result<T, (StatusCode, Reply)> {
     let refused = |status, said: Said| (status, said.reply(Language::English));
     if !shortcut::is_key(&voice.store, FILE, key) {
         voice.log("wrong_key");
-        return refused(StatusCode::UNAUTHORIZED, Said::WrongKey);
+        return Err(refused(StatusCode::UNAUTHORIZED, Said::WrongKey));
     }
-    let body = match read_body(body, MAX_BODY).await {
-        Ok(body) => body,
-        Err(status) => return refused(status, Said::NotUnderstood),
-    };
+    let body = read_body(body, MAX_BODY)
+        .await
+        .map_err(|status| refused(status, Said::NotUnderstood))?;
     // What is wrong with it could quote what was said.
-    let Ok(asked) = serde_json::from_slice::<Asked>(&body) else {
-        return refused(StatusCode::BAD_REQUEST, Said::NotUnderstood);
-    };
+    let request = serde_json::from_slice(&body)
+        .map_err(|_| refused(StatusCode::BAD_REQUEST, Said::NotUnderstood))?;
     claim.hold();
+    Ok(request)
+}
+
+async fn answer(voice: &Voice, key: &str, claim: &Claim, body: Body) -> (StatusCode, Reply) {
+    let asked = match receive::<Asked>(voice, key, claim, body).await {
+        Ok(asked) => asked,
+        Err(refusal) => return refusal,
+    };
     let place = voice.hearing.try_acquire();
     let key = state::hash(key);
     let reply = voice.hear(&asked.text, place.is_ok(), &key).await;

@@ -43,6 +43,7 @@ pub enum Said {
     NoSettings,
     YouHaveControl,
     Several,
+    Similar(String),
     Unknown {
         near: Option<String>,
     },
@@ -109,6 +110,7 @@ impl Said {
             | Self::NoSettings
             | Self::YouHaveControl
             | Self::Several
+            | Self::Similar(_)
             | Self::Unknown { .. }
             | Self::Full
             | Self::NobodyCame
@@ -145,6 +147,7 @@ impl Said {
             Self::YouHaveControl => "You have control, so ohand does nothing. Run ohand give at \
                                      the computer to go on."
                 .into(),
+            Self::Similar(name) => format!("Did you mean {name}? Say the full name. Nothing ran."),
             Self::Several => "Nothing was done. Several presets have this name.".into(),
             Self::Unknown { near: name } => format!(
                 "Nothing was done. No preset has this name, and you have chosen no agent for \
@@ -248,6 +251,9 @@ impl Said {
             Self::YouHaveControl => "지금은 직접 쓰는 중이라 ohand가 아무것도 하지 않아요. 다시 \
                                      맡기려면 컴퓨터에서 ohand give를 실행해 주세요."
                 .into(),
+            Self::Similar(name) => {
+                format!("{name}을 뜻하셨나요? 이름을 다시 말해 주세요. 실행하지 않았어요.")
+            }
             Self::Several => "아무것도 하지 않았어요. 이름이 같은 프리셋이 여러 개예요.".into(),
             Self::Unknown { near: name } => format!(
                 "아무것도 하지 않았어요. 이 이름의 프리셋이 없고, 다른 부탁을 맡을 에이전트도 \
