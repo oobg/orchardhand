@@ -160,6 +160,70 @@ async fn says_what_agents_do_through_the_server() {
     }
 }
 
+/// Both ends of a terminal.
+fn terminal() -> (fs::File, fs::File) {
+    use std::{os::fd::FromRawFd, ptr::null_mut};
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both numbers live longer than the call, and nobody else closes the files.
+    unsafe {
+        let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        (fs::File::from_raw_fd(ours), fs::File::from_raw_fd(theirs))
+    }
+}
+
+/// With the background process and while `ohand serve` runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn says_that_there_is_a_question_and_not_which() {
+    use std::io::Write;
+    for is_served in [false, true] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let store = Store::open(&folder.0).unwrap();
+        let _serving = is_served.then(|| handover::serve(&store).unwrap());
+        let _keeping = match is_served {
+            true => None,
+            false => Some(keep(&folder, &phone, LONG).await),
+        };
+        let preset = folder.0.join("presets/SECRET.json");
+        fs::create_dir_all(preset.parent().unwrap()).unwrap();
+        fs::write(&preset, include_str!("../src/cli/presets/calc.json")).unwrap();
+
+        let printed = folder.0.join("printed");
+        drop(listen(&folder, ""));
+        fs::remove_file(folder.0.join("said")).ok();
+        let mut command = listening(&folder);
+        command
+            .arg("--json")
+            .stdout(fs::File::create(&printed).unwrap())
+            .stderr(Stdio::null());
+        let _listener = Listener(command.spawn().unwrap());
+
+        let (mut ours, theirs) = terminal();
+        let mut asks = ohand(&folder);
+        asks.args(["preset", "remove", "SECRET"])
+            .stdin(theirs.try_clone().unwrap())
+            .stdout(Stdio::null())
+            .stderr(theirs);
+        let mut asks = Listener(asks.spawn().unwrap());
+        // It is told while nobody has answered yet.
+        until_heard(&folder, "There is a question. Answer it", &["--version"]).await;
+        assert!(asks.0.try_wait().unwrap().is_none(), "it still asks");
+        assert!(preset.exists(), "the news is no answer");
+        ours.write_all(b"n\n").unwrap();
+        let ended = tokio::task::spawn_blocking(move || asks.0.wait().unwrap());
+        ended.await.unwrap();
+        assert!(preset.exists());
+
+        let printed = fs::read_to_string(printed).unwrap();
+        assert_eq!(printed.matches("question.asked").count(), 1, "{printed}");
+        for told in [printed, said(&folder)] {
+            for secret in ["SECRET", "remove", "calc", "com."] {
+                assert!(!told.contains(secret), "{told}");
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn no_command_waits_for_the_voice() {
     let (phone, folder) = (Fake::new(), Folder::new());
