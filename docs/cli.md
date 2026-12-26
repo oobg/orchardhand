@@ -80,7 +80,9 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
 - `ohand` finds out itself which keyboard is there.
 - It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
-  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
+  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more. What the
+  keyboard had covered may show in the second one, but nothing that could be a window: only texts, headings, links and
+  buttons, none over anything else and none called like an answer, such as `Cancel`.
 - When the text in any field changed since you read the screen, nothing is typed and it ends with `field_text_changed`. So
   you learn that a hidden text changed, but not which one or what it says. Fields that may be for a password are not
   compared.

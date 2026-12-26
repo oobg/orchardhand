@@ -288,7 +288,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// [`Self::arm_for`], when the whole screen still has to say what it said in `first`. The
-    /// keyboard on it is gone by then. Where anything else is different or missing, one more
+    /// keyboard on it is gone by then, and what it covered may show. Where anything else is different or missing, one more
     /// reading without ours tells whether only the keyboard did that.
     pub(super) async fn arm_on_same(
         &mut self,
@@ -298,7 +298,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Armed, Reason> {
         let (known, tree) = self.arm_and_read(expect, false).await?;
         let rest = tree.as_ref().map(RawTree::whole_rest);
-        let is_same = matches!(&rest, Some(Ok(rest)) if *rest == first.rest);
+        let is_as_before =
+            |rest: &Rest| *rest == first.rest || rest.only_lost_the_keyboard(&first.rest);
+        let is_same = matches!(&rest, Some(Ok(rest)) if is_as_before(rest));
         let why = match &rest {
             None => "the screen was not read".into(),
             Some(Err(why)) => (*why).into(),
