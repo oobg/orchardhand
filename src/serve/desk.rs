@@ -3167,7 +3167,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 33] = [
+const FOR_OWNER: [(&str, &str); 34] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
