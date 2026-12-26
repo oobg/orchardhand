@@ -4071,10 +4071,14 @@ async fn window() -> Window {
 async fn window_in(language: Language) -> Window {
     let (phone, store) = (Fake::default(), temporary());
     let desk = desk_for(&phone, store.clone());
-    window_of(phone, store, desk).await
+    window_of_in(language, phone, store, desk).await
 }
 
 async fn window_of(phone: Fake, store: Store, desk: Desk) -> Window {
+    window_of_in(Language::English, phone, store, desk).await
+}
+
+async fn window_of_in(language: Language, phone: Fake, store: Store, desk: Desk) -> Window {
     let serving = handover::serve(&store).unwrap();
     let screen = Arc::new(phone.clone());
     let view = view::open_in(language, store.clone(), desk.clone(), Some(screen));
