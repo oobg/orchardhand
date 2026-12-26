@@ -1538,6 +1538,44 @@ async fn requests_run_one_at_a_time() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tap_queued_before_a_disconnect_is_not_sent_afterwards() {
+    let phone = phone();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    at(&phone).front_lost = true;
+
+    // Both requests enter the channel before the worker gets its turn.
+    let (lost, queued) = tokio::join!(biased; control.front(), control.tap(middle()));
+    assert!(matches!(lost, Err(Reason::Phone(Fault::Lost(_)))));
+    assert_not_sent(&queued, &phone);
+    assert!(matches!(queued.reason, Some(Reason::NotConnected(_))));
+
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    assert_eq!(at(&phone).connected_at.len(), 2);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_picture_after_an_interrupted_tap_does_not_authorize_an_old_tap() {
+    let phone = phone();
+    let control = start(&phone);
+    control.front().await.unwrap();
+    at(&phone).broken = Some((1, Break::Lose));
+
+    let (running, picture, queued) = tokio::join!(biased;
+        control.tap(middle()), control.capture(), control.tap(middle())
+    );
+    assert_eq!(running.outcome, Outcome::Unknown);
+    picture.unwrap();
+    assert_eq!(at(&phone).connected_at.len(), 2);
+    assert_eq!(queued.outcome, Outcome::NotSent);
+    // Only the release of the first finger can cross the break.
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up].repeat(2));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_request_whose_caller_left_never_runs() {
     let phone = phone();
     at(&phone).refusals = [true, true, true].into();
@@ -1700,6 +1738,29 @@ async fn a_connection_that_stays_quiet_is_replaced_once_a_new_one_works() {
         .await;
     assert_eq!(report.reason, Some(Reason::NoExpectedApp));
     assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_queued_while_replacing_a_quiet_connection_needs_the_original() {
+    for refused in [false, true] {
+        let phone = phone();
+        let control = start(&phone);
+        control.front().await.unwrap();
+        at(&phone).front_delay = Duration::from_secs(3600);
+        at(&phone).refusals.push_back(refused);
+        at(&phone).unlock_wait = Some(Duration::from_secs(5));
+        wait_while!(at(&phone).unlock_wait.is_some(), Duration::from_secs(1));
+        at(&phone).front_delay = Duration::ZERO;
+        let queued = control.tap(middle()).await;
+        assert_eq!(at(&phone).connected_at.len(), 2);
+        if refused {
+            assert_eq!(queued.outcome, Outcome::Sent);
+        } else {
+            assert_not_sent(&queued, &phone);
+            assert_eq!(control.tap(middle()).await.outcome, Outcome::Sent);
+        }
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

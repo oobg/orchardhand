@@ -406,6 +406,8 @@ pub(super) struct Worker<C: Connect> {
     /// Requests that did something and whose callers may not know it yet.
     unread: Vec<Arc<Turn>>,
     waiting: VecDeque<Job>,
+    /// Advances on a lost connection or when a silent one is replaced.
+    pub(super) connection: Arc<AtomicU64>,
 
     failures: u32,
     retry_at: Instant,
@@ -567,6 +569,7 @@ impl<C: Connect> Worker<C> {
             reached: None,
             unread: Vec::new(),
             waiting: VecDeque::new(),
+            connection: Arc::default(),
             failures: 0,
             retry_at: now,
             last_call: now,
@@ -687,6 +690,12 @@ impl<C: Connect> Worker<C> {
             if self.device.is_some()
                 && let Some(job) = self.waiting.pop_front()
             {
+                if job.ask.is_input() && job.connection != self.connection.load(Ordering::Acquire) {
+                    if !job.turn.is_over() {
+                        job.turn.change(Turn::DISCONNECTED);
+                    }
+                    continue;
+                }
                 if job.turn.start() {
                     self.device.iter_mut().for_each(|d| d.works(true));
                     Box::pin(self.work(job)).await;
@@ -876,6 +885,11 @@ impl<C: Connect> Worker<C> {
         };
         match result {
             Ok(device) => {
+                // Keep waiting inputs if the original connection recovered. A deliberate
+                // renewal for a stuck screen reading alone is not a loss either.
+                if replacing && self.quiet_since.is_some() {
+                    self.connection.fetch_add(1, Ordering::AcqRel);
+                }
                 self.device = Some(device);
                 self.apps_silent.store(false, Ordering::Release);
                 self.unreadable = false;
@@ -1039,8 +1053,11 @@ impl<C: Connect> Worker<C> {
                 }
             }
             Err(fault @ Fault::Lost(_)) => {
-                if self.device.is_some() && self.quiet_since.is_none() {
-                    self.tell_lost("the connection to the iPhone was lost");
+                if self.device.is_some() {
+                    self.connection.fetch_add(1, Ordering::AcqRel);
+                    if self.quiet_since.is_none() {
+                        self.tell_lost("the connection to the iPhone was lost");
+                    }
                 }
                 self.device = None;
                 (self.armed_at, self.shows) = (None, false);
