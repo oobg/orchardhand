@@ -110,6 +110,11 @@ pub trait Screen: Send + Sync + 'static {
     fn is_paused(&self) -> bool {
         false
     }
+    /// The size of the screen in pixels, when the video has more than the screen at its right
+    /// and lower edges.
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
     /// A PNG, for browsers that cannot show the video.
     fn still(&self) -> Option<Vec<u8>>;
     fn has_stills(&self) -> bool {
@@ -133,6 +138,10 @@ impl Screen for Film {
 
     fn is_paused(&self) -> bool {
         Film::is_paused(self)
+    }
+
+    fn size(&self) -> Option<(u32, u32)> {
+        Film::size(self)
     }
 
     fn still(&self) -> Option<Vec<u8>> {
@@ -740,7 +749,8 @@ async fn live(State(page): State<Page>, Extension(token): Extension<Token>) -> R
 }
 
 /// Every frame comes after a byte that says if it is a key frame, and its length
-/// in four bytes. A length of zero is a sign of life.
+/// in four bytes. A length of zero is a sign of life. After the byte 2 comes the size of the
+/// screen, which counts for all frames after it.
 async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> Response {
     let Some(screen) = page.screen.clone() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -757,6 +767,7 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
         let mut held = VecDeque::<VideoFrame>::new();
         let mut asked: Option<Instant> = None;
         let mut sent = Instant::now();
+        let mut size = None;
         loop {
             tokio::select! {
                 next = viewer.frames.recv() => match next {
@@ -777,6 +788,11 @@ async fn video(State(page): State<Page>, Extension(token): Extension<Token>) -> 
                     send(&mut to, &[0; 5]).await?;
                     sent = Instant::now();
                 }
+            }
+            if let Some(now) = screen.size().filter(|now| size != Some(*now)) {
+                let numbers = [now.0.to_be_bytes(), now.1.to_be_bytes()].concat();
+                send(&mut to, &[&[2, 0, 0, 0, 8], &*numbers].concat()).await?;
+                size = Some(now);
             }
             let fine = seen.borrow().fine;
             while let Some(next) = held.front()
