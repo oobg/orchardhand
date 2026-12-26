@@ -1297,10 +1297,17 @@ async fn null_is_the_same_as_leaving_something_out() {
     let text = json!({
         "text": "", "screen": null, "capture": null, "keyboard": null, "answer": null, "goal": null
     });
-    let refused = result(server.call("iphone_enter_text", text)).await;
+    let without = result(server.call("iphone_enter_text", json!({ "text": "" }))).await;
+    let with = result(server.call("iphone_enter_text", text)).await;
+    let report = &with["structuredContent"];
+    assert_eq!(report["outcome"], "not_sent", "{with}");
+    assert_eq!(report["detail"], without["structuredContent"]["detail"]);
     assert!(
-        detail(&refused).contains("this needs `screen`"),
-        "{refused}"
+        report["detail"]
+            .as_str()
+            .unwrap()
+            .contains("this needs `screen`"),
+        "{with}"
     );
 }
 
