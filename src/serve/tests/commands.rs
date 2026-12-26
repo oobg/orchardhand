@@ -88,8 +88,11 @@ pub(super) async fn both_having(
     let listener = Listener::open(&dir).unwrap();
     let answering = {
         let (desk, dir, address) = (desk.clone(), dir.clone(), address.clone());
-        let stop = server.stop.clone();
-        tokio::spawn(async move { commands::serve(listener, desk, &dir, address, stop).await })
+        let (feed, stop) = (server.feed.clone(), server.stop.clone());
+        let serving = async move {
+            commands::serve(listener, desk, feed, &dir, address, stop).await;
+        };
+        tokio::spawn(serving)
     };
     Both {
         server,
