@@ -28,7 +28,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, sleep, sleep_until, timeout},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use super::{
     access::{Access, Caller, DISCONNECTED, NO_PERMISSION, Need, TAKEN, Theirs, check_kept_out},
@@ -891,6 +891,7 @@ impl Desk {
                         looks: HashMap::new(),
                         must_look: HashSet::new(),
                         guiding: Guiding::default(),
+                        _hearing: None,
                         numbers: 0,
                         latest: None,
                         dead: false,
@@ -1203,6 +1204,8 @@ struct Worker<F> {
     /// Connections that left before they learned how their input ended.
     must_look: HashSet<String>,
     guiding: Guiding,
+    /// Ends what it allows when the iPhone tells of another app.
+    _hearing: Option<AbortOnDropHandle<()>>,
     numbers: u64,
     /// The only picture that the control module accepts.
     latest: Option<ShotId>,
@@ -1812,6 +1815,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let calls = Calls::default();
             let phone = Measured::new(phone, calls.clone());
             let control = Control::start(phone, self.limits.clone());
+            self._hearing = Some(self.guiding.follow(&self.switcher.memory));
             self.session = self.home.take().map(|(folder, address)| {
                 control.avoiding(zones::off_limits(folder.clone(), &address));
                 // Agents and commands use the same connection, so this hears both.
@@ -2851,7 +2855,8 @@ impl Hands<'_> {
             (Order::Open { app, .. }, _) => {
                 let mut launch = Launch {
                     app: opened.clone().unwrap_or(app),
-                    ready: then == Then::Picture,
+                    // From then on the iPhone tells when the owner leaves Settings.
+                    ready: then == Then::Picture || guided.is_some(),
                     link,
                     ..Launch::default()
                 };
@@ -3384,6 +3389,7 @@ mod tests {
             looks: HashMap::new(),
             must_look: HashSet::new(),
             guiding: Guiding::default(),
+            _hearing: None,
             numbers: 0,
             latest: None,
             dead: false,

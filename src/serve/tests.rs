@@ -2396,6 +2396,29 @@ async fn agents_get_nothing_of_settings_that_the_owner_opened() {
     }
 }
 
+/// The owner goes away and opens Settings again. Nobody asks for anything meanwhile.
+#[tokio::test]
+async fn settings_that_the_owner_opened_again_is_not_for_agents() {
+    let phone = Fake::default();
+    phone.tells();
+    let server = start(phone).await;
+    server.store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    server.phone.shows(settings_tree());
+    let open = json!({ "app": state::SETTINGS });
+    for between in [Front::Home, app_in_front(APP)] {
+        server.phone.show(app_in_front(APP));
+        let opened = server.outcome("iphone_open_app", open.clone()).await;
+        assert_eq!(opened.0, "sent");
+        sleep(Duration::from_millis(300)).await;
+        assert!(is_guided(&server).await);
+        server.phone.show(between);
+        sleep(Duration::from_millis(300)).await;
+        server.phone.show(app_in_front(state::SETTINGS));
+        sleep(Duration::from_millis(300)).await;
+        assert!(!is_guided(&server).await);
+    }
+}
+
 /// Settings comes to the front only after the server has asked what is there.
 async fn is_guided_soon(server: &Server) -> bool {
     tokio::time::sleep(Duration::from_secs(1)).await;

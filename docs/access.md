@@ -291,7 +291,12 @@ While it is on:
   after you ran `ohand give` while it was in front. The commands and MCP follow the same rule.
 - They can read it for 5 minutes after they opened it. To tap, to scroll or, over MCP, to leave it, they must have opened
   or read it in the last 30 seconds. When `ohand` sees that somebody types there, all of this ends at once. After `ohand give`,
-  everything works for 5 minutes. It also ends when you run `ohand take`, and as soon as `ohand` sees another app in front.
+  everything works for 5 minutes, but nothing is tapped or scrolled while you type. It also ends when you run `ohand take`.
+- All of it ends as soon as `ohand` sees another app or the Home Screen in front, or the iPhone tells that you went there.
+  Agents then have to open Settings again.
+- **The iPhone only tells that until about 30 seconds after the last request of an agent.** If you go away later than that
+  and open Settings again before `ohand` looks, the agent can still read, tap and scroll there until the 5 minutes are over. Run
+  `ohand take` first.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
