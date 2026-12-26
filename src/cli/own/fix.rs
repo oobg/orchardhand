@@ -178,10 +178,7 @@ impl Fix {
             return Ok(false);
         }
         // The question may have been there for a while.
-        if !old.is_saved(dir, name) {
-            return super::invalid("it was changed or removed in the meantime");
-        }
-        self.own.save(dir, name).map(|()| true)
+        self.own.replace(dir, name, Some(old)).map(|()| true)
     }
 }
 

@@ -165,6 +165,12 @@ pub fn needs_version(dir: &Path, name: &str, steps: &[String], went: Went) -> bo
     history::is_on(dir) && uses.needs_version(went, now())
 }
 
+/// Also held while saving or removing a preset, and before the times lock when
+/// recording or forgetting a preset's time. Never held while asking the iPhone or owner.
+pub(super) fn lock(dir: &Path) -> Result<fs::File> {
+    saved::lock(dir, FOLDER)
+}
+
 /// Not when the owner turned the history off, because this is one too. `version` is `None`
 /// when nobody knows it. `is_saved`: whether the preset still has these steps. If not, nothing
 /// is written, because the record is about the ones of now.
@@ -176,7 +182,7 @@ pub fn note(
     version: Option<&Version>,
     is_saved: impl FnOnce() -> bool,
 ) -> Result<()> {
-    let _lock = saved::lock(dir, FOLDER)?;
+    let _lock = lock(dir)?;
     match is_saved() {
         true => note_at(dir, name, steps, went, version, now()),
         false => Ok(()),
