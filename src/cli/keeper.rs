@@ -781,7 +781,7 @@ impl Keeper {
             };
             let telling = Telling::begin(&self.control, request);
             session.stop_with(Halt::default(), ending.clone());
-            let _running = is_login.then(|| self.logins.begin());
+            let _running = is_login.then(|| self.logins.begin(&self.screen));
             let mut working = std::pin::pin!(session.handle_asked(request, asked, &tell));
             let mut stopping = std::pin::pin!(async {
                 ending.cancelled().await;

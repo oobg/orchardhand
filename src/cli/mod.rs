@@ -9,6 +9,7 @@ pub(crate) mod arrivals;
 mod attested;
 pub mod calls;
 pub mod cause;
+pub mod checks;
 pub mod devices;
 pub mod for_agent;
 mod grid;
@@ -82,7 +83,10 @@ use crate::{
     vault::OnePassword,
 };
 use alias::{Alias, Aliases};
-use answer::{Answer, Ending, Go, Key, Keyboard, Noticed, Press, Request, Wait, Way, Why};
+use answer::{
+    Answer, Checked, Ending, Go, Key, Keyboard, Noticed, Press, Problem, Request, Unchecked, Wait,
+    Way, Why,
+};
 use grid::Grid;
 use points::{Points, Target};
 use reason::Code;
@@ -335,6 +339,9 @@ pub enum Command {
         /// Press Return after it, which sends it in most apps
         #[arg(long = "return")]
         submit: bool,
+        /// Only say whether it could begin now. 1Password is not asked, and nothing is typed
+        #[arg(long, conflicts_with = "submit")]
+        check: bool,
         /// Print JSON
         #[arg(long)]
         json: bool,
@@ -401,12 +408,15 @@ pub enum Command {
         /// this time, such as 30m, 12h or 1d
         #[arg(long, value_name = "TIME", requires = "name", value_parser = runs::duration)]
         once_per: Option<std::time::Duration>,
+        /// Only say what is wrong with the steps, as far as that is known before the first one. Nothing is sent
+        #[arg(long, conflicts_with_all = ["name", "once_per", "image"])]
+        check: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
         out: Out,
     },
-    /// Show how long the apps of the saved iPhone usually take
+    /// Show how long the apps of the saved iPhone usually take, and your presets and named runs
     Stats {
         #[command(subcommand)]
         action: Option<StatsAction>,
@@ -1069,6 +1079,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         Command::Tap { zone, .. } => zone.take(),
         _ => None,
     };
+    // The lines of a file of steps, for a check.
+    let mut lines = Vec::new();
     let (mut request, image, out) = match command {
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
@@ -1460,7 +1472,11 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
             (request, look.image, out)
         }
         Command::Run {
-            file, look, out, ..
+            file,
+            check,
+            look,
+            out,
+            ..
         } => {
             let mut places = None;
             let place = |name: &str| {
@@ -1477,7 +1493,8 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
                 let address = saved_or(find(given.clone())?)?;
                 Zones::load(&dir)?.bounds(&address, name)
             };
-            let (mut request, image) = batch(&file, look, place, zone)?;
+            let (each, mut request, image) = batch(&file, check, look, place, zone)?;
+            lines = each;
             use_aliases(&dir, &mut request)?;
             (request, image, out)
         }
@@ -1501,10 +1518,15 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
         }
     };
     let began = Instant::now();
-    let answer = match named {
+    let mut answer = match named {
         Some((name, once_per)) => run_named(&dir, &by, &request, &name, once_per).await,
         None => by.carry_out(&dir, &request, &|| {}).await,
     };
+    if let Ok(answer) = &mut answer
+        && let Some(check) = &mut answer.check
+    {
+        check.in_lines(&lines);
+    }
     let kind = history::kind(&request);
     let after = match &request {
         Request::Login { entry, .. } => {
@@ -1609,15 +1631,26 @@ fn show_times(dir: &Path, action: Option<StatsAction>, as_json: bool) -> Result<
         }
         None => {
             let apps = times::list(dir)?;
+            let tasks = times::tasks::list(dir, |name| own::steps_of(dir, name));
             if as_json {
-                println!("{}", json(&apps)?);
-            }
-            for app in apps.iter().filter(|_| !as_json) {
-                app.lines().for_each(|line| println!("{line}"));
+                #[derive(serde::Serialize)]
+                #[serde(untagged)]
+                enum Row<'a> {
+                    App(&'a times::App),
+                    Task(&'a times::tasks::Seen),
+                }
+                let apps = apps.iter().map(Row::App);
+                let rows: Vec<_> = apps.chain(tasks.iter().map(Row::Task)).collect();
+                println!("{}", json(&rows)?);
+            } else {
+                apps.iter()
+                    .flat_map(times::App::lines)
+                    .chain(tasks.iter().map(times::tasks::Seen::line))
+                    .for_each(|line| println!("{line}"));
             }
             if !times::is_on(dir) {
                 eprintln!("Measuring is off. `ohand stats on` turns it on.");
-            } else if apps.is_empty() {
+            } else if apps.is_empty() && tasks.is_empty() {
                 eprintln!("Nothing was measured yet.");
             }
         }
@@ -1635,8 +1668,10 @@ struct OnlyWaits {
 
 impl OnlyWaits {
     fn of(request: &Request) -> Option<Self> {
-        let Request::Batch { steps, show, .. } = request else {
-            return None;
+        let (steps, show) = match request {
+            Request::Batch { steps, show, .. } => (steps, *show),
+            Request::CheckRun { steps, .. } => (steps, false),
+            _ => return None,
         };
         let each = steps.iter().map(|step| match step {
             answer::Move::Wait { seconds } => Some(*seconds),
@@ -1645,28 +1680,47 @@ impl OnlyWaits {
         Some(Self {
             steps: steps.len(),
             seconds: each.sum::<Option<f64>>()?,
-            show: *show,
+            show,
         })
     }
 
-    /// With the limits of every run.
-    async fn wait(&self, began: &(dyn Fn() + Sync)) -> Answer {
-        let refused = |code, why: String| Answer::new(Ending::NotSent, Some(Why::new(code, why)));
+    /// What is wrong with the limits of every run.
+    fn problem(&self) -> Option<Why> {
         let (steps, most) = (Limits::default().batch_steps, session::batch_time());
         if self.steps > steps {
             let why = format!("a batch has between 1 and {steps} steps");
-            return refused(Code::Invalid, why);
+            return Some(Why::new(Code::Invalid, why));
         }
         if self.seconds > most.as_secs_f64() {
             let why = format!("a batch can take at most {} seconds", most.as_secs());
-            return refused(Code::Invalid, why);
+            return Some(Why::new(Code::Invalid, why));
+        }
+        None
+    }
+
+    fn check(&self) -> Answer {
+        let problem = self.problem().map(|why| Problem {
+            step: 1,
+            line: None,
+            why,
+        });
+        Answer::checked(Checked {
+            problems: problem.into_iter().collect(),
+            not_checked: Vec::new(),
+        })
+    }
+
+    async fn wait(&self, began: &(dyn Fn() + Sync)) -> Answer {
+        if let Some(why) = self.problem() {
+            return Answer::new(Ending::NotSent, Some(why));
         }
         began();
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs_f64(self.seconds)) => {}
             // Nothing was sent, so it can be repeated.
             _ = tokio::signal::ctrl_c() => {
-                return refused(Code::Stopped, "you stopped it".into());
+                let why = Why::new(Code::Stopped, "you stopped it");
+                return Answer::new(Ending::NotSent, Some(why));
             }
         }
         let mut answer = Answer::new(Ending::Ok, None);
@@ -1690,6 +1744,7 @@ impl By {
         began: &(dyn Fn() + Sync),
     ) -> Result<Answer> {
         match self {
+            Self::Itself(waits) if matches!(request, Request::CheckRun { .. }) => Ok(waits.check()),
             Self::Itself(waits) => Ok(waits.wait(began).await),
             Self::Iphone(address, None) => ask_since(dir, address, request, None, began).await,
             Self::Iphone(address, Some(waits)) => {
@@ -1713,8 +1768,13 @@ async fn run_named(
     name: &str,
     once_per: Option<std::time::Duration>,
 ) -> Result<Answer> {
+    // Without the iPhone, or before one more picture, there is only waiting.
+    let iphone = match by {
+        By::Iphone(address, None) => Some(address.clone()),
+        _ => None,
+    };
     let run = match Run::start(dir, None, name, once_per)? {
-        Ok(run) => Mutex::new(run),
+        Ok(run) => Mutex::new(run.timed_on(iphone)),
         Err(why) => return Ok(Answer::refused(request, why)),
     };
     let held = || run.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1817,7 +1877,7 @@ pub fn aliased(words: &[String], root: &clap::Command) -> Result<Command> {
 fn use_aliases(dir: &Path, request: &mut Request) -> Result<()> {
     let mut apps: Vec<&mut String> = match request {
         Request::Open { app, .. } | Request::Follow { app, .. } => vec![app],
-        Request::Batch { steps, .. } => {
+        Request::Batch { steps, .. } | Request::CheckRun { steps, .. } => {
             let each = steps.iter_mut().filter_map(|step| match step {
                 answer::Move::Open { app, .. } => Some(app),
                 _ => None,
@@ -2601,20 +2661,26 @@ fn permit() -> Result<()> {
         .map_err(|why| Error::Invalid(why.message))
 }
 
-/// The steps of a file. `place` finds what a saved place stands for.
+/// The steps of a file, and the line of each. `place` finds what a saved place stands for.
 fn batch(
     file: &Path,
+    check: bool,
     look: Look,
     place: impl FnMut(&str) -> Result<Spot>,
     zone: impl FnMut(&str) -> Result<Vec<Bounds>>,
-) -> Result<(Request, Option<PathBuf>)> {
-    let steps = script::steps(&read_file(file)?, place, zone)?;
-    let request = Request::Batch {
-        steps: steps.into_iter().map(|(_, step)| step).collect(),
-        capture: look.capture,
-        show: look.image.is_some(),
+) -> Result<(Vec<usize>, Request, Option<PathBuf>)> {
+    let steps = script::steps(&read_file(file)?, check, place, zone)?;
+    let (lines, steps) = steps.into_iter().unzip();
+    let capture = look.capture;
+    let request = match check {
+        true => Request::CheckRun { steps, capture },
+        false => Request::Batch {
+            steps,
+            capture,
+            show: look.image.is_some(),
+        },
     };
-    Ok((request, look.image))
+    Ok((lines, request, look.image))
 }
 
 type Asked = (Request, Option<PathBuf>, Out);
@@ -2850,6 +2916,7 @@ fn request(command: Command) -> Result<Asked> {
         Command::Login {
             entry,
             submit,
+            check,
             json,
         } => {
             // Without `--timing`, which would say how long the password is.
@@ -2857,7 +2924,11 @@ fn request(command: Command) -> Result<Asked> {
                 json,
                 ..Out::default()
             };
-            (Request::Login { entry, submit }, None, out)
+            let request = match check {
+                true => Request::CheckLogin { entry },
+                false => Request::Login { entry, submit },
+            };
+            (request, None, out)
         }
         Command::Open {
             app,
@@ -2894,11 +2965,15 @@ fn request(command: Command) -> Result<Asked> {
             (request, image, out)
         }
         Command::Run {
-            file, look, out, ..
+            file,
+            check,
+            look,
+            out,
+            ..
         } => {
             let no_place = |_: &str| Err(Error::Invalid("a place does not work here".into()));
             let no_zone = |_: &str| Err(Error::Invalid("a zone does not work here".into()));
-            let (request, image) = batch(&file, look, no_place, no_zone)?;
+            let (_, request, image) = batch(&file, check, look, no_place, no_zone)?;
             (request, image, out)
         }
         Command::Devices { .. }
@@ -3107,7 +3182,12 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
         }
         value.to_string()
     } else {
-        describe(&told_in(answer, Terminal::of_a_command().language()))
+        let language = Terminal::of_a_command().language();
+        let told = told_in(answer, language);
+        match &told.check {
+            Some(check) => describe_check(check, &told, language),
+            None => describe(&told),
+        }
     };
     // Standard output belongs to the picture then.
     if to_stdout {
@@ -3157,13 +3237,85 @@ fn forget_picture(file: &Path) -> bool {
 /// all other words stay.
 fn told_in(answer: &Answer, language: setup::words::Language) -> Answer {
     let mut answer = answer.clone();
-    if language == setup::words::Language::Korean
-        && let Some(why) = &mut answer.reason
-        && let Some(korean) = why::in_korean(&why.message)
-    {
-        why.message = korean;
+    if language != setup::words::Language::Korean {
+        return answer;
+    }
+    let mut texts: Vec<_> = answer
+        .reason
+        .iter_mut()
+        .map(|why| &mut why.message)
+        .collect();
+    if let Some(check) = &mut answer.check {
+        texts.extend(check.problems.iter_mut().map(|p| &mut p.why.message));
+        texts.extend(check.not_checked.iter_mut().map(|n| &mut n.message));
+    }
+    for text in texts {
+        if let Some(korean) = why::in_korean(text) {
+            *text = korean;
+        }
     }
     answer
+}
+
+/// A line for each problem, and one for steps in a row that nobody could check for the same
+/// reason. It never says that the steps will work.
+fn describe_check(check: &Checked, answer: &Answer, language: setup::words::Language) -> String {
+    use setup::words::Language;
+    let is_korean = language == Language::Korean;
+    let gap = plain::gap();
+    let count = check.problems.len();
+    let mut text = match (count, is_korean) {
+        (0, true) => format!("ok{gap}지금 알 수 있는 문제는 없습니다. 아무것도 보내지 않았습니다."),
+        (0, false) => format!("ok{gap}no problem is known now, and nothing was sent"),
+        (_, true) => format!("failed{gap}문제가 있는 단계: {count}개. 아무것도 보내지 않았습니다."),
+        (1, false) => format!("failed{gap}1 step has a problem, and nothing was sent"),
+        (_, false) => format!("failed{gap}{count} steps have a problem, and nothing was sent"),
+    };
+    let place = |from: (usize, Option<usize>), to: (usize, Option<usize>)| {
+        let numbers = |a: usize, b: usize| match a == b {
+            true => a.to_string(),
+            false => format!("{a}-{b}"),
+        };
+        let steps = numbers(from.0, to.0);
+        let lines = from.1.zip(to.1).map(|(a, b)| numbers(a, b));
+        match (lines, is_korean) {
+            (Some(lines), true) => format!("{steps}단계({lines}번째 줄)"),
+            (None, true) => format!("{steps}단계"),
+            (Some(lines), false) => format!("step {steps} (line {lines})"),
+            (None, false) => format!("step {steps}"),
+        }
+    };
+    for Problem { step, line, why } in &check.problems {
+        let at = place((*step, *line), (*step, *line));
+        text += &format!("\n{at}: {}: {}", why.code, why.message);
+    }
+    let same = |a: &Unchecked, b: &Unchecked| {
+        let follows = a.step.zip(b.step).is_some_and(|(a, b)| a + 1 == b);
+        follows && a.message == b.message
+    };
+    for row in check.not_checked.chunk_by(same) {
+        let (first, last) = (&row[0], &row[row.len() - 1]);
+        let at = first.step.zip(last.step);
+        let at = at.map(|(a, b)| format!(", {}", place((a, first.line), (b, last.line))));
+        let not_checked = if is_korean {
+            "확인하지 못함"
+        } else {
+            "not checked"
+        };
+        text += &format!(
+            "\n{not_checked}{}: {}",
+            at.unwrap_or_default(),
+            first.message
+        );
+    }
+    if let Some(next) = next_of(answer) {
+        text += &format!("\nNext: {}", cause::by_line(&next));
+    }
+    text += match is_korean {
+        true => "\n실제로 할 때는 처음부터 모두 다시 확인합니다.",
+        false => "\nThis is no promise. The real command checks everything again.",
+    };
+    text
 }
 
 pub(crate) fn describe(answer: &Answer) -> String {
@@ -3249,4 +3401,59 @@ fn show_timing(answer: &Answer, began: Instant) {
 fn show_total(began: Instant) {
     let ms = plain::right(began.elapsed().as_millis(), 8);
     eprintln!("{ms} ms{}total", plain::gap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{setup::words::Language, *};
+
+    #[test]
+    fn a_check_is_told_line_by_line_and_promises_nothing() {
+        let later = crate::control::Unsure::Later.as_str();
+        let unchecked = |step, message: &str| Unchecked {
+            step: Some(step),
+            line: None,
+            message: message.into(),
+        };
+        let mut check = Checked {
+            problems: vec![Problem {
+                step: 1,
+                line: None,
+                why: Why::new(Code::Protected, "the owner protects that app"),
+            }],
+            not_checked: vec![
+                unchecked(2, later),
+                unchecked(3, later),
+                unchecked(4, "a check takes no picture"),
+                unchecked(6, later),
+            ],
+        };
+        check.in_lines(&[1, 3, 4, 5, 6, 9]);
+        let told = |check: &Checked, language| {
+            let answer = Answer::checked(check.clone());
+            let told = told_in(&answer, language);
+            describe_check(told.check.as_ref().unwrap(), &told, language)
+        };
+        let english = told(&check, Language::English);
+        println!("{english}");
+        for line in [
+            "1 step has a problem, and nothing was sent",
+            "step 1 (line 1): protected: the owner protects that app",
+            "not checked, step 2-3 (line 3-4): an earlier step changes the screen first",
+            "not checked, step 4 (line 5): a check takes no picture",
+            "not checked, step 6 (line 9): an earlier step changes the screen first",
+            "This is no promise. The real command checks everything again.",
+        ] {
+            assert!(english.contains(line), "{line}");
+        }
+        let korean = told(&check, Language::Korean);
+        println!("{korean}");
+        assert!(korean.contains("2-3단계(3-4번째 줄): 앞 단계가 먼저 화면을 바꿉니다."));
+        assert!(!korean.contains(later), "{korean}");
+        check.problems.clear();
+        let good = told(&check, Language::English);
+        assert!(good.starts_with("ok"), "{good}");
+        assert!(good.contains("no problem is known now, and nothing was sent"));
+        assert!(!good.contains("Next:"), "{good}");
+    }
 }

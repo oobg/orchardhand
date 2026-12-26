@@ -129,6 +129,12 @@ impl<C: Connect> Worker<C> {
         (is_live && !matches!(heard.front, Front::Unclear(_))).then_some(heard)
     }
 
+    /// Whether the phone listens, but has not told anything yet.
+    pub(super) fn awaits_first_news(&mut self) -> bool {
+        let fronts = self.device.as_mut().and_then(Device::fronts);
+        fronts.is_some_and(|fronts| fronts.has_changed().is_ok() && fronts.borrow().is_none())
+    }
+
     /// Since when nothing on the screen has moved. `None` while it moves, and when
     /// nobody can tell.
     fn still_since(&mut self) -> Option<Instant> {

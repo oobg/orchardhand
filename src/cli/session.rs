@@ -5,6 +5,7 @@
 //! know: pausing, protected apps, and which picture the caller has seen.
 
 use std::{
+    collections::BTreeMap,
     pin::Pin,
     sync::Arc,
     time::{Duration, Instant},
@@ -16,14 +17,15 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use super::{
     SWIPE_SECONDS,
     answer::{
-        Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press, Request,
-        Step, Wait, Way, Why,
+        self, Answer, Ending, Glance, Go, Installed, Key, Keyboard, Move, Noticed, Path, Press,
+        Problem, Request, Step, Unchecked, Wait, Way, Why,
     },
     calls::{Calls, Measured},
+    checks::{self, Kind},
     devices::Found,
     labs::Used,
     links,
-    logins::{self, Went, screens},
+    logins::{self, Allowed, Went, screens},
     names, picture,
     reason::Code,
     rules::{NO_LINK, Policy, Rules},
@@ -40,11 +42,14 @@ use crate::{
         self, APPS_SILENT, Batch, BatchReport, Change, Connect, Control, Direction, Expect, Field,
         Front, Gate, Gesture, Halt, KeyPress, Launch, Limits, Link, Method, Moves, Next, Outcome,
         Reason, Report, RowReport, Say, Scroll, Shot, ShotId, SlideRead, Swipe, SwipeRead, Tap,
-        TapRead, TapRow, Target, TypeRead,
+        TapRead, TapRow, Target, TypeRead, Unsure,
         keys::Layout,
+        screen::Selector,
         tree::{Frame, Read, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot},
+    elements::{
+        self, Choice, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot,
+    },
     guide,
     phone::Point,
     serve::{
@@ -422,16 +427,24 @@ impl Session {
         }
         // The control module only knows that something stopped or refused it.
         let is_told = |r: &Why| r.code == "stopped" || r.code == "refused";
-        if answer.reason.as_ref().is_some_and(is_told)
+        let is_check = matches!(
+            request,
+            Request::CheckRun { .. } | Request::CheckLogin { .. }
+        );
+        if (is_check || answer.reason.as_ref().is_some_and(is_told))
             && let Err(why) = self.rules.permit()
         {
-            answer.reason = Some(why);
+            match is_check {
+                // Whatever it found is from before.
+                true => answer = Answer::refused(request, why),
+                false => answer.reason = Some(why),
+            }
         }
         self.steps.note(|trail| trail.command(request, &answer));
         answer.labs = self.labs.take();
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
-        if let Request::Login { .. } = request {
+        if let Request::Login { .. } | Request::CheckLogin { .. } = request {
             // One call for each key would say how long the password is.
             answer.timing.clear();
             answer.calls.clear();
@@ -449,6 +462,15 @@ impl Session {
         let always = request.only_locks();
         if !always {
             self.policy = Some(self.rules.permit()?);
+        }
+        // Before anything is looked up, also when that is refused then.
+        match request {
+            Request::CheckRun { .. } => checks::count(self.rules.folder(), Kind::Steps)?,
+            // The server has counted those of an agent.
+            Request::CheckLogin { .. } if self.login_for.is_none() => {
+                checks::count(self.rules.folder(), Kind::Login)?;
+            }
+            _ => {}
         }
         timer.time("connect", self.connected(always, say)).await?;
         #[cfg(test)]
@@ -525,6 +547,10 @@ impl Session {
                 }
             }
             Request::Login { entry, submit } => self.log_in(entry, *submit, timer).await,
+            Request::CheckRun { steps, capture } => {
+                self.check_run(steps, capture.as_deref(), timer).await
+            }
+            Request::CheckLogin { entry } => self.check_login(entry, timer).await,
             Request::SwipeRead {
                 way,
                 screen,
@@ -1710,6 +1736,13 @@ impl Session {
         Ok(seen)
     }
 
+    fn is_fresh(&self, seen: &Seen) -> Result<(), Why> {
+        match seen.is_used && seen.at.elapsed() > self.fresh {
+            true => Err(Why::from(&Reason::MayBeCovered)),
+            false => Ok(()),
+        }
+    }
+
     /// One picture is good for one input. For the next one, `ohand` takes another
     /// by itself, but only goes on if it looks like the one that the caller knows.
     /// Nobody gets to see it.
@@ -1722,9 +1755,7 @@ impl Session {
         if !seen.is_used {
             return self.still_permitted().map(|_| ());
         }
-        if seen.at.elapsed() > self.fresh {
-            return Err(Why::from(&Reason::MayBeCovered));
-        }
+        self.is_fresh(seen)?;
         let before = std::mem::take(&mut seen.png);
         let compared = async {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
@@ -1825,49 +1856,65 @@ impl Session {
         Ok(answer)
     }
 
-    /// Stops at the first step that fails or whose result is not certain.
-    async fn batch(
+    /// Everything about these steps that is checked before the first one goes out, for a run
+    /// and for a check. What is about the rules or the screen as a whole ends both.
+    async fn prepare(
         &mut self,
         moves: &[Move],
         capture: Option<&str>,
-        show: bool,
+        problems: &mut Problems,
         timer: &mut Timer,
-    ) -> Result<Answer, Why> {
-        // Before the first step goes out.
-        let named = moves.iter().filter_map(|step| match step {
-            Move::Open { app, .. } => Some(app.as_str()),
+    ) -> Result<Prepared, Why> {
+        let opened = moves.iter().enumerate().filter_map(|(i, step)| match step {
+            Move::Open { app, link } => Some((i, app, link.as_ref())),
             _ => None,
         });
-        let named: Vec<_> = named.collect();
+        let opened: Vec<_> = opened.collect();
         // What goes out is what was checked, not what came.
-        let links = moves.iter().filter_map(|step| match step {
-            Move::Open { app, link } => Some((app, link.as_ref())),
-            _ => None,
-        });
-        let checked = |(app, link): (&String, Option<&String>)| {
+        let mut links = Vec::with_capacity(opened.len());
+        for (i, app, link) in &opened {
             let link = link.map(|link| self.rules.check_link(app, link));
-            Ok(link.transpose()?.map(Checked::into_link))
-        };
-        let links = links.map(checked).collect::<Result<Vec<_>, Why>>()?;
-        let mut links = links.into_iter();
-        let mut found = match named[..] {
-            [] => Vec::new(),
-            // The next step would already press something in the wrong app.
-            _ => timer.time("find app", self.locate(&named, false)).await?,
+            let link = link.transpose().map(|link| link.map(Checked::into_link));
+            links.push(problems.of(*i, link)?.flatten());
         }
-        .into_iter();
+        let named: Vec<_> = opened.iter().map(|(_, app, _)| app.as_str()).collect();
+        let found = match problems {
+            _ if named.is_empty() => Vec::new(),
+            // The next step would already press something in the wrong app.
+            Problems::First => {
+                let found = timer.time("find app", self.locate(&named, false)).await?;
+                found.into_iter().map(|app| app.bundle_id).collect()
+            }
+            Problems::All(_) => {
+                let mut found = Vec::with_capacity(named.len());
+                for ((i, ..), name) in opened.iter().zip(&named) {
+                    let app = timer.time("find app", self.locate(&[name], false)).await;
+                    let app = problems.of(*i, app)?.and_then(|mut app| app.pop());
+                    found.push(app.map_or_else(|| NO_APP.into(), |app| app.bundle_id));
+                }
+                found
+            }
+        };
+        let (mut found, mut links) = (found.into_iter(), links.into_iter());
         let moves: Vec<Move> = moves
             .iter()
             .map(|step| match step {
                 Move::Open { .. } => Move::Open {
-                    app: found.next().map(|app| app.bundle_id).unwrap_or_default(),
+                    app: found.next().unwrap_or_default(),
                     link: links.next().flatten(),
                 },
                 step => step.clone(),
             })
             .collect();
-        let steps = moves.iter().map(step_of).collect::<Result<Vec<_>, _>>()?;
-        let (steps, whys): (Vec<_>, Vec<_>) = steps.into_iter().unzip();
+        let (mut steps, mut whys) = (Vec::new(), Vec::new());
+        for (i, step) in moves.iter().enumerate() {
+            let (step, why) = match problems.of(i, step_of(step))? {
+                Some(made) => made,
+                None => (stand_in(step), None),
+            };
+            steps.push(step);
+            whys.push(why);
+        }
         let recents = |step: &Move| matches!(step, Move::Go { to: Go::Recents });
         let touches = |step: &Move| {
             matches!(
@@ -1880,27 +1927,37 @@ impl Session {
                     | Move::Type { .. }
             )
         };
-        self.recheck_switcher(timer).await;
+        match problems {
+            Problems::First => self.recheck_switcher(timer).await,
+            // Waiting for that takes a picture.
+            Problems::All(_) => {}
+        }
         let switcher_from =
             match self.switcher.is_open() && !self.rules.permit()?.protected().is_empty() {
                 true => Some(0),
                 false => moves.iter().position(recents),
             };
         // Its cards stay on the screen for a moment after an app was opened.
-        if switcher_from.is_some_and(|first| moves[first..].iter().any(touches)) {
+        for (i, _) in moves
+            .iter()
+            .enumerate()
+            .skip(switcher_from.unwrap_or(moves.len()))
+            .filter(|(_, step)| touches(step))
+        {
             let mut why = Why::from(&Reason::AppSwitcher);
             why.message = SWITCHER.into();
-            return Err(why);
+            problems.of::<()>(i, Err(why))?;
         }
         // Opening an app needs no picture, and later steps then expect that app.
         let opens = matches!(moves.first(), Some(Move::Open { .. } | Move::Go { .. }));
         let by_name = capture.is_none() && is_by_name(&moves);
-        let seen = match self.last_picture(capture) {
+        let needs = || moves.iter().position(needs_picture).unwrap_or_default();
+        let mut seen = match self.last_picture(capture) {
             _ if by_name => None,
             Err(_) if opens && capture.is_none() => None,
-            seen => Some(seen?),
+            seen => problems.of(needs(), seen)?,
         };
-        let mut seen = seen;
+        let mut is_compared = true;
         if let Some(seen) = &mut seen {
             let points = moves.iter().map_while(|step| match step {
                 Move::Tap { x, y, .. }
@@ -1909,8 +1966,17 @@ impl Session {
                 } => Some(point(*x, *y)),
                 _ => None,
             });
-            let points = points.collect::<Result<Vec<_>, _>>()?;
-            self.compare(seen, points, timer).await?;
+            match problems {
+                Problems::First => {
+                    let points = points.collect::<Result<Vec<_>, _>>()?;
+                    self.compare(seen, points, timer).await?;
+                }
+                // Comparing takes another picture, and that one would count then.
+                Problems::All(_) => {
+                    is_compared = !seen.is_used;
+                    problems.of(needs(), self.is_fresh(seen))?;
+                }
+            }
         }
         let expect = match &seen {
             Some(seen) if !opens => Some(self.app_in(seen)?),
@@ -1921,14 +1987,14 @@ impl Session {
             _ => None,
         };
         // Before the first step goes out.
-        if misplaced(&moves, expect.as_ref()) {
-            return Err(Why::from(&Unclear::OtherApp));
+        for i in misplaced(&moves, expect.as_ref()) {
+            problems.of::<()>(i, Err(Why::from(&Unclear::OtherApp)))?;
         }
         let batch = Batch {
             expect,
             seen: seen.map(|seen| seen.shot),
             keep_out: self.still_permitted()?.protected(),
-            show: show && switcher_from.is_none(),
+            show: false,
             time: Some(batch_time()),
             steps,
             halt: self.halt.clone(),
@@ -1937,6 +2003,121 @@ impl Session {
                 rules: self.rules.clone(),
             })),
         };
+        Ok(Prepared {
+            moves,
+            batch,
+            whys,
+            may_show: switcher_from.is_none(),
+            is_compared,
+        })
+    }
+
+    /// What `prepare` and the control module say about these steps, and nothing is sent. The
+    /// run itself uses none of it.
+    async fn check_run(
+        &mut self,
+        moves: &[Move],
+        capture: Option<&str>,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let mut problems = Problems::All(BTreeMap::new());
+        let ready = self.prepare(moves, capture, &mut problems, timer).await?;
+        let Problems::All(mut problems) = problems else {
+            return Err(Why::new(Code::Refused, "nothing was checked"));
+        };
+        // A run would end before it looks.
+        let looks = problems.is_empty() && ready.is_compared;
+        let control = self.asking();
+        let checking = self.watched(control.check_batch(ready.batch, looks));
+        let (report, stopped) = timer.time("check", checking).await;
+        if let Some(why) = stopped {
+            return Err(why);
+        }
+        let report = report.map_err(|reason| Why::from(&reason))?;
+        for (i, reason) in &report.problems {
+            if problems.contains_key(i) {
+                continue;
+            }
+            let unclear = ready.whys.get(*i).and_then(Option::as_ref);
+            let why = match self.unclear(unclear, Some(reason)).await {
+                Some(unclear) => unclear?.0,
+                None => Why::from(reason),
+            };
+            problems.insert(*i, why);
+        }
+        let not_checked = report
+            .unsure
+            .iter()
+            .filter(|(i, _)| !problems.contains_key(i));
+        let not_checked = not_checked.map(|(i, why)| Unchecked {
+            step: Some(i + 1),
+            line: None,
+            message: match why {
+                Unsure::NotLooked if problems.is_empty() => NOT_COMPARED.into(),
+                why => why.as_str().into(),
+            },
+        });
+        let not_checked = not_checked.collect();
+        // The rules may have changed, and this says what is on the screen.
+        self.still_permitted()?;
+        let problems = problems.into_iter().map(|(i, why)| Problem {
+            step: i + 1,
+            line: None,
+            why,
+        });
+        Ok(Answer::checked(answer::Checked {
+            problems: problems.collect(),
+            not_checked,
+        }))
+    }
+
+    /// Why a tap by name found nothing, if that is why it ended. It says what is on the
+    /// screen, so it only comes back while the rules hold.
+    async fn unclear(
+        &self,
+        why: Option<&WhyNot>,
+        reason: Option<&Reason>,
+    ) -> Option<Result<(Why, Vec<Choice>), Why>> {
+        let is_unclear = matches!(reason, Some(Reason::NotPicked(_)));
+        let unclear = why?.take().filter(|_| is_unclear)?;
+        let may_say = match self.still_permitted() {
+            Ok(_) => self.front().await.map(|_| ()),
+            Err(why) => Err(why),
+        };
+        Some(may_say.map(|()| {
+            let why = Why {
+                message: unclear.in_batch(),
+                ..Why::from(&unclear)
+            };
+            match unclear {
+                Unclear::Ambiguous(several) => (why, several),
+                _ => (why, Vec::new()),
+            }
+        }))
+    }
+
+    /// Stops at the first step that fails or whose result is not certain.
+    async fn batch(
+        &mut self,
+        moves: &[Move],
+        capture: Option<&str>,
+        show: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        // Before the first step goes out.
+        let mut problems = Problems::First;
+        let ready = self.prepare(moves, capture, &mut problems, timer);
+        let Prepared {
+            moves,
+            batch,
+            whys,
+            may_show,
+            ..
+        } = ready.await?;
+        let batch = Batch {
+            show: show && may_show,
+            ..batch
+        };
         self.will_go(&moves)?;
         let before = self.under_switcher().await;
         let control = self.asking();
@@ -1944,30 +2125,14 @@ impl Session {
         let (mut report, mut stopped) = timer
             .time("input", self.watched(control.batch(batch)))
             .await;
-        let unclear = report.stopped.as_ref().and_then(|at| {
-            let is_unclear = matches!(at.report.reason, Some(Reason::NotPicked(_)));
-            whys.get(at.step)?.as_ref()?.take().filter(|_| is_unclear)
-        });
         let mut choices = Vec::new();
-        if let (Some(unclear), None) = (unclear, &stopped) {
-            // Says what is on the screen, so it only comes back while the rules hold.
-            let may_say = match self.still_permitted() {
-                Ok(_) => self.front().await.map(|_| ()),
-                Err(why) => Err(why),
-            };
-            stopped = Some(match may_say {
-                Err(why) => why,
-                Ok(()) => {
-                    let why = Why {
-                        message: unclear.in_batch(),
-                        ..Why::from(&unclear)
-                    };
-                    if let Unclear::Ambiguous(several) = unclear {
-                        choices = several;
-                    }
-                    why
-                }
-            });
+        if let (Some(at), None) = (&report.stopped, &stopped) {
+            let why = whys.get(at.step).and_then(Option::as_ref);
+            match self.unclear(why, at.report.reason.as_ref()).await {
+                None => {}
+                Some(Err(why)) => stopped = Some(why),
+                Some(Ok((why, several))) => (stopped, choices) = (Some(why), several),
+            }
         }
         if report.stopped.is_none() && self.has_left(&moves, &report.done, before) {
             // Without a picture of its own, a batch does not say what is in front.
@@ -2193,15 +2358,33 @@ impl Session {
         Ok(answer)
     }
 
-    /// Types the password of an entry into the app that the owner allowed it for. It is only
-    /// asked for once there is a field for it, and nothing here is tried twice.
-    async fn log_in(
+    /// Whether a login could begin now, up to where the vault would be asked. Nothing is
+    /// noted, so the login itself does all of this again.
+    async fn check_login(&mut self, entry: &str, timer: &mut Timer) -> Result<Answer, Why> {
+        let (allowed, unsure) = self.before_the_vault(entry, false, timer).await?;
+        logins::may_ask(self.rules.folder(), &allowed)?;
+        self.still_permitted()?;
+        let field = unsure.map(Unsure::as_str);
+        let not_checked = field.into_iter().chain([VAULT_NOT_ASKED]);
+        let not_checked = not_checked.map(|message| Unchecked {
+            step: None,
+            line: None,
+            message: message.into(),
+        });
+        Ok(Answer::checked(answer::Checked {
+            problems: Vec::new(),
+            not_checked: not_checked.collect(),
+        }))
+    }
+
+    /// Everything about a login that is checked before the vault is asked. Only one that is
+    /// `real` gets the iPhone ready for it.
+    async fn before_the_vault(
         &mut self,
         entry: &str,
-        submit: bool,
+        real: bool,
         timer: &mut Timer,
-    ) -> Result<Answer, Why> {
-        let program = self.vault.clone();
+    ) -> Result<(Allowed, Option<Unsure>), Why> {
         let dir = self.rules.folder().to_owned();
         let allowed = logins::find(&dir, entry, self.login_for.as_ref().map(|by| &by.agent))?;
         let by = self.login_for.as_ref().map(|by| by.agent.clone());
@@ -2217,7 +2400,9 @@ impl Session {
         {
             return Err(Why::new(Code::Protected, screens::CLOSED));
         }
-        self.recheck_switcher(timer).await;
+        if real {
+            self.recheck_switcher(timer).await;
+        }
         let front = self.front().await?;
         if front != Front::App(allowed.app.clone()) {
             return Err(match front {
@@ -2228,6 +2413,26 @@ impl Session {
                 ),
             });
         }
+        let expect = Expect::App(allowed.app.clone());
+        let unsure = match real {
+            true => self.control.password_field(expect).await.map(|()| None),
+            false => self.control.check_password_field(expect).await,
+        };
+        let unsure = unsure.map_err(|reason| Why::from(&reason))?;
+        Ok((allowed, unsure))
+    }
+
+    /// Types the password of an entry into the app that the owner allowed it for. It is only
+    /// asked for once there is a field for it, and nothing here is tried twice.
+    async fn log_in(
+        &mut self,
+        entry: &str,
+        submit: bool,
+        timer: &mut Timer,
+    ) -> Result<Answer, Why> {
+        let program = self.vault.clone();
+        let dir = self.rules.folder().to_owned();
+        let (allowed, _) = self.before_the_vault(entry, true, timer).await?;
         let expect = Expect::App(allowed.app.clone());
         // Asked again before the first key of every group.
         let (rules, before) = (self.rules.clone(), self.policy.clone());
@@ -2243,8 +2448,6 @@ impl Session {
             still.map_err(|why| why.message)?;
             logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
         });
-        let field = control.password_field(expect.clone()).await;
-        field.map_err(|reason| Why::from(&reason))?;
         let place = allowed.place();
         let ended = || Why::new(Code::Stopped, ENDED);
         if self.ending.is_cancelled() {
@@ -2271,6 +2474,7 @@ impl Session {
         }
         let unreadable = |e: crate::phone::Error| Why::new(Code::RulesUnreadable, e.to_string());
         // Before the first key, so that it also holds when this process ends halfway.
+        let by = self.login_for.as_ref().map(|by| by.agent.clone());
         let before = screens::close(&dir, &allowed.app, by.as_ref()).map_err(unreadable)?;
         // The owner may have taken it back meanwhile.
         if let Err(why) = logins::begin(&dir, &allowed) {
@@ -2622,17 +2826,6 @@ fn way_in(zones: &[Zone], way: Way, front: &Front) -> Result<Path, Why> {
 fn is_by_name(moves: &[Move]) -> bool {
     let is_wait = |step: &&Move| matches!(step, Move::Wait { .. });
     let first = moves.iter().find(|step| !is_wait(step));
-    let needs_picture = |step: &Move| {
-        matches!(
-            step,
-            Move::Tap { .. }
-                | Move::Swipe { .. }
-                | Move::Type {
-                    keyboard: Some(_),
-                    ..
-                }
-        )
-    };
     let is_named = |step: &Move| {
         matches!(
             step,
@@ -2640,6 +2833,75 @@ fn is_by_name(moves: &[Move]) -> bool {
         )
     };
     first.is_some_and(is_named) && !moves.iter().any(needs_picture)
+}
+
+fn needs_picture(step: &Move) -> bool {
+    matches!(
+        step,
+        Move::Tap { .. }
+            | Move::Swipe { .. }
+            | Move::Type {
+                keyboard: Some(_),
+                ..
+            }
+    )
+}
+
+/// Where the problem of a step goes.
+enum Problems {
+    /// It ends a run.
+    First,
+    /// A check goes on to the next step. Only the first one of each step counts.
+    All(BTreeMap<usize, Why>),
+}
+
+impl Problems {
+    fn of<T>(&mut self, step: usize, result: Result<T, Why>) -> Result<Option<T>, Why> {
+        match (self, result) {
+            (_, Ok(value)) => Ok(Some(value)),
+            (Self::First, Err(why)) => Err(why),
+            (Self::All(all), Err(why)) => {
+                all.entry(step).or_insert(why);
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Steps that can go to the control module.
+struct Prepared {
+    /// With the bundle IDs of the apps.
+    moves: Vec<Move>,
+    batch: Batch,
+    whys: Vec<Option<WhyNot>>,
+    /// Nothing in it opens the app switcher.
+    may_show: bool,
+    /// The last picture still counts as it is.
+    is_compared: bool,
+}
+
+/// For a check, in place of an app that was not found. It is never opened.
+pub(crate) const NO_APP: &str = "ohand.no.such.app";
+const NOT_COMPARED: &str =
+    "your last picture was used already, and only the run compares it with the screen";
+const VAULT_NOT_ASKED: &str =
+    "the vault was not asked, so nobody knows yet whether it gives the password";
+
+/// For a check, in place of a step that has a problem already. The steps after it are about
+/// the same then.
+fn stand_in(step: &Move) -> control::Step {
+    match step {
+        Move::Swipe { .. } => control::Step::Scroll {
+            direction: Direction::Down,
+            until: None,
+            max_steps: 1,
+        },
+        Move::Wait { .. } => control::Step::Pause(Duration::ZERO),
+        _ => control::Step::Tap {
+            target: Target::Element(Selector::name("-")),
+            press: control::Press::Once,
+        },
+    }
 }
 
 /// The second says why a tap by name chose nothing.
@@ -2735,27 +2997,34 @@ fn tap_of(wanted: Wanted, press: Press) -> Result<(control::Step, Option<WhyNot>
 }
 
 /// A place that cannot be there, because the steps before it open another app.
-fn misplaced(moves: &[Move], front: Option<&Expect>) -> bool {
+fn misplaced(moves: &[Move], front: Option<&Expect>) -> Vec<usize> {
     let mut app = match front {
         Some(Expect::App(app)) => Some(app),
         _ => None,
     };
-    moves.iter().any(|step| match step {
-        Move::Open { app: opened, .. } => {
-            app = Some(opened);
-            false
+    let mut found = Vec::new();
+    for (i, step) in moves.iter().enumerate() {
+        let spot = match step {
+            Move::Open { app: opened, .. } => {
+                app = Some(opened).filter(|opened| *opened != NO_APP);
+                continue;
+            }
+            Move::Go { .. } => {
+                app = None;
+                continue;
+            }
+            Move::TapSpot { spot, .. } => spot,
+            Move::TapInside { wanted, .. } => match wanted.what() {
+                Wanted::Spot(spot) => spot,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if app.is_some_and(|app| *app != spot.app) {
+            found.push(i);
         }
-        Move::Go { .. } => {
-            app = None;
-            false
-        }
-        Move::TapSpot { spot, .. } => app.is_some_and(|app| *app != spot.app),
-        Move::TapInside { wanted, .. } => match wanted.what() {
-            Wanted::Spot(spot) => app.is_some_and(|app| *app != spot.app),
-            _ => false,
-        },
-        _ => false,
-    })
+    }
+    found
 }
 
 /// Naming the keyboard also says that the field is not a password. Without it, the text

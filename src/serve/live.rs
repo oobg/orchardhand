@@ -255,6 +255,8 @@ impl Live {
             | Request::Read { .. }
             | Request::Choices { .. }
             | Request::Check { .. }
+            | Request::CheckRun { .. }
+            | Request::CheckLogin { .. }
             | Request::Glance { .. }
             | Request::Spot { .. } => event("input.other"),
         };
@@ -274,6 +276,7 @@ impl Live {
             | Order::Screenshot
             | Order::Read { .. }
             | Order::Choices { .. }
+            | Order::Check { .. }
             | Order::Draft => return None,
             Order::Tap { at, .. } => Event {
                 point: Some(Place {
@@ -360,7 +363,8 @@ impl Live {
                 (batch.outcome, why, batch.taken_over)
             }
             Answer::Failed(why) => (Outcome::NotSent, Some(why), false),
-            Answer::Status(..) | Answer::View(_) | Answer::Text(_) | Answer::Drafted(_) => return,
+            Answer::Status(..) | Answer::View(_) | Answer::Text(_) => return,
+            Answer::Checked(_) | Answer::Drafted(_) => return,
         };
         let is_cut = match answer {
             Answer::Batch(batch) => batch.stopped.is_some(),

@@ -31,6 +31,7 @@ use super::{
     session::shown,
     setup::words::Language,
     terminal::{is_yes, typed_lines},
+    times::tasks::{self, Began, Kind as Task},
     uses::{self, Doubt, Version, Went},
     why,
 };
@@ -131,6 +132,8 @@ pub struct Own {
     steps: Vec<Step>,
     /// Where it was loaded from. `None` for steps that are not saved.
     name: Option<String>,
+    /// See [`PATIENCE`].
+    patience: Duration,
 }
 
 #[derive(Parser)]
@@ -298,6 +301,7 @@ impl Own {
             by: None,
             steps,
             name: None,
+            patience: PATIENCE,
         })
     }
 
@@ -354,6 +358,11 @@ impl Own {
             name: Some(name.into()),
             ..own.made_by(saved.by)
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_for(self, patience: Duration) -> Self {
+        Self { patience, ..self }
     }
 
     pub(super) fn made_by(self, by: Option<By>) -> Self {
@@ -532,6 +541,12 @@ pub(super) fn is_offered(dir: &Path, name: &str, own: &Own) -> bool {
     !is_away(dir, name, own) && uses::doubt(dir, name, &own.lines).is_none()
 }
 
+/// What tells its steps from others. `None` without such a preset.
+pub fn steps_of(dir: &Path, name: &str) -> Option<String> {
+    let own = Own::load(dir, name).ok()?;
+    Some(uses::hash(&own.lines))
+}
+
 /// Adds how it went.
 fn about_with_uses(dir: &Path, (name, mut about): (String, String)) -> (String, String) {
     if let Ok(own) = Own::load(dir, &name) {
@@ -641,6 +656,7 @@ pub(super) fn delete(dir: &Path, name: &str) -> Result<()> {
     fs::remove_file(file(dir, name))
         .map_err(|e| Error::Invalid(format!("cannot remove it: {e}")))?;
     uses::forget(dir, name);
+    tasks::forget_preset(dir, name)?;
     // A new one with this name starts hidden.
     revealed::hide(dir, name)
 }
@@ -826,6 +842,8 @@ struct Running<'a> {
     timing: Vec<super::answer::Step>,
     /// The last reading before each step, for [`walk`].
     seen: Option<&'a mut Vec<walk::Seen>>,
+    /// How long a person took to answer.
+    asked: Duration,
 }
 
 /// Why it did not go on.
@@ -958,7 +976,7 @@ impl Running<'_> {
         };
         let sees = self.own.steps[first..at].iter();
         let sees: Vec<_> = sees.map(|see| written(see.wants().1)).collect();
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + self.own.patience;
         loop {
             let page = self.fits(first..=at, until).await?;
             let risk = page.risk(step);
@@ -974,7 +992,10 @@ impl Running<'_> {
                     .map(|text| written(&text.chars().take(MOST_QUOTED).collect::<String>()))
                     .collect();
                 let question = asked::tap(at + 1, self.own, &texts, person.language);
-                if !agrees(person, question).await {
+                let since = Instant::now();
+                let agrees = agrees(person, question).await;
+                self.asked += since.elapsed();
+                if !agrees {
                     return Err(self.refuse(at, Code::Stopped, "nobody agreed to it"));
                 }
             }
@@ -1008,25 +1029,34 @@ impl Running<'_> {
         let Step::Type { keyboard, .. } = &self.own.steps[at] else {
             return Err(Error::Invalid("this is no text".into()).into());
         };
-        self.fits(first..=at, Instant::now() + PATIENCE).await?;
-        // Typing relies on a picture. The screen has to fit after it too.
-        let picture = self.ask(&Request::Screen).await?;
-        if picture.outcome != Ending::Ok {
-            let why = picture.reason;
-            return Err(self.stop(at, Answer::new(Ending::NotSent, why)));
-        }
-        self.fits(first..=at, Instant::now()).await?;
-        let typing = Request::Type {
-            text: text.into(),
-            keyboard: Some(*keyboard),
-            keep_words: false,
-            capture: picture.capture,
-            show,
-        };
-        let answer = self.ask(&typing).await?;
-        match answer.outcome {
-            Ending::Sent => Ok(answer),
-            _ => Err(self.stop(at, answer)),
+        let until = Instant::now() + self.own.patience;
+        loop {
+            self.fits(first..=at, until).await?;
+            // Typing relies on a picture. The screen has to fit after it too.
+            let picture = self.ask(&Request::Screen).await?;
+            if picture.outcome != Ending::Ok {
+                let why = picture.reason;
+                return Err(self.stop(at, Answer::new(Ending::NotSent, why)));
+            }
+            self.fits(first..=at, Instant::now()).await?;
+            let typing = Request::Type {
+                text: text.into(),
+                keyboard: Some(*keyboard),
+                keep_words: false,
+                capture: picture.capture,
+                show,
+            };
+            let answer = self.ask(&typing).await?;
+            if answer.outcome == Ending::Sent {
+                return Ok(answer);
+            }
+            // Somebody else used the iPhone since the picture, and no key went out.
+            let is_old = answer.outcome == Ending::NotSent
+                && matches!(&answer.reason, Some(why) if why.code == Code::NoCapture.as_str());
+            if !is_old || Instant::now() >= until {
+                return Err(self.stop(at, answer));
+            }
+            sleep(PAUSE).await;
         }
     }
 }
@@ -1070,7 +1100,9 @@ async fn go_through(
         values,
         timing: Vec::new(),
         seen,
+        asked: Duration::ZERO,
     };
+    let (began, since) = (Began::now(address.clone()), Instant::now());
     let ended = match running.go(values, show, person).await {
         // An error does not say that some steps were done already.
         Err(Ended::Failed(error)) if running.has_sent => {
@@ -1082,6 +1114,15 @@ async fn go_through(
     match ended {
         Ended::Answered(answer) => {
             if let Some(name) = &own.name {
+                let took = since.elapsed().saturating_sub(running.asked);
+                // A walk reads more, so its time says nothing about the others.
+                if answer.outcome == Ending::Sent && running.seen.is_none() {
+                    let steps = uses::hash(&own.lines);
+                    let task = (Task::Preset, name.as_str());
+                    if let Err(why) = tasks::note(dir, task, Some(&steps), &began, took) {
+                        complain!("warning: a time of {name} is missing in `ohand stats`: {why}");
+                    }
+                }
                 running.note(name, &answer).await;
                 if let (Some(fix), Some(person)) = (running.fix, person) {
                     match fix.propose(dir, name, own, person).await {
@@ -1185,7 +1226,8 @@ impl Running<'_> {
         }
         if first < own.steps.len() {
             let end = own.steps.len() - 1;
-            self.fits(first..=end, Instant::now() + PATIENCE).await?;
+            self.fits(first..=end, Instant::now() + self.own.patience)
+                .await?;
             self.done = own.steps.len();
         }
         Ok(result)

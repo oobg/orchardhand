@@ -28,6 +28,10 @@ macro_rules! complain {
 #[path = "../tests/common/wait.rs"]
 mod wait;
 
+#[cfg(all(test, unix))]
+#[path = "../tests/common/program.rs"]
+mod program;
+
 mod aloud;
 pub mod app_link;
 pub mod bounded;
