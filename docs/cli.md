@@ -146,7 +146,8 @@ When `ohand key return` comes right after it, the field is read once more. If th
 address that a browser completes, Return is not pressed and the reason is `changed_since`. Look at a picture then, and
 repeat it if the field is right.
 An app may move the field meanwhile, for example to show a preview of a link. `type` goes on only when the moved field
-holds the text so far, and otherwise stops with `field_changed`.
+holds the text so far, and otherwise stops with `field_changed`. The same goes for a field without a name, as on many web
+pages. When it is still in the same place, one letter is enough, and else it takes three.
 
 | Result | Meaning |
 | --- | --- |
@@ -979,11 +980,13 @@ ohand do weather
 - Agents cannot use them through `ohand serve`.
 
 On a real iPhone, `maps` [showed the search](observations.md#a-link-in-a-named-app) three times out of three. Opening a page
-in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` was not tried.
+in Safari in the same way [did work](observations.md#opening-a-web-page) too. `weather` brought
+Weather to the front, once, and iOS asked for nothing.
 
 If iOS asks for the location, nothing is pressed. The answer is `ios_asks`, and you answer on the iPhone.
 
-There is no preset for a timer yet. The buttons and the way to set the time in the Clock app were not read on an iPhone yet.
+There is no preset for a timer. In the Clock app of a real iPhone, the wheels for hours, minutes and seconds had no name
+and no value, so `ohand` could not check which time it had set.
 
 ## Links
 
