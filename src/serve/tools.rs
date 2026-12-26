@@ -84,7 +84,7 @@ list can still be on the screen: then read all of it with iphone_read_screen. Th
 buttons. It is no capture, but with the number of that screen iphone_tap taps one of them by its name and \
 iphone_enter_text types. Prefer that to a picture. \
 `answer` can also be \"picture\", \"text\" as from iphone_read_screen, or \"nothing\", which is the fastest. `small` \
-gives a smaller picture, in which small text may be hard to read. When you know the screens, send several steps at once with \
+gives a smaller picture, which arrives faster, but small text may be hard to read. When you know the screens, send several steps at once with \
 iphone_batch. The user can take control at any time: the reason is then \"taken_over\", nothing \
 that waited is sent later, and only the user can return control. Wait for that with \
 iphone_wait_event instead of asking again and again. The user can also protect apps, and you only \
@@ -247,11 +247,10 @@ struct Tap {
     screen: Option<String>,
     #[serde(default)]
     press: Press,
-    /// What to show afterwards. The default is "picture".
+    /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
     answer: Option<Shows>,
-    /// For "choices": what you want to do next.
     #[serde(default)]
     #[schemars(length(max = 200))]
     goal: Option<String>,
@@ -259,7 +258,6 @@ struct Tap {
     #[serde(default = "yes")]
     #[schemars(skip)]
     show: bool,
-    /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
 }
@@ -329,15 +327,13 @@ struct Scroll {
     /// The number of your newest screenshot.
     #[schemars(required)]
     capture: Option<u64>,
-    /// What to show afterwards. The default is "picture".
+    /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
     answer: Option<Shows>,
-    /// For "choices": what you want to do next.
     #[serde(default)]
     #[schemars(length(max = 200))]
     goal: Option<String>,
-    /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
 }
@@ -401,7 +397,7 @@ struct Open {
     #[serde(default)]
     #[schemars(length(max = 2000))]
     link: Option<String>,
-    /// What to show afterwards. The default is "picture".
+    /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
     answer: Option<Shows>,
@@ -413,7 +409,6 @@ struct Open {
     #[serde(default = "yes")]
     #[schemars(skip)]
     show: bool,
-    /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
 }
@@ -445,15 +440,13 @@ struct Type {
     /// message field: for a search, an address or an unclear field, nothing is typed.
     #[serde(default)]
     keep_words: bool,
-    /// What to show afterwards. The default is "picture".
+    /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
     answer: Option<Shows>,
-    /// For "choices": what you want to do next.
     #[serde(default)]
     #[schemars(length(max = 200))]
     goal: Option<String>,
-    /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
 }
@@ -840,11 +833,10 @@ struct Batch {
     /// promise: a run checks everything again. Not with `name`.
     #[serde(default)]
     check: bool,
-    /// What to show at the end. The default is "picture".
+    /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
     answer: Option<Shows>,
-    /// For "choices": what you want to do next.
     #[serde(default)]
     #[schemars(length(max = 200))]
     goal: Option<String>,
@@ -852,7 +844,6 @@ struct Batch {
     #[serde(default = "yes")]
     #[schemars(skip)]
     show: bool,
-    /// A smaller picture, which arrives faster.
     #[serde(default)]
     small: bool,
 }
@@ -1170,7 +1161,7 @@ impl Tools {
                        read again right before the tap. If it says something else by then, nothing is \
                        tapped and the answer has the new screen. Nothing is tapped either unless \
                        exactly one thing has the name. The answer then lists those that have it, so that you can \
-                       choose one by its number. This also needs the permission to see the screen.",
+                       choose one by its number.",
         annotations(title = "Tap", read_only_hint = false, idempotent_hint = false)
     )]
     async fn iphone_tap(
