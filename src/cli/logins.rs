@@ -334,8 +334,8 @@ pub async fn allow(
         let state = store.read().map_err(|e| Error::Invalid(e.to_string()))?;
         let found = Agent::connected(&state, id).ok_or_else(|| {
             Error::Invalid(
-                "no agent is connected to this iPhone with this ID. --agent needs the ID and not \
-                 the name; `ohand connections` lists them"
+                "no agent is connected to this iPhone with this ID. --agent needs the ID, and not \
+                 the name or the number; `ohand connections` lists them"
                     .into(),
             )
         })?;

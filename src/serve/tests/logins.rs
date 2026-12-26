@@ -632,7 +632,7 @@ async fn allow_as(
 
 /// The agent of the server has the entry "Shop".
 async fn with_agent(vault: Arc<Pretend>) -> Both {
-    let both = ready(vault).await;
+    let both = ready_with(vault, patient()).await;
     let id = Some(&*both.server.id);
     allow_as(&both.dir, "Shop", id, || {}).await.unwrap();
     both
@@ -756,15 +756,16 @@ async fn an_agent_hears_the_same_however_the_last_try_went() {
     assert!(detail(&typed).contains("cannot be used now"), "{typed}");
 }
 
-/// Ends the login of an agent while the vault is asked, which answers a second later.
+/// Ends the login of an agent while the vault is asked, which answers right after that.
 async fn while_an_agent_is_asked(end: impl AsyncFnOnce(&Both)) -> Value {
-    let vault = Pretend::new(Duration::from_secs(1));
+    let vault = Pretend::asking();
     let both = with_agent(vault.clone()).await;
     let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
         wait_while!(!vault.asked.load(Ordering::SeqCst));
         end(&both).await;
+        vault.agree();
     });
-    sleep(Duration::from_millis(1500)).await;
+    wait_while!(both.desk.logins().is_running());
     assert!(both.server.phone.actions().is_empty());
     detail(&answer);
     answer
@@ -799,7 +800,7 @@ async fn an_agent_types_nothing_once_its_permission_has_ended() {
 #[tokio::test]
 async fn disconnecting_an_agent_ends_its_typing() {
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
-    slow_keys(&both.server.phone, Duration::from_millis(500));
+    slow_keys(&both.server.phone, KEY);
     let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
         in_use(&both.server.phone).await;
         let id = &both.server.id;
@@ -812,18 +813,18 @@ async fn disconnecting_an_agent_ends_its_typing() {
 
 #[tokio::test]
 async fn an_agent_that_leaves_ends_its_login_only_before_the_first_key() {
-    let vault = Pretend::new(Duration::from_secs(1));
+    let vault = Pretend::asking();
     let both = with_agent(vault.clone()).await;
     tokio::select! {
         _ = agent_logs_in(&both) => panic!("nobody agreed yet"),
         () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
     }
     wait_while!(both.desk.logins().is_running());
-    sleep(Duration::from_millis(1500)).await;
+    vault.agree();
     assert!(both.server.phone.actions().is_empty());
 
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
-    slow_keys(&both.server.phone, Duration::from_millis(100));
+    slow_keys(&both.server.phone, Duration::from_secs(1));
     tokio::select! {
         _ = agent_logs_in(&both) => panic!("it is too fast"),
         () = in_use(&both.server.phone) => {}
