@@ -5,9 +5,9 @@
 //! know: pausing, protected apps, and which picture the caller has seen.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -125,6 +125,8 @@ pub struct Session {
     pauses: Option<u64>,
     /// The rules when the current request began.
     policy: Option<Policy>,
+    /// The apps that the current request uses, as far as they are known.
+    uses: Uses,
     /// Ends a batch before its next step.
     halt: Halt,
     /// The last lists of what can be tapped.
@@ -272,6 +274,7 @@ impl Session {
             switcher,
             pauses: None,
             policy: None,
+            uses: Uses::default(),
             lists: Lists::default(),
             halt: Halt::default(),
             steps,
@@ -321,8 +324,9 @@ impl Session {
     /// Asks for all of the owner's rules again right before every input.
     fn asking(&self) -> Control {
         let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let uses = self.uses.clone();
         let may_begin = move || {
-            let still = still_permitted(&rules, before.as_ref());
+            let still = still_permitted(&rules, before.as_ref(), &uses);
             still.map(|_| ()).map_err(|why| why.message)
         };
         self.control.asking_first(may_begin)
@@ -421,6 +425,7 @@ impl Session {
     ) -> Result<Answer, Why> {
         request.check_size()?;
         let always = request.only_locks();
+        self.uses = Uses::default();
         if !always {
             self.policy = Some(self.rules.permit()?);
         }
@@ -709,7 +714,7 @@ impl Session {
     }
 
     fn still_permitted(&self) -> Result<Policy, Why> {
-        still_permitted(&self.rules, self.policy.as_ref())
+        still_permitted(&self.rules, self.policy.as_ref(), &self.uses)
     }
 
     fn allowed(&self, front: &Front) -> Result<(), Why> {
@@ -727,7 +732,11 @@ impl Session {
                     false => "the owner protects the app in front",
                 },
             )),
-            Front::App(_) | Front::Home | Front::Locked => Ok(()),
+            Front::App(id) => {
+                self.uses.add(id);
+                Ok(())
+            }
+            Front::Home | Front::Locked => Ok(()),
             Front::Hidden => Err(Why::new(
                 Code::AppHidden,
                 "this iPhone does not say which app is in front, so it could be a protected one. \
@@ -884,6 +893,9 @@ impl Session {
         let front = front.map_err(|r| Why::from(&r))?;
         if !is_guided(&policy, &front) {
             return Err(Why::new(Code::AppChanged, CHANGED_WHILE_READING));
+        }
+        if let Front::App(id) = &front {
+            self.uses.add(id);
         }
         let tap = TapRead {
             how: Read {
@@ -1796,6 +1808,11 @@ impl Session {
                 step => step.clone(),
             })
             .collect();
+        for step in &moves {
+            if let Move::Open { app, .. } = step {
+                self.uses.add(app);
+            }
+        }
         let (mut steps, mut whys) = (Vec::new(), Vec::new());
         for (i, step) in moves.iter().enumerate() {
             let (step, why) = match problems.of(i, step_of(step))? {
@@ -2094,6 +2111,7 @@ impl Session {
         if has_link && !policy.may_follow_links(bundle_id) {
             return Err(Why::new(Code::Protected, NO_LINK));
         }
+        self.uses.add(bundle_id);
         Ok(policy.protects(bundle_id))
     }
 
@@ -2200,12 +2218,14 @@ impl Session {
             link: Some(link),
             ..Launch::default()
         };
+        self.uses.add(app);
         self.seen = None;
         self.under_switcher().await;
         let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let uses = self.uses.clone();
         let (to, link) = (launch.app.clone(), launch.link.clone());
         let control = self.control.asking_first(move || {
-            let still = still_permitted(&rules, before.as_ref());
+            let still = still_permitted(&rules, before.as_ref(), &uses);
             let still = still.and_then(|_| rules.check_link(&to, link.as_deref().unwrap_or("")));
             still.map(|_| ()).map_err(|why| why.message)
         });
@@ -2304,6 +2324,7 @@ impl Session {
         let expect = Expect::App(allowed.app.clone());
         // Asked again before the first key of every group.
         let (rules, before) = (self.rules.clone(), self.policy.clone());
+        let uses = self.uses.clone();
         let (ending, folder, entry) = (self.ending.clone(), dir.clone(), allowed.clone());
         let may_go_on = self.login_for.as_ref().map(|by| by.may_go_on.clone());
         let goes_on = may_go_on.clone();
@@ -2312,7 +2333,7 @@ impl Session {
                 return Err(ENDED.into());
             }
             may_go_on.as_ref().map_or(Ok(()), |ask| ask())?;
-            let still = still_permitted(&rules, before.as_ref());
+            let still = still_permitted(&rules, before.as_ref(), &uses);
             still.map_err(|why| why.message)?;
             logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
         });
@@ -3018,13 +3039,38 @@ impl Gate for Links {
 }
 
 /// The rules, unless the owner made them stricter since the request began.
-fn still_permitted(rules: &Rules, before: Option<&Policy>) -> Result<Policy, Why> {
+fn still_permitted(rules: &Rules, before: Option<&Policy>, uses: &Uses) -> Result<Policy, Why> {
     let now = rules.permit()?;
     match before {
         Some(before) if now.protects_more_than(before) => Err(Why::new(
             Code::Protected,
-            "the owner protected another app meanwhile. Look again before you go on",
+            match uses.any_closed(before, &now) {
+                true => "the owner protected an app that this uses. Look again before you go on",
+                false => "the owner protected another app meanwhile. Look again before you go on",
+            },
         )),
         _ => Ok(now),
+    }
+}
+
+/// The bundle IDs of the apps that one request uses.
+#[derive(Clone, Default)]
+struct Uses(Arc<Mutex<BTreeSet<String>>>);
+
+impl Uses {
+    fn apps(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, bundle_id: &str) {
+        self.apps().insert(bundle_id.into());
+    }
+
+    /// Whether the owner made the rules for one of them stricter.
+    fn any_closed(&self, before: &Policy, now: &Policy) -> bool {
+        let is_closed = |id: &String| {
+            now.protects(id) && !before.protects(id) || !now.may_open(id) && before.may_open(id)
+        };
+        self.apps().iter().any(is_closed)
     }
 }

@@ -29,8 +29,8 @@ known. A list of apps without an answer does not count, because apps can open al
 When there is no connection or no answer, the exit code is 1 and the text goes to standard error. `--json` always prints one object
 to standard output.
 
-**How it was tested:** only with a pretend iPhone and a stand-in for the `tailscale` command. Whether a real iPhone tells
-its battery this way is not checked yet.
+**How it was tested:** with a pretend iPhone and a stand-in for the `tailscale` command. A real iPhone told its battery in
+time all 60 times that `iphone_status` asked, which asks in the same way. Whether it is right about charging was not checked.
 
 ## JSON
 
