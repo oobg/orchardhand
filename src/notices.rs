@@ -188,6 +188,7 @@ struct Senses {
     /// Whether these are so now, as far as a live source told.
     is_locked: bool,
     is_lost: bool,
+    is_held_up: bool,
     /// What is in front, as far as anybody knows.
     side: Option<Side>,
 }
@@ -393,6 +394,9 @@ const UNREADABLE: &str = "ohand cannot read who has control";
 const NOT_ALL_THE_TIME: &str = "ohand did not hear from the iPhone all the time";
 const ONLY_READ: &str = "ohand only notices this when something reads the screen";
 pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not open all the time";
+/// It is no loss, because the iPhone answers.
+pub(crate) const HELD_UP: &str = "the iPhone answers, but there is no connection to it for more than 10 \
+                                  seconds. It may be locked";
 const STOPPING: &str = "ohand is stopping";
 
 /// Passes notices on. Whoever listens too slowly loses some, and never holds up
@@ -404,6 +408,10 @@ pub struct Feed {
     senses: Arc<Mutex<Senses>>,
     last: Arc<Mutex<u64>>,
     out: broadcast::Sender<Notice>,
+    /// The same for the hooks, in two parts. What often happens on the screen leaves the
+    /// others their room.
+    rare: broadcast::Sender<Notice>,
+    often: broadcast::Sender<Notice>,
     stop: CancellationToken,
 }
 
@@ -416,6 +424,8 @@ impl Feed {
             senses: Arc::default(),
             last: Arc::default(),
             out: broadcast::Sender::new(KEPT),
+            rare: broadcast::Sender::new(KEPT),
+            often: broadcast::Sender::new(KEPT),
             stop,
         }
     }
@@ -479,8 +489,30 @@ impl Feed {
         self.senses().is_lost = is_lost;
     }
 
+    /// The iPhone answers, but lets nobody in, such as while it is locked.
+    pub(crate) fn is_held_up(&self, is_held_up: bool) {
+        self.senses().is_held_up = is_held_up;
+    }
+
+    /// Whoever waits for the loss of the connection gets an answer now.
+    pub(crate) fn is_gone(&self) -> bool {
+        let senses = self.senses();
+        senses.is_lost || senses.is_held_up
+    }
+
+    /// Whether nobody can tell for as long as that stays so.
+    fn cannot_tell(&self, kind: Kind) -> bool {
+        kind == Kind::Lost && self.senses().is_held_up
+    }
+
     pub fn listen(&self) -> broadcast::Receiver<Notice> {
         self.out.subscribe()
+    }
+
+    /// What happens on the screen comes from the second one, and everything else from the
+    /// first.
+    pub(crate) fn listen_for_hooks(&self) -> [broadcast::Receiver<Notice>; 2] {
+        [&self.rare, &self.often].map(broadcast::Sender::subscribe)
     }
 
     #[cfg(test)]
@@ -531,7 +563,12 @@ impl Feed {
             takes: None,
         };
         fill(&mut notice);
+        let for_hooks = match kind.is_about_the_screen() {
+            true => &self.often,
+            false => &self.rare,
+        };
         // Without listeners nobody needs it.
+        let _ = for_hooks.send(notice.clone());
         let _ = self.out.send(notice);
     }
 
@@ -622,6 +659,7 @@ impl Feed {
         let before = match self.is_so(kind) {
             Ok(Some((true, _))) => return Waited::Already,
             Err(why) => return Waited::Unknown(why),
+            Ok(_) if self.cannot_tell(kind) => return Waited::Unknown(HELD_UP),
             Ok(before) => before,
         };
         // For what happens on the screen of such an app, silence is no answer.
@@ -661,6 +699,9 @@ impl Feed {
         let is_so = async {
             loop {
                 sleep(LOOK_AGAIN).await;
+                if self.cannot_tell(kind) {
+                    return Waited::Unknown(HELD_UP);
+                }
                 if let Ok(Some((true, _))) = self.is_so(kind) {
                     is_seen.store(true, Ordering::Relaxed);
                     // On a busy computer this look can be before the one that tells.

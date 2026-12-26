@@ -4,9 +4,9 @@ use super::*;
 use crate::{
     app_link::{self, Allowed},
     cli::{
-        answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait},
+        answer::{Answer as Told, Ending, Go, Key, Move as Step, Press, Request, Wait, Way},
         devices::Found,
-        keeper, links, notes, own, revealed,
+        history, keeper, links, notes, own, revealed,
         saved::{self, Address},
         session::Session,
         setup::words::Language,
@@ -693,6 +693,43 @@ async fn an_agent_drafts_only_what_it_did_itself() {
     handover::give(store).unwrap();
     let (said, is_made) = both.drafts(one, "other").await;
     assert!(!is_made && said.contains(none), "{said}");
+}
+
+#[tokio::test]
+async fn an_agent_hears_once_that_it_did_the_same_three_times() {
+    let both = both(with_a_person()).await;
+    let one = &both.server.tokens;
+    let (_, two) = connect(
+        &both.server.store,
+        Rights::ALL,
+        &both.server.site.resource(),
+    );
+    let does = async |who: &Tokens| {
+        both.does(who, "Mina Park").await;
+        let call = |tool, arguments| both.server.call_as(Some(&who.access), tool, arguments);
+        let read = call("iphone_read_screen", json!({}));
+        let screen = screen_of(&result(read).await);
+        let tap = json!({ "name": "Mina Park", "screen": screen, "answer": "nothing" });
+        let done = result(call("iphone_tap", tap)).await;
+        assert_eq!(done["structuredContent"]["outcome"], "sent", "{done}");
+        done["structuredContent"].to_string()
+    };
+    for (who, count) in [(one, 1), (one, 2), (&two, 1), (one, 3), (one, 4), (&two, 2)] {
+        let said = does(who).await;
+        // What another agent did in between does not count, and does not undo it either.
+        assert_eq!(
+            said.contains("steps 3 times"),
+            count == 3,
+            "{count}: {said}"
+        );
+        assert!(!said.contains("Mina"), "{said}");
+    }
+    // While the history is off, nothing counts for agents either.
+    history::switch(&both.dir, false).unwrap();
+    for _ in 0..4 {
+        assert!(!does(&two).await.contains("these same steps"));
+    }
+    assert!(skill::list(&both.dir).is_empty());
 }
 
 #[tokio::test]
@@ -2527,6 +2564,62 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
     both.server.store.update(protect).unwrap();
     let hidden = status().await;
     assert!(!hidden.to_string().contains("orchard"), "{hidden}");
+}
+
+/// The same rules as without a server, see [`crate::serve::guiding`].
+#[tokio::test]
+async fn commands_open_read_tap_and_scroll_settings_while_the_server_runs() {
+    let phone = Fake::default();
+    phone.shows(settings_tree());
+    let both = both(phone).await;
+    let store = &both.server.store;
+    store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let open = Request::Open {
+        app: state::SETTINGS.into(),
+        show: false,
+    };
+    assert_eq!(both.ask(open.clone()).await.outcome, Ending::Sent);
+    let read = async || both.ask(self::read(false, false)).await;
+    // More than once, because no tap ends it.
+    for _ in 0..2 {
+        let text = read().await.text.expect("the rows that are known");
+        assert!(text.contains("General") && !text.contains("Somebody"));
+        let tapped = both.ask(named("General", Some(&number(&text)))).await;
+        assert_eq!(tapped.outcome, Ending::Sent, "{:?}", tapped.reason);
+    }
+    let mut last = number(&read().await.text.unwrap());
+    for _ in 0..2 {
+        let scroll = Request::SwipeRead {
+            way: Way::Down,
+            screen: last,
+            show: false,
+            read: true,
+        };
+        let scrolled = both.ask(scroll).await;
+        assert_eq!(scrolled.outcome, Ending::Sent, "{:?}", scrolled.reason);
+        let text = scrolled.screen.expect("the rows that are known");
+        assert!(text.contains("General") && !text.contains("Somebody"));
+        last = number(&text);
+    }
+
+    // An agent did not open it.
+    let refused = both.server.call("iphone_read_screen", json!({}));
+    assert_eq!(result(refused).await["isError"], true);
+    assert!(read().await.text.is_some());
+
+    // The owner gave control back in it.
+    store.update(|s| s.take()).unwrap();
+    assert_eq!(read().await.outcome, Ending::Failed);
+    store.update(|s| s.give()).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    let text = read().await.text.expect("the owner gave control back");
+    let tapped = both.ask(named("General", Some(&number(&text)))).await;
+    assert_eq!(tapped.outcome, Ending::Sent, "{:?}", tapped.reason);
+
+    // Any other input leaves it.
+    assert_eq!(both.ask(home()).await.outcome, Ending::Sent);
+    both.server.phone.show(app_in_front(state::SETTINGS));
+    assert_eq!(read().await.outcome, Ending::Failed);
 }
 
 /// The owner sees the same, and the page asks the iPhone for nothing.

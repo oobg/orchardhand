@@ -83,6 +83,8 @@ const READ_BEFORE: Duration = Duration::from_secs(10);
 /// One scroll step, as positions down the screen. It ends with a pause, so the
 /// list stops with the finger instead of gliding on.
 const SWIPE: (f64, f64) = (0.70, 0.35);
+/// How far lower or higher a swipe may begin when it may not begin just anywhere.
+const SWIPE_SHIFTS: [f64; 4] = [0.0, 0.04, 0.08, 0.12];
 const SWIPE_FRAMES: u32 = 24;
 const SWIPE_FRAME: Duration = Duration::from_millis(16);
 /// How far apart two fingers can be, as a part of the width.
@@ -1172,8 +1174,8 @@ impl<C: Connect> Worker<C> {
                 self.tracks = tracks;
                 Box::pin(self.tap_row(row, pick, tx)).await;
             }
-            Ask::SwipeRead(swipe, tx) => {
-                let result = self.swipe_read(swipe).await;
+            Ask::SwipeRead(swipe, may_start, tx) => {
+                let result = self.swipe_read(swipe, may_start).await;
                 self.finish(result, tx).await;
             }
             Ask::TypeRead(typed, tx) => {

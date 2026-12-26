@@ -52,13 +52,14 @@ use crate::{
     },
     ending::asked_to_end,
     hooks,
-    notices::{self, Feed},
+    notices::{self, Feed, HELD_UP},
     phone::{Error, Result},
     serve::{
         broken,
         desk::{self, Login, Logins},
+        guiding::Guiding,
         handover,
-        state::Store,
+        state::{SETTINGS, Store},
     },
     vault::{OnePassword, Vault},
 };
@@ -90,6 +91,8 @@ pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// How long somebody who stopped a request waits to hear whether it had begun.
 const STOPPED: Duration = Duration::from_secs(1);
+/// How often it looks whether it can end by now.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// How often whoever follows the screen looks for a process with the connection.
 const FOLLOW_AGAIN: Duration = Duration::from_millis(500);
 /// After so long without an answer or a word, the way to the iPhone may be why.
@@ -260,12 +263,14 @@ async fn keep_all<C: Connect>(
         services,
         rules,
         steps: session.steps(),
+        guiding: session.guiding(),
         session: Mutex::new(session),
         inputs: Mutex::new(()),
         logins,
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
+        awaiting: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
         working: AtomicUsize::new(0),
         patience,
@@ -295,8 +300,8 @@ async fn keep_all<C: Connect>(
         // Now and then, look whether the connection is still there.
         let now = Instant::now();
         let wake = (*keeper.last_used() + limit).min(now + IDLE_OFFLINE / 2);
-        // It may be over while a client is still there.
-        let wake = wake.max(now + POLL);
+        // It may be over while something else still keeps this process. That takes a while.
+        let wake = if wake > now { wake } else { now + LOOK_AGAIN };
         tokio::select! {
             client = listener.accept() => {
                 let keeper = keeper.clone();
@@ -362,6 +367,7 @@ struct Keeper {
     rules: Rules,
     session: Mutex<Session>,
     steps: Steps,
+    guiding: Guiding,
     /// Held by a request that the owner can end by taking control. Turning the
     /// screen off is none.
     inputs: Mutex<()>,
@@ -373,6 +379,8 @@ struct Keeper {
     holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
+    /// How many of them wait for the loss of the connection.
+    awaiting: AtomicUsize,
     /// The failure in a row that was remembered last.
     noted: AtomicU32,
     /// How many clients wait for the answer to a request.
@@ -410,9 +418,10 @@ impl Keeper {
         matches!(self.control.link(), Link::Down { .. })
     }
 
-    /// The connection broke, and nobody was told yet that it is lost.
+    /// The connection broke, and not everybody was told yet what became of it.
     fn is_breaking(&self) -> bool {
-        self.is_offline() && self.feed.may_be_lost()
+        let is_awaited = self.awaiting.load(Ordering::SeqCst) > 0;
+        self.is_offline() && (self.feed.may_be_lost() || is_awaited && self.feed.is_gone())
     }
 
     /// When the last command came or left.
@@ -483,6 +492,7 @@ impl Keeper {
                 continue;
             };
             if self.stopped_for() != Some(takes) {
+                self.guiding.end();
                 let let_go = self.let_go(!handed_over);
                 handed_over = true;
                 match timeout(LETTING_GO, let_go).await {
@@ -492,6 +502,10 @@ impl Keeper {
             }
             if !taken && std::mem::take(&mut handed_over) {
                 self.control.hand_back();
+                let rules = self.rules.permit();
+                if rules.is_ok_and(|r| r.protects(SETTINGS) && r.may_open(SETTINGS)) {
+                    self.guiding.given(takes, &self.control);
+                }
             }
         }
     }
@@ -593,6 +607,8 @@ impl Keeper {
             }
             ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
             ToKeeper::Await { event, millis, .. } => {
+                let is_for_the_loss = event == notices::Kind::Lost;
+                let _awaiting = is_for_the_loss.then(|| Counted::new(&self.awaiting));
                 return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
             ToKeeper::Work { request, asked, .. } => {
@@ -1519,6 +1535,10 @@ pub async fn wait_for_event(
                     notices::Outcome::Came | notices::Outcome::Already => return Ok(told),
                     notices::Outcome::TimedOut if !has_gap => return Ok(told),
                     notices::Outcome::Unknown if Instant::now() >= until => return Ok(told),
+                    // That can stay so for long, and somebody has to do something.
+                    notices::Outcome::Unknown if told.reason.as_deref() == Some(HELD_UP) => {
+                        return Ok(told);
+                    }
                     _ => {}
                 },
                 Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),
