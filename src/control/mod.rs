@@ -642,6 +642,9 @@ pub enum Reason {
     AppHidden,
     #[error("sent, but nobody could check which app was in front")]
     AppNotChecked,
+    /// The tap went out. [`Report::front`] says what is in front.
+    #[error("the tap went out, and another app is in front now")]
+    OtherApp,
     #[error("the iPhone is answering too slowly to send an input safely")]
     TooSlow,
     /// Nothing went out, or only the first tap: the outcome says which.

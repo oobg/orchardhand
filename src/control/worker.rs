@@ -3011,11 +3011,30 @@ impl<C: Connect> Worker<C> {
                     .await?;
             }
         }
-        if matches!(after, After::Nothing | After::Change) {
-            return self.follow_alone(watched, after).await;
+        let mut report = if matches!(after, After::Nothing | After::Change) {
+            self.follow_alone(watched, after).await?
+        } else {
+            self.follow(watched, None);
+            self.aftermath(expect, before, after).await?
+        };
+        // A quick answer may already be available. Do not wait for one or guess
+        // why the app changed.
+        if report.outcome == Outcome::Sent && matches!(expect, Expect::App(_)) {
+            let answer = self.checking.as_ref().map(|(_, answer)| answer.borrow());
+            let front = report
+                .front
+                .as_ref()
+                .or_else(|| answer.as_deref()?.as_ref()?.as_ref().ok());
+            if let Some(front @ Front::App(_)) = front
+                && !is_expected(front, expect)
+            {
+                self.last_app = None;
+                report.front = Some(front.clone());
+                report.front_changed = Some(true);
+                report.reason.get_or_insert(Reason::OtherApp);
+            }
         }
-        self.follow(watched, None);
-        self.aftermath(expect, before, after).await
+        Ok(report)
     }
 
     /// Find one element on a screen read just now.
