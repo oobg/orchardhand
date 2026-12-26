@@ -12,8 +12,8 @@ use tokio::sync::watch;
 
 use crate::{
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input, Launch,
-        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, Fronts, Heard, Input,
+        Launch, Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
         tree::{Orientation, RawElement, RawTree, Unread},
         watching::{Film, VideoFrame, Viewer},
     },
@@ -118,6 +118,9 @@ struct State {
     version: Option<String>,
     /// How often it was asked for its apps.
     listings: usize,
+    /// What the Home Screen calls some apps, by bundle ID. `None`: it does not say.
+    at_home: Option<Vec<(&'static str, &'static str)>>,
+    asked_at_home: usize,
     connections: usize,
     power: Power,
     looks: usize,
@@ -195,6 +198,8 @@ impl Default for Fake {
             dotted: false,
             version: None,
             listings: 0,
+            at_home: Some(Vec::new()),
+            asked_at_home: 0,
             connections: 0,
             power: Power::default(),
             looks: 0,
@@ -330,6 +335,16 @@ impl Fake {
     /// the iPhone refuses to open that.
     pub fn has_an_app_with_a_dot(&self) {
         self.state().dotted = true;
+    }
+
+    /// What the Home Screen calls some apps, by bundle ID. `None`: it never answers that.
+    pub fn calls_at_home(&self, names: Option<Vec<(&'static str, &'static str)>>) {
+        self.state().at_home = names;
+    }
+
+    /// How often it was asked for that.
+    pub fn asked_at_home(&self) -> usize {
+        self.state().asked_at_home
     }
 
     /// How often it was asked for its apps.
@@ -722,6 +737,21 @@ impl Device for Fake {
                 std::future::pending::<()>().await;
             }
             Ok(apps)
+        })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        self.state().asked_at_home += 1;
+        let names = self.state().at_home.clone();
+        Box::pin(async move {
+            let Some(names) = names else {
+                return std::future::pending().await;
+            };
+            let named = |(id, name): (&str, &str)| AtHome {
+                bundle_id: id.into(),
+                name: name.into(),
+            };
+            names.into_iter().map(named).collect()
         })
     }
 

@@ -367,12 +367,22 @@ pub const MORE: &[More] = &[
         ..NONE
     },
     More {
+        command: "net report",
+        notes: &[
+            "Uses the last recording. Only taps by ohand in Safari are known. Add any missing steps.",
+            "Read it before sharing. Names of servers and fields can still be private.",
+        ],
+        examples: &["ohand net report"],
+        ..NONE
+    },
+    More {
         command: "net save",
         notes: &[
             "Saves the last recording without cookies, values, the title of the page and unknown parts of paths. Only you can read the file, and it stays until you delete it.",
             "Names of fields can still be private, so read the file before you pass it on.",
         ],
         examples: &[
+            "ohand net save bug.md",
             "ohand net save bug.html",
             "ohand net save bug.har",
             "ohand net save before.json",

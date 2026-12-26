@@ -20,8 +20,8 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
-        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
+        App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
+        Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
@@ -97,6 +97,11 @@ pub struct Phone {
     pub launched: Vec<String>,
     /// Names of more apps that are installed.
     pub others: Vec<String>,
+    /// What the Home Screen calls some apps, by bundle ID.
+    pub at_home: Vec<(String, String)>,
+    /// How often it was asked for that.
+    pub asked_at_home: usize,
+    pub at_home_time: Duration,
     /// It refuses to open an app that is not in the list.
     pub knows_its_apps: bool,
     /// Opening an app does nothing until the Home button is pressed.
@@ -204,6 +209,9 @@ impl Fake {
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
+            at_home: Vec::new(),
+            asked_at_home: 0,
+            at_home_time: Duration::ZERO,
             knows_its_apps: false,
             stuck: false,
             refuses: false,
@@ -439,6 +447,21 @@ impl Device for Fake {
             sleep(time).await;
             phone.at().listed += 1;
             Ok(apps)
+        })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        let mut phone = self.at();
+        phone.asked_at_home += 1;
+        let named = |(id, name): &(String, String)| AtHome {
+            bundle_id: id.clone(),
+            name: name.clone(),
+        };
+        let names = phone.at_home.iter().map(named).collect();
+        let time = phone.at_home_time;
+        Box::pin(async move {
+            sleep(time).await;
+            names
         })
     }
 
