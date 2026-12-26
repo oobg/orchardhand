@@ -21,6 +21,7 @@ use super::{
     },
     calls::{Calls, Measured},
     devices::Found,
+    labs::Used,
     links,
     logins::{self, Went},
     names, picture,
@@ -123,6 +124,11 @@ pub struct Session {
     /// which only ends what the iPhone does at that moment. From then on, a login asks the
     /// vault nothing and types nothing.
     ending: CancellationToken,
+    /// What the current request used.
+    labs: Used,
+    /// Stands for the place where a lab asks, because there is none yet.
+    #[cfg(test)]
+    pub(crate) tried: Option<&'static super::labs::Lab>,
 }
 
 /// An app that was looked up by name.
@@ -257,6 +263,9 @@ impl Session {
             agreeing: vault::PATIENCE,
             last_letter: Limits::default().last_letter,
             ending: CancellationToken::new(),
+            labs: Used::default(),
+            #[cfg(test)]
+            tried: None,
         }
     }
 
@@ -346,6 +355,8 @@ impl Session {
         let mut timer = Timer::default();
         let start = tokio::time::Instant::now();
         self.calls.clear();
+        // The one before may have been cut off.
+        self.labs.take();
         if request.is_input() {
             self.steps.note(Trail::begins);
         }
@@ -361,6 +372,7 @@ impl Session {
             answer.reason = Some(why);
         }
         self.steps.note(|trail| trail.command(request, &answer));
+        answer.labs = self.labs.take();
         answer.timing = timer.0;
         answer.calls = self.calls.since(start);
         if let Request::Login { .. } = request {
@@ -383,6 +395,10 @@ impl Session {
             self.policy = Some(self.rules.permit()?);
         }
         timer.time("connect", self.connected(always, say)).await?;
+        #[cfg(test)]
+        if let Some(lab) = self.tried {
+            self.labs.tries(self.rules.folder(), lab);
+        }
         match request {
             Request::Key {
                 key: Key::Lock,

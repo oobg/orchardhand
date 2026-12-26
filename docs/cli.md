@@ -943,7 +943,8 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
 2026-01-02T03:04:09Z  open     not_sent      95 ms  protected
 ```
 
-- **It only holds the time, the kind of command, how it ended, the reason code and how long it took.** Never what was
+- **It only holds the time, the kind of command, how it ended, the reason code, how long it took and the [labs](#labs) that it
+  used.** Never what was
   typed, where was tapped, the name of an app or an alias, an address, or a message. It is a file on this computer that
   only your user can read, and it has no log of the libraries that `ohand` uses.
 - `ohand history clear` deletes it. `ohand history off` deletes it and stops it, until `ohand history on`.
@@ -1120,6 +1121,10 @@ commands. **It cannot stop one that is running already.**
 
 `ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
 you run `ohand labs on <NAME>`. The list is empty for now.
+
+When a command used a lab, its result names it in `labs`, and so do its [event](reference/events.md#whole-commands) and
+`ohand history`. A lab that is only turned on is not named. When a command is cut off in the middle, its event does not name
+any.
 
 A lab never loosens the owner's rules. It may change or go away in any release. Agents get no tool to turn one on, but
 one that can use your terminal could run this command, as said above.

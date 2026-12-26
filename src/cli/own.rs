@@ -874,6 +874,7 @@ impl Running<'_> {
     fn finish(&mut self, mut answer: Answer) -> Ended {
         answer.done = Some(self.done);
         answer.timing = std::mem::take(&mut self.timing);
+        answer.labs = self.asker.labs();
         answer.text = None;
         Ended::Answered(Box::new(answer))
     }

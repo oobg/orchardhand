@@ -55,6 +55,7 @@ pub mod wrong;
 pub mod zones;
 
 use std::{
+    collections::BTreeSet,
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -1703,6 +1704,8 @@ struct Asker<'a> {
     address: &'a Address,
     /// How often the owner had taken control when the first request came.
     since: Option<u64>,
+    /// The labs that the requests used.
+    labs: BTreeSet<String>,
 }
 
 impl<'a> Asker<'a> {
@@ -1711,6 +1714,7 @@ impl<'a> Asker<'a> {
             dir,
             address,
             since: None,
+            labs: BTreeSet::new(),
         }
     }
 
@@ -1721,7 +1725,14 @@ impl<'a> Asker<'a> {
                 Err(why) => return Ok(Answer::refused(request, why)),
             }
         }
-        ask_since(self.dir, self.address, request, self.since, &|| {}).await
+        let answer = ask_since(self.dir, self.address, request, self.since, &|| {}).await?;
+        self.labs.extend(answer.labs.iter().cloned());
+        Ok(answer)
+    }
+
+    /// For the answer to all requests together.
+    fn labs(&self) -> Vec<String> {
+        self.labs.iter().cloned().collect()
     }
 }
 
@@ -3152,6 +3163,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     if let Some(why) = &answer.reason {
         text += &format!("{gap}{}: {}", why.code, why.message);
+    }
+    if !answer.labs.is_empty() {
+        text += &format!("{gap}labs: {}", answer.labs.join(", "));
     }
     if let Some(name) = &answer.found_by_sound {
         text += &format!("{gap}found by sound: {name}");

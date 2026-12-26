@@ -782,6 +782,9 @@ pub struct Answer {
     /// For [`Request::Glance`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub glance: Option<Glance>,
+    /// The names of the labs that it used.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub labs: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub timing: Vec<Step>,
     /// The calls to the iPhone behind these times.
@@ -819,6 +822,7 @@ impl Answer {
             value: None,
             spot: None,
             glance: None,
+            labs: Vec::new(),
             timing: Vec::new(),
             calls: Vec::new(),
             found_by_sound: None,

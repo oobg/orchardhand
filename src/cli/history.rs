@@ -49,6 +49,9 @@ pub struct Entry {
     pub reason: Option<String>,
     /// Until the answer was there, with connecting.
     pub ms: u64,
+    /// The names of the labs that it used, which are not private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labs: Vec<String>,
 }
 
 impl Entry {
@@ -74,6 +77,7 @@ impl Entry {
                     .saturating_mul(ROUGHLY * 1000),
                 _ => u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             },
+            labs: answer.map_or_else(Vec::new, |answer| answer.labs.clone()),
         }
     }
 
@@ -88,6 +92,9 @@ impl Entry {
             format!("{} ms", plain::right(self.ms, 6)),
         ];
         parts.extend(self.reason.clone());
+        if !self.labs.is_empty() {
+            parts.push(format!("labs: {}", self.labs.join(", ")));
+        }
         parts.join(plain::gap())
     }
 }
@@ -335,6 +342,19 @@ mod tests {
             r#"{"v":1,"at":"2024-10-04T00:00:00Z","command":"open","outcome":"not_sent","reason":"wrong_app","ms":7}"#
         );
         assert!(noted(secret).contains(r#""reason":null"#));
+    }
+
+    #[test]
+    fn it_names_the_labs_that_were_used_and_reads_lines_without_any() {
+        let mut answer = Answer::new(Ending::Sent, None);
+        answer.labs = vec!["one".into(), "two".into()];
+        let took = Duration::from_millis(7);
+        let with = Entry::new("tap", Some(&answer), took, day(0));
+        assert!(with.line().ends_with("labs: one, two"), "{}", with.line());
+        for entry in [with, entry(7, day(0))] {
+            let line = serde_json::to_vec(&entry).unwrap();
+            assert_eq!(read_line(&line, day(0)), Some(entry));
+        }
     }
 
     #[test]

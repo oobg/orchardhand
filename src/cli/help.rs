@@ -1418,6 +1418,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "number",
         "For `slide`: what the slider says now, in percent. Missing when it is not known",
     ),
+    (
+        "labs",
+        "array",
+        "Names of the unfinished features from `ohand labs` that this used. Missing when it used none",
+    ),
     ("done", "integer", "How many steps were done"),
     ("apps", "array", "Objects with `name` and `bundle_id`"),
     (
