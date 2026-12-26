@@ -5621,7 +5621,7 @@ async fn an_agent_waits_for_the_owner_to_return_control() {
 }
 
 #[tokio::test]
-async fn waiting_holds_up_no_input_and_names_no_app() {
+async fn waiting_holds_up_no_input_and_what_nobody_saw_has_no_more_fields() {
     let server = start(Fake::default()).await;
     let (came, ()) = tokio::join!(server.wait_event("app.changed", 20), async {
         server.until_waiting(1).await;
@@ -5644,6 +5644,45 @@ async fn waiting_holds_up_no_input_and_names_no_app() {
         json!({ "outcome": "timed_out" })
     );
     assert_eq!(server.wait_event("app.changed", 46).await["isError"], true);
+}
+
+/// Over the whole way from the iPhone to the agent.
+#[tokio::test]
+async fn an_agent_hears_of_another_app_but_not_which_protected_one() {
+    let (phone, store) = (Fake::default(), temporary());
+    phone.tells();
+    let desk = desk_for(&phone, store.clone());
+    let (screen, logins) = (desk.screen_memory(), desk.logins().clone());
+    let server = start_at(phone, tailnet::allow, store, desk).await;
+    let rules = crate::cli::rules::Rules::in_folder(server.store.dir().to_owned());
+    let following = crate::cli::arrivals::follow(screen, rules, logins, server.feed.clone());
+    let _following = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(following));
+    sleep(Duration::from_millis(100)).await;
+    let silent = server.wait_event("app.changed", 1).await;
+    assert_eq!(silent["structuredContent"]["outcome"], "unknown");
+
+    // A picture is enough while apps are protected.
+    server.look().await;
+    sleep(Duration::from_millis(500)).await;
+    let nothing = server.wait_event("app.changed", 1).await;
+    assert_eq!(nothing["structuredContent"]["outcome"], "timed_out");
+    assert_eq!(server.tap().await.0, "sent");
+    for (front, app) in [
+        ("com.apple.Passwords", "hidden"),
+        ("com.example.other", "com.example.other"),
+    ] {
+        let (came, ()) = tokio::join!(server.wait_event("app.changed", 20), async {
+            server.until_waiting(1).await;
+            server.phone.show(app_in_front(front));
+        });
+        let event = &came["structuredContent"]["event"];
+        assert_eq!(
+            (&event["app"], &event["place"]),
+            (&json!(app), &json!("app"))
+        );
+        assert_eq!(event["after_input"], true);
+        assert_eq!(came.to_string().contains(front), front == app, "{came}");
+    }
 }
 
 #[tokio::test]
