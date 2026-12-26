@@ -112,7 +112,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Choices { .. } => "choices",
         Request::Pick { .. } => "pick",
         Request::Spot { .. } => "point",
-        Request::Glance { .. } => "wait",
+        Request::Glance { .. } | Request::GuideSwitch { .. } => "wait",
         Request::TrySeven
         | Request::Tap { .. }
         | Request::TapNamed { .. }

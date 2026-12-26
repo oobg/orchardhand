@@ -608,6 +608,7 @@ impl Session {
             },
             Request::Slide { named, to } => self.slide(named, f64::from(*to), timer).await,
             Request::Spot { named } => self.spot(named, timer).await,
+            Request::GuideSwitch { name } => self.guide_switch(name, timer).await,
             Request::Glance { named } => match self.glance(named, timer).await {
                 Err(why) if self.is_guided(&why).await => self.glance_guided(named, timer).await,
                 glance => glance,
@@ -974,6 +975,14 @@ impl Session {
     /// Reads a protected app that agents may open. Comes back with only what [`guide`]
     /// knows of it, and what marks the reading as told.
     async fn guided_tree(&mut self, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+        self.read_rows(timer, false).await
+    }
+
+    async fn read_rows(
+        &mut self,
+        timer: &mut Timer,
+        observing: bool,
+    ) -> Result<(Front, Tree), Why> {
         let (_, how) = self.guided_front(true, timer).await?;
         let how = Read {
             is_part: true,
@@ -995,7 +1004,27 @@ impl Session {
         let front = tree.front.clone();
         front.iter().for_each(|front| self.guiding.saw(front));
         let front = front.filter(|front| is_guided(&policy, front));
-        self.guiding.read(READER, self.takes(), asked, &tree);
+        // Polling must not keep permission to tap alive.
+        if observing {
+            if !front.as_ref().is_some_and(guiding::is_settings) {
+                return Err(changed());
+            }
+            if guide::is_typing(&tree) {
+                self.guiding.typing();
+                return Err(Why::new(Code::Protected, NOT_OPENED));
+            }
+            if !self.guiding.may_read(READER, self.takes()).await {
+                return Err(Why::new(Code::Protected, NOT_OPENED));
+            }
+            if !tree.complete || !tree.has_everything() {
+                return Err(Why::new(
+                    Code::Incomplete,
+                    "the screen reading is incomplete",
+                ));
+            }
+        } else {
+            self.guiding.read(READER, self.takes(), asked, &tree);
+        }
         Ok((front.ok_or_else(changed)?, guide::told(&tree)))
     }
 
@@ -1012,6 +1041,41 @@ impl Session {
             false => text_of(&view, part)?,
         });
         view.told.set();
+        Ok(answer)
+    }
+
+    /// Unlike a general glance, never fall back to reading an unprotected app.
+    async fn guide_switch(&mut self, name: &str, timer: &mut Timer) -> Result<Answer, Why> {
+        use control::tree::{Kind, Orientation};
+        let grant = self.guiding.grant_id();
+        let (_, view) = self.read_rows(timer, true).await?;
+        if grant != self.guiding.grant_id() {
+            return Err(Why::new(Code::Protected, NOT_OPENED));
+        }
+        match view.screen.orientation {
+            Some(Orientation::Portrait) => {}
+            None | Some(Orientation::UpsideDown) => {
+                return Err(Why::from(&Reason::OrientationUnknown));
+            }
+            _ => return Err(Why::new(Code::ScreenChanged, "the screen turned")),
+        }
+        let missing = || Why::new(Code::NotFound, "no single visible switch with this name");
+        let mut rows = view
+            .elements
+            .iter()
+            .filter(|e| e.name.as_deref() == Some(name));
+        let row = rows.next().ok_or_else(missing)?;
+        if rows.next().is_some() || row.kind != Kind::Switch || !guide::is_whole(&view, row) {
+            return Err(missing());
+        }
+        let frame = row.frame.ok_or_else(missing)?;
+        let mut answer = Answer::new(Ending::Ok, None);
+        answer.guide_switch = Some(Box::new(answer::GuideSwitch {
+            grant,
+            row: row.identifier.clone().ok_or_else(missing)?,
+            frame: [frame.x, frame.y, frame.width, frame.height].map(f64::to_bits),
+            on: row.on.ok_or_else(missing)?,
+        }));
         Ok(answer)
     }
 

@@ -1469,6 +1469,34 @@ async fn commands_get_nothing_of_settings_that_the_owner_opened() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn watching_a_switch_does_not_renew_permission_to_tap() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    let mut tree = settings();
+    tree.elements[1].value = Some("0".into());
+    phone.at().tree = Some(tree);
+    let look = || Request::GuideSwitch {
+        name: "Airplane Mode".into(),
+    };
+    assert_eq!(
+        ask(&mut session, open(SETTINGS)).await.outcome,
+        Ending::Sent
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!ask(&mut session, look()).await.guide_switch.unwrap().on);
+    assert_refused(
+        &ask(&mut session, named("General", None, None)).await,
+        "protected",
+    );
+    assert!(phone.at().touches.is_empty());
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let expired = ask(&mut session, look()).await;
+    assert_eq!(expired.outcome, Ending::Failed);
+    assert_eq!(expired.reason.unwrap().code, "protected");
+}
+
 /// The first screen of Settings.
 fn settings() -> RawTree {
     let row = |name: &str, line: u8, id: &str, traits| RawElement {

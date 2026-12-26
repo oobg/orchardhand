@@ -180,6 +180,24 @@ meanwhile. For example, the owner turns on a switch by hand, and your script goe
 
 **How it was tested:** only with a pretend iPhone.
 
+### A new change in Settings
+
+```sh
+ohand wait --guide --name Wi-Fi --value on --timeout 60
+```
+
+Use this on the Wi-Fi screen with [Settings access](../access.md#protected-apps) already granted.
+Only `changed` lets a script continue (exit 0). The same fully visible switch must go from the opposite
+state to `on` or `off` before the deadline. If it starts at the goal, the result is `already` (5).
+
+Keep the iPhone upright and the row in place. Losing the row or leaving Settings ends the wait with
+`left` (4). Rotation, an uncertain reading or lost permission stops it (1). There is no last look or
+extra time. A pending reading at the deadline gives `timed_out` (6) with reason `timeout`.
+
+This sends no input and does not renew permission to tap. It checks the known row and its position
+at each reading. It cannot tell who made a change or what happened between readings.
+Tested only with a pretend iPhone.
+
 ## Taps and batches
 
 `Control::events` in the [Rust module](../guides/open-connection.md) reports taps, batches and lost control as they

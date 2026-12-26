@@ -54,6 +54,10 @@ pub enum Request {
     Glance {
         named: Named,
     },
+    /// Only a known switch under Settings guide access.
+    GuideSwitch {
+        name: String,
+    },
     /// Accessibility problems on the screen, without the names on it.
     Check {
         json: bool,
@@ -256,6 +260,7 @@ impl Request {
                 | Self::Choices { .. }
                 | Self::Spot { .. }
                 | Self::Glance { .. }
+                | Self::GuideSwitch { .. }
                 | Self::Check { .. }
                 | Self::CheckRun { .. }
                 | Self::CheckLogin { .. }
@@ -743,6 +748,15 @@ pub struct Glance {
     pub enabled: Option<bool>,
 }
 
+/// Only between the keeper and the waiting command. Never part of the wait result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuideSwitch {
+    pub grant: [u8; 16],
+    pub row: String,
+    pub frame: [u64; 4],
+    pub on: bool,
+}
+
 impl Glance {
     /// `on` and `off` are for a switch, and everything else is exactly what is shown.
     pub fn says(&self, wanted: &str) -> bool {
@@ -856,6 +870,8 @@ pub struct Answer {
     /// For [`Request::Glance`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub glance: Option<Glance>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub guide_switch: Option<Box<GuideSwitch>>,
     /// For [`Request::CheckRun`] and [`Request::CheckLogin`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub check: Option<Checked>,
@@ -903,6 +919,7 @@ impl Answer {
             value: None,
             spot: None,
             glance: None,
+            guide_switch: None,
             check: None,
             labs: Vec::new(),
             repeated: None,

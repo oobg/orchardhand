@@ -263,6 +263,7 @@ impl Live {
             | Request::CheckRun { .. }
             | Request::CheckLogin { .. }
             | Request::Glance { .. }
+            | Request::GuideSwitch { .. }
             | Request::Spot { .. } => event("input.other"),
         };
         Some(self.queue(

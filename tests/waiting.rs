@@ -224,6 +224,58 @@ fn settings(airplane: bool, hidden: &str) -> RawTree {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_a_new_change_advances_a_guided_step() {
+    use orchardhand::control::tree::Orientation;
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    folder.guide(SETTINGS);
+    let shown = |on| RawTree {
+        orientation: Some(Orientation::Portrait),
+        ..settings(on, "0")
+    };
+    phone.at().tree = Some(shown(false));
+    phone.at().front = Front::Home;
+    assert!(run(&folder, &["open", SETTINGS]).await.status.success());
+    phone.at().launched.clear();
+    let args = ["--guide", "--name", "Airplane Mode", "--value", "on"];
+    let change = async |tree| {
+        wait_and(&folder, &phone, &args, async || {
+            phone.at().tree = Some(tree);
+        })
+        .await
+    };
+    let mut turned = shown(true);
+    turned.orientation = Some(Orientation::LandscapeLeft);
+    assert_eq!(
+        end(&change(turned).await),
+        ended("stopped", "screen_changed", 1)
+    );
+    phone.at().tree = Some(shown(false));
+    let mut duplicate = shown(true);
+    duplicate.elements.push(duplicate.elements[0].clone());
+    assert_eq!(end(&change(duplicate).await), ended("left", "not_found", 4));
+    phone.at().tree = Some(shown(false));
+    let changed = change(shown(true)).await;
+    assert_eq!(end(&changed), ended("changed", "", 0));
+    let json: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(json, serde_json::json!({"outcome":"changed","reason":null}));
+    let wait = [&["wait", "--json"][..], &args].concat();
+    assert_eq!(end(&run(&folder, &wait).await), ended("already", "", 5));
+    let ordinary = [&["wait", "--json"][..], &args[1..]].concat();
+    assert_eq!(end(&run(&folder, &ordinary).await), ended("already", "", 0));
+    folder.protect(false, &[SETTINGS]);
+    let before = phone.at().trees;
+    assert_eq!(
+        end(&run(&folder, &wait).await),
+        ended("stopped", "protected", 1)
+    );
+    assert_eq!(phone.at().trees, before);
+    assert!(sent_nothing(&phone));
+    let state = phone.at();
+    assert!(state.buttons.is_empty() && state.focused.is_empty() && state.captures == 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn in_settings_only_a_known_switch_can_be_waited_for() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;
@@ -335,6 +387,10 @@ async fn it_needs_an_event_or_something_on_the_screen() {
     for args in [
         &["wait"][..],
         &["wait", "--value", "on"],
+        &["wait", "--guide", "--name", "Sync"],
+        &[
+            "wait", "--guide", "--name", "Sync", "--value", "on", "--number", "1",
+        ],
         &["wait", "control.taken", "--name", "Sync"],
         &["wait", "control.taken", "--value", "on"],
         &["wait", "control.taken", "--number", "2"],
