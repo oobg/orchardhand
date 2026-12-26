@@ -1282,11 +1282,18 @@ async fn null_is_the_same_as_leaving_something_out() {
     // Two taps. The name is there already, so nothing is repeated.
     assert_eq!(server.phone.actions().len(), before + 4);
 
-    let text = json!({ "action": "type", "text": "a", "name": null, "type": null });
-    let field = json!({ "action": "tap", "name": "Secret plan" });
-    let check = json!({ "steps": [field, text], "check": true });
-    let answer = result(server.call("iphone_batch", check)).await;
-    assert_ne!(answer["isError"], true, "{answer}");
+    // This is no field for a text, which is a problem with and without null.
+    let problems = async |text: Value| {
+        let field = json!({ "action": "tap", "name": "Secret plan" });
+        let check = json!({ "steps": [field, text], "check": true });
+        let answer = result(server.call("iphone_batch", check)).await;
+        let problems = answer["structuredContent"]["problems"].clone();
+        assert!(problems.is_array(), "{answer}");
+        problems
+    };
+    let without = problems(json!({ "action": "type", "text": "a" })).await;
+    let with = json!({ "action": "type", "text": "a", "name": null, "type": null });
+    assert_eq!(problems(with).await, without);
     let text = json!({
         "text": "", "screen": null, "capture": null, "keyboard": null, "answer": null, "goal": null
     });
