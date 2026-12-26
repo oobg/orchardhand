@@ -112,6 +112,8 @@ struct Phone {
     caps_locked: bool,
     /// Letting go of Caps Lock takes this long.
     caps_late: Duration,
+    /// When it was pressed last. A Shift too soon after it locks the capitals.
+    caps_at: Option<Instant>,
     /// So many presses of Caps Lock do nothing.
     caps_lost: usize,
     /// A field that the text of the screen shows, with what the keys wrote into it.
@@ -340,11 +342,16 @@ impl Phone {
                     self.caps_lost -= 1;
                 } else if self.caps_switches {
                     self.keyboard = self.keyboard.map(other);
+                    self.caps_at = Some(Instant::now());
                 } else {
                     self.caps_locked = !self.caps_locked;
                 }
             }
             Event::Key(usage, true) => {
+                let is_soon = |at: Instant| at.elapsed() < Duration::from_millis(150);
+                if usage == keys::LEFT_SHIFT && self.caps_at.is_some_and(is_soon) {
+                    self.caps_locked = true;
+                }
                 let locked = self.caps_locked;
                 if let Some(page) = &mut self.page {
                     page.press(usage, self.keyboard, locked);
@@ -959,6 +966,7 @@ fn phone() -> Shared {
         has_board: false,
         caps_locked: false,
         caps_late: Duration::ZERO,
+        caps_at: None,
         caps_lost: 0,
         page: None,
         next_page: None,
@@ -2338,6 +2346,22 @@ async fn what_was_typed_is_compared_with_the_field_and_not_passed_on() {
     assert_eq!(typed.verdict, Verdict::Exact);
     assert_eq!((typed.before, typed.after), (None, None));
     assert_eq!(typed.layout, Some(Layout::Korean));
+}
+
+/// As measured on an iPhone, where `HELLO` came out.
+#[tokio::test(start_paused = true)]
+async fn a_capital_after_a_change_of_keyboard_locks_no_capitals() {
+    for (text, before) in [
+        ("Hello 안녕 ok", Layout::Korean),
+        ("Hello 안녕 Ok", Layout::English),
+        ("안녕 iPhone 있다", Layout::Korean),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), before).await;
+        let report = control.type_text(vouched(text, before, seen)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(written(&phone), text);
+        assert!(!at(&phone).caps_locked);
+    }
 }
 
 fn backspaces(phone: &Shared) -> usize {

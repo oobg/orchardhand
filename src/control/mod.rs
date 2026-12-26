@@ -463,6 +463,9 @@ pub struct Limits {
     /// From the last letter to Caps Lock, which changes the keyboard. An iPhone
     /// ignores it for almost 200 ms after another key.
     pub caps_gap: Duration,
+    /// From Caps Lock to the next Shift. Within about 100 ms, an iPhone often locks the
+    /// capitals. Other keys can follow at once.
+    pub caps_to_shift: Duration,
     /// Around Control-Space, for an iPhone where Caps Lock does not change the
     /// keyboard.
     pub switch_gap: Duration,
@@ -526,6 +529,7 @@ impl Default for Limits {
             last_letter: ms(2000),
             space_gap: ms(25),
             caps_gap: ms(400),
+            caps_to_shift: ms(300),
             switch_gap: ms(400),
             switch_to_space: ms(2500),
             recheck: ms(100),

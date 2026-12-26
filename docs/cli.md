@@ -133,7 +133,7 @@ keeps it in its history. For anything private, use `type -`, which reads the tex
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
-seconds. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+seconds, and up to 0.3 more when a key with Shift comes right after it, such as a capital. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
