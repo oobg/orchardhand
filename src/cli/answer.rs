@@ -96,6 +96,10 @@ pub enum Request {
         capture: Option<String>,
         show: bool,
     },
+    /// Moves the accessibility focus there, and presses nothing.
+    Focus {
+        named: Named,
+    },
     /// Moves a slider and reads its value again.
     Slide {
         named: Named,

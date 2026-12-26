@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::Worker;
+use super::{Act, Worker};
 use crate::control::{
     Connect, Pick, Point, Press, Reason, Report, SlideRead, TapRead, Wait,
     tree::{Element, Frame, Tree},
@@ -33,7 +33,7 @@ impl<C: Connect> Worker<C> {
             press: Press::Once,
             wait: Wait::Drawn,
         };
-        self.tap_read(tap, pick, Some(slide.to)).await
+        self.tap_read(tap, pick, Act::Slide(slide.to)).await
     }
 }
 

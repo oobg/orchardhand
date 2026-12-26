@@ -102,6 +102,16 @@ const DOUBLE_PRESS_HOLD: Duration = Duration::from_millis(80);
 const DOUBLE_PRESS_GAP: Duration = Duration::from_millis(120);
 const SWIPE_REST: Duration = Duration::from_millis(150);
 
+/// What happens to the element that [`Worker::tap_read`] finds.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Press,
+    /// To this percentage.
+    Slide(f64),
+    /// It is not touched.
+    Focus,
+}
+
 /// How closely to look at the screen after an input.
 #[derive(Clone, Copy, PartialEq)]
 enum After {
@@ -1183,7 +1193,11 @@ impl<C: Connect> Worker<C> {
             }
             Ask::TapRead(tap, pick, track, tx) => {
                 self.track = Some(track);
-                let result = self.tap_read(tap, pick, None).await;
+                let result = self.tap_read(tap, pick, Act::Press).await;
+                self.finish(result, tx).await;
+            }
+            Ask::FocusRead(tap, pick, tx) => {
+                let result = self.tap_read(tap, pick, Act::Focus).await;
                 self.finish(result, tx).await;
             }
             Ask::SlideRead(slide, pick, tx) => {
@@ -2710,12 +2724,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Tap what `pick` chooses on a screen read just now, or move it as a slider.
-    async fn tap_read(
-        &mut self,
-        tap: TapRead,
-        mut pick: Pick,
-        slide: Option<f64>,
-    ) -> Result<Report, Reason> {
+    async fn tap_read(&mut self, tap: TapRead, mut pick: Pick, act: Act) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
         self.settle_screens();
@@ -2758,22 +2767,42 @@ impl<C: Connect> Worker<C> {
             }
         };
         // The tap could still be on another number than the one that was read.
-        let is_read_twice = slide.is_none() && is_read_twice(&shown.tree, &picked);
+        let is_read_twice = match act {
+            Act::Press => is_read_twice(&shown.tree, &picked),
+            Act::Slide(_) => false,
+            Act::Focus => true,
+        };
         let mut readings = 1;
         loop {
-            let point = shown.tree.point_of(&picked)?;
-            let path = slide.map(|to| slide::path(&shown.tree, &picked, to));
-            let path = path.transpose()?;
+            if act == Act::Focus {
+                self.stay_in(&expect);
+                self.still_wanted()?;
+                if self.may_go(&shown, readings) && readings > 1 {
+                    return self.focus(&expect, &shown.tree, &picked).await;
+                }
+            }
+            let aim = match act {
+                Act::Focus => None,
+                _ => Some(shown.tree.point_of(&picked)?),
+            };
+            let path = match act {
+                Act::Slide(to) => Some(slide::path(&shown.tree, &picked, to)?),
+                _ => None,
+            };
             // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
-            if let Some(report) = self
-                .ready_for_reading(&how, &expect, tap.press, said.as_ref())
-                .await?
+            if aim.is_some()
+                && let Some(report) = self
+                    .ready_for_reading(&how, &expect, tap.press, said.as_ref())
+                    .await?
             {
                 return Ok(report);
             }
             let is_last = readings == TAP_READINGS;
-            if self.may_go(&shown, readings) && (readings > 1 || !is_read_twice) {
+            if let Some(point) = aim
+                && self.may_go(&shown, readings)
+                && (readings > 1 || !is_read_twice)
+            {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);
                 if let Some(path) = path {
@@ -2803,6 +2832,30 @@ impl<C: Connect> Worker<C> {
             picked = now;
             readings += 1;
         }
+    }
+
+    /// Only asks for it. Nothing tells whether the focus is there now. What is off limits, or
+    /// not on the screen, is not shown either.
+    async fn focus(
+        &mut self,
+        expect: &Expect,
+        tree: &Tree,
+        element: &tree::Element,
+    ) -> Result<Report, Reason> {
+        let point = tree.place_of(element, false)?;
+        self.may_touch(Some(expect), &[point])?;
+        let handle = element.handle.clone();
+        let handle = handle.ok_or(Reason::Phone(Fault::Unsupported))?;
+        self.permitted()?;
+        self.basis = Some(Basis::Tree);
+        self.may_send();
+        let asked = ask!(self, self.limits.open, focus(&handle));
+        // A refusal means that nothing happened.
+        if !matches!(asked, Err(Fault::Failed(_) | Fault::Unsupported)) {
+            self.begin_input();
+        }
+        asked.map_err(Reason::Phone)?;
+        self.aftermath(expect, None, After::Front).await
     }
 
     /// The caller can choose again from what is there now.

@@ -1235,7 +1235,20 @@ commands. **It cannot stop one that is running already.**
 ## Labs
 
 `ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
-you run `ohand labs on <NAME>`. The list is empty for now.
+you run `ohand labs on <NAME>`. The only one now is `focus`:
+
+`ohand focus --name General` asks the iPhone to move accessibility focus to the named element without pressing it.
+
+- `sent` means only that the iPhone was asked. Nothing tells `ohand` whether the border is there.
+- In Settings, when you let agents open it, it takes only the rows that `ohand screen` tells and that are all on
+  the screen, and nothing while you type.
+  All other rules count as for a tap by name, also for parts that are off limits.
+- It never touches the screen, so the thing can also be under something else, or be turned off.
+
+On a real iPhone, `ohand focus --name 5` returned `sent` in Calculator. Four checks of the key area about 1.9, 4.0,
+7.2 and 12.1 seconds after the reply found no green border. A brief border could have disappeared before the first
+check. We could not confirm whether it appeared or how long it lasted. We did not test Settings, VoiceOver or
+finger input on the device.
 
 When a command used a lab, its result names it in `labs`, and so do its [event](reference/events.md#whole-commands) and
 `ohand history`. A lab that is only turned on is not named. When a command is cut off in the middle, its event does not name

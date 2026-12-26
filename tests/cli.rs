@@ -9,7 +9,7 @@ use common::{APP, BANK, Fake, Folder, PNG, ohand, text};
 use orchardhand::{
     cli::{
         answer::{
-            Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way,
+            Answer, Ending, Go, Key, Keyboard, Move, Noticed, Path, Press, Request, Wait, Way, Why,
         },
         read_aloud::words,
         rules::Rules,
@@ -1053,6 +1053,132 @@ async fn settings_can_be_opened_and_read_in_part() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn one_thing_is_shown_without_pressing_it() {
+    let focus = |name: &str| Request::Focus {
+        named: Named {
+            name: name.into(),
+            kind: None,
+            number: None,
+            screen: None,
+        },
+    };
+    let numbered = |mut tree: RawTree| {
+        for (element, n) in tree.elements.iter_mut().zip(1..) {
+            element.handle = Some(vec![n; 20]);
+        }
+        tree
+    };
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    // Off until the owner turns it on.
+    phone.at().tree = Some(numbered(keypad()));
+    let off = ask(&mut session, focus("Save")).await;
+    assert_refused(&off, "invalid");
+    assert!(off.reason.unwrap().message.contains("ohand labs on focus"));
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    let mut keys = numbered(keypad());
+    // It is not touched, so it can lie under something.
+    keys.elements[1].frame = keys.elements[2].frame;
+    phone.at().tree = Some(keys.clone());
+    let sent = ask(&mut session, focus("Save")).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(phone.at().focused, [vec![3; 20]]);
+    assert_eq!((sent.screen, sent.text, sent.png), (None, None, None));
+    assert_eq!(sent.labs, ["focus"]);
+    // Not found, two of them, or without a number of its own.
+    assert_eq!(
+        ask(&mut session, focus("Else")).await.outcome,
+        Ending::NotSent
+    );
+    assert_refused(&ask(&mut session, focus("7")).await, "ambiguous");
+    keys.elements[2].handle = None;
+    phone.at().tree = Some(keys);
+    assert_eq!(
+        ask(&mut session, focus("Save")).await.outcome,
+        Ending::NotSent
+    );
+    phone.at().front = Front::App(BANK.into());
+    assert_refused(&ask(&mut session, focus("Save")).await, "protected");
+
+    // Of Settings, only what is told, but also a switch.
+    folder.guide(SETTINGS);
+    phone.at().front = Front::App(SETTINGS.into());
+    phone.at().tree = Some(numbered(settings()));
+    // The owner opened it.
+    assert_refused(&ask(&mut session, focus("General")).await, "protected");
+    phone.at().front = Front::App(APP.into());
+    let opened = ask(&mut session, open(SETTINGS)).await;
+    assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
+    let sent = ask(&mut session, focus("Airplane Mode")).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(phone.at().focused, [vec![3; 20], vec![2; 20]]);
+    // The same answer as for what is not there.
+    let hidden = ask(&mut session, focus("Somebody")).await.reason;
+    let none = ask(&mut session, focus("Nobody")).await.reason;
+    let words =
+        |why: Option<Why>| why.map(|why| (why.code, why.message.replace("Nobody", "Somebody")));
+    assert_eq!(words(hidden), words(none));
+    let mut cut = numbered(settings());
+    cut.elements[2].frame = Some([20.0, 780.0, 350.0, 50.0]);
+    phone.at().tree = Some(cut);
+    assert_refused(&ask(&mut session, focus("General")).await, "protected");
+    let mut typing = numbered(settings());
+    typing.elements.push(RawElement {
+        name: Some("a".into()),
+        traits: Some(1 << 5),
+        ..RawElement::default()
+    });
+    phone.at().tree = Some(typing);
+    assert_refused(&ask(&mut session, focus("General")).await, "protected");
+    phone.at().tree = Some(numbered(settings()));
+    folder.protect(false, &[SETTINGS]);
+    assert_refused(&ask(&mut session, focus("General")).await, "protected");
+    folder.guide(SETTINGS);
+    folder.rules(true);
+    assert_refused(&ask(&mut session, focus("General")).await, "taken_over");
+    assert_eq!(phone.at().focused.len(), 2);
+    assert!(phone.at().touches.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn showing_general_needs_a_recent_reading_and_never_touches_settings() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    folder.guide(SETTINGS);
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    let mut tree = settings();
+    tree.elements[1].value = Some("0".into());
+    tree.elements[2].handle = Some(vec![7; 20]);
+    phone.at().tree = Some(tree);
+    phone.at().front = Front::Home;
+    let focus = || Request::Focus {
+        named: Named::only("General".into(), None),
+    };
+    let opened = ask(&mut session, open(SETTINGS)).await;
+    assert_eq!(opened.outcome, Ending::Sent, "{:?}", opened.reason);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_refused(&ask(&mut session, focus()).await, "protected");
+    assert!(phone.at().focused.is_empty());
+
+    let read = ask(&mut session, READ).await;
+    assert!(read.text.unwrap().contains("General"));
+    let shown = ask(&mut session, focus()).await;
+    assert_eq!(shown.outcome, Ending::Sent, "{:?}", shown.reason);
+    assert_eq!((shown.screen, shown.text, shown.png), (None, None, None));
+    {
+        let state = phone.at();
+        assert_eq!(state.focused, [vec![7; 20]]);
+        assert!(state.touches.is_empty());
+        assert_eq!(state.captures, 0);
+        assert_eq!(state.front, Front::App(SETTINGS.into()));
+        let switch = &state.tree.as_ref().unwrap().elements[1];
+        assert_eq!(switch.value.as_deref(), Some("0"));
+    }
+    let home = ask(&mut session, key(Key::Home)).await;
+    assert_eq!(home.outcome, Ending::Sent, "{:?}", home.reason);
+}
+
+#[tokio::test(start_paused = true)]
 async fn settings_are_scrolled_only_from_a_known_row() {
     let on = |screen: &str, read| Request::SwipeRead {
         way: Way::Up,
@@ -1619,6 +1745,30 @@ fn two_fingers(from: f64, to: f64, turn: f64) -> Request {
         capture: None,
         show: false,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_by_name_still_checks_the_point_and_presses_with_focus_on() {
+    let (phone, folder) = with_keypad();
+    std::fs::write(folder.0.join("labs.json"), r#"["focus"]"#).unwrap();
+    let mut session = start(&phone, &folder);
+    let save = || named("Save", None, None);
+    let mut keys = keypad();
+    keys.elements[2].handle = Some(vec![3; 20]);
+    keys.orientation = Some(Orientation::UpsideDown);
+    phone.at().tree = Some(keys.clone());
+    assert_refused(&ask(&mut session, save()).await, "orientation_unknown");
+    keys.orientation = Some(Orientation::Portrait);
+    let mut covered = keys.clone();
+    covered.elements[1].frame = covered.elements[2].frame;
+    phone.at().tree = Some(covered);
+    assert_refused(&ask(&mut session, save()).await, "overlapped");
+    assert!(phone.at().touches.is_empty());
+    phone.at().tree = Some(keys);
+    let sent = ask(&mut session, save()).await;
+    assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+    assert_eq!(phone.taps(), 1);
+    assert!(phone.at().focused.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2867,12 +3017,22 @@ fn an_address_from_the_environment_works_with_a_pairing_file_after_the_command()
 }
 
 #[test]
-fn labs_are_empty_for_now() {
+fn labs_are_listed_and_turned_on_and_off() {
     let folder = Folder::new();
     let out = run(&folder, &["labs"]);
     assert!(out.status.success());
-    assert!(String::from_utf8(out.stdout).unwrap().contains("nothing"));
+    let list = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        list.contains("focus  off")
+            && list.contains("Calculator")
+            && list.contains("`sent`")
+            && list.contains("four checks found no green border"),
+        "{list}"
+    );
     assert_eq!(run(&folder, &["labs", "on", "x"]).status.code(), Some(1));
+    for turn in ["on", "off"] {
+        assert!(run(&folder, &["labs", turn, "focus"]).status.success());
+    }
 }
 
 /// Windows gives no more than this, and every new command needs a little.

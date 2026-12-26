@@ -330,6 +330,12 @@ pub trait Device: Send + 'static {
     /// input is slower.
     fn works(&mut self, _is_busy: bool) {}
     fn touch(&mut self, touch: Touch) -> impl Future<Output = Result<(), Fault>> + Send;
+    /// Move the accessibility focus to an element of a reading, by its
+    /// [`tree::RawElement::handle`], without pressing it. `Failed` and `Unsupported` mean that
+    /// nothing was asked for. A device around another one has to pass this on.
+    fn focus(&mut self, _handle: &[u8]) -> impl Future<Output = Result<(), Fault>> + Send {
+        async { Err(Fault::Unsupported) }
+    }
     fn key(&mut self, usage: u8, down: bool) -> impl Future<Output = Result<(), Fault>> + Send;
     /// The emoji keyboard was open at the last answer about the app in front. Keys
     /// then write Latin letters, whatever the keyboard was before.
@@ -1806,6 +1812,7 @@ enum Ask {
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
+    FocusRead(TapRead, Pick, oneshot::Sender<Report>),
     SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
     SwipeRead(SwipeRead, Option<MayStart>, oneshot::Sender<Report>),
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
@@ -1840,6 +1847,7 @@ impl Ask {
     fn is_input(&self) -> bool {
         match self {
             Self::Open(..) | Self::Tap(..) | Self::TapRead(..) => true,
+            Self::FocusRead(..) => true,
             Self::Scroll(..) | Self::Swipe(..) | Self::SlideRead(..) | Self::SwipeRead(..) => true,
             Self::Gesture(..) => true,
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
@@ -2359,6 +2367,18 @@ impl Control {
         report.input = Some(track.input);
         track.ended(&report);
         report
+    }
+
+    /// Like [`Control::tap_read`], but only asks the phone to move the accessibility focus to
+    /// the element that `pick` chooses. Nothing is touched, so it can also lie under
+    /// something, and `press` and `wait` do not count. The screen is always read twice.
+    pub async fn focus_read(
+        &self,
+        tap: TapRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        let pick = Box::new(pick);
+        self.input(|tx| Ask::FocusRead(tap, pick, tx)).await
     }
 
     /// Like [`Control::tap_read`], but moves the slider that `pick` chooses, once. Where

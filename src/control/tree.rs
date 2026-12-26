@@ -933,6 +933,8 @@ pub struct RawElement {
     pub traits: Option<u64>,
     /// The name or the identifier came in a form that is not known.
     pub is_odd: bool,
+    /// What the phone itself calls it, for [`Device::focus`](super::Device::focus).
+    pub handle: Option<Vec<u8>>,
 }
 
 /// Whether the reader got to know what was read.
@@ -1050,6 +1052,8 @@ pub struct Element {
     /// may be a password.
     #[serde(skip)]
     holds: Option<u64>,
+    #[serde(skip)]
+    pub(super) handle: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -1523,6 +1527,11 @@ impl Tree {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
         }
+        self.place_of(element, true)
+    }
+
+    /// Focus needs the same screen coordinates, but nothing is pressed through an overlay.
+    pub(super) fn place_of(&self, element: &Element, touching: bool) -> Result<Point, Reason> {
         let tap = element.tap.ok_or(Reason::OffScreen)?;
         let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
             return Err(Reason::OffScreen);
@@ -1532,6 +1541,13 @@ impl Tree {
             None | Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
             _ => return Err(Reason::Landscape),
         }
+        if touching {
+            self.check_overlap(element, tap)?;
+        }
+        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
+    }
+
+    fn check_overlap(&self, element: &Element, tap: Place) -> Result<(), Reason> {
         let over = self.elements.iter().find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
             is_there && !self.is_under(e, element) && !e.is_hint_in(element)
@@ -1543,7 +1559,7 @@ impl Tree {
                 aim: Aim::of(element, tap),
             }));
         }
-        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
+        Ok(())
     }
 
     /// Everything that the list has at this point.
@@ -1834,6 +1850,7 @@ impl Element {
             percent,
             says,
             holds,
+            handle: raw.handle,
         };
         let secret = secret.filter(|secret| {
             // One character is on keys, switches and badges too. Whatever lost it would

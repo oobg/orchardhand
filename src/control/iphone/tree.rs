@@ -44,6 +44,7 @@ const FRAME: [i64; 3] = [21, 43, 48];
 const POINT: [i64; 2] = [1, 112];
 const ID: [i64; 1] = [25];
 const TRAITS: [i64; 1] = [77];
+const HANDLE: [i64; 1] = [60];
 
 /// Lets one reading run at a time. Shared by all connections to one iPhone. Once a
 /// reading may have been left running, only a new connection reads again, with new turns.
@@ -388,6 +389,9 @@ impl<'a> Found<'a> {
             frame: self.numbers(&FRAME, "NS.rectval"),
             point: self.numbers(&POINT, "NS.pointval"),
             traits: self.find(&TRAITS, Item::bits),
+            handle: self.find(&HANDLE, |item| {
+                Some(item.entry("ElementData")?.bytes()?.to_vec())
+            }),
             is_odd: self.0.iter().any(|(key, item)| {
                 (NAME.contains(key) || ID.contains(key)) && item.text().is_none()
             }),
@@ -478,7 +482,14 @@ mod tests {
         // The highest bit makes the number negative.
         let traits = m.add(i64::MIN + 33);
         let point = m.point_or_rect("NS.pointval", "{70.5, 720}");
-        let mut more = vec![(77, traits), (1, point), (99, Value::Boolean(true))];
+        let (key, data) = (m.add("ElementData"), m.add(Value::Data(vec![7; 20])));
+        let number = m.table(vec![(key, data)]);
+        let mut more = vec![
+            (77, traits),
+            (1, point),
+            (60, number),
+            (99, Value::Boolean(true)),
+        ];
         if let Some(id) = id {
             more.push((25, m.add(id)));
         }
@@ -578,6 +589,7 @@ mod tests {
         assert_eq!(five.point, Some([70.5, 720.0]));
         assert_eq!(five.traits, Some(1 << 63 | 33));
         assert_eq!(five.value, None);
+        assert_eq!(five.handle, Some(vec![7; 20]));
         assert_eq!(*log.lock().unwrap(), [true, false]);
 
         let quick = read_from(Phone::Whole, &log, &turns, true).await.unwrap();

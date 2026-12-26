@@ -161,6 +161,7 @@ struct Phone {
     /// Our keyboard is connected, which hides the one on the screen.
     has_keys: bool,
     times_armed: usize,
+    focus_requests: Vec<Vec<u8>>,
     /// How often only the keyboard was let go.
     unplugged: usize,
     /// What was told to whoever measures the calls.
@@ -854,6 +855,11 @@ impl Device for Line {
         Ok(())
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        at(&self.0).focus_requests.push(handle.to_vec());
+        Ok(())
+    }
+
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         let delay = self.0.lock().unwrap().arm_delay;
         sleep(delay).await;
@@ -1056,6 +1062,7 @@ fn phone() -> Shared {
         armed: false,
         has_keys: false,
         times_armed: 0,
+        focus_requests: Vec::new(),
         unplugged: 0,
         notes: Vec::new(),
         keeps_keys: false,
@@ -9085,6 +9092,31 @@ fn watched() -> Shared {
     // Nothing that is always read twice.
     tree_of(&mut at(&phone)).elements[0].name = Some("사진".into());
     phone
+}
+
+#[tokio::test(start_paused = true)]
+async fn focus_checks_the_second_reading_without_arming_a_touch() {
+    for turns in [false, true] {
+        let phone = watched();
+        tree_of(&mut at(&phone)).elements[0].handle = Some(vec![7; 20]);
+        if turns {
+            at(&phone).during_second_tree =
+                Some(|p| tree_of(p).orientation = Some(Orientation::LandscapeRight));
+        }
+        let report = start(&phone).focus_read(reading(), first).await;
+        let state = at(&phone);
+        assert_eq!(state.trees_read, 2);
+        assert_eq!(state.times_armed, 0);
+        assert!(state.events.is_empty());
+        if turns {
+            assert_eq!(report.outcome, Outcome::NotSent);
+            assert_eq!(report.reason, Some(Reason::Landscape));
+            assert!(state.focus_requests.is_empty());
+        } else {
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            assert_eq!(state.focus_requests, [vec![7; 20]]);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

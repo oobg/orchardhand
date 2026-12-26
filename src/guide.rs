@@ -204,6 +204,14 @@ pub(crate) fn to_press(tree: &Tree, id: &str) -> Option<String> {
     reference(tree, id).filter(|id| may_press(tree, id))
 }
 
+/// The reference in `tree` of one that [`told`] has, to show it to the owner. Only one
+/// that is all on the screen, and never while somebody types.
+pub(crate) fn to_show(tree: &Tree, id: &str) -> Option<String> {
+    let id = reference(tree, id)?;
+    let element = tree.elements.iter().find(|e| e.id == id)?;
+    (is_whole(tree, element) && !is_typing(tree)).then_some(id)
+}
+
 /// The reference in `tree` of one that [`told`] has.
 fn reference(tree: &Tree, id: &str) -> Option<String> {
     let (view, told) = (view(tree), told(tree));
