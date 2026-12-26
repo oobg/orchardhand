@@ -1204,6 +1204,14 @@ fn ways() -> Vec<(&'static str, Value)> {
             "iphone_tap",
             json!({ "name": "Password", "screen": "7f3a9c21-1" }),
         ),
+        (
+            "iphone_enter_text",
+            json!({ "text": "a", "screen": "7f3a9c21-1" }),
+        ),
+        (
+            "iphone_batch",
+            batch(json!([{ "action": "tap", "name": "Password" }])),
+        ),
         ("iphone_open_app", json!({ "app": APP })),
         ("iphone_open_app", json!({ "app": MAPS_APP })),
         ("iphone_batch", batch(json!([{ "action": "home" }]))),
