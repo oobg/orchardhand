@@ -9,7 +9,8 @@ use super::{cause::Cause, setup::words::Language, terminal::Terminal};
 use crate::phone::Error;
 
 /// `{0}` and `{1}` are filled in, and stand in this order in the English text. In the Korean
-/// one, `{0!}` is a reason of its own, and is told in Korean too when it is known.
+/// one, `{0!}` is a reason of its own, and is told in Korean too when it is known. `{0?}` is
+/// one that `ohand status` gave.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Why {
     english: &'static str,
@@ -306,6 +307,9 @@ whys! { UPDATES:
     NO_STATUS
         "`ohand status` did not answer"
         "`ohand status` 명령이 답하지 않았습니다.";
+    STATUS_SAID
+        "`ohand status` says: {0}"
+        "아이폰에 연결되지 않았습니다. {0?}";
     NOT_CONNECTED
         "it does not reach the iPhone"
         "아이폰에 연결하지 못했습니다.";
@@ -349,13 +353,13 @@ fn fill(text: &str, parts: &[&str]) -> String {
     let mut filled = pieces.next().unwrap_or_default().to_owned();
     for piece in pieces {
         let (number, after) = piece.split_once('}').unwrap_or(("", piece));
-        let reason = number.strip_suffix('!');
-        let part = reason.unwrap_or(number).parse().ok();
+        let part = number.trim_end_matches(['!', '?']).parse().ok();
         let part = part.and_then(|n: usize| parts.get(n)).copied();
         let part = part.unwrap_or_default();
-        filled += &match reason {
-            Some(_) => because(part),
-            None => part.into(),
+        filled += &match number.chars().last() {
+            Some('!') => because(part),
+            Some('?') => by_status(part),
+            _ => part.into(),
         };
         filled += after;
     }
@@ -364,13 +368,18 @@ fn fill(text: &str, parts: &[&str]) -> String {
 
 /// In Korean, a reason inside another one.
 fn because(text: &str) -> String {
-    let known = in_korean(text).or_else(|| match Cause::of(text) {
-        Cause::Unknown => None,
-        cause => Some(cause.in_korean().0.into()),
-    });
-    match known {
+    match in_korean(text) {
         Some(known) => format!("이유는 이렇습니다. {known}"),
         None => format!("이유는 영어로 이렇습니다. {text}"),
+    }
+}
+
+/// Only its words are in the list of causes. In a text from elsewhere, the same words would
+/// blame the iPhone for something else.
+fn by_status(text: &str) -> String {
+    match Cause::of(text) {
+        Cause::Unknown => because(text),
+        cause => cause.in_korean().0.into(),
     }
 }
 
@@ -481,16 +490,19 @@ mod tests {
         let cut = CANNOT_GET.text(&["a.zip", CUT_OFF.english]);
         assert!(told(&cut).ends_with(&format!("이유는 이렇습니다. {}", CUT_OFF.korean)));
         // As `ohand status` says it.
-        let locked = NOT_REACHED.text(&["the iPhone is locked"]);
+        let locked = NOT_REACHED.text(&[&STATUS_SAID.text(&["the iPhone is locked"])]);
         let said = told(&locked);
         assert!(said.ends_with(Cause::Locked.in_korean().0), "{said}");
         let kept = OLD_IS_KEPT.text(&[&locked, "/tmp/old"]);
         let said = told(&kept);
         assert!(said.contains("/tmp/old 파일에"), "{said}");
         assert!(said.ends_with(Cause::Locked.in_korean().0), "{said}");
-        let odd = IS_BACK.text(&["2.0.0", "1.0.0", "no way"]);
-        let said = told(&odd);
-        assert!(said.ends_with("이유는 영어로 이렇습니다. no way"), "{said}");
+        // And only then.
+        for odd in ["no way", "the script timed out"] {
+            let said = told(&IS_BACK.text(&["2.0.0", "1.0.0", odd]));
+            let end = format!("이유는 영어로 이렇습니다. {odd}");
+            assert!(said.ends_with(&end), "{said}");
+        }
     }
 
     #[test]

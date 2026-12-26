@@ -259,7 +259,7 @@ impl Here {
         }
         let why = match self.look().await {
             Some(status) if status["connected"] == true => return Ok(true),
-            Some(status) => status["reason"]["message"].as_str().map(str::to_owned),
+            Some(status) => status["reason"]["message"].as_str().map(by_status),
             None => None,
         };
         let why = why.unwrap_or_else(|| why::NO_STATUS.text(&[]));
@@ -456,7 +456,7 @@ impl Here {
                 Some(status) if status["connected"] == true => return Ok(()),
                 Some(status) => {
                     let said = status["reason"]["message"].as_str();
-                    let why = said.map_or_else(|| why::NOT_CONNECTED.text(&[]), str::to_owned);
+                    let why = said.map_or_else(|| why::NOT_CONNECTED.text(&[]), by_status);
                     (why, self.working)
                 }
                 None => (why::NO_STATUS.text(&[]), self.working),
@@ -467,6 +467,10 @@ impl Here {
             sleep(PAUSE).await;
         }
     }
+}
+
+fn by_status(why: &str) -> String {
+    why::STATUS_SAID.text(&[why])
 }
 
 fn minutes(line: Line, time: Duration) -> Words {
@@ -964,7 +968,8 @@ mod tests {
                     env,
                     task: Duration::from_millis(10),
                     working: Duration::from_millis(10),
-                    remind: REMIND,
+                    // `says_now_and_then_that_it_goes_on` is about that.
+                    remind: Duration::from_secs(60 * 60),
                 };
                 here.env
                     .insert(0, (FOLDER, store.dir().as_os_str().to_owned()));

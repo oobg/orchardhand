@@ -937,7 +937,7 @@ of a command in a terminal, `ohand serve` prints it, and `ohand status` shows it
 
 In a terminal, `ohand update` asks what to do: install it, later, skip this version, do not look any more, or say what is
 new. It speaks the language of the computer, English or Korean, and takes the letters on a Korean keyboard too. While it
-works, it says something at least about every 30 seconds. There is no option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
+works, it says about every 30 seconds that it goes on. There is no option that answers for you. It can only replace an `ohand` that [the install script](start/install.md) installed, and
 otherwise says how to do it by hand. It does the same where the iPhone was saved with `--proxy` or a variable such as
 `OHAND_HOST` names another one, because that may be the computer of an agent.
 
