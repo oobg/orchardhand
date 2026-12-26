@@ -717,7 +717,37 @@ fn swipe_on(screen: &str) -> Request {
         way: Way::Up,
         screen: screen.into(),
         show: false,
+        read: false,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swipe_gives_what_the_screen_says_afterwards() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let reading = |screen: &str| Request::SwipeRead {
+        way: Way::Up,
+        screen: screen.into(),
+        show: false,
+        read: true,
+    };
+    let mut number = number_in(&ask(&mut session, READ).await.text.unwrap());
+    for _ in 0..3 {
+        let sent = ask(&mut session, reading(&number)).await;
+        assert_eq!(sent.outcome, Ending::Sent, "{:?}", sent.reason);
+        assert!(sent.reason.is_none() && sent.app.is_some());
+        let next = number_in(&sent.screen.unwrap());
+        assert_ne!(next, number);
+        number = next;
+    }
+    // Then there is nothing to read, and the swipe still went out.
+    phone.at().on_lift = Some(Box::new(|phone| phone.front = Front::App(BANK.into())));
+    let sent = ask(&mut session, reading(&number)).await;
+    assert_eq!(sent.outcome, Ending::Sent);
+    assert!(sent.screen.is_none() && sent.app.is_none());
+    let why = sent.reason.unwrap().message;
+    assert!(why.starts_with("The screen was not read: "), "{why}");
+    assert!(!why.contains(BANK), "{why}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -945,7 +975,7 @@ async fn a_part_of_settings_is_only_that_part() {
     let answer = read(Part::Summary(Language::English)).await;
     let aloud = words(Some(&answer), Language::English);
     let summary = answer.text.unwrap();
-    assert!(summary.contains("It has 1 switch, 1 button."), "{summary}");
+    assert!(summary.contains("It has 1 switch, 1 button; "), "{summary}");
     assert!(
         summary.contains("Only the rows that ohand knows"),
         "{summary}"
@@ -2487,6 +2517,10 @@ fn a_tap_has_either_a_point_or_a_name() {
         &["swipe", "up", "--screen", "1-1", "--capture", "1"],
         &["swipe", "up", "--screen", "1-1", "--in", "feed"],
         &["swipe", "up", "--screen", "1-1", "--time", "1"],
+        &[
+            "swipe", "up", "--screen", "1-1", "--read", "--image", "a.png",
+        ],
+        &["swipe", "up", "--read"],
         &["type", "hi", "--screen", "1-1", "--capture", "1"],
         &["type", "hi", "--screen", "1-1", "--keyboard", "english"],
     ] {

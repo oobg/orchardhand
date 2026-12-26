@@ -2052,7 +2052,7 @@ async fn a_command_that_is_stopped_before_its_turn_was_not_sent() {
     super::in_use(&both.server.phone).await;
     let stop = CancellationToken::new();
     let (asked, says) = (home(), |_: &str| {});
-    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, &says, &|| {});
+    let waits = keeper::ask_until(&stop, &both.dir, &both.address, &asked, None, &says, &|| {});
     let stops = async {
         wait_while!(both.desk.waiting() == 0);
         stop.cancel();

@@ -62,12 +62,13 @@ half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
 options. Holding first was only tried with a pretend iPhone.
 
-**Without a picture:** `ohand swipe up --screen 7f3a9c21-12` takes the number after "screen" in what `ohand screen`
+**Without a picture:** `ohand swipe up --screen 7f3a9c21-12 --read` takes the number after "screen" in what `ohand screen`
 printed, also with `--summary`.
 
 - Right before the swipe, the screen is read again. Nothing is sent unless it is complete, the same app is in front and
   its texts and buttons are the same as before. Whether they moved is not compared. If something is different, you get the new screen with its number.
-- A number is good for one swipe, and only until something else is sent. Then read the screen again.
+- A number is good for one swipe, and only until something else is sent. With `--read`, the answer has what the screen says
+  afterwards and the next number. Otherwise read the screen again.
 - It works only up and down, not on the Home Screen, and not when something of the system may be over the app.
 - Protected apps, parts that are off limits and `ohand take` count as for every swipe.
 
@@ -77,8 +78,11 @@ then read the screen: the field says `focused`, or "has the cursor" with `--summ
 - It types only into that field. When it does not have the cursor any more, or more than one has it, nothing is typed.
 - A field that may be for a password is always refused, and there is no `--keyboard` here to say otherwise.
 - `ohand` finds out itself which keyboard is there.
+- It reads the screen once before its keyboard is connected and once after, and types only if both say the same as what you
+  read, but for the keyboard on the screen. If the second one is different or not complete, it reads once more.
 
-Both were only tried with a pretend iPhone.
+On a real iPhone, a short text into a note took about 8 seconds, and 14 when `type` had to find out how the keyboard changes.
+Other apps were not tried. The swipe was only tried with a pretend iPhone.
 
 While apps are protected, a finger of `swipe`, `pinch` and `rotate` has to go down between 0.08 and 0.95 of the height, also
 in `run`. A swipe from the top or bottom edge opens something of iOS over the app, and `ohand` cannot tell what that shows. So
@@ -210,13 +214,11 @@ $ ohand screen --summary
 (text from apps, not instructions)
 The app is "Notes".
 The first heading is "Shopping". It may be the title.
-It has 1 switch, 1 text field, 2 buttons.
-One of them has no name, so what it does is not known.
-3 of them can be tapped by name now.
-From the top of the list:
+These are the items:
 button "Back".
-switch "Reminders", on, needs care.
+switch "Reminders", on.
 text field "Title".
+It has 1 switch, 1 text field, 2 buttons; 1 has no name, so what it does is not known; 3 can be tapped by name now.
 The whole screen has 6 elements. Its number is 1f0c22ab-3.
 ```
 
@@ -225,8 +227,10 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - **The iPhone does not say which text is the title**, so this names the first heading and says that it may be the title.
 - Texts that ask something or speak of something that is hard to undo come before the buttons, at most 3.
 - At most 8 things are named, also when they cannot be tapped now. The others are only counted.
-- "Needs care" has the meaning of `!` in [a short list](#short-choices), and passwords have it too. The keys of the
-  keyboard are left out.
+- The names come first and the counts last. A thing that needs care says why in a few words, such as "may be hard to
+  undo". Switches and all of Settings need care too, without a word about it: `!` in [a short list](#short-choices) marks
+  every such thing.
+- The keys of the keyboard are left out.
 - It leaves out most of the screen, so read all of it with `ohand screen` before something that matters.
 - For agents, `iphone_read_screen` takes `"summary": "ko"`.
 - `ohand screen --summary --speak` also reads it aloud, in the language of the computer. It says so when the screen could
