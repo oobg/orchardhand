@@ -1114,7 +1114,9 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
             agent("iphone_batch", json!({ "steps": [step] })),
         )
     };
-    let ((alone, batch, one, several), ended) = during_a_login(&both, others, |_| {}).await;
+    // Whoever is the first begins there, because no agent can begin in the app of the login.
+    let elsewhere = |phone: &Fake| phone.show(app_in_front(MAPS));
+    let ((alone, batch, one, several), ended) = during_a_login(&both, others, elsewhere).await;
     assert!([alone, batch, one, several].iter().all(|at| *at > ended));
     let actions = both.server.phone.actions();
     assert_eq!(
