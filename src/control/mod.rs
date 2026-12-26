@@ -1867,6 +1867,8 @@ type Avoid = Box<dyn Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send 
 
 struct Job {
     ask: Ask,
+    /// Counted before enqueueing, while the worker may still be on another call.
+    connection: u64,
     /// From [`Control::asking_first`].
     permit: Option<Permit>,
     /// From [`Control::keeping_out`].
@@ -1906,6 +1908,8 @@ impl Turn {
     const LEFT: u8 = 2;
     /// The caller has the answer.
     const READ: u8 = 3;
+    /// This input was waiting when the connection ended.
+    const DISCONNECTED: u8 = 4;
 
     fn new(stops: Arc<Stops>) -> Self {
         Self {
@@ -1985,6 +1989,7 @@ const AT_HOME: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Control {
     jobs: mpsc::Sender<Job>,
+    connection: Arc<AtomicU64>,
     link: watch::Receiver<Link>,
     queue: Duration,
     stops: Arc<Stops>,
@@ -2015,10 +2020,12 @@ impl Control {
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let (apps_silent, known_apps) = (worker.apps_silent(), worker.known_apps());
         let avoid = worker.avoid();
+        let connection = worker.connection.clone();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
             jobs,
+            connection,
             link,
             queue,
             stops: Arc::default(),
@@ -2556,6 +2563,7 @@ impl Control {
         let _leave = Leave(turn.clone());
         let (tx, mut rx) = oneshot::channel();
         let job = Job {
+            connection: self.connection.load(Ordering::Acquire),
             ask: make(tx),
             keep_out: self.keep_out.clone(),
             permit: self.permit.clone(),
@@ -2587,6 +2595,10 @@ impl Control {
             Turn::WAITING if *self.closing.borrow() => (false, Reason::Stopped),
             Turn::WAITING if turn.is_over() => (false, turn.why_stopped()),
             Turn::WAITING => (false, Reason::Busy),
+            Turn::DISCONNECTED => (
+                false,
+                Reason::NotConnected("the connection changed while waiting".into()),
+            ),
             _ => (turn.begun.load(Ordering::Acquire), Reason::Stopped),
         })
     }

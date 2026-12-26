@@ -34,6 +34,7 @@ impl Runner {
             .no_proxy()
             // A second copy of a tap is a second tap.
             .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::Connect(e.to_string()))?;
         Ok(Self {

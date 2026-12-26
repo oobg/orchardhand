@@ -31,6 +31,9 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
 - **Starting the server connects to the iPhone at once and restores its developer image if it is missing.** While you
   have [control](access.md#take-control), it waits until you return it and an agent asks for something.
 - It keeps the connection open and reconnects by itself. After the iPhone restarts, unlock it once.
+- When the server detects a lost connection or replaces one that stopped answering, inputs still waiting from
+  that connection return `not_sent`. Screen reads can continue on the new connection. A network change that
+  keeps the connection open or goes unnoticed does not clear the queue.
 - When there is no connection to the iPhone for 10 seconds, it says so once, with what you can do, and once when the iPhone is
   back. Before repeating an action, check whether it already worked. The iPhone may have acted before the connection broke.
   It waits 60 seconds while the connection is still open and only no answer comes, because the iPhone may sleep. How

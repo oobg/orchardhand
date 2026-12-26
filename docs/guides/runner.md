@@ -39,6 +39,9 @@ refused.
 
 ## Use
 
+Use the runner's address directly. The client does not follow redirects or retry an input.
+If the reply is lost, check the screen before trying again. The iPhone may have acted already.
+
 ```sh
 ohand --runner http://<iPhone Tailscale IP>:8100 screen
 ```
