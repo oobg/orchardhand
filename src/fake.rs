@@ -127,6 +127,7 @@ struct State {
     streams: bool,
     shown: usize,
     film: Film,
+    has_keys: bool,
     finger: bool,
     keys: BTreeSet<u8>,
     /// Every tap changes between the light and the dark screen.
@@ -200,6 +201,7 @@ impl Default for Fake {
             streams: false,
             shown: 0,
             film: Film::default(),
+            has_keys: false,
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
@@ -309,6 +311,11 @@ impl Fake {
     /// How often it was asked to open that or to leave it open.
     pub fn shown(&self) -> usize {
         self.state().shown
+    }
+
+    /// Whether our keyboard is connected, which hides the one on the screen.
+    pub fn has_keys(&self) -> bool {
+        self.state().has_keys
     }
 
     /// The app `Example.com`, which has the ID `com.example.dotted`. The name is no ID, so
@@ -734,7 +741,7 @@ impl Device for Fake {
         Ok(())
     }
 
-    async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+    async fn arm(&mut self, input: Input) -> Result<(), Fault> {
         if self.state().trouble == Trouble::SlowStart {
             tokio::time::sleep(SLOW).await;
         }
@@ -754,19 +761,25 @@ impl Device for Fake {
         let mut state = self.state();
         state.is_preparing = false;
         state.ready = true;
+        state.has_keys |= input == Input::Keys;
         Ok(())
     }
 
     async fn show(&mut self) -> Result<(), Fault> {
         let mut state = self.state();
-        (state.ready, state.streams) = (false, true);
+        (state.ready, state.streams, state.has_keys) = (false, true, false);
         state.shown += 1;
         Ok(())
     }
 
     async fn release(&mut self) {
         let mut state = self.state();
-        (state.ready, state.streams) = (false, false);
+        (state.ready, state.streams, state.has_keys) = (false, false, false);
+    }
+
+    async fn unplug_keys(&mut self) -> bool {
+        self.state().has_keys = false;
+        true
     }
 
     fn changes(&mut self) -> Option<Changes> {

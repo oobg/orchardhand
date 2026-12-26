@@ -100,14 +100,19 @@ pub(super) fn ended(trail: &mut Trail, order: &Order, report: &Report, opened: O
             control::Press::Twice => Press::Twice,
             control::Press::Long(time) => Press::Seconds(time.as_secs_f64()),
         }),
-        Order::Type { keyboard, .. } => trail.typed(Some(match keyboard {
-            Layout::Korean => Keyboard::Korean,
-            Layout::English => Keyboard::English,
-        })),
+        Order::Type { keyboard, .. } => trail.typed(Some(named(*keyboard))),
+        Order::TypeRead { keyboard, .. } => trail.typed(keyboard.map(named)),
         Order::Tap { .. } => trail.other("it tapped a point. Tap by name or with pick instead"),
         Order::Scroll { .. } => trail.other(SWIPED),
         // A new kind of input may not go missing without a word.
         _ => trail.other("a preset cannot do this"),
+    }
+}
+
+fn named(keyboard: Layout) -> Keyboard {
+    match keyboard {
+        Layout::Korean => Keyboard::Korean,
+        Layout::English => Keyboard::English,
     }
 }
 

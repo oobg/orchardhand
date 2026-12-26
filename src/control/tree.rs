@@ -884,6 +884,10 @@ pub struct Element {
     /// Made by [`sealed`], also of what is hidden from callers.
     #[serde(skip)]
     says: u64,
+    /// What a field holds, made the same way. `None` for anything else, and for what is or
+    /// may be a password.
+    #[serde(skip)]
+    holds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -1078,6 +1082,21 @@ impl Element {
 /// What a screen says. It is kept for a while, so there is no text in it.
 #[derive(Clone, PartialEq)]
 pub(super) struct Says(Vec<u64>);
+
+/// What the text fields of a screen hold, also where callers do not get it. It is only kept
+/// in memory, and there is no text in it.
+#[derive(Clone)]
+pub(super) struct Holds(Vec<Option<u64>>);
+
+impl Holds {
+    /// Whether a field holds something else in `now`. Passwords are never compared: `now`
+    /// has to be complete, because only the identifier says of some fields that they are for
+    /// one.
+    pub(super) fn is_other_in(&self, now: &Self) -> bool {
+        let mut both = self.0.iter().zip(&now.0);
+        both.any(|both| matches!(both, (Some(before), Some(now)) if before != now))
+    }
+}
 
 /// Nobody can try out texts against a hash, because this is new each time this program
 /// starts.
@@ -1276,6 +1295,10 @@ impl Tree {
         Says(self.elements.iter().map(shows).collect())
     }
 
+    pub(super) fn holds(&self) -> Holds {
+        Holds(self.elements.iter().map(|e| e.holds).collect())
+    }
+
     /// Where the only element with the cursor is in the list.
     pub(super) fn cursor(&self) -> Option<usize> {
         let mut with = self.elements.iter().enumerate();
@@ -1462,6 +1485,16 @@ impl Element {
             _ => false,
         };
         let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
+        let held = raw.value.as_deref().unwrap_or_default();
+        let may_be_secret = is_password
+            || raw.is_odd
+            || has_dots(kind, held)
+            || names_a_secret(held) == Some(true)
+            || [&raw.name, &raw.identifier]
+                .into_iter()
+                .flatten()
+                .any(|text| names_a_secret(text).is_none());
+        let holds = (kind.is_field() && !may_be_secret).then(|| KEY.hash_one(held));
         let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
         let percent = raw.value.as_deref().filter(|_| is_slider);
         let percent = percent.and_then(percent_of);
@@ -1498,6 +1531,7 @@ impl Element {
             },
             percent,
             says,
+            holds,
         };
         let secret = secret.filter(|secret| {
             // One character is on keys, switches and badges too. Whatever lost it would

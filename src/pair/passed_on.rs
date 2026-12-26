@@ -827,13 +827,19 @@ async fn other_devices_get_no_answer() {
 
 #[tokio::test]
 async fn the_time_is_over_even_when_nobody_came() {
-    let (mut near, invitation, ..) = near(|_| true).await;
-    near.ends_in(Duration::from_millis(100));
-    let ended = near
-        .run(IPHONE, async |_| true, &STAY, &|_| {}, &|| {})
-        .await;
-    assert_eq!(ended.err(), Some(Why::TimeOver));
-    assert!(TcpStream::connect(invitation.address).await.is_err());
+    // Another test may get the port right after. That does not happen every time.
+    for _ in 0..5 {
+        let (mut near, invitation, ..) = near(|_| true).await;
+        near.ends_in(Duration::from_millis(100));
+        let ended = near
+            .run(IPHONE, async |_| true, &STAY, &|_| {}, &|| {})
+            .await;
+        assert_eq!(ended.err(), Some(Why::TimeOver));
+        if TcpStream::connect(invitation.address).await.is_err() {
+            return;
+        }
+    }
+    panic!("somebody can still connect");
 }
 
 /// Whoever is on the way can show the certificate, but not prove its key.
