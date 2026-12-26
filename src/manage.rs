@@ -658,6 +658,9 @@ fn hook(store: &Store, command: Hook) -> Result<()> {
             if event.can_be_missed() {
                 println!("{}", heard::hook_can_miss(event.name(), language()));
             }
+            if event == Kind::OrientationChanged {
+                println!("{}", heard::hook_needs_a_reading(event.name(), language()));
+            }
         }
         Hook::Remove { number } => {
             if !hooks::remove(store.dir(), number)? {

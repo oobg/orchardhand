@@ -167,6 +167,8 @@ pub(super) struct FocusedField {
     identifier: Option<String>,
     /// Left edge and width. The rest moves with the keyboard and with the text.
     across: Option<[f64; 2]>,
+    /// Upper edge.
+    top: Option<f64>,
     pub(super) value: String,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
@@ -197,6 +199,7 @@ impl Tapped {
             name: element.name.clone(),
             identifier: element.identifier.clone(),
             across: element.frame.map(|frame| [frame.x, frame.width]),
+            top: element.frame.map(|frame| frame.y),
             value: String::new(),
             is_hint: false,
             is_odd: false,
@@ -246,8 +249,7 @@ impl FocusedField {
     /// name, and what it says while it is empty as its value. A hint goes with the first
     /// letter.
     pub(super) fn may_hold_a_hint(&self) -> bool {
-        let is_nameless = self.name.as_deref().is_none_or(str::is_empty);
-        self.kind == Kind::SearchField && is_nameless && !self.value.is_empty()
+        self.kind == Kind::SearchField && self.is_nameless() && !self.value.is_empty()
     }
 
     /// What it holds later. `None` when it started with a hint and `text` is the same as
@@ -271,6 +273,26 @@ impl FocusedField {
     pub(super) fn is_only_one_like(&self, other: &Self) -> bool {
         let is_like = (self.kind, &self.name) == (other.kind, &other.name);
         is_like && self.is_only_one && other.is_only_one
+    }
+
+    fn is_nameless(&self) -> bool {
+        self.name.as_deref().is_none_or(str::is_empty)
+    }
+
+    /// Whether both have no name, and are as far to the left and as wide. A field on a web
+    /// page that has no name has an empty one before or after its first letter, and none at
+    /// all otherwise. Fields below each other are often like this, so what it holds has to
+    /// tell the rest.
+    pub(super) fn is_as_nameless_as(&self, other: &Self) -> bool {
+        self.is_nameless()
+            && other.is_nameless()
+            && self.kind == other.kind
+            && self.across.is_some()
+            && self.across == other.across
+    }
+
+    pub(super) fn is_as_high_as(&self, other: &Self) -> bool {
+        self.top.is_some() && self.top == other.top
     }
 
     /// The same before anything was typed, so it has to hold the same too.
@@ -379,6 +401,7 @@ impl From<RawElement> for FocusedField {
             name: field.name,
             identifier: field.identifier,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
+            top: field.frame.map(|[_, y, ..]| y),
             is_odd: field.is_odd,
             is_only_one: false,
             value,
@@ -503,7 +526,7 @@ impl RawTree {
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }
-        if self.orientation == Some(Orientation::Landscape) {
+        if self.orientation.is_some_and(Orientation::is_landscape) {
             return Err(Reason::Landscape);
         }
         let has_keys = self.has_keys();
@@ -594,7 +617,7 @@ impl RawTree {
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }
-        if self.orientation == Some(Orientation::Landscape) {
+        if self.orientation.is_some_and(Orientation::is_landscape) {
             return Err(Reason::Landscape);
         }
         if let Some(why) = self.app_name.as_deref().and_then(vault::refuses_name) {
@@ -852,7 +875,21 @@ pub struct Size {
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     Portrait,
-    Landscape,
+    /// Named as in iOS: the Home button would be on the left.
+    #[serde(rename = "landscape")]
+    LandscapeLeft,
+    #[serde(rename = "landscape")]
+    LandscapeRight,
+    /// Nobody checked what positions mean then. So a reading says `null`, as when it is not
+    /// known.
+    #[serde(untagged)]
+    UpsideDown,
+}
+
+impl Orientation {
+    fn is_landscape(self) -> bool {
+        matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -1326,7 +1363,7 @@ impl Tree {
         };
         match self.screen.orientation {
             Some(Orientation::Portrait) if width <= height => {}
-            None => return Err(Reason::OrientationUnknown),
+            None | Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
             _ => return Err(Reason::Landscape),
         }
         let over = self.elements.iter().find(|e| {
@@ -1426,8 +1463,8 @@ impl Tree {
         };
         let orientation = match self.screen.orientation {
             Some(Orientation::Portrait) => "portrait",
-            Some(Orientation::Landscape) => "landscape",
-            None => "orientation=?",
+            Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => "landscape",
+            Some(Orientation::UpsideDown) | None => "orientation=?",
         };
         // Many apps set no identifiers, and that is nothing to act on.
         let state = if self.missing.contains(&"elements") {
@@ -2776,6 +2813,32 @@ mod tests {
              [e2] button \"\" disabled @none\n\
              [e3] unknown \"\" @none\n"
         );
+    }
+
+    #[test]
+    fn a_reading_does_not_say_which_landscape_and_nothing_about_upside_down() {
+        for (orientation, json, short) in [
+            (Some(Orientation::Portrait), "\"portrait\"", "portrait"),
+            (
+                Some(Orientation::LandscapeLeft),
+                "\"landscape\"",
+                "landscape",
+            ),
+            (
+                Some(Orientation::LandscapeRight),
+                "\"landscape\"",
+                "landscape",
+            ),
+            (Some(Orientation::UpsideDown), "null", "orientation=?"),
+            (None, "null", "orientation=?"),
+        ] {
+            let mut tree = tree(vec![element(&[0], Some("OK"), None)]);
+            tree.screen.orientation = orientation;
+            let said = tree.json();
+            assert!(said.contains(&format!("\"orientation\":{json}")), "{said}");
+            let said = tree.short();
+            assert!(said.contains(&format!(" | {short} | ")), "{said}");
+        }
     }
 
     #[test]
