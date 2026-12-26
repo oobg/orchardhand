@@ -60,8 +60,8 @@ use crate::{
     control::{
         Asks, Connect, Control, Direction, Expect, Fault, Field, Front, Halt, Launch, Limits, Link,
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, Tap, TapRead, Target, Type,
-        Wait, event,
-        keys::Layout,
+        TypeRead, Wait, event,
+        keys::{Layout, Verdict},
         tree::{Read, Told, Tree, Unread},
     },
     elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
@@ -180,9 +180,19 @@ pub enum Order {
         capture: u64,
         then: Then,
     },
+    /// Into the field that has the cursor on a screen that this agent has read. It is read
+    /// again right before, so it needs no picture. Only for agents that may look.
+    TypeRead {
+        text: String,
+        screen: String,
+        /// Only what the agent said, for a draft. The screen says which one is there.
+        keyboard: Option<Layout>,
+        keep_words: bool,
+        then: Then,
+    },
     Batch {
         steps: Vec<Move>,
-        /// Needed for taps and scrolls.
+        /// Needed for points and scrolls, and unless the first step is by name or leaves.
         capture: Option<u64>,
         then: Then,
     },
@@ -221,6 +231,7 @@ impl Order {
             | Self::Pick { then, .. }
             | Self::Scroll { then, .. }
             | Self::Type { then, .. }
+            | Self::TypeRead { then, .. }
             | Self::Batch { then, .. } => then,
             _ => &Then::Picture,
         }
@@ -235,7 +246,7 @@ impl Order {
             Self::Tap { .. } | Self::TapNamed { .. } | Self::Pick { .. } => "iphone_tap",
             Self::Scroll { .. } => "iphone_scroll",
             Self::Open { .. } => "iphone_open_app",
-            Self::Type { .. } => "iphone_enter_text",
+            Self::Type { .. } | Self::TypeRead { .. } => "iphone_enter_text",
             Self::Batch { .. } => "iphone_batch",
             Self::Draft => "iphone_draft_skill",
         }
@@ -256,7 +267,7 @@ impl Order {
     fn check(&self, access: &dyn Access, caller: &Caller, takes: u64) -> Result<(), String> {
         check_allowed(access, caller, self.need(), takes)?;
         match self {
-            Self::TapNamed { .. } | Self::Pick { .. } => {
+            Self::TapNamed { .. } | Self::Pick { .. } | Self::TypeRead { .. } => {
                 check_allowed(access, caller, Need::Look, takes)
             }
             Self::Draft => check_allowed(access, caller, Need::Act, takes),
@@ -2221,6 +2232,7 @@ impl Hands<'_> {
                     | Order::TapNamed { .. }
                     | Order::Pick { .. }
                     | Order::Type { .. }
+                    | Order::TypeRead { .. }
                     | Order::Batch { .. }
             ),
         };
@@ -2299,7 +2311,9 @@ impl Hands<'_> {
     fn asking(&self, run: &Run<'_>, control: &Control) -> Control {
         let (access, caller, takes) = (self.access.clone(), run.caller.clone(), run.takes);
         let needs: &[Need] = match run.order {
-            Order::TapNamed { .. } | Order::Pick { .. } => &[Need::Act, Need::Look],
+            Order::TapNamed { .. } | Order::Pick { .. } | Order::TypeRead { .. } => {
+                &[Need::Act, Need::Look]
+            }
             _ => &[Need::Act],
         };
         let kept_out = run.keep_out.borrow().clone();
@@ -2550,7 +2564,8 @@ impl Hands<'_> {
             Front::App(id) => Expect::App(id.clone()),
             _ => Expect::Home,
         });
-        if chosen.is_some() {
+        let types_by_reading = matches!(run.order, Order::TypeRead { .. });
+        if chosen.is_some() || types_by_reading {
             if self.switcher.memory.watch.is_leaving() {
                 self.wait_for_switcher(&front).await;
             }
@@ -2566,7 +2581,7 @@ impl Hands<'_> {
         if opened.is_none() {
             let look = self.looks.get(&run.caller.connection);
             let mut look = look.copied().unwrap_or_default();
-            if matches!(run.order, Order::Type { .. }) {
+            if types_by_reading || matches!(run.order, Order::Type { .. }) {
                 // What is in most fields is withheld, so a text says the same then.
                 look.text = None;
             }
@@ -2711,6 +2726,34 @@ impl Hands<'_> {
                 };
                 // Always lets go of the keyboard, which hides the one on the screen.
                 control.type_text_and(text, then.wait(Wait::Drawn)).await
+            }
+            (
+                Order::TypeRead {
+                    text,
+                    screen,
+                    keep_words,
+                    ..
+                },
+                _,
+            ) => {
+                let typed = TypeRead {
+                    how: Read {
+                        keep_out: run.keep_out.borrow().clone().unwrap_or_default(),
+                        quick: true,
+                        reader: run.caller.connection.clone(),
+                        ..Read::default()
+                    },
+                    seen: screen,
+                    text,
+                    keep_words,
+                    wait: then.wait(Wait::Checked),
+                };
+                let mut report = control.type_read(typed).await;
+                found = report.tree.take().map(|tree| {
+                    run.told.replace(Some(tree.told.clone()));
+                    (TYPE_AGAIN, elements::text_for_agent(&tree))
+                });
+                report
             }
             (Order::Open { app, .. }, _) => {
                 let mut launch = Launch {
@@ -2887,6 +2930,21 @@ impl Hands<'_> {
         if acted.is_partial {
             acted.add(PARTLY);
         }
+        if matches!(run.order, Order::TypeRead { .. }) {
+            let is_not_sent = report.outcome == Outcome::NotSent;
+            let is_exact = report.outcome == Outcome::Sent
+                && report.reason.is_none()
+                && (report.typed.as_ref()).is_some_and(|t| t.verdict == Verdict::Exact);
+            match &report.reason {
+                None if is_exact => acted.add(TEXT_IS_THERE),
+                Some(Reason::FieldUnclear) if is_not_sent => acted.add(TAP_FIELD),
+                // Its own words are about a tap or a picture.
+                Some(Reason::Moved | Reason::ScreenMoved) if is_not_sent => {
+                    acted.detail = Some(MOVED_BEFORE_TEXT.into());
+                }
+                _ => {}
+            }
+        }
         if report.reason == Some(Reason::StillDown) {
             run.held.set(true);
         }
@@ -3003,7 +3061,14 @@ const MOVED: &str = "nothing was tapped, because the screen changed before the t
 at it again";
 const CHOOSE_AGAIN: &str = "nothing was tapped, because the screen changed before the tap or keeps moving. \
 Choose again from the screen below, with its number";
-const OLD_SCREEN: &str = "nothing was tapped, because that screen is not one of the last 8 that you read. When \
+const TYPE_AGAIN: &str = "nothing was typed, because the screen changed before the text or keeps moving. \
+Decide again from the screen below, with its number";
+const MOVED_BEFORE_TEXT: &str = "nothing was typed, because the screen changed before the text or keeps moving. \
+Read it again";
+const TEXT_IS_THERE: &str = "The field was read afterwards, and all of the text is there";
+const TAP_FIELD: &str = "If no field has the cursor, tap one by its name with `answer` \"text\", and use the \
+number of that screen. If this one may be for a password, ask the user to type there";
+const OLD_SCREEN: &str = "nothing was sent, because that screen is not one of the last 8 that you read. When \
 many agents use the iPhone, fewer are known. Read it again and choose from that";
 const NONE_OF_THESE: &str = "0 is none of these, so nothing was tapped. Read the whole screen";
 const NO_SUCH_NUMBER: &str = "nothing was tapped, because that list does not have this number. \
@@ -3023,7 +3088,7 @@ const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean ins
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";
 
 /// Reasons that tell the agent what to do, and what the owner reads instead.
-const FOR_OWNER: [(&str, &str); 30] = [
+const FOR_OWNER: [(&str, &str); 32] = [
     (DISCONNECTED, "You disconnected this agent."),
     (
         NO_PERMISSION,
@@ -3053,6 +3118,8 @@ const FOR_OWNER: [(&str, &str); 30] = [
     ),
     (MOVED, "The screen changed before the tap."),
     (CHOOSE_AGAIN, "The screen changed before the tap."),
+    (TYPE_AGAIN, "The screen changed before the text."),
+    (MOVED_BEFORE_TEXT, "The screen changed before the text."),
     (
         OLD_SCREEN,
         "The agent chose from a screen that it had read too long ago.",
@@ -3146,6 +3213,7 @@ fn explain(reason: &Reason) -> String {
         Reason::Overlapped(what) => format!("{OVERLAPPED}. It is a {what}"),
         Reason::Covered => OVERLAPPED.into(),
         Reason::OldMark => OLD_SCREEN.into(),
+        Reason::UsedScreen => format!("{reason}. Read it again"),
         Reason::OrientationUnknown => NO_DIRECTION.into(),
         Reason::ScreenMoved => PICTURE_MOVED.into(),
         Reason::NotConnected(why) => {
