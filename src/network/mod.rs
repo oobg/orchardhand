@@ -324,6 +324,7 @@ impl Inspector {
             cookies: None,
             refused: false,
             gone: false,
+            over: false,
         };
         let result = tokio::select! {
             biased;
@@ -387,6 +388,8 @@ struct Page<'a> {
     refused: bool,
     /// Safari was closed.
     gone: bool,
+    /// Listening is over. Only answers to what was asked before still count.
+    over: bool,
 }
 
 #[derive(Deserialize)]
@@ -495,6 +498,7 @@ impl Page<'_> {
 
     /// Asks for the cookies and waits for what was asked before.
     async fn finish(&mut self) -> Result<()> {
+        self.over = true;
         if self.asked.cookies
             && let Some(target) = self.targets.last().cloned()
         {
@@ -521,6 +525,9 @@ impl Page<'_> {
 
     /// Best effort. The iPhone also lets go when the connection closes.
     async fn leave(&mut self) {
+        self.over = true;
+        // The report is made or refused, so no answer has a place any more.
+        self.pending.clear();
         let leaving = async {
             for target in self.targets.clone() {
                 self.command(&target, Command::Disable, Pending::Disable)
@@ -622,7 +629,9 @@ impl Page<'_> {
             });
         if let Some((id, at)) = bodies.min() {
             self.pending.remove(&id);
-            self.log.requests[at].response_body = Some(Body::missing("too large to read"));
+            if let Some(request) = self.log.requests.get_mut(at) {
+                request.response_body = Some(Body::missing("too large to read"));
+            }
         }
     }
 
@@ -635,6 +644,9 @@ impl Page<'_> {
             // An answer that only says that a command was passed on.
             return Ok(());
         };
+        if self.over && method != "Target.dispatchMessageFromTarget" {
+            return Ok(());
+        }
         match (method.as_str(), params) {
             (
                 "Target.targetCreated",
@@ -699,7 +711,7 @@ impl Page<'_> {
             self.answered(pending, head.error.is_some(), message);
             return Ok(());
         }
-        let Some(method) = head.method else {
+        let Some(method) = head.method.filter(|_| !self.over) else {
             return Ok(());
         };
         let hider = &mut self.inspector.hider;
@@ -744,7 +756,9 @@ impl Page<'_> {
             Pending::Enable => self.refused |= is_error,
             Pending::Disable => {}
             Pending::Body(at) => {
-                let request = &mut self.log.requests[at];
+                let Some(request) = self.log.requests.get_mut(at) else {
+                    return;
+                };
                 hider.site.clone_from(&request.site);
                 let kind = request.mime.clone().unwrap_or_default();
                 let body = result::<BodyAnswer>(message).filter(|_| !is_error);

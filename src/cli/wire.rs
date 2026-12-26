@@ -73,6 +73,8 @@ pub enum ToKeeper {
         version: String,
         address: Address,
         ask: Ask,
+        /// How often the owner had taken control when this was asked for.
+        asked: u64,
     },
     /// After `Net`: the person has heard enough and waits for the result. After `Work`:
     /// the person stopped it. The answer is `Done` when it had not begun.

@@ -24,6 +24,8 @@ ohand net compare before.json   # what is different from an earlier recording
 
 **Load the page on the iPhone when `listen` says so.** What came before is not reported. Other commands work meanwhile, so an agent can tap while it listens. Ctrl-C ends it early and still shows the result.
 
+While waiting for outstanding replies, the recorder ignores new requests and page targets. If Safari closes or the connection is lost, the result can include only the part received so far. If the owner takes control and gives it back, start a new command. The old request cannot resume. When the recorder notices that the owner took control or protected Safari, it discards the result and only tries to release the tab.
+
 | Option of `listen` | Meaning |
 | --- | --- |
 | `--seconds <N>` | How long, up to 600. Default 20 |
