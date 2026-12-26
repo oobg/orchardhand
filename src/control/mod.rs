@@ -237,6 +237,14 @@ pub struct App {
     pub version: Option<String>,
 }
 
+/// An app under the name that the Home Screen shows. No `Debug`, so that the names cannot
+/// end up in a message.
+#[derive(Clone)]
+pub struct AtHome {
+    pub bundle_id: String,
+    pub name: String,
+}
+
 /// What a phone must be able to do. Every call may be dropped halfway when it
 /// takes too long, and the next call must still work.
 pub trait Device: Send + 'static {
@@ -274,6 +282,10 @@ pub trait Device: Send + 'static {
     /// the device. It is not dropped while the phone may still be answering, except to
     /// end the connection or to begin again after a long silence.
     fn apps(&mut self) -> Listing;
+    /// Start asking what the Home Screen calls the apps. It never fails, because nothing
+    /// depends on it, and leaves out what is no app. A device around another one has to
+    /// pass this on.
+    fn home_names(&mut self) -> Naming;
     /// `Failed` means that the phone refused and nothing happened. Anything less
     /// certain has to be `Slow` or `Lost`.
     fn launch(&mut self, app: &Launch) -> impl Future<Output = Result<(), Fault>> + Send;
@@ -345,6 +357,7 @@ pub struct Power {
 
 type KnownApps = Arc<std::sync::Mutex<Arc<Vec<App>>>>;
 pub type Powering = Pin<Box<dyn Future<Output = Power> + Send>>;
+pub type Naming = Pin<Box<dyn Future<Output = Vec<AtHome>> + Send>>;
 pub type Listing = Pin<Box<dyn Future<Output = Result<Vec<App>, Fault>> + Send>>;
 pub type Asking = Pin<Box<dyn Future<Output = Result<Front, Fault>> + Send>>;
 /// What the screen is doing, without saying what is on it.
@@ -731,9 +744,7 @@ pub enum Reason {
     /// All of the text is there. Only its field had more in it before.
     #[error("the text is there, but the field already held something, and both are in it now")]
     TextAdded,
-    #[error(
-        "the field holds something else than when the text was checked, so Return was not pressed"
-    )]
+    #[error("the field holds something else than when the text was checked, so no key was pressed")]
     ChangedSince,
     /// Counted from 1. The text has no words in it, because it may be kept.
     #[error(
@@ -1471,6 +1482,10 @@ pub enum Step {
         clear: bool,
         submit: bool,
     },
+    /// Only behind a [`Field::Focused`] text, for a key that stays in its field. Nobody has
+    /// seen the screen, so that field is read again before the key. [`Key::Tab`] leaves the
+    /// field, so no other key can follow it.
+    Key(Key),
     Scroll {
         direction: Direction,
         until: Option<Selector>,
@@ -1526,7 +1541,7 @@ impl Step {
     fn is_input(&self) -> bool {
         match self {
             Self::Tap { .. } | Self::TapRead { .. } => true,
-            Self::Type { .. } | Self::Scroll { .. } => true,
+            Self::Type { .. } | Self::Key(_) | Self::Scroll { .. } => true,
             Self::Swipe(_) | Self::Gesture(_) => true,
             Self::Open(_) | Self::Go(_) => true,
             Self::Wait(..) | Self::Check(_) | Self::Pause(_) | Self::Capture => false,
@@ -1545,6 +1560,7 @@ impl fmt::Debug for Step {
             Self::Type { text, field, .. } => {
                 write!(f, "Type({} characters, {field:?})", text.chars().count())
             }
+            Self::Key(key) => write!(f, "Key({key:?})"),
             Self::Scroll {
                 direction, until, ..
             } => write!(f, "Scroll({direction:?}, {until:?})"),
@@ -1779,6 +1795,7 @@ enum Ask {
     FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
     Apps(oneshot::Sender<Result<Vec<App>, Reason>>),
     Resolve(String, oneshot::Sender<Result<String, Reason>>),
+    HomeNames(oneshot::Sender<Option<Naming>>),
     Look(
         Option<Ticket>,
         Duration,
@@ -1828,6 +1845,7 @@ impl Ask {
             Self::Go(..) | Self::Key(..) | Self::Type(..) | Self::TypeRead(..) => true,
             Self::Batch(..) | Self::TapRow(..) | Self::Password(..) => true,
             Self::Front(_) | Self::FrontAndPower(_) | Self::Apps(_) | Self::Resolve(..) => false,
+            Self::HomeNames(_) => false,
             Self::Look(..) | Self::Tree(..) | Self::Capture(..) | Self::PasswordField(..) => false,
             Self::CheckBatch(..) | Self::CheckPasswordField(..) => false,
         }
@@ -1961,6 +1979,8 @@ pub struct HandOver {
 const REST: Duration = Duration::from_secs(3);
 /// How long [`Control::app_meant`] waits for the list of apps.
 const MEANT: Duration = Duration::from_secs(5);
+/// How long [`Control::home_names`] waits in all.
+const AT_HOME: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct Control {
@@ -2152,6 +2172,28 @@ impl Control {
         self.ask(|tx| Ask::Resolve(app.into(), tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// What the Home Screen calls the apps of the last list. Empty when the phone does not
+    /// say so soon, because every other way to find an app works without it. Fails only
+    /// when everything was stopped meanwhile. The names are not kept.
+    pub async fn home_names(&self) -> Result<Vec<AtHome>, Reason> {
+        let turn = Turn::new(self.stops.clone());
+        let asking = async {
+            match self.ask_within(AT_HOME, Ask::HomeNames).await {
+                Ok(Some(naming)) => naming.await,
+                Ok(None) | Err(_) => Vec::new(),
+            }
+        };
+        let mut names = tokio::time::timeout(AT_HOME, asking)
+            .await
+            .unwrap_or_default();
+        if turn.is_over() {
+            return Err(turn.why_stopped());
+        }
+        let apps = self.known_apps();
+        names.retain(|one| apps.iter().any(|app| app.bundle_id == one.bundle_id));
+        Ok(names)
     }
 
     /// The app that was meant when opening `asked` was refused, because its name looks

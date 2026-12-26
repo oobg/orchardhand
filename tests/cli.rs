@@ -212,6 +212,101 @@ async fn a_name_that_is_not_clear_gets_suggestions_and_opens_nothing() {
     assert_eq!(phone.at().launched.len(), 4);
 }
 
+/// Two more apps, with other names on the Home Screen than in the list.
+fn named_at_home(phone: &Fake, names: &[(&str, &str)]) {
+    let mut phone = phone.at();
+    phone.others = vec!["Karrot".into(), "Melon".into()];
+    let owned = |(id, name): &(&str, &str)| (id.to_string(), name.to_string());
+    phone.at_home = names.iter().map(owned).collect();
+}
+
+const KARROT: &str = "com.example.other1";
+const MELON: &str = "com.example.other2";
+
+#[tokio::test(start_paused = true)]
+async fn an_app_opens_by_its_name_on_the_home_screen() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let names = [
+        (KARROT, "당근"),
+        (BANK, "우리 돈"),
+        ("com.example.gone", "Gone"),
+    ];
+    named_at_home(&phone, &names);
+    let mut session = start(&phone, &folder);
+    let answer = ask(&mut session, open("당근")).await;
+    assert_eq!(answer.app.as_deref(), Some(KARROT));
+    assert_eq!(answer.found_by_sound, None);
+    let answer = ask(&mut session, batch(vec![open_step("당 근")])).await;
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert_eq!(phone.at().launched, [KARROT; 2]);
+
+    // The bundle ID decides about protection, and only listed apps count.
+    let refused = ask(&mut session, open("우리 돈")).await;
+    assert_refused(&refused, "protected");
+    assert!(!refused.reason.unwrap().message.contains("우리"));
+    assert_refused(&ask(&mut session, open("Gone")).await, "app_not_found");
+    assert_eq!(phone.at().launched.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_home_screen_is_only_asked_when_no_app_has_exactly_that_name() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    // Other ways come first, whatever the Home Screen says.
+    named_at_home(&phone, &[(KARROT, "Notes"), (MELON, "메모")]);
+    let mut session = start(&phone, &folder);
+    for name in ["Notes", "no tes", APP] {
+        let answer = ask(&mut session, open(name)).await;
+        assert_eq!(answer.app.as_deref(), Some(APP), "{name}");
+    }
+    // This word means Apple's app, which may be missing in the list.
+    assert_refused(&ask(&mut session, open("메모")).await, "app_not_found");
+    assert_eq!(phone.at().asked_at_home, 0);
+
+    // Before the sound: 멜론 sounds like Melon.
+    let answer = ask(&mut session, open("멜론")).await;
+    assert_eq!(answer.app.as_deref(), Some(MELON));
+    assert_eq!(answer.found_by_sound.as_deref(), Some("Melon"));
+    phone.at().at_home = vec![(KARROT.into(), "멜론".into())];
+    let answer = ask(&mut session, open("멜론")).await;
+    assert_eq!(answer.app.as_deref(), Some(KARROT));
+    assert_eq!(answer.found_by_sound, None);
+    assert_eq!(phone.at().asked_at_home, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_apps_with_one_name_on_the_home_screen_are_shown_and_not_opened() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    named_at_home(&phone, &[(KARROT, "장터"), (MELON, "장터")]);
+    let mut session = start(&phone, &folder);
+    let answer = ask(&mut session, open("장터")).await;
+    assert_refused(&answer, "app_not_found");
+    let message = answer.reason.unwrap().message;
+    assert!(
+        message.contains(KARROT) && message.contains(MELON),
+        "{message}"
+    );
+    assert!(phone.at().launched.is_empty());
+
+    // The same app on two pages is one app.
+    phone.at().at_home = vec![(MELON.into(), "장터".into()); 2];
+    let answer = ask(&mut session, open("장터")).await;
+    assert_eq!(answer.app.as_deref(), Some(MELON));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_an_answer_from_the_home_screen_names_work_as_before() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    named_at_home(&phone, &[(KARROT, "멜론"), (KARROT, "당근")]);
+    phone.at().at_home_time = Duration::from_secs(600);
+    let mut session = start(&phone, &folder);
+    let began = tokio::time::Instant::now();
+    assert_refused(&ask(&mut session, open("당근")).await, "app_not_found");
+    assert!(began.elapsed() < Duration::from_secs(3));
+    let answer = ask(&mut session, open("멜론")).await;
+    assert_eq!(answer.app.as_deref(), Some(MELON));
+    assert_eq!(answer.found_by_sound.as_deref(), Some("Melon"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_locked_iphone_gets_no_input() {
     let (phone, folder) = (Fake::new(), Folder::new());
@@ -3540,6 +3635,50 @@ fn name_step(name: &str, kind: Option<Kind>) -> Move {
         name: name.into(),
         kind,
         press: Press::Once,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_presses_a_key_after_a_text_but_never_return() {
+    for (key, code) in [
+        (Key::Backspace, None),
+        (Key::Tab, None),
+        (Key::Return, Some("risky")),
+        (Key::Lock, Some("invalid")),
+        (Key::VolumeUp, Some("invalid")),
+    ] {
+        let (phone, folder) = (Fake::new(), Folder::new());
+        let mut tree = message_field("Message");
+        tree.orientation = Some(Orientation::Portrait);
+        phone.at().tree = Some(tree);
+        let mut session = start(&phone, &folder);
+        let text = Move::Type {
+            text: "hi".into(),
+            keyboard: None,
+            into: None,
+        };
+        let steps = vec![name_step("Message", None), text, Move::Key { key }];
+        let checked = ask(&mut session, check_of(steps.clone())).await;
+        let problems = checked.check.unwrap().problems;
+        let told: Vec<_> = problems
+            .iter()
+            .map(|p| (p.step, p.why.code.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            code.map(|code| (3, code)).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!((phone.taps(), phone.at().keys), (0, 0));
+
+        let answer = ask(&mut session, batch(steps)).await;
+        let got = answer.reason.as_ref().map(|why| why.code.as_str());
+        assert_eq!(got, code);
+        let went_out = match code {
+            None => (Ending::Sent, 1, 3),
+            Some(_) => (Ending::NotSent, 0, 0),
+        };
+        assert_eq!((answer.outcome, phone.taps(), phone.at().keys), went_out);
+        assert!(phone.at().buttons.is_empty());
     }
 }
 

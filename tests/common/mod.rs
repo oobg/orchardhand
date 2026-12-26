@@ -20,8 +20,8 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
-        Listing, Power, Powering, Reading, Say, Scene, Touch, TreeReading, Turning,
+        App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
+        Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading, Turning,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
@@ -44,6 +44,8 @@ pub struct Phone {
     /// What is in front once a picture was taken.
     pub front_after_capture: Option<Front>,
     pub reachable: bool,
+    /// Why not.
+    pub unreachable: &'static str,
     /// What the question about the app in front gets instead of an answer.
     pub no_front: Option<Fault>,
     pub power: Power,
@@ -93,6 +95,11 @@ pub struct Phone {
     pub launched: Vec<String>,
     /// Names of more apps that are installed.
     pub others: Vec<String>,
+    /// What the Home Screen calls some apps, by bundle ID.
+    pub at_home: Vec<(String, String)>,
+    /// How often it was asked for that.
+    pub asked_at_home: usize,
+    pub at_home_time: Duration,
     /// It refuses to open an app that is not in the list.
     pub knows_its_apps: bool,
     /// Opening an app does nothing until the Home button is pressed.
@@ -168,6 +175,7 @@ impl Fake {
             front: Front::App(APP.into()),
             front_after_capture: None,
             reachable: true,
+            unreachable: "there is no iPhone",
             no_front: None,
             power: Power::default(),
             power_time: Duration::ZERO,
@@ -198,6 +206,9 @@ impl Fake {
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
+            at_home: Vec::new(),
+            asked_at_home: 0,
+            at_home_time: Duration::ZERO,
             knows_its_apps: false,
             stuck: false,
             refuses: false,
@@ -318,7 +329,7 @@ impl Connect for Fake {
         let mut phone = self.at();
         phone.connections += 1;
         if !phone.reachable {
-            return Err(Fault::Failed("there is no iPhone".into()));
+            return Err(Fault::Failed(phone.unreachable.into()));
         }
         drop(phone);
         Ok(self.clone())
@@ -441,6 +452,21 @@ impl Device for Fake {
             sleep(time).await;
             phone.at().listed += 1;
             Ok(apps)
+        })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        let mut phone = self.at();
+        phone.asked_at_home += 1;
+        let named = |(id, name): &(String, String)| AtHome {
+            bundle_id: id.clone(),
+            name: name.clone(),
+        };
+        let names = phone.at_home.iter().map(named).collect();
+        let time = phone.at_home_time;
+        Box::pin(async move {
+            sleep(time).await;
+            names
         })
     }
 
@@ -622,6 +648,45 @@ pub fn pair(file: &std::path::Path) {
     let mut bytes = Vec::new();
     plist::to_writer_xml(&mut bytes, &all).unwrap();
     orchardhand::cli::saved::write_new(file, &bytes).unwrap();
+}
+
+/// Both ends of a terminal.
+#[cfg(unix)]
+pub fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::{fs::File, os::fd::FromRawFd, ptr::null_mut};
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: Both numbers live longer than the call, and nobody else closes the files.
+    unsafe {
+        let made = libc::openpty(&mut ours, &mut theirs, null_mut(), null_mut(), null_mut());
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // Otherwise every program that starts meanwhile keeps the terminal open.
+        for end in [ours, theirs] {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        (File::from_raw_fd(ours), File::from_raw_fd(theirs))
+    }
+}
+
+/// What the program prints when somebody runs it in a terminal.
+#[cfg(unix)]
+pub fn in_terminal(mut command: std::process::Command) -> String {
+    use std::io::Read;
+    let (mut ours, theirs) = terminal();
+    command
+        .stdin(theirs.try_clone().unwrap())
+        .stdout(theirs.try_clone().unwrap())
+        .stderr(theirs);
+    let mut child = command.spawn().unwrap();
+    // It has the other end of the terminal too.
+    drop(command);
+    let mut said = Vec::new();
+    let mut part = [0; 4096];
+    // Linux ends with an error.
+    while let Ok(n @ 1..) = ours.read(&mut part) {
+        said.extend_from_slice(&part[..n]);
+    }
+    child.wait().unwrap();
+    String::from_utf8(said).unwrap().replace("\r\n", "\n")
 }
 
 /// Runs the program with this folder and without any iPhone of this computer.

@@ -139,6 +139,57 @@ impl Report {
         serde_json::from_value(value).map_err(|_| "it is not complete".into())
     }
 
+    /// A bug report for a Markdown reader. Call it on [`Report::to_share`].
+    pub fn markdown(&self) -> String {
+        // Indent every line from the page, even when it contains Markdown fences.
+        fn literal(out: &mut String, text: &str) {
+            for line in text.lines() {
+                let _ = writeln!(out, "    {line}");
+            }
+        }
+
+        let mut out = String::from("# Safari network report\n\n## Summary\n\n");
+        literal(&mut out, &self.summary());
+        for note in &self.notes {
+            literal(&mut out, &format!("Note: {note}"));
+        }
+
+        out.push_str("\n## Failed requests\n\n");
+        let mut failed = self.requests.iter().filter(|r| r.has_failed()).peekable();
+        if failed.peek().is_none() {
+            out.push_str("No failures recorded.\n");
+        }
+        for request in failed {
+            literal(&mut out, &request.to_string());
+        }
+
+        out.push_str("\n## Steps to repeat\n\nOpen this page in Safari on the iPhone. Fill in hidden parts privately.\n\n");
+        literal(&mut out, &self.tab.address);
+        if self.taps.is_empty() {
+            out.push_str("\nNo taps by ohand were recorded. Add the steps you took.\n");
+        } else {
+            out.push_str(
+                "\nRepeat these taps in order. Add any actions by hand and any missing names.\n\n",
+            );
+            for tap in &self.taps {
+                literal(&mut out, &self.about(tap));
+            }
+            out.push_str(
+                "\nTiming alone links a request to a tap. The page may have sent it anyway.\n",
+            );
+        }
+
+        out.push_str("\n## Details\n");
+        if self.requests.is_empty() {
+            out.push_str("\nNo requests recorded.\n");
+        }
+        for request in &self.requests {
+            let _ = writeln!(out, "\n### Request {}\n", request.number);
+            literal(&mut out, &request.details(self.requests.len()));
+        }
+        out
+    }
+
     fn start(&self) -> Option<OffsetDateTime> {
         let ms = i128::from(self.started?);
         OffsetDateTime::from_unix_timestamp_nanos(ms * 1_000_000).ok()
@@ -362,9 +413,61 @@ mod tests {
         report
     }
 
-    fn formats(report: &Report) -> [String; 4] {
+    fn formats(report: &Report) -> [String; 5] {
         let report = report.to_share();
-        [report.plain(), report.html(), report.har(), report.json()]
+        [
+            report.plain(),
+            report.html(),
+            report.har(),
+            report.json(),
+            report.markdown(),
+        ]
+    }
+
+    #[test]
+    fn markdown_puts_failures_before_steps_and_keeps_details_in_order() {
+        use crate::network::Input;
+
+        let mut recording = report(&[200, 900]);
+        recording.requests[0].status = Some(200);
+        recording.requests[1].status = Some(500);
+        recording.requests[1].response_body = Some(Body {
+            fields: vec!["~~~".into(), "# Page text".into()],
+            missing: None,
+        });
+        recording.tie(vec![
+            Input::Tap {
+                at_ms: 100,
+                name: Some("Pay".into()),
+            },
+            Input::Tap {
+                at_ms: 800,
+                name: None,
+            },
+        ]);
+        recording.notes.push("some taps may be missing.".into());
+        let text = recording.to_share().markdown();
+        let (summary, rest) = text.split_once("## Failed requests").unwrap();
+        assert!(summary.contains("2 requests: 1 failed"));
+        assert!(summary.contains("some taps may be missing"));
+        let (failed, rest) = rest.split_once("## Steps to repeat").unwrap();
+        assert!(failed.contains("500 server error") && !failed.contains("200 OK"));
+        let (steps, details) = rest.split_once("## Details").unwrap();
+        let (first, second) = steps.split_once("Tap 2, name not kept").unwrap();
+        assert!(first.contains("Tap 1, \"Pay\"") && second.contains("1 request, and it failed"));
+        let (first, second) = details.split_once("### Request 2").unwrap();
+        assert!(first.contains("200 OK") && second.contains("After: tap 2"));
+        assert!(second.contains("    ~~~\n    # Page text"));
+    }
+
+    #[test]
+    fn markdown_does_not_infer_steps_or_success_from_silence() {
+        let mut recording = report(&[]);
+        recording.heard = false;
+        let text = recording.to_share().markdown();
+        assert!(text.contains("No network events received"));
+        assert!(text.contains("No taps by ohand were recorded"));
+        assert!(text.contains("No requests recorded"));
     }
 
     #[test]

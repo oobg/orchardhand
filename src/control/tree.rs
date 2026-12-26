@@ -275,7 +275,7 @@ impl FocusedField {
         is_like && self.is_only_one && other.is_only_one
     }
 
-    fn is_nameless(&self) -> bool {
+    pub(super) fn is_nameless(&self) -> bool {
         self.name.as_deref().is_none_or(str::is_empty)
     }
 
@@ -419,16 +419,65 @@ impl std::fmt::Debug for FocusedField {
 
 /// What a screen says beside the keyboard on it, and where its cursor is. There is no text
 /// in it, but it also tells when something changed that callers do not get.
-#[derive(PartialEq)]
 pub(super) struct Rest {
     app: Option<String>,
     says: Vec<u64>,
     /// Of the same elements.
     kinds: Vec<Kind>,
+    /// Of the same elements too.
+    frames: Vec<Option<[f64; 4]>>,
+    /// Which of them are called like an answer to a question.
+    answers: Vec<bool>,
     cursor: usize,
+    /// Where the keyboard on the screen begins, with the field right above it. `None`
+    /// without a keyboard, or when its place is not certain.
+    covered_from: Option<f64>,
+}
+
+/// Places do not count, because everything moves when the keyboard hides.
+impl PartialEq for Rest {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.app, &self.says, self.cursor) == (&other.app, &other.says, other.cursor)
+    }
 }
 
 impl Rest {
+    /// Whether this is the same screen as before, only without the keyboard that covered a
+    /// part of it: everything is still there in the same order with the same cursor, and
+    /// what came is in the covered part. Nothing that could
+    /// be a window over the screen may have come.
+    pub(super) fn only_lost_the_keyboard(&self, before: &Self) -> bool {
+        let Some(from) = before.covered_from.filter(|_| self.covered_from.is_none()) else {
+            return false;
+        };
+        if self.app != before.app || !names_an_app(self.app.as_deref()) {
+            return false;
+        }
+        let mut old = before.says.iter().enumerate().peekable();
+        let (mut kept, mut came) = (Vec::new(), Vec::new());
+        for (i, says) in self.says.iter().enumerate() {
+            match old.next_if(|(_, before)| *before == says) {
+                Some((at, _)) if (i == self.cursor) != (at == before.cursor) => return false,
+                Some(_) => kept.push(self.frames[i]),
+                None => came.push(i),
+            }
+        }
+        let was_covered = |&i: &usize| {
+            let is_plain = matches!(
+                self.kinds[i],
+                Kind::Text | Kind::Button | Kind::Link | Kind::Heading
+            );
+            let Some(frame @ [_, y, _, h]) = self.frames[i] else {
+                return false;
+            };
+            // What is over something else may be a window.
+            let is_free =
+                |other: &Option<[f64; 4]>| other.is_some_and(|other| !do_overlap(frame, other));
+            is_plain && !self.answers[i] && y + h > from && kept.iter().all(is_free)
+        };
+        old.next().is_none() && came.iter().all(was_covered)
+    }
+
     /// What is different later, only in kinds and numbers. One that says something else
     /// now counts as one that left and one that came.
     pub(super) fn differs_from(&self, before: &Self) -> String {
@@ -510,12 +559,35 @@ impl RawTree {
             return Err("not exactly one field had the cursor");
         };
         let says = |e: &RawElement| sealed(kind(e), e.name.as_deref(), e.value.as_deref());
+        let frames: Vec<_> = beside.clone().map(|e| e.frame).collect();
         Ok(Rest {
             app: self.app_name.clone(),
             says: beside.clone().map(says).collect(),
-            kinds: beside.map(kind).collect(),
+            kinds: beside.clone().map(kind).collect(),
+            covered_from: self.covered_from(&keyboard, frames[cursor]),
+            frames,
+            answers: beside.map(|e| is_an_answer(e.name.as_deref())).collect(),
             cursor,
         })
+    }
+
+    /// Where the part begins that these places of the keyboard cover, with a field of one
+    /// line right above it, as the address of a browser.
+    fn covered_from(&self, keyboard: &[usize], field: Option<[f64; 4]>) -> Option<f64> {
+        /// The most between the two.
+        const BETWEEN: f64 = 44.0;
+        /// The most that one line is high.
+        const LINE: f64 = 60.0;
+        let tops = keyboard
+            .iter()
+            .map(|&i| self.elements[i].frame.map(|f| f[1]));
+        let top = tops
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(f64::min)?;
+        let [_, y, _, h] = field?;
+        let is_attached = h <= LINE && y < top && (y + h - top).abs() <= BETWEEN;
+        Some(if is_attached { y } else { top })
     }
 
     /// Where the keyboard is in the list: the nameless frame at the bottom of the screen
@@ -1202,6 +1274,40 @@ static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 fn names_an_app(name: Option<&str>) -> bool {
     let name = name.unwrap_or_default();
     !name.chars().all(|c| c.is_whitespace() || is_hidden(c))
+}
+
+fn do_overlap([ax, ay, aw, ah]: [f64; 4], [bx, by, bw, bh]: [f64; 4]) -> bool {
+    ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+}
+
+/// What the buttons of windows are called that ask something, in English and Korean.
+fn is_an_answer(name: Option<&str>) -> bool {
+    const ANSWERS: [&str; 18] = [
+        "ok",
+        "cancel",
+        "allow",
+        "allow once",
+        "don't allow",
+        "yes",
+        "no",
+        "delete",
+        "continue",
+        "확인",
+        "취소",
+        "허용",
+        "한 번 허용",
+        "허용 안 함",
+        "예",
+        "아니요",
+        "삭제",
+        "계속",
+    ];
+    let name = name
+        .unwrap_or_default()
+        .trim()
+        .replace('\u{2019}', "'")
+        .to_lowercase();
+    ANSWERS.contains(&&*name)
 }
 
 fn sealed(kind: Kind, name: Option<&str>, value: Option<&str>) -> u64 {
@@ -2573,6 +2679,125 @@ mod tests {
         assert_eq!(part.whole_rest().err(), Some("a part could not be read"));
         let nothing = raw(Vec::new()).whole_rest();
         assert_eq!(nothing.err(), Some("nothing was on the screen"));
+    }
+
+    /// The page of a browser with its address below, as a real iPhone gave it, with the
+    /// keyboard on the screen and without.
+    fn browser(has_keyboard: bool) -> RawTree {
+        let address = if has_keyboard { 556.0 } else { 850.0 };
+        let mut elements = vec![
+            placed(&[FIELD, 21], Some("주소"), [20.0, address, 300.0, 36.0]),
+            placed(&[BUTTON], Some("닫기"), [380.0, address, 36.0, 36.0]),
+            placed(&[6], Some("즐겨찾기"), [20.0, 479.0, 81.0, 24.0]),
+        ];
+        if has_keyboard {
+            elements.extend(keyboard(630.0));
+            elements.push(placed(&[], None, [0.0, 623.0, 428.0, 303.0]));
+        } else {
+            elements.push(placed(&[6], Some("하나"), [20.0, 548.0, 81.0, 24.0]));
+            elements.push(placed(&[BUTTON], Some("둘"), [117.0, 718.0, 92.0, 34.0]));
+        }
+        RawTree {
+            size: Some((428.0, 926.0)),
+            app_name: Some("Safari".into()),
+            elements,
+            has_ids: true,
+            ..RawTree::default()
+        }
+    }
+
+    #[test]
+    fn what_the_keyboard_covered_does_not_make_it_another_screen() {
+        let rest = |tree: &RawTree| tree.rest().unwrap();
+        let before = rest(&browser(true));
+        assert!(rest(&browser(false)) != before);
+        assert!(rest(&browser(false)).only_lost_the_keyboard(&before));
+        // The keyboard is still there, or its place was not known before.
+        assert!(!rest(&browser(true)).only_lost_the_keyboard(&before));
+        assert!(!rest(&browser(false)).only_lost_the_keyboard(&rest(&browser(false))));
+        let mut no_board = browser(true);
+        no_board.elements.pop();
+        assert!(!rest(&browser(false)).only_lost_the_keyboard(&rest(&no_board)));
+        let mut unplaced = browser(true);
+        unplaced.elements[0].frame = None;
+        assert!(!rest(&browser(false)).only_lost_the_keyboard(&rest(&unplaced)));
+
+        let new = |bits: &[u32], name: &str, frame| placed(bits, Some(name), frame);
+        let low = [20.0, 760.0, 81.0, 24.0];
+        let accepts = |change: &dyn Fn(&mut RawTree)| {
+            let mut tree = browser(false);
+            change(&mut tree);
+            rest(&tree).only_lost_the_keyboard(&before)
+        };
+        assert!(accepts(&|t| t.elements.push(new(&[6], "셋", low))));
+        type Change<'a> = &'a dyn Fn(&mut RawTree);
+        let refused: [(&str, Change); 18] = [
+            ("a text in the open part", &|t| {
+                t.elements.push(new(&[6], "셋", [20.0, 300.0, 81.0, 24.0]));
+            }),
+            ("a place that is not known", &|t| {
+                t.elements.push(element(&[6], Some("셋"), None));
+            }),
+            ("a kept one has no place", &|t| t.elements[2].frame = None),
+            ("another field", &|t| {
+                t.elements.push(new(&[FIELD], "셋", low))
+            }),
+            ("a password", &|t| t.elements.push(new(&[24], "셋", low))),
+            ("a key", &|t| t.elements.push(new(&[KEY], "a", low))),
+            ("a switch", &|t| {
+                t.elements.push(new(&[53, BUTTON], "셋", low))
+            }),
+            ("a frame around a window", &|t| {
+                t.elements
+                    .push(placed(&[], None, [0.0, 600.0, 428.0, 326.0]));
+            }),
+            ("a window over the field", &|t| {
+                t.elements.push(new(&[6], "셋", [0.0, 700.0, 428.0, 226.0]));
+            }),
+            ("a window over the page and the free part", &|t| {
+                t.elements
+                    .push(new(&[6], "셋", [10.0, 490.0, 300.0, 300.0]));
+            }),
+            ("an answer", &|t| {
+                t.elements.push(new(&[BUTTON], "취소", low))
+            }),
+            ("an answer as iOS writes it", &|t| {
+                t.elements.push(new(&[BUTTON], "Don\u{2019}t Allow", low));
+            }),
+            ("something of the system", &|t| {
+                t.app_name = Some(" ".into())
+            }),
+            ("another app", &|t| t.app_name = Some("Web".into())),
+            ("one is gone", &|t| drop(t.elements.remove(2))),
+            ("one says something else", &|t| {
+                t.elements[2].name = Some("셋".into());
+            }),
+            ("another order", &|t| t.elements.swap(1, 2)),
+            ("the text of the field", &|t| {
+                t.elements[0].value = Some("a".into());
+            }),
+        ];
+        for (name, change) in refused {
+            assert!(!accepts(change), "{name}");
+        }
+        // The cursor went from one of two equal fields to the other one.
+        let twins = |has_keyboard, focused: usize| {
+            let mut tree = browser(has_keyboard);
+            tree.elements[0].traits = Some(1 << FIELD);
+            let twin = placed(&[FIELD], Some("주소"), [20.0, 200.0, 300.0, 36.0]);
+            tree.elements.insert(0, twin);
+            tree.elements[focused].traits = Some(1 << FIELD | FOCUSED);
+            rest(&tree)
+        };
+        assert!(twins(false, 1).only_lost_the_keyboard(&twins(true, 1)));
+        assert!(!twins(false, 0).only_lost_the_keyboard(&twins(true, 1)));
+        // The app and the system in front had no name before either.
+        let nameless = |has_keyboard| {
+            let mut tree = browser(has_keyboard);
+            tree.app_name = Some(" ".into());
+            rest(&tree)
+        };
+        assert!(!nameless(false).only_lost_the_keyboard(&nameless(true)));
     }
 
     /// As a real iPhone gave a note, with the keyboard on the screen and without.

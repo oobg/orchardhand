@@ -3,13 +3,15 @@
 //! The library turns such a list into plain values, but it loses number keys and
 //! the insides of classes it does not know, and the screen has both.
 
-use std::io::Cursor;
-
 use plist::{Dictionary, Value};
+
+use crate::bounded;
 
 /// References and texts inside texts are followed this far, so a list that
 /// points back at itself ends too.
 const DEEPEST: usize = 8;
+/// What a list may take in memory once it is read, in bytes.
+const LARGEST: usize = 64 << 20;
 
 pub struct Archive {
     objects: Vec<Value>,
@@ -23,11 +25,12 @@ pub struct Item<'a> {
     value: &'a Value,
 }
 
+/// A key and its value, which is `None` when the phone sent nothing there.
+type Entry<'a> = (Item<'a>, Option<Item<'a>>);
+
 impl Archive {
     pub fn open(bytes: &[u8]) -> Option<Self> {
-        let mut list = Value::from_reader(Cursor::new(bytes))
-            .ok()?
-            .into_dictionary()?;
+        let mut list = bounded::read(bytes, LARGEST)?.into_dictionary()?;
         let objects = list.remove("$objects")?.into_array()?;
         let root = list.get("$top")?.as_dictionary()?.get("root")?.clone();
         Some(Self { objects, root })
@@ -116,6 +119,41 @@ impl<'a> Item<'a> {
             .zip(values)
             .map(|(k, v)| Some((follow(self.objects, k)?, follow(self.objects, v))))
             .collect()
+    }
+
+    /// A list with at most `most` members, all of which must be present.
+    pub fn members_up_to(self, most: usize) -> Option<Vec<Self>> {
+        let members = self.object()?.get("NS.objects")?.as_array()?;
+        if !self.is_list() || members.len() > most {
+            return None;
+        }
+        members.iter().map(|m| follow(self.objects, m)).collect()
+    }
+
+    /// The outer `None` means invalid or too large, the inner one means no keys.
+    pub fn entries_up_to(self, most: usize) -> Option<Option<Vec<Entry<'a>>>> {
+        let Some(keys) = self.object().and_then(|object| object.get("NS.keys")) else {
+            return Some(None);
+        };
+        let many = keys.as_array()?.len();
+        if many > most || many != self.object()?.get("NS.objects")?.as_array()?.len() {
+            return None;
+        }
+        self.entries().map(Some)
+    }
+
+    /// A list has members and no keys.
+    pub fn is_list(self) -> bool {
+        let object = self.object();
+        object.is_some_and(|o| o.contains_key("NS.objects") && !o.contains_key("NS.keys"))
+    }
+
+    pub fn number_or_flag(self) -> Option<Value> {
+        let is_plain = matches!(
+            self.value,
+            Value::Integer(_) | Value::Real(_) | Value::Boolean(_)
+        );
+        is_plain.then(|| self.value.clone())
     }
 
     /// What it is, without what it says, which may be private.

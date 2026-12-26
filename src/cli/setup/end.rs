@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::words::{Line, Words};
 use crate::{
     cli::{
+        question,
         speak::{
             News,
             agents::{Act, Ended},
@@ -282,7 +283,7 @@ impl Home for Real<'_> {
 
     async fn answer(&self) -> Option<String> {
         self.terminal.forget_lines().await;
-        self.terminal.line().await
+        question::waiting(self.store.dir(), self.terminal.line()).await
     }
 
     async fn asked_to_end(&self) {

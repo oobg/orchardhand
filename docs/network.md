@@ -17,6 +17,7 @@ ohand net tabs          # which tabs are open, with their numbers
 ohand net listen 3      # listen to tab 3 for 20 seconds
 ohand net show 2        # all about request 2
 ohand net show --tap Pay   # what was called after the tap on "Pay"
+ohand net report           # print a bug report in Markdown
 ohand net save bug.html    # save it to pass it on
 ohand net compare before.json   # what is different from an earlier recording
 ```
@@ -28,7 +29,7 @@ ohand net compare before.json   # what is different from an earlier recording
 | `--seconds <N>` | How long, up to 600. Default 20 |
 | `--body <TEXT>` | Also read the bodies of requests whose address contains this, such as `/api/cart`. Can be repeated |
 | `--cookies` | Also list the cookies of the page |
-| `--keep <MINUTES>` | How long `show`, `save` and `compare` can use it. Default 60, and 0 keeps nothing |
+| `--keep <MINUTES>` | How long `show`, `report`, `save` and `compare` can use it. Default 60, and 0 keeps nothing |
 
 `tabs`, `listen` and `show` print JSON with `--json` (`ohand.net`, version 1).
 
@@ -79,12 +80,19 @@ Requests are tied to a tap by their time only. The page may have sent them anywa
 - **Only taps by `ohand` in Safari are known,** not those by hand.
 - A name is kept only if it is a common word such as "Pay", "Search" or "결제". Any other could be the name of a person. Such a tap, a tap on a place and a tap in a batch have only their number.
 
+## Report a problem
+
+Run `ohand net report` to print a Markdown report from the last recording, or `ohand net save bug.md` to write it to a new file. Both hide the same information as [other saved files](#save). Check names before sharing.
+
+The summary and failed requests come first. The steps show the tab address and the taps by `ohand` in order. Add any actions by hand, missing names and what you expected to happen. Keep private values out of the report. The details list every request in order, with the preceding tap number when known.
+
 ## Save
 
 `ohand net save FILE` writes the last recording to a new file. The end of its name says how:
 
 | File | For |
 | --- | --- |
+| `.md` | The same Markdown as `ohand net report` |
 | `.txt` | The same text as `ohand net show` |
 | `.html` | A page with one table. Its rows and columns have headings, so a screen reader can say where it is |
 | `.har` | Developer tools that open HAR files. Times are when `ohand` heard of a request. Unknown sizes are 0 or -1 |

@@ -18,9 +18,9 @@ use orchardhand::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
         Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
         Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
-        Method, Moves, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene, Scroll,
-        ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch, TreeReading,
-        Turning, Type, TypeRead, Unpicked, Unsure, Wait,
+        Method, Moves, Naming, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene,
+        Scroll, ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch,
+        TreeReading, Turning, Type, TypeRead, Unpicked, Unsure, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
         screen::{Element, Frame, Kind, RawScreen, Selector},
@@ -802,6 +802,10 @@ impl Device for Line {
             reading.1 = true;
             Ok(phone.lock().unwrap().apps.clone())
         })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        Box::pin(async { Vec::new() })
     }
 
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
@@ -10969,6 +10973,143 @@ async fn one_batch_fills_a_form_by_the_names_of_its_fields() {
     assert_eq!(held(&phone), ["가나", "다", "라마"]);
 }
 
+const BACKSPACE: keys::Stroke = keys::Stroke::BACKSPACE;
+
+#[tokio::test(start_paused = true)]
+async fn a_key_in_a_batch_goes_into_the_field_of_the_text_before_it() {
+    let (phone, control, _) = form().await;
+    let batch = [
+        called("제목"),
+        enter("가나다", Field::Focused),
+        Step::Key(Key::Backspace),
+        Step::Pause(Duration::from_millis(100)),
+        Step::Key(Key::Left),
+        Step::Key(Key::Backspace),
+    ];
+    let report = control.batch(steps(batch)).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(presses(&phone, BACKSPACE), 2);
+    // The first one took a letter of the last syllable. The cursor was before that syllable
+    // for the second one, which took the one before it.
+    let (left, behind) = {
+        let p = at(&phone);
+        let page = p.page.as_ref().unwrap();
+        (page.done.clone(), page.behind.clone())
+    };
+    assert_eq!((&*left, &*behind), ("", "낟"));
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_in_a_batch_stays_out_of_every_other_field() {
+    let other: Then = |p| p.focus(2);
+    let secret: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let unread: Then = |p| p.page = None;
+    let another_text: Then = |p| p.page.as_mut().unwrap().behind = "라".into();
+    let another_app: Then = |p| p.front = Front::Home;
+    for (change, reason) in [
+        (other, Some(Reason::FieldUnclear)),
+        (secret, Some(Reason::SecureField)),
+        (unread, Some(Reason::FieldUnclear)),
+        (another_text, Some(Reason::ChangedSince)),
+        (another_app, None),
+    ] {
+        // Once right after the text, and once after another key.
+        for keys in [0, 1] {
+            if keys == 1 && reason == Some(Reason::ChangedSince) {
+                // The key itself changed the text.
+                continue;
+            }
+            let (phone, control, _) = form().await;
+            let mut batch = vec![called("제목"), enter("가나다", Field::Focused)];
+            batch.extend((0..keys).map(|_| Step::Key(Key::Backspace)));
+            batch.push(Step::Pause(Duration::from_secs(2)));
+            batch.push(Step::Key(Key::Backspace));
+            let last = batch.len() - 1;
+            let running = tokio::spawn(async move { control.batch(steps(batch)).await });
+            wait_while!(presses(&phone, BACKSPACE) < keys || key_downs(&phone).len() < 6);
+            sleep(Duration::from_millis(1500)).await;
+            change(&mut at(&phone));
+            let report = running.await.unwrap();
+            let stopped = report.stopped.expect("it went on");
+            assert_eq!(stopped.report.outcome, Outcome::NotSent);
+            if let Some(reason) = &reason {
+                assert_eq!(
+                    (stopped.step, &stopped.report.reason),
+                    (last, &Some(reason.clone()))
+                );
+            }
+            assert_eq!(presses(&phone, BACKSPACE), keys, "{reason:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_without_a_known_field_is_refused_before_the_first_step() {
+    let text = || enter("가", Field::Focused);
+    let key = Step::Key;
+    for (batch, at_fault) in [
+        (vec![key(Key::Backspace)], 0),
+        (vec![called("제목"), key(Key::Backspace)], 1),
+        (vec![called("제목"), text(), key(Key::Return)], 2),
+        (
+            vec![called("제목"), text(), key(Key::Button(Button::Lock))],
+            2,
+        ),
+        (vec![called("제목"), text(), key(Key::Tab), key(Key::Up)], 3),
+        (
+            vec![called("제목"), text(), called("메시지"), key(Key::Up)],
+            3,
+        ),
+        (
+            vec![called("제목"), text(), Step::Go(Go::Home), key(Key::Up)],
+            3,
+        ),
+        // Neither the cursor nor the keyboard are where they were.
+        (vec![called("제목"), text(), key(Key::Tab), text()], 3),
+        (vec![called("제목"), text(), key(Key::Up), text()], 3),
+        (vec![called("제목"), text(), key(Key::Up), point()], 3),
+    ] {
+        let (phone, control, _) = form().await;
+        let report = control.batch(steps(batch)).await;
+        let stopped = report.stopped.unwrap();
+        assert_eq!((stopped.step, report.done.len()), (at_fault, 0));
+        assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+        assert_eq!((taps(&phone), key_downs(&phone).len()), (0, 0));
+    }
+    // The caller named the keyboard, so nobody read which field has the cursor.
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    let batch = [enter("a", Field::Vouched(Layout::English)), key(Key::Up)];
+    let report = control.batch(seen_steps(Some(seen), batch)).await;
+    let stopped = report.stopped.unwrap();
+    assert!(matches!(stopped.report.reason, Some(Reason::Invalid(_))));
+    assert_eq!((stopped.step, key_downs(&phone).len()), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn return_after_a_batch_still_checks_its_text() {
+    let returned = |phone: &Shared| presses(phone, keys::Stroke::RETURN);
+    for changes in [true, false] {
+        let (phone, control, _) = form().await;
+        let batch = [called("제목"), enter("가나", Field::Focused)];
+        let report = control.batch(steps(batch)).await;
+        assert_eq!(report.stopped, None);
+        if changes {
+            at(&phone).page.as_mut().unwrap().behind = "라".into();
+        }
+        let seen = Some(control.capture().await.unwrap().id);
+        let report = control
+            .press_key(KeyPress {
+                seen,
+                ..key(Key::Return)
+            })
+            .await;
+        assert_eq!(returned(&phone), usize::from(!changes));
+        let reason = changes.then_some(Reason::ChangedSince);
+        assert_eq!(report.reason, reason);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_tap_by_name_waits_for_the_next_page_and_not_after_a_refusal() {
     // It comes with the fifth reading.
@@ -11195,10 +11336,12 @@ async fn before_a_text_by_reading(has_board: bool) -> (Shared, Control, TypeRead
             traits: Some(1 << 18),
             ..RawElement::default()
         };
+        let mut title = says(&["지우와의 대화"]);
+        title[0].frame = Some([20.0, 0.0, 300.0, 30.0]);
         p.tree = Ok(RawTree {
             size: Some((400.0, 800.0)),
             app_name: Some("Chat".into()),
-            elements: [says(&["지우와의 대화"]), vec![to]].concat(),
+            elements: [title, vec![to]].concat(),
             has_ids: true,
             has_ended: true,
             ..RawTree::default()
@@ -11237,6 +11380,7 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
             frame[1] += 50.0;
         }
     };
+    let uncovers: Then = |p| add(p, "아래", [20.0, 700.0, 300.0, 40.0]);
     let is_cut: Then = |p| {
         tree_of(p).has_gaps = true;
         p.during_later_tree = Some((4, |p| tree_of(p).has_gaps = false));
@@ -11248,6 +11392,7 @@ async fn a_text_goes_out_after_two_readings_that_say_the_same() {
     for (has_board, change, before_the_keys, why) in [
         (true, None, 2, None),
         (true, Some(moves), 2, None),
+        (true, Some(uncovers), 2, None),
         // Nothing tells that these keys are the keyboard, or the second one is not enough.
         (false, None, 4, Some("key +0 -")),
         (true, Some(is_cut), 4, Some("a part could not be read")),
@@ -11283,6 +11428,12 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
     };
     let title: Then = |p| tree_of(p).elements[0].name = Some("하나와의 대화".into());
     let more: Then = |p| tree_of(p).elements.extend(says(&["확인"]));
+    // The keyboard did not cover this, or it may be a window.
+    let above: Then = |p| add(p, "하나", [20.0, 300.0, 300.0, 40.0]);
+    let window: Then = |p| {
+        add(p, "하나", [20.0, 700.0, 300.0, 40.0]);
+        add(p, "취소", [20.0, 750.0, 300.0, 40.0]);
+    };
     let other_app: Then = |p| {
         p.front = Front::App(WEB.into());
         tree_of(p).app_name = Some("Web".into());
@@ -11297,6 +11448,8 @@ async fn no_letter_goes_out_when_something_changes_between_the_two_readings() {
         (3, "a value that nobody gets", withheld),
         (3, "the title", title),
         (3, "something more", more),
+        (3, "something above the keyboard", above),
+        (3, "a window where the keyboard was", window),
         (3, "another app", other_app),
         (3, "another field", other_field),
         (3, "a password", password),

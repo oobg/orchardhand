@@ -52,7 +52,7 @@ use crate::{
     },
     ending::asked_to_end,
     hooks,
-    notices::{self, Feed},
+    notices::{self, Feed, HELD_UP},
     phone::{Error, Result},
     serve::{
         broken,
@@ -91,6 +91,8 @@ pub(crate) const HEARING: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// How long somebody who stopped a request waits to hear whether it had begun.
 const STOPPED: Duration = Duration::from_secs(1);
+/// How often it looks whether it can end by now.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// How often whoever follows the screen looks for a process with the connection.
 const FOLLOW_AGAIN: Duration = Duration::from_millis(500);
 /// After so long without an answer or a word, the way to the iPhone may be why.
@@ -268,6 +270,7 @@ async fn keep_all<C: Connect>(
         stopped_for: StdMutex::default(),
         holder: Uuid::new_v4(),
         watching: AtomicUsize::new(0),
+        awaiting: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
         working: AtomicUsize::new(0),
         patience,
@@ -297,8 +300,13 @@ async fn keep_all<C: Connect>(
         // Now and then, look whether the connection is still there.
         let now = Instant::now();
         let wake = (*keeper.last_used() + limit).min(now + IDLE_OFFLINE / 2);
-        // It may be over while a client is still there.
-        let wake = wake.max(now + POLL);
+        // A stream of state requests can win every race with the timer. Check the
+        // deadline here, before another request can put the next look off.
+        if wake <= now && keeper.is_idle(clients.len()) && !keeper.is_breaking() {
+            break;
+        }
+        // Something else may still keep this process after the deadline.
+        let wake = if wake > now { wake } else { now + LOOK_AGAIN };
         tokio::select! {
             client = listener.accept() => {
                 let keeper = keeper.clone();
@@ -314,14 +322,7 @@ async fn keep_all<C: Connect>(
                     break;
                 }
             }
-            () = sleep_until(wake) => {
-                // Whether the connection is lost shows in a moment, and somebody may wait
-                // to hear that.
-                let is_over = keeper.last_used().elapsed() >= limit && !keeper.is_breaking();
-                if keeper.is_idle(clients.len()) && is_over {
-                    break;
-                }
-            }
+            () = sleep_until(wake) => {}
             () = keeper.stop.notified() => break,
             () = &mut handed_over => break,
             () = &mut told_to_end => break,
@@ -376,6 +377,8 @@ struct Keeper {
     holder: Uuid,
     /// How many clients only listen. They do not keep the connection open.
     watching: AtomicUsize,
+    /// How many of them wait for the loss of the connection.
+    awaiting: AtomicUsize,
     /// The failure in a row that was remembered last.
     noted: AtomicU32,
     /// How many clients wait for the answer to a request.
@@ -413,9 +416,10 @@ impl Keeper {
         matches!(self.control.link(), Link::Down { .. })
     }
 
-    /// The connection broke, and nobody was told yet that it is lost.
+    /// The connection broke, and not everybody was told yet what became of it.
     fn is_breaking(&self) -> bool {
-        self.is_offline() && self.feed.may_be_lost()
+        let is_awaited = self.awaiting.load(Ordering::SeqCst) > 0;
+        self.is_offline() && (self.feed.may_be_lost() || is_awaited && self.feed.is_gone())
     }
 
     /// When the last command came or left.
@@ -601,6 +605,8 @@ impl Keeper {
             }
             ToKeeper::Moves { .. } => return tell_moves(&self.screen, &self.logins, client).await,
             ToKeeper::Await { event, millis, .. } => {
+                let is_for_the_loss = event == notices::Kind::Lost;
+                let _awaiting = is_for_the_loss.then(|| Counted::new(&self.awaiting));
                 return tell_event(&self.feed, &self.rules, event, millis, client).await;
             }
             ToKeeper::Work { request, asked, .. } => {
@@ -953,15 +959,17 @@ pub(crate) async fn tell_event(
 ) {
     let (mut from, mut to) = tokio::io::split(client);
     let hides = |app: &str| screens::is_unnamed(rules, app);
-    let telling = async {
-        let waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true);
-        let told = FromKeeper::Told(waited.await.into());
-        wire::send(&mut to, &told, &[]).await
+    let waited = tokio::select! {
+        waited = feed.wait_for(event, Duration::from_millis(millis), hides, || true) => waited,
+        _ = wire::until_left(&mut from) => return,
     };
-    tokio::select! {
-        _ = telling => {}
-        _ = wire::receive::<ToKeeper>(&mut from) => {}
-    }
+    // On Windows the last bytes may still be in the pipe when send returns. Keep the
+    // answer until the reader leaves, just as for a command.
+    let taken = async {
+        wire::send(&mut to, &FromKeeper::Told(waited.into()), &[]).await?;
+        wire::until_left(&mut from).await
+    };
+    let _ = timeout(RECEIVING, taken).await;
 }
 
 /// Tells a client whenever something on the screen moved, until it leaves. Everything from
@@ -1527,6 +1535,10 @@ pub async fn wait_for_event(
                     notices::Outcome::Came | notices::Outcome::Already => return Ok(told),
                     notices::Outcome::TimedOut if !has_gap => return Ok(told),
                     notices::Outcome::Unknown if Instant::now() >= until => return Ok(told),
+                    // That can stay so for long, and somebody has to do something.
+                    notices::Outcome::Unknown if told.reason.as_deref() == Some(HELD_UP) => {
+                        return Ok(told);
+                    }
                     _ => {}
                 },
                 Ok((FromKeeper::OtherIphone, _)) => return Err(other_iphone()),

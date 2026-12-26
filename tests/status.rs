@@ -545,6 +545,8 @@ fn hears_the_owner_after_a_letter_that_was_half_erased() {
     };
     // What to do is said again after every Return.
     let again = "turn it on";
+    waits_for("Do you listen", 1);
+    owner.write_all(b"\r").unwrap();
     waits_for(again, 1);
     owner.write_all("ㅊ\x7fc\r".as_bytes()).unwrap();
     waits_for(again, 2);

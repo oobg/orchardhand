@@ -7,8 +7,8 @@ use serde::Serialize;
 use tokio::time::{Duration, Instant};
 
 use crate::control::{
-    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Powering,
-    Reading, Say, Touch, TreeReading, Turning, watching::Film,
+    Asking, Button, Changes, Connect, Device, Fault, Fronts, Input, Launch, Listing, Naming,
+    Powering, Reading, Say, Touch, TreeReading, Turning, watching::Film,
 };
 
 /// What the iPhone is doing for a request. When two happen at once, the first in
@@ -292,6 +292,15 @@ impl<D: Device> Device for Timed<D> {
         Box::pin(async move {
             let _running = running;
             listing.await
+        })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        let running = self.clock.begin(Phase::Other);
+        let naming = self.inner.home_names();
+        Box::pin(async move {
+            let _running = running;
+            naming.await
         })
     }
 

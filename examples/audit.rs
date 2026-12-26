@@ -16,7 +16,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    io::Cursor,
     net::IpAddr,
     path::Path,
     time::Duration,
@@ -464,7 +463,7 @@ fn null() -> Vec<u8> {
 /// Reads lists, dictionaries and plain values. Objects of other classes, such as
 /// the rectangle of a problem, become a dictionary of their fields.
 fn unarchive(bytes: &[u8]) -> Option<Value> {
-    let archive = Value::from_reader(Cursor::new(bytes)).ok()?;
+    let archive = orchardhand::bounded::read(bytes, LARGEST)?;
     let archive = archive.as_dictionary()?;
     let objects = archive.get("$objects")?.as_array()?;
     let root = archive.get("$top")?.as_dictionary()?.get("root")?;

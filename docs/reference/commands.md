@@ -33,10 +33,11 @@ They work before or after the command. Without any, `ohand` uses the iPhone save
 | [`login`, `vault allow`, `vault share`, `vault list`, `vault remove`](../cli.md#passwords) | Types a password from 1Password, only for an app and an entry that the owner allowed | Pretend iPhone | Not supported |
 | [`slide --name <NAME> --to <PERCENT>`](../cli.md#move-a-slider) | Moves a slider and reads its value again | Pretend iPhone | Not supported |
 | [`state [--json]`](state.md) | Says what `ohand` last knew about the screen, without asking the iPhone | Pretend iPhone | Not supported |
+| [`listening [on\|off]`](../cli.md#output-for-screen-readers) | Shows or changes whether you listen to the screen, so that `--plain` and `--speak` are the default in a terminal | No iPhone needed | |
 | [`history [clear\|off\|on]`](../cli.md#history) | Shows how the last commands ended and how long they took. `--limit` and `--json` change what it prints | No iPhone needed | Not noted |
 | [`update [off\|on]`](../cli.md#new-versions) | Says whether there is a new version, and installs it when the owner answers so in a terminal | No iPhone needed | |
 | [`stats [off\|on]`, `forget`](learned-times.md) | Shows how long each app, preset and named run usually takes on the saved iPhone, or deletes that | No iPhone needed | Not measured |
-| `net tabs`, `net listen <TAB>`, `net show [REQUEST]`, `net save <FILE>`, `net compare <BEFORE> [NOW]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
+| `net tabs`, `net listen <TAB>`, `net show [REQUEST]`, `net report`, `net save <FILE>`, `net compare <BEFORE> [NOW]` | [What a Safari tab sends and receives](../network.md), without values. Over Tailscale only | Pretend iPhone | Not supported |
 | `labs [on\|off <NAME>]` | Lists [features to try](../cli.md#labs) before they are finished. The list is empty for now | No iPhone needed | |
 | `lock` | Turns the screen off. Only you can unlock it | Real iPhone | Not supported |
 | `pair <FILE> [--cable]` | Makes a pairing file over Wi-Fi with a 6-digit code, or over the cable. Refuses an existing file | Real iPhone | |

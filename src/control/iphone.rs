@@ -10,6 +10,7 @@ mod archive;
 mod dtx;
 mod listen;
 mod motion;
+mod processes;
 mod quiet;
 mod video;
 
@@ -37,7 +38,6 @@ use idevice::{
             UniversalHidServiceClient,
         },
     },
-    dvt::remote_server::RemoteServerClient,
     lockdown::LockdownClient,
     rsd::RsdHandshake,
     springboardservices::{InterfaceOrientation, SpringBoardServicesClient},
@@ -52,6 +52,7 @@ use zeroize::Zeroizing;
 
 use listen::{Listener, Shown};
 use motion::Motion;
+use processes::Processes;
 use quiet::Quiet;
 #[cfg(test)]
 pub(crate) use video::Reel;
@@ -59,8 +60,9 @@ pub(crate) use video::Reel;
 use video::Reel;
 
 use super::{
-    App, Asking, Asks, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts, Input,
-    Launch, Listing, Power, Powering, Reading, Say, Scene, Services, Touch, TreeReading, Turning,
+    App, Asking, Asks, AtHome, Button, Changes, Connect, Device, Fault, Fingers, Front, Fronts,
+    Input, Launch, Listing, Naming, Power, Powering, Reading, Say, Scene, Services, Touch,
+    TreeReading, Turning,
     pace::{OneByOne, Pace},
     tree::{Orientation, RawTree, Unread},
     watching::Film,
@@ -84,9 +86,6 @@ const SYSTEM_EXTENSIONS: &str = "/System/Library/ExtensionKit/Extensions/";
 const CONNECT: Duration = Duration::from_secs(30);
 const CONSUMER_PAGE: u64 = 0x0C;
 const CLIPBOARD: &str = "general";
-const DEVICE_INFO: &str = "com.apple.instruments.server.services.deviceinfo";
-/// The library numbers channels from 1, and this connection only opens one.
-const DEVICE_INFO_CHANNEL: i32 = 1;
 const HOME_SCREEN: &str = "SpringBoard";
 /// Seen on a phone as in front whatever the owner was looking at.
 const SYSTEM_SCREENS: [&str; 2] = ["AccessibilityUIServer", "InputUI"];
@@ -622,7 +621,7 @@ struct Questions {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
     system_screens: Vec<String>,
-    processes: Option<RemoteServerClient<Socket>>,
+    processes: Option<Processes>,
     settings: Option<LockdownClient>,
     /// As of the last answer.
     has_emoji_keyboard: Arc<AtomicBool>,
@@ -645,7 +644,7 @@ const NEXT_QUESTION: Duration = Duration::from_secs(2);
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
         let asked = Instant::now();
-        let service = RemoteServerClient::<Socket>::rsd_service_name();
+        let service = Processes::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
         // Both at once, because each takes a trip to the iPhone and back.
         let (list, locked) = tokio::join!(
@@ -752,35 +751,15 @@ impl listen::Ask for Sidelines {
 async fn try_processes(
     adapter: &mut AdapterHandle,
     rsd: &RsdHandshake,
-    service: &mut Option<RemoteServerClient<Socket>>,
+    service: &mut Option<Processes>,
 ) -> Result<Vec<Dictionary>, IdeviceError> {
-    let mut client = match service.take() {
+    let mut client: Processes = match service.take() {
         Some(client) => client,
-        None => {
-            let mut client: RemoteServerClient<Socket> = media::open_service(adapter, rsd).await?;
-            client.make_channel(DEVICE_INFO).await?;
-            client
-        }
+        None => media::open_service(adapter, rsd).await?,
     };
-    client
-        .call_method(
-            DEVICE_INFO_CHANNEL,
-            Some(Value::from("runningProcesses")),
-            None,
-            true,
-        )
-        .await?;
-    let reply = client.read_message(DEVICE_INFO_CHANNEL).await?;
+    let list = client.list().await?;
     *service = Some(client);
-    reply
-        .data
-        .and_then(Value::into_array)
-        .map(|all| {
-            all.into_iter()
-                .filter_map(Value::into_dictionary)
-                .collect::<Vec<_>>()
-        })
-        .ok_or_else(|| IdeviceError::UnexpectedResponse("no process list".into()))
+    Ok(list)
 }
 
 async fn try_locked(
@@ -895,6 +874,58 @@ async fn orientation(
     }
 }
 
+/// The only format in which folders say what is in them.
+const WITH_FOLDERS: &str = "2";
+
+/// Leaves without a word when anything is wrong, also because the text of an error could
+/// have a name in it.
+async fn home_names(mut adapter: AdapterHandle, rsd: RsdHandshake) -> Vec<AtHome> {
+    let asking = async {
+        let mut client: SpringBoardServicesClient =
+            media::open_service(&mut adapter, &rsd).await.ok()?;
+        client.get_icon_state(Some(WITH_FOLDERS)).await.ok()
+    };
+    let mut names = Vec::new();
+    if let Some(icons) = asking.await {
+        add_names(&icons, 0, &mut names);
+    }
+    names
+}
+
+/// Only what has an ID and a name of its own. Not where it is, nor what a folder is
+/// called.
+fn add_names(icons: &Value, depth: usize, names: &mut Vec<AtHome>) {
+    /// Pages, icons, and the same in a folder.
+    const DEEPEST: usize = 8;
+    if depth > DEEPEST {
+        return;
+    }
+    if let Some(all) = icons.as_array() {
+        for one in all {
+            add_names(one, depth + 1, names);
+        }
+    }
+    let Some(icon) = icons.as_dictionary() else {
+        return;
+    };
+    if let Some(inside) = icon.get("iconLists") {
+        add_names(inside, depth + 1, names);
+        return;
+    }
+    let is_widget = ["elementType", "containerBundleIdentifier"];
+    if is_widget.iter().any(|field| icon.contains_key(field)) {
+        return;
+    }
+    let text = |field| icon.get(field).and_then(Value::as_string);
+    let id = text("bundleIdentifier").or_else(|| text("displayIdentifier"));
+    if let (Some(id), Some(name)) = (id, text("displayName")) {
+        names.push(AtHome {
+            bundle_id: id.into(),
+            name: name.into(),
+        });
+    }
+}
+
 impl IPhone {
     /// iOS drops input from a computer unless a screen stream is running.
     async fn open_stream(&mut self) -> Result<(), Fault> {
@@ -960,6 +991,10 @@ impl Device for IPhone {
                 _ => Power::default(),
             }
         })
+    }
+
+    fn home_names(&mut self) -> Naming {
+        Box::pin(home_names(self.adapter.clone(), self.rsd.clone()))
     }
 
     fn is_reading_stuck(&self) -> bool {
@@ -1417,6 +1452,51 @@ mod tests {
         packet = vec![0; length.into()];
         tunnel.read_exact(&mut packet).await.unwrap();
         TcpPacket::parse(&packet).unwrap()
+    }
+
+    #[test]
+    fn only_apps_are_taken_from_the_home_screen() {
+        let dictionary = |fields: Vec<(&str, Value)>| {
+            let fields = fields.into_iter().map(|(k, v)| (k.to_owned(), v));
+            Value::Dictionary(fields.collect())
+        };
+        let app = |field: &str, id: &str, name: &str| {
+            dictionary(vec![(field, id.into()), ("displayName", name.into())])
+        };
+        let folder = dictionary(vec![
+            ("displayName", "Private".into()),
+            ("displayIdentifier", "folder".into()),
+            (
+                "iconLists",
+                Value::Array(vec![Value::Array(vec![app(
+                    "displayIdentifier",
+                    "b",
+                    "둘",
+                )])]),
+            ),
+        ]);
+        let widget = dictionary(vec![
+            ("containerBundleIdentifier", "c".into()),
+            ("bundleIdentifier", "c.widget".into()),
+            ("displayName", "Widget".into()),
+        ]);
+        let nameless = dictionary(vec![("bundleIdentifier", "d".into())]);
+        let mut icons = Value::Array(vec![
+            Value::Array(vec![app("bundleIdentifier", "a", "하나"), widget]),
+            Value::Array(vec![folder, nameless, "text".into()]),
+        ]);
+        let found = |icons: &Value| {
+            let mut names = Vec::new();
+            add_names(icons, 0, &mut names);
+            let pairs = names.into_iter().map(|one| (one.bundle_id, one.name));
+            pairs.collect::<Vec<_>>()
+        };
+        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        assert_eq!(found(&icons), [pair("a", "하나"), pair("b", "둘")]);
+        for _ in 0..20 {
+            icons = Value::Array(vec![icons]);
+        }
+        assert_eq!(found(&icons), []);
     }
 
     #[tokio::test]
