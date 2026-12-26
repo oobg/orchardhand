@@ -290,6 +290,17 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Show the owner one thing on the screen, found by its name, without pressing it. A lab
+    Focus {
+        /// What has exactly this name in `ohand screen`. Needs no picture
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Which one, if several have that name: 1 is the first
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        number: Option<u16>,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Move a slider to a value, found by its name, and read the value again
     Slide {
         /// What has exactly this name in `ohand screen`. Needs no picture
@@ -938,6 +949,7 @@ impl Command {
                 | Self::Point { .. }
                 | Self::Zone { .. }
                 | Self::Slide { .. }
+                | Self::Focus { .. }
         )
     }
 
@@ -2864,6 +2876,15 @@ fn request(command: Command) -> Result<Asked> {
             look,
             out,
         } => (moving(rotation((x, y), by, time), &look), look.image, out),
+        Command::Focus { name, number, out } => {
+            let named = Named {
+                name,
+                kind: None,
+                number: number.map(usize::from),
+                screen: None,
+            };
+            (Request::Focus { named }, None, out)
+        }
         Command::Slide {
             name,
             to,

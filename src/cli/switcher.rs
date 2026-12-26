@@ -626,6 +626,10 @@ impl<D: Device> Device for Watched<D> {
         self.watch.shown.keyboard_changes();
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        self.inner.focus(handle).await
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let is_gone = self.inner.unplug_keys().await;
         self.watch.shown.keyboard_changes();

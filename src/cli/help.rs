@@ -516,6 +516,21 @@ pub const MORE: &[More] = &[
         ],
     },
     More {
+        command: "focus",
+        group: "Touch and type",
+        time: "about as long as reading the screen twice",
+        fields: INPUT,
+        notes: &[
+            "Off until the owner runs `ohand labs on focus`.",
+            "It moves the accessibility focus to what has this name. A green border should show up around it. Nothing is pressed.",
+            "`sent` means that the iPhone was asked. Nobody can tell whether the border is there, so ask the owner.",
+            "In Settings, only for the rows that `ohand screen` tells, and not while the owner types.",
+            "Only tried with a pretend iPhone.",
+        ],
+        examples: &["ohand focus --name General"],
+        ..NONE
+    },
+    More {
         command: "slide",
         group: "Touch and type",
         time: "about as long as two taps with --name, and longer when it has to be corrected",

@@ -209,6 +209,11 @@ impl<D: Device> Device for Measured<D> {
         self.inner.release().await;
     }
 
+    async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
+        let _running = self.calls.begin("focus");
+        self.inner.focus(handle).await
+    }
+
     async fn unplug_keys(&mut self) -> bool {
         let _running = self.calls.begin("let go of the keys");
         self.inner.unplug_keys().await

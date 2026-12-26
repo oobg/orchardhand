@@ -808,6 +808,8 @@ pub struct RawElement {
     pub traits: Option<u64>,
     /// The name or the identifier came in a form that is not known.
     pub is_odd: bool,
+    /// What the phone itself calls it, for [`Device::focus`](super::Device::focus).
+    pub handle: Option<Vec<u8>>,
 }
 
 /// Whether the reader got to know what was read.
@@ -911,6 +913,8 @@ pub struct Element {
     /// may be a password.
     #[serde(skip)]
     holds: Option<u64>,
+    #[serde(skip)]
+    pub(super) handle: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -1346,15 +1350,7 @@ impl Tree {
         if element.enabled == Some(false) {
             return Err(Reason::Disabled);
         }
-        let tap = element.tap.ok_or(Reason::OffScreen)?;
-        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
-            return Err(Reason::OffScreen);
-        };
-        match self.screen.orientation {
-            Some(Orientation::Portrait) if width <= height => {}
-            None => return Err(Reason::OrientationUnknown),
-            _ => return Err(Reason::Landscape),
-        }
+        let (tap, point) = self.place_of(element)?;
         let over = self.elements.iter().find(|e| {
             let is_there = e.id != element.id && e.frame.is_some_and(|frame| frame.has(tap));
             is_there && !self.is_under(e, element) && !e.is_hint_in(element)
@@ -1366,7 +1362,22 @@ impl Tree {
                 aim: Aim::of(element, tap),
             }));
         }
-        Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)
+        Ok(point)
+    }
+
+    /// Where it is, whatever else is there. In points, and as a part of the screen.
+    pub(super) fn place_of(&self, element: &Element) -> Result<(Place, Point), Reason> {
+        let tap = element.tap.ok_or(Reason::OffScreen)?;
+        let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
+            return Err(Reason::OffScreen);
+        };
+        match self.screen.orientation {
+            Some(Orientation::Portrait) if width <= height => {}
+            None => return Err(Reason::OrientationUnknown),
+            _ => return Err(Reason::Landscape),
+        }
+        let point = Point::new(tap.x / width, tap.y / height).map_err(|_| Reason::OffScreen)?;
+        Ok((tap, point))
     }
 
     /// Everything that the list has at this point.
@@ -1572,6 +1583,7 @@ impl Element {
             percent,
             says,
             holds,
+            handle: raw.handle,
         };
         let secret = secret.filter(|secret| {
             // One character is on keys, switches and badges too. Whatever lost it would

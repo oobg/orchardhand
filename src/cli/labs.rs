@@ -25,8 +25,17 @@ pub struct Lab {
     pub issue: u32,
 }
 
-/// Empty until the first one is ready to try.
-pub const ALL: &[Lab] = &[];
+/// `ohand focus`.
+pub const FOCUS: Lab = Lab {
+    name: "focus",
+    about: "`ohand focus --name` shows the owner one element of the screen, without pressing it.",
+    problems: "Only tried with a pretend iPhone. A green border should show up, and nobody knows yet for how long, \
+               whether VoiceOver follows, whether anything is different for a finger afterwards, or whether it works \
+               outside of Settings.",
+    issue: 31,
+};
+
+pub const ALL: &[Lab] = &[FOCUS];
 
 /// The one question that the code of a lab asks, in one place. When in doubt, it
 /// is off.

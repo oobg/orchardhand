@@ -1196,7 +1196,18 @@ commands. **It cannot stop one that is running already.**
 ## Labs
 
 `ohand labs` lists features that can be tried before they are finished, with what is known not to work. All are off until
-you run `ohand labs on <NAME>`. The list is empty for now.
+you run `ohand labs on <NAME>`. The only one now is `focus`:
+
+`ohand focus --name General` shows you one thing on the screen without pressing it, so that an agent can point at the
+setting that you should change. It moves the accessibility focus of the iPhone there, and a green border should show up.
+
+- `sent` means only that the iPhone was asked. Nothing tells `ohand` whether the border is there.
+- In Settings, when you let agents open it, it takes only the rows that `ohand screen` tells and that are all on
+  the screen, and nothing while you type.
+  All other rules count as for a tap by name, also for parts that are off limits.
+- It never touches the screen, so the thing can also be under something else, or be turned off.
+- It was only tried with a pretend iPhone. Nobody knows yet how long the border stays, whether VoiceOver follows, whether
+  anything is different for a finger afterwards, or whether it works outside of Settings. That is why it is a lab.
 
 When a command used a lab, its result names it in `labs`, and so do its [event](reference/events.md#whole-commands) and
 `ohand history`. A lab that is only turned on is not named. When a command is cut off in the middle, its event does not name

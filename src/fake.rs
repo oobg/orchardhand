@@ -831,6 +831,11 @@ impl Device for Fake {
         Ok(())
     }
 
+    /// Whatever it is asked for.
+    async fn focus(&mut self, _: &[u8]) -> Result<(), Fault> {
+        Ok(())
+    }
+
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
         self.takes(|pace| pace.touch).await;
         match touch {

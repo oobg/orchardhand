@@ -2533,7 +2533,9 @@ async fn an_agent_hears_with_the_status_what_is_known_about_the_screen() {
 #[tokio::test]
 async fn commands_open_read_tap_and_scroll_settings_while_the_server_runs() {
     let phone = Fake::default();
-    phone.shows(settings_tree());
+    let mut tree = settings_tree();
+    tree.elements[2].handle = Some(vec![7; 20]);
+    phone.shows(tree);
     let both = both(phone).await;
     let store = &both.server.store;
     store.update(|s| s.guide(state::SETTINGS)).unwrap();
@@ -2564,6 +2566,13 @@ async fn commands_open_read_tap_and_scroll_settings_while_the_server_runs() {
         assert!(text.contains("General") && !text.contains("Somebody"));
         last = number(&text);
     }
+    std::fs::write(both.dir.join("labs.json"), r#"["focus"]"#).unwrap();
+    for _ in 0..2 {
+        let named = Named::only("General".into(), None);
+        let shown = both.ask(Request::Focus { named }).await;
+        assert_eq!(shown.outcome, Ending::Sent, "{:?}", shown.reason);
+    }
+    assert!(read().await.text.is_some());
 
     // An agent did not open it.
     let refused = both.server.call("iphone_read_screen", json!({}));

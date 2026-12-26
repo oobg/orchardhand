@@ -120,6 +120,7 @@ pub fn kind(request: &Request) -> &'static str {
         Request::Check { .. } => "check",
         Request::Swipe { .. } | Request::SwipeRead { .. } => "swipe",
         Request::Slide { .. } => "slide",
+        Request::Focus { .. } => "focus",
         Request::Key { .. } => "key",
         Request::Type { .. } | Request::TypeRead { .. } => "type",
         Request::Login { .. } | Request::CheckLogin { .. } => LOGIN,
