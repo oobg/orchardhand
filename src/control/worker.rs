@@ -3689,7 +3689,7 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let mut continuity = Some(self.text_continuity(initial));
+        let mut continuity = Some(self.text_continuity(initial)?);
         let tries_switch = focused.is_some()
             && is_in_batch
             && planned.has_switch()
@@ -3771,12 +3771,25 @@ impl<C: Connect> Worker<C> {
             if request.method == Method::Paste {
                 self.check_front(&expect).await?;
                 self.permitted()?;
+                if let Some(state) = &continuity {
+                    self.check_latest_source(state)?;
+                }
                 // The clipboard belongs to the owner, so changing it counts.
                 self.begin_input();
                 ask!(self, self.limits.call, set_clipboard(&request.text))
                     .map_err(Reason::Phone)?;
-                self.press_all(&expect, &[Stroke::PASTE], known.take())
-                    .await?;
+                if self
+                    .device
+                    .as_ref()
+                    .and_then(Device::front_revision)
+                    .is_none()
+                {
+                    self.press_sequence(&expect, &[Stroke::PASTE], known.take(), &mut continuity)
+                        .await?;
+                } else {
+                    self.press_all(&expect, &[Stroke::PASTE], known.take())
+                        .await?;
+                }
             } else if let (Some(field), Some(known)) = (&field, known) {
                 let checked = self.type_checked(
                     &expect,
