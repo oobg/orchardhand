@@ -1058,6 +1058,24 @@ ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --image now.
   what came of it.
 - The link is not in the history, in events or in errors. Your shell may keep it in its history.
 
+### Check a link or Settings access
+
+```sh
+ohand open com.apple.Maps --link 'https://maps.apple.com/?q=coffee' --check
+ohand open com.apple.Preferences --check
+```
+
+This [check](https://github.com/oobg/orchardhand/issues/370) reads the local [link rules](access.md#links) or
+[Settings access](access.md#protected-apps) without contacting the iPhone or asking the owner. Use a bundle ID
+or an alias. Without a link, you can only check whether Settings may be opened. The owner makes any changes on
+the iPhone. Checking gives no access to rows or switches.
+
+With `--json`, `check.problems` says when the owner needs to allow a link or guidance. A protected app cannot
+receive a link, even with guidance. `check.not_checked` says what remains unknown. The check cannot tell whether
+the phone is ready, whether the app will handle the link or which rows are visible. An `ok` grants no permission.
+A real open checks the rules again. This shares the limit of 20 checks in 10 minutes with `run --check`.
+Leave out `--image`. Tested with a pretend iPhone only.
+
 ## History
 
 `ohand history` shows what the commands did in the last 7 days:

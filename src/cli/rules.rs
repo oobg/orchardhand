@@ -20,6 +20,24 @@ use crate::{
 };
 
 const VERSION: u32 = 1;
+
+// A local check stops at the owner's rules. It never creates a guide lease.
+const CHECK_TARGET: &str = "give a link or the bundle ID of Settings for a check";
+const GUIDE_NEEDED: &str = "the owner must allow guidance first. Only the owner changes settings";
+const GUIDE_UNCHECKED: &str = "only the owner changes settings. The iPhone and the rows available for guidance were not checked";
+pub(crate) const LINK_UNCHECKED: &str =
+    "the iPhone was not checked. Only the app can show whether it opens the link";
+
+pub(crate) fn check_guide(app: &str, may_open: bool) -> Result<&'static str, Why> {
+    if !app.eq_ignore_ascii_case(crate::serve::state::SETTINGS) {
+        return Err(Why::new(Code::Invalid, CHECK_TARGET));
+    }
+    if !may_open {
+        return Err(Why::new(Code::Protected, GUIDE_NEEDED));
+    }
+    Ok(GUIDE_UNCHECKED)
+}
+
 pub const NO_LINK: &str = "the owner protects this app, and it may only be opened without a link";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

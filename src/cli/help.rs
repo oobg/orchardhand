@@ -695,8 +695,9 @@ pub const MORE: &[More] = &[
         command: "open",
         group: "Apps",
         time: "2 to 5 s, 8 s with --image",
-        fields: INPUT,
+        fields: &["app", "capture", "input", "reason", "next", "check"],
         notes: &[
+            "--check reads the rules for a link or for opening Settings without asking the owner or contacting the iPhone. It gives no permission. Only the owner changes settings.",
             "Works from any app. The app continues where it was left, for a messenger in the last chat.",
             "sent without a reason means that the app is in front.",
             "--link has the app open a link, and needs the app's bundle ID or an alias. A search in Maps works. Other links work when the owner allowed them for this app. The iPhone does not say when an app ignores a link, so look at the screen.",

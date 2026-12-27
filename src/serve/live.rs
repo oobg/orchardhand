@@ -285,6 +285,7 @@ impl Live {
             | Order::Read { .. }
             | Order::Choices { .. }
             | Order::Check { .. }
+            | Order::CheckOpen { .. }
             | Order::Draft => return None,
             Order::Tap { at, .. } => Event {
                 point: Some(Place {

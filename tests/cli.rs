@@ -2923,6 +2923,8 @@ async fn steps_can_only_be_checked_so_often() {
         assert_eq!((answer.outcome, answer.check), (Ending::Failed, None));
         assert_eq!(answer.reason.unwrap().code, "too_many_checks");
     }
+    let open = run(&folder, &["open", "settings", "--check", "--json"]);
+    assert!(text(&open.stdout).contains("too_many_checks"));
     assert_eq!(phone.at().trees, reads);
     assert_nothing_went_out(&phone);
     // What was asked for is written down nowhere.
@@ -3437,6 +3439,77 @@ fn no_command_goes_around_tailscale() {
         }
     }
     run(&folder, &["stop"]);
+}
+
+#[test]
+fn open_checks_only_the_rules_without_a_saved_iphone() {
+    let folder = Folder::new();
+    let check = |args: &[&str], ok| {
+        let out = run(
+            &folder,
+            &[&["open", "--check", "--json"][..], args].concat(),
+        );
+        assert_eq!(out.status.success(), ok, "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        assert!(!text(&out.stdout).contains("private-word"));
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["outcome"], if ok { "ok" } else { "failed" });
+        assert!(answer["input"].is_null());
+        if matches!(
+            answer["reason"]["code"].as_str(),
+            Some("protected" | "link_not_allowed")
+        ) {
+            assert!(answer["next"].is_null());
+        }
+        answer["check"].clone()
+    };
+    let link = "notes-example://open?name=private-word";
+    let refused = check(&[APP, "--link", link], false);
+    assert!(refused.to_string().contains("Only the owner"));
+    assert!(!folder.0.join("app-links.json").exists());
+    assert!(!folder.0.join("question.lock").exists());
+    let protected = check(&[BANK, "--link", link], false);
+    assert_eq!(protected["problems"][0]["code"], "protected");
+    for hidden in [BANK, "notes-example", "links allow"] {
+        assert!(!protected.to_string().contains(hidden));
+    }
+    let maps = check(
+        &["maps", "--link", "https://maps.apple.com/?q=private-word"],
+        true,
+    );
+    assert!(
+        maps["not_checked"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("opens the link")
+    );
+    folder.protect(false, &[SETTINGS]);
+    let blocked = check(&["settings"], false);
+    assert!(blocked.to_string().contains("owner must allow"));
+    folder.guide(SETTINGS);
+    let guided = check(&[SETTINGS], true);
+    assert!(
+        guided
+            .to_string()
+            .contains("only the owner changes settings")
+    );
+    let blocked = check(&[SETTINGS, "--link", link], false);
+    assert_eq!(blocked["problems"][0]["code"], "protected");
+    assert_eq!(check(&[APP], false)["problems"][0]["code"], "invalid");
+    folder.rules(true);
+    assert_eq!(
+        check(&[APP, "--link", link], false)["problems"][0]["code"],
+        "taken_over"
+    );
+    for file in std::fs::read_dir(&folder.0).unwrap().flatten() {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&data).contains("private-word"));
+    }
+    let out = run(
+        &folder,
+        &["open", "settings", "--check", "--image", "x.png"],
+    );
+    assert!(text(&out.stderr).contains("--check"));
 }
 
 #[test]

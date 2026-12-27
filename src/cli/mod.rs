@@ -375,6 +375,9 @@ pub enum Command {
         /// A link for this app to open, such as https://maps.apple.com/?q=coffee for com.apple.Maps. It needs the bundle ID
         #[arg(long)]
         link: Option<String>,
+        /// Check the rules for a link or for opening Settings without contacting the iPhone
+        #[arg(long, conflicts_with = "image")]
+        check: bool,
         /// Save a picture of the result, or use - for standard output
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
@@ -1006,6 +1009,7 @@ impl Command {
         matches!(
             self,
             Self::Stop
+                | Self::Open { check: true, .. }
                 | Self::Keep
                 | Self::Wait { .. }
                 | Self::Alias { .. }
@@ -1122,6 +1126,17 @@ async fn carry_out(mut command: Command, given: Option<Address>) -> Result<ExitC
     // The lines of a file of steps, for a check.
     let mut lines = Vec::new();
     let (mut request, image, out) = match command {
+        Command::Open {
+            app,
+            link,
+            check: true,
+            out,
+            ..
+        } => {
+            let began = Instant::now();
+            let answer = checks::opening(&dir, &app, link.as_deref());
+            return finish(&dir, "open", Ok(answer), None, out, began);
+        }
         Command::Use { .. } => {
             let address = given.ok_or_else(|| Error::Invalid("give --pairing-file".into()))?;
             let chosen = choose(&dir, &address).await?;
@@ -3237,6 +3252,7 @@ fn request(command: Command) -> Result<Asked> {
         Command::Open {
             app,
             link,
+            check: false,
             image,
             out,
         } => {
@@ -3280,7 +3296,8 @@ fn request(command: Command) -> Result<Asked> {
             let (_, request, image) = batch(&file, check, look, no_place, no_zone)?;
             (request, image, out)
         }
-        Command::Devices { .. }
+        Command::Open { check: true, .. }
+        | Command::Devices { .. }
         | Command::Use { .. }
         | Command::Shell
         | Command::Events { .. }
@@ -3518,6 +3535,13 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
+    // A check opened nothing. Advice to leave or open an app would be a new action.
+    if answer.check.is_some()
+        && let Some(why) = &answer.reason
+        && (why.code == Code::Protected.as_str() || why.code == Code::LinkNotAllowed.as_str())
+    {
+        return None;
+    }
     if let Some(recovery) = &answer.recovery {
         return Some(match recovery.korean {
             true => "입력을 더 보내기 전에 `ohand screen`으로 결과를 확인하세요.".into(),

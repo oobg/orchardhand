@@ -135,6 +135,23 @@ sure proof that nothing else was there.
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.
 
+### Check a link or Settings access
+
+Use `"check": true` only if the server lists `check` in the input schema of `iphone_open_app`.
+Older servers may ignore the field and open the app.
+
+```json
+{ "app": "com.apple.Maps", "link": "https://maps.apple.com/?q=coffee", "check": true }
+```
+
+For [Settings guidance](access.md#protected-apps), use `{"app":"com.apple.Preferences","check":true}`.
+Only the owner changes settings. A check gives no access to Settings and returns no picture or screen contents.
+
+Like the [command](cli.md#check-a-link-or-settings-access), this reads the rules without asking the owner or
+sending anything to the iPhone. It needs control permission and shares the check limit with `iphone_batch`.
+The result has `outcome: "not_sent"`, `problems` and `not_checked` for one step. It grants no permission.
+An actual open checks everything again.
+
 ### Tap by name
 
 `{ "name": "7", "type": "key", "screen": "7f3a9c21-12" }` instead of a point and a capture taps the one thing with

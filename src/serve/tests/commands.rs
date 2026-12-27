@@ -1110,6 +1110,99 @@ async fn a_check_says_that_a_link_needs_the_owner_and_opens_nothing() {
 }
 
 #[tokio::test]
+async fn open_checks_only_the_rules_and_grants_nothing() {
+    let both = both(Fake::default()).await;
+    let server = &both.server;
+    let store = &server.store;
+    let check = async |mut args: Value, ok: bool| {
+        args["check"] = json!(true);
+        let answer = result(server.call("iphone_open_app", args)).await;
+        assert_eq!(images(&answer), 0);
+        assert!(!answer.to_string().contains("private-word"));
+        let report = &answer["structuredContent"];
+        assert_eq!(report["outcome"], "not_sent", "{answer}");
+        assert_eq!(report["problems"] == json!([]), ok, "{answer}");
+        report.clone()
+    };
+    let settings = json!({ "app": "settings" });
+    let link = "notes-example://open?name=private-word";
+    let open = json!({ "app": APP, "link": link });
+    let before = store.read().unwrap();
+    let denied = check(open, false).await;
+    assert!(denied.to_string().contains("Only the owner"));
+    let denied = check(settings.clone(), false).await;
+    assert!(denied.to_string().contains("owner must allow"));
+    for address in [
+        "tel:private-word",
+        "notes-example://open?token=private-word",
+        "bad private-word",
+    ] {
+        let denied = check(json!({ "app": APP, "link": address }), false).await;
+        assert!(!denied.to_string().contains("links allow"));
+    }
+    assert!(app_link::saved::read(store.dir()).unwrap().is_empty());
+    assert!(store.read().unwrap() == before);
+
+    store.update(|s| s.guide(state::SETTINGS)).unwrap();
+    let before = store.read().unwrap();
+    let guided = check(settings.clone(), true).await;
+    assert!(
+        guided["not_checked"]
+            .to_string()
+            .contains("only the owner changes settings")
+    );
+    for app in [state::SETTINGS, VAULT] {
+        let denied = check(json!({ "app": app, "link": link }), false).await;
+        for hidden in [app, "notes-example", "links allow"] {
+            assert!(!denied.to_string().contains(hidden));
+        }
+    }
+    let maps = json!({ "app": "maps", "link": "https://maps.apple.com/?q=private-word" });
+    let allowed = check(maps.clone(), true).await;
+    assert!(
+        allowed["not_checked"]
+            .to_string()
+            .contains("opens the link")
+    );
+    let phone = &server.phone;
+    assert_eq!(
+        (phone.preparations(), phone.looks(), phone.questions()),
+        (0, 0, 0)
+    );
+    assert!(
+        both.desk
+            .live()
+            .events()
+            .iter()
+            .all(|e| !e.kind.starts_with("input."))
+    );
+    server.assert_untouched();
+    log_ends_with(store, "iphone_open_app", "checked").await;
+    assert!(store.read().unwrap() == before);
+    assert!(!store.dir().join("question.lock").exists());
+    for file in std::fs::read_dir(store.dir()).unwrap().flatten() {
+        let data = std::fs::read(file.path()).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&data).contains("private-word"));
+    }
+
+    // A check is no Settings visit and it does not replace the next access check.
+    phone.show(app_in_front(state::SETTINGS));
+    let read = result(server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(read["isError"], true);
+    phone.show(app_in_front(APP));
+    store
+        .update(|s| {
+            s.protect("com.apple.Maps".into());
+            s.protect(state::SETTINGS.into());
+        })
+        .unwrap();
+    for args in [maps, settings] {
+        assert_eq!(server.outcome("iphone_open_app", args).await.0, "not_sent");
+    }
+    server.assert_untouched();
+}
+
+#[tokio::test]
 async fn a_link_that_was_taken_back_does_not_go_out_later_in_a_batch() {
     const NOTES: &str = "com.example.notes";
     let link = "notes-example://open?name=private-word";

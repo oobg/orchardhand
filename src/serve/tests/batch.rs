@@ -1744,6 +1744,12 @@ async fn agents_can_only_check_so_often() {
     }
     // All together have a limit too, so a new connection does not help.
     assert!(check(&agents[3]).await.contains("too often"));
+    let open = json!({ "app": "settings", "check": true });
+    let refused = result(server.call("iphone_open_app", open)).await;
+    assert_eq!(
+        refused["structuredContent"]["problems"][0]["reason"],
+        desk::TOO_MANY_CHECKS
+    );
     server.assert_untouched();
     // A batch needs no check.
     let order = json!({ "steps": [name_step("Secret plan")] });
