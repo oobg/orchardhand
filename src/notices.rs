@@ -150,7 +150,7 @@ impl Kind {
         self.source().is_some()
     }
 
-    /// Whether the iPhone has to tell, which it only does for a while after an input.
+    /// Whether the iPhone has to tell and can miss a change.
     pub fn can_be_missed(self) -> bool {
         matches!(self.source(), Some(Source::Fronts | Source::Screen))
     }
@@ -293,6 +293,9 @@ pub struct Notice {
     /// How often the owner had taken control when it was noticed.
     #[serde(skip)]
     takes: Option<u64>,
+    // Local to the current screen memory. Never put it on the wire.
+    #[serde(skip)]
+    subscription: Option<u64>,
 }
 
 impl Notice {
@@ -407,7 +410,7 @@ const MISSED: &str = "some events were missed";
 /// The owner can also take control twice, without returning it in between.
 const TOO_QUICK: &str = "control may have changed hands for a moment";
 const UNREADABLE: &str = "ohand cannot read who has control";
-/// The iPhone only tells for a while after an input.
+/// A wait can outlast the service or begin before the baseline.
 const NOT_ALL_THE_TIME: &str = "ohand did not hear from the iPhone all the time";
 const ONLY_READ: &str = "ohand only notices this when something reads the screen";
 pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not open all the time";
@@ -415,6 +418,9 @@ pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not ope
 pub(crate) const HELD_UP: &str = "the iPhone answers, but there is no connection to it for more than 10 \
                                   seconds. It may be locked";
 const STOPPING: &str = "ohand is stopping";
+
+#[cfg(test)]
+type BeforeApp = Box<dyn FnOnce() + Send>;
 
 /// Passes notices on. Whoever listens too slowly loses some, and never holds up
 /// anyone else.
@@ -426,6 +432,10 @@ pub struct Feed {
     last: Arc<Mutex<u64>>,
     /// Until when a request of the owner waits. `None` where nobody can know.
     requests: Arc<Mutex<Option<Option<Instant>>>>,
+    #[cfg(test)]
+    pub(crate) before_app: Arc<Mutex<Option<BeforeApp>>>,
+    #[cfg(test)]
+    pub(crate) observed_channel: Arc<Mutex<Option<u64>>>,
     out: broadcast::Sender<Notice>,
     /// The same for the hooks, in two parts. What often happens on the screen leaves the
     /// others their room.
@@ -443,6 +453,10 @@ impl Feed {
             senses: Arc::default(),
             last: Arc::default(),
             requests: Arc::default(),
+            #[cfg(test)]
+            before_app: Arc::default(),
+            #[cfg(test)]
+            observed_channel: Arc::default(),
             out: broadcast::Sender::new(KEPT),
             rare: broadcast::Sender::new(KEPT),
             often: broadcast::Sender::new(KEPT),
@@ -550,6 +564,11 @@ impl Feed {
     }
 
     #[cfg(test)]
+    pub(crate) fn observed_side(&self) -> Option<Side> {
+        self.senses().side.clone()
+    }
+
+    #[cfg(test)]
     pub fn listeners(&self) -> usize {
         self.out.receiver_count()
     }
@@ -571,7 +590,12 @@ impl Feed {
     }
 
     pub(crate) fn tell_seen(&self, kind: Kind, seen: Sight) {
+        self.tell_from(kind, seen, None);
+    }
+
+    pub(crate) fn tell_from(&self, kind: Kind, seen: Sight, subscription: Option<u64>) {
         self.send(kind, |notice| {
+            notice.subscription = subscription;
             notice.after_input = Some(seen.after_input);
             if kind == Kind::AppChanged {
                 notice.goes_to(&seen.to);
@@ -606,6 +630,7 @@ impl Feed {
             to: None,
             sides: None,
             takes: None,
+            subscription: None,
         };
         fill(&mut notice);
         let for_hooks = match kind.is_about_the_screen() {
@@ -614,6 +639,12 @@ impl Feed {
         };
         // Without listeners nobody needs it.
         let _ = for_hooks.send(notice.clone());
+        #[cfg(test)]
+        if kind == Kind::AppChanged
+            && let Some(run) = self.before_app.lock().unwrap().take()
+        {
+            run();
+        }
         let _ = self.out.send(notice);
     }
 
@@ -694,7 +725,19 @@ impl Feed {
         kind: Kind,
         at_most: Duration,
         hides: impl Fn(&str) -> bool,
+        may_hear: impl FnMut() -> bool,
+    ) -> Waited {
+        self.wait_with(kind, at_most, hides, may_hear, || None::<((), u64)>)
+            .await
+    }
+
+    pub(crate) async fn wait_with<T>(
+        &self,
+        kind: Kind,
+        at_most: Duration,
+        hides: impl Fn(&str) -> bool,
         mut may_hear: impl FnMut() -> bool,
+        registered: impl FnOnce() -> Option<(T, u64)>,
     ) -> Waited {
         if kind.is_for_hooks() {
             return Waited::Unknown(FOR_HOOKS);
@@ -704,6 +747,7 @@ impl Feed {
         }
         // Before looking, so that nothing gets lost in between.
         let mut notices = self.listen();
+        let lease = registered();
         let hearing = self.hearing(kind);
         let before = match self.is_so(kind) {
             Ok(Some((true, _))) => return Waited::Already,
@@ -725,6 +769,12 @@ impl Feed {
             loop {
                 match notices.recv().await {
                     Ok(notice) if is_old(&notice) => {}
+                    // A command can discover the same change after the service
+                    // fails. Neither that answer nor another service is proof.
+                    Ok(notice)
+                        if lease
+                            .as_ref()
+                            .is_some_and(|(_, id)| notice.subscription != Some(*id)) => {}
                     Ok(notice) if notice.kind == Kind::ScreenState && kind == notice.kind => {
                         if may_hear() {
                             return Waited::Came(Some(notice));
@@ -979,6 +1029,7 @@ mod tests {
                 to: None,
                 sides: None,
                 takes: Some(takes),
+                subscription: None,
             };
             assert_eq!(notice.is_older_than(seen), is_older, "{kind:?} {takes}");
         }

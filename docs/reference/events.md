@@ -84,8 +84,17 @@ While `ohand serve` runs, `ohand events` only shows who has control, with the sa
 
 ## What the iPhone tells
 
-`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own. `ohand` asks it nothing more
-for them.
+An agent with read permission can use `iphone_wait_event` for `app.changed` on an existing idle connection.
+While it waits, the server can subscribe to app notifications without starting video or input. Concurrent waits share
+the subscription. It asks once for the process list and lock state, then checks the lock after a change settles.
+It does not poll for the foreground app. The connection still has its usual keepalive. An app wait on this subscription
+does not count a later command's answer or a replacement subscription as its notification.
+The last waiter leaving asks the phone to stop. A hook or `ohand wait` alone does not start this subscription.
+
+Starting or stopping a screen stream can replace the notification channel. A wait stays on its original channel
+and may return `unknown` at its deadline. Start another wait for the new channel. Ending a wait leaves an active
+stream alone. Changes during a handoff can be missed. If no subscription is available, a command may still
+reveal a change. A running stream keeps its usual checks.
 
 ```json
 {"v":1,"seq":7,"at":"2026-01-02T03:04:05.678Z","type":"app.changed","place":"app","app":"com.apple.calculator","after_input":true}
@@ -97,9 +106,10 @@ for them.
 | `app` | bundle ID, `hidden` | Only for `app.changed`. `hidden` when you protect the app, or when somebody [logged in](../serve.md#logins) to it and it is not shared. Only the agent that logged in gets the name. Missing on the Home Screen |
 | `after_input` | true, false, `unknown` | Whether `ohand` sent an input in the 3 seconds before. `unknown` when nobody saw when it happened and an input could have been in these 3 seconds |
 
-- **They can be missed.** The iPhone only tells while it is ready for input, and that ends about 30 seconds after the last
-  input. For an agent, a picture can start it too. After that, `ohand` notices another app or the lock only when a command or an agent asks for
-  something else. A wait that was not covered from start to end says `unknown` and not `timed_out`.
+- **They can be missed.** The usual input stream ends about 30 seconds after the last input. A picture can start it too.
+  Outside that window a command may reveal a change. The separate app subscription can miss changes during startup,
+  during a service interruption or while changes settle. Silence on that subscription yields `unknown`. No wait
+  guarantees continuous coverage or exactly one delivery.
 - **They can be late.** The iPhone may tell about another app up to 2 seconds after it came. So `timed_out` can miss what
   happened in the last 2 seconds.
 - **`after_input` is no proof.** An input of `ohand` may not be the cause of what comes right after it, such as an app that

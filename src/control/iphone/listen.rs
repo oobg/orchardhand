@@ -2,7 +2,8 @@
 //!
 //! Written from `docs/spec/screen-reading-protocol.md`. The service only tells
 //! about changes, so the list of processes says where things start. It never says
-//! that the phone was locked, so that is asked along with every sign of life.
+//! that the phone was locked. Input checks with each sign of life. An app wait
+//! checks once at the start and on a settled transition only.
 
 use std::{collections::HashMap, io, pin::Pin, time::Duration};
 
@@ -90,7 +91,21 @@ pub struct Listener {
 impl Listener {
     /// Starts in the background. Until it knows what is in front, and whenever it
     /// ends, the caller has to ask in another way.
+    #[cfg(test)]
     pub fn start<S, O>(open: O, ask: impl Ask + Sync) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        O: Future<Output = io::Result<S>> + Send + 'static,
+    {
+        Self::begin(open, ask, false, Default::default())
+    }
+
+    pub(super) fn begin<S, O>(
+        open: O,
+        ask: impl Ask + Sync,
+        passive: bool,
+        monitoring: std::sync::Arc<tokio::sync::Mutex<()>>,
+    ) -> Self
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         O: Future<Output = io::Result<S>> + Send + 'static,
@@ -100,6 +115,13 @@ impl Listener {
         let writing = log.clone();
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
+            // Keep the next ON behind the preceding OFF, even when dropping the
+            // last lease detached the task and nobody can join it any more.
+            let _exclusive = tokio::select! {
+                biased;
+                _ = &mut stopped => return,
+                guard = monitoring.lock_owned() => guard,
+            };
             let opened = async {
                 let mut stream = open.await?;
                 check_in(&mut stream).await?;
@@ -124,6 +146,7 @@ impl Listener {
                 moving_since: None,
                 changes: 0,
                 id: 0,
+                passive,
             };
             let _ = session.run(&mut stream, &mut inbox, &mut stopped).await;
             let id = session.id;
@@ -155,6 +178,11 @@ impl Listener {
             revision.unclear = true;
         }
         revision
+    }
+
+    // Even an immediate open error must keep its wait separate from queries.
+    pub(in crate::control) fn channel(&self) -> Fronts {
+        self.heard.clone()
     }
 
     /// `None` once it has ended.
@@ -203,6 +231,7 @@ struct Session<'a, A> {
     changes: u64,
     /// Of the last message to the phone.
     id: u32,
+    passive: bool,
 }
 
 type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -240,6 +269,13 @@ impl<A: Ask> Session<'_, A> {
         let on = dtx::call(self.next_id(), SWITCH, true, false);
         send(stream, &[hello, on].concat()).await?;
 
+        if self.passive {
+            return tokio::select! {
+                biased;
+                _ = stopped => Ok(()),
+                result = self.notifications(stream, inbox) => result,
+            };
+        }
         let ask = self.ask;
         let mut beat: Option<Beat> = None;
         let mut locking: Option<Answer<Option<bool>>> = None;
@@ -346,6 +382,73 @@ impl<A: Ask> Session<'_, A> {
         }
     }
 
+    // Only for a pending app wait. Never use this less complete view for input.
+    // Order the initial list after the switch. A racing notification makes that
+    // baseline ambiguous, so abandon it instead of asking a second time.
+    async fn notifications(
+        &mut self,
+        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        inbox: &mut Inbox,
+    ) -> io::Result<()> {
+        let id = self.next_id();
+        send(stream, &dtx::question(id, SIGN)).await?;
+        let ask = self.ask;
+        let baseline = async {
+            loop {
+                let msg = inbox
+                    .next(stream)
+                    .await?
+                    .ok_or(io::ErrorKind::UnexpectedEof)?;
+                if msg.wants_reply {
+                    send(stream, &msg.acknowledgement()).await?;
+                }
+                if msg.answers(id) {
+                    break;
+                }
+                if msg.refuses(id) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+            self.asked = Instant::now();
+            let read = async { tokio::join!(ask.list(), ask.is_locked()) };
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    biased;
+                    message = inbox.next(stream) => {
+                        let msg = message?.ok_or(io::ErrorKind::UnexpectedEof)?;
+                        if msg.wants_reply { send(stream, &msg.acknowledgement()).await?; }
+                        self.take(&msg);
+                        if self.changes != 0 { return Err(io::ErrorKind::InvalidData.into()); }
+                    }
+                    result = &mut read => return Ok::<_, io::Error>(result),
+                }
+            }
+        };
+        let (list, locked) = timeout(LIST, baseline).await??;
+        self.shown = Some(list.ok_or(io::ErrorKind::InvalidData)?);
+        self.locked = locked.ok_or(io::ErrorKind::InvalidData)?;
+        self.tell();
+        loop {
+            tokio::select! {
+                biased;
+                msg = inbox.next(stream) => {
+                    let msg = msg?.ok_or(io::ErrorKind::UnexpectedEof)?;
+                    if msg.wants_reply { send(stream, &msg.acknowledgement()).await?; }
+                    self.take(&msg);
+                    if self.shown.is_none() { return Err(io::ErrorKind::InvalidData.into()); }
+                }
+                () = sleep_until(self.last_change + OVER), if self.moving_since.is_some() => {
+                    // A lock can look like Home. Check only on a settled transition.
+                    self.asked = Instant::now();
+                    self.locked = timeout(SILENT, ask.is_locked()).await?.ok_or(io::ErrorKind::InvalidData)?;
+                    self.moving_since = None;
+                    self.tell();
+                }
+            }
+        }
+    }
+
     fn next_id(&mut self) -> u32 {
         self.id += 1;
         self.id
@@ -380,7 +483,9 @@ impl<A: Ask> Session<'_, A> {
                 self.shown = None;
             }
         }
-        self.tell();
+        if !self.passive {
+            self.tell();
+        }
     }
 
     fn tell(&self) {

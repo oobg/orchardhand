@@ -1,8 +1,8 @@
 //! Tells others when another app comes to the front, when the iPhone is locked and when
 //! something on the screen changes or the screen turns.
 //!
-//! It asks the iPhone nothing. The iPhone tells on its own what is in front, but only while
-//! it is ready for input. The rest comes from the answers to questions that were asked for
+//! This loop asks the iPhone nothing. A separate subscription can report the app while
+//! input is ready or an agent waits for an app. The rest comes from answers obtained for
 //! something else. So it also says when it could not hear anything, and then silence is no
 //! answer. See [`Source`].
 
@@ -192,8 +192,18 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
     loop {
         news.borrow_and_update();
         let signs = shown.signs();
-        teller = Teller::next(teller, signs.fronts.clone());
+        let waiting = signs.waiting.is_some();
+        let fronts = signs.fronts.clone().or_else(|| signs.waiting.clone());
+        if let (Some(previous), Some(next)) = (&teller, &fronts)
+            && !previous.fronts.same_channel(next)
+        {
+            feed.missed(Source::Fronts);
+        }
+        teller = Teller::next(teller, fronts);
+        let first = teller.as_ref().is_some_and(|t| t.first.is_none());
+        let baseline = waiting && first;
         let told = teller.as_mut().and_then(Teller::says);
+        let source = (told.is_some() && !first).then_some(signs.source);
         // Read last, so that nothing is told by rules that are over.
         let permitted = rules.permit().ok();
         let now = permitted.as_ref().and_then(Policy::stamp);
@@ -216,10 +226,20 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
             .as_ref()
             .is_some_and(|word| is_clear(word) && word.at >= known.at);
         if let Some(policy) = &policy {
-            let word = told.or_else(|| answered(&signs));
+            // The initial process list is a baseline, never a transition.
+            // Do not substitute an unrelated query during this subscription.
+            let word = if waiting {
+                told
+            } else {
+                told.or_else(|| answered(&signs))
+            };
+            if baseline && word.is_some() {
+                known.side = None;
+                known.is_locked = None;
+            }
             if let Some((kind, seen)) = word.and_then(|w| known.learns(w, policy, signs.sent)) {
                 feed.is_locked(kind == Kind::Locked);
-                feed.tell_seen(kind, seen);
+                feed.tell_from(kind, seen, source);
             }
             if let Some((side, from, to)) = last.turns(&screen.state(&rules), &rules) {
                 feed.tell_turned(side, from, to);
@@ -227,9 +247,17 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
         }
         feed.is_locked(known.is_locked == Some(true));
         feed.shows(known.side.clone());
-        feed.hears(Source::Fronts, is_heard);
+        #[cfg(test)]
+        if policy.is_some() {
+            *feed.observed_channel.lock().unwrap() = Some(if is_heard { signs.source } else { 0 });
+        }
+        // Passive notifications do not guarantee complete coverage of locks
+        // or missed changes. Never turn their silence into a definite timeout.
+        feed.hears(Source::Fronts, is_heard && !waiting);
 
-        let side = known.open_side().filter(|_| is_heard && !screen.is_open());
+        let side = known
+            .open_side()
+            .filter(|_| is_heard && !waiting && !screen.is_open());
         feed.hears(Source::Screen, side.is_some() && signs.scene.is_some());
         if signs.flickered != flickered {
             flickered = signs.flickered;

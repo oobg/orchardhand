@@ -1505,9 +1505,10 @@ impl Tools {
         description = "Wait until something happens. It also works while the user has control. For \
                        app.changed the answer has the app, \"hidden\" if the user protects it, and \
                        after_input: whether an input went out in the 3 seconds before, not that it \
-                       was the cause. iphone_status tells what is known after screen.state. The iPhone \
-                       only tells of apps, the screen and the lock for about 30 seconds after an \
-                       input. The outcome is \"already\" when it was so before you asked. \"timed_out\" \
+                       was the cause. iphone_status tells what is known after screen.state. App waits \
+                       can also listen on an idle connection without video. The screen and \
+                       lock normally report for about 30 seconds after input. The outcome \
+                       is \"already\" when it was so before you asked. \"timed_out\" \
                        and \"unknown\" do not mean that nothing changed, so take a screenshot \
                        before you rely on the screen. What happens between two calls can be missed.",
         annotations(
@@ -1558,12 +1559,36 @@ impl Tools {
             let closed = self.store.closed_to(caller);
             closed.is_ok_and(|apps| apps.is_empty()) || learns
         };
+        let registered = || {
+            if event != Kind::AppChanged
+                || self.desk.logins().is_running()
+                || rules.permit().is_err()
+            {
+                return None;
+            }
+            let screen = self.desk.screen_memory();
+            let shown = screen.shown();
+            if let Some((lease, fronts)) = self.desk.control()?.app_events() {
+                return Some((Some(lease), shown.wait_on(fronts)));
+            }
+            // A stream owns its listener. Do not borrow a future listener
+            // when this one ends, even in the gap before idle service resumes.
+            let signs = shown.signs();
+            (signs.source != 0).then_some((
+                None,
+                if signs.fronts.is_some() {
+                    signs.source
+                } else {
+                    0
+                },
+            ))
+        };
         let at_most = Duration::from_secs(seconds.into());
         let waited = tokio::select! {
             biased;
             () = left.cancelled() => return failed("the agent left"),
             () = disconnected => return failed(DISCONNECTED),
-            waited = self.feed.wait_for(event, at_most, hides, is_news) => waited,
+            waited = self.feed.wait_with(event, at_most, hides, is_news, registered) => waited,
         };
         if !self.may_hear(caller, event) {
             return failed(DISCONNECTED);

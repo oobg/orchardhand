@@ -293,6 +293,9 @@ struct Inner {
     watching: Option<(Changes, Instant)>,
     /// Where the iPhone tells on its own what is in front.
     fronts: Option<Fronts>,
+    // Only for arrivals. This cannot authorize input or screen access.
+    waiting: Option<Fronts>,
+    source: u64,
     /// When a change could last go unnoticed, because something small always moved.
     flickered: Option<Instant>,
     home_went_down: Option<Instant>,
@@ -312,6 +315,10 @@ struct Switcher {
 pub(crate) struct Signs {
     /// `None` while the iPhone does not tell on its own.
     pub fronts: Option<Fronts>,
+    /// For app notices alone, never for showing a screen or guiding input.
+    pub waiting: Option<Fronts>,
+    /// Local identity of the current service. Zero before the first service.
+    pub source: u64,
     /// The last answer about what is in front, and when it was asked for.
     pub answer: Option<(Front, Instant)>,
     /// When the last input went out.
@@ -482,7 +489,41 @@ impl Shown {
 
     /// The iPhone tells there from now on, or not any more.
     pub(crate) fn hears(&self, fronts: Option<Fronts>) {
-        self.changing().fronts = fronts;
+        let mut inner = self.changing();
+        if let Some(rx) = &fronts {
+            if inner
+                .fronts
+                .as_ref()
+                .is_none_or(|old| !old.same_channel(rx))
+            {
+                inner.source += 1;
+            }
+            inner.waiting = None;
+        }
+        inner.fronts = fronts;
+    }
+
+    // A late registration on a closed service cannot displace its successor.
+    // Zero never identifies a live service.
+    pub(crate) fn wait_on(&self, fronts: Fronts) -> u64 {
+        let mut inner = self.changing();
+        if fronts.has_changed().is_err()
+            || inner
+                .fronts
+                .as_ref()
+                .is_some_and(|f| f.has_changed().is_ok())
+        {
+            return 0;
+        }
+        if inner
+            .waiting
+            .as_ref()
+            .is_none_or(|old| !old.same_channel(&fronts))
+        {
+            inner.source += 1;
+            inner.waiting = Some(fronts);
+        }
+        inner.source
     }
 
     pub(crate) fn signs(&self) -> Signs {
@@ -491,6 +532,8 @@ impl Shown {
         let is_on = |changes: &&Changes| changes.has_changed().is_ok();
         Signs {
             fronts: inner.fronts.clone().filter(|f| f.has_changed().is_ok()),
+            waiting: inner.waiting.clone().filter(|f| f.has_changed().is_ok()),
+            source: inner.source,
             answer: inner.front.as_ref().map(|(f, asked)| (f.clone(), asked.at)),
             sent: inner.sent,
             scene: watching.filter(is_on).map(|changes| *changes.borrow()),

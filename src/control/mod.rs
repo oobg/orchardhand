@@ -2191,6 +2191,13 @@ impl Control {
         self.hub.subscribe()
     }
 
+    pub(crate) fn app_events(&self) -> Option<(watching::Lease, Fronts)> {
+        if !matches!(self.link(), Link::Up) {
+            return None;
+        }
+        self.film.as_ref()?.app_events()
+    }
+
     pub fn link(&self) -> Link {
         self.link.borrow().clone()
     }
