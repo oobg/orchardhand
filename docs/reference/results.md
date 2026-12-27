@@ -16,6 +16,12 @@ After `Unknown`, touches, keys and text are refused with `LookFirst` until you c
 app, going home or back, the app switcher and Lock still work, because doing them twice does no harm. Quitting and
 reopening an app has to wait.
 
+A pending or unclear foreground change can stop a touch with `Interrupted` before it goes out.
+The foreground is checked again after permission returns. A different app or a lock stops the touch.
+After the listener ends, a fresh check must confirm the target app before a touch can proceed.
+A reply from a previous listener cannot authorize a tap on its replacement, even if the screen stayed still.
+If permission returns after the deadline, the next touch is refused with `OutOfTime`.
+
 ## What a report contains
 
 | Field | Meaning |

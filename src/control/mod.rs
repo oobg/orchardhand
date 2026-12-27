@@ -396,6 +396,8 @@ impl Scene {
 
 pub type Changes = watch::Receiver<Scene>;
 
+type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
+
 /// Local listener state for devices that retain transitions between publications.
 #[derive(Clone)]
 pub struct FrontRevision {
@@ -407,6 +409,8 @@ pub struct FrontRevision {
     // Most recent observation different from the current definite value.
     different: u64,
     provisional: bool,
+    // Only a direct question started after this channel closed can set this.
+    after_end: Option<AfterEnd>,
     gaps: u64,
     doubts: u64,
     unclear: bool,
@@ -425,6 +429,7 @@ impl Default for FrontLog {
             observed: 0,
             different: 0,
             provisional: false,
+            after_end: None,
             gaps: 0,
             doubts: 0,
             unclear: false,

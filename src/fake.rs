@@ -966,3 +966,324 @@ impl Device for Fake {
         Err(Fault::Unsupported)
     }
 }
+
+#[cfg(test)]
+mod touch_boundaries {
+    use super::*;
+    use crate::control::{
+        Batch, Control, Expect, Limits, Link, Outcome, Press, Reason, Step, Tap, Target, Wait,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::time::{Instant, timeout};
+
+    const TARGET: &str = "com.example.target";
+
+    async fn connected(phone: &Fake) -> Control {
+        phone.show(Front::App(TARGET.into()));
+        let control = Control::start(phone.clone(), Limits::default());
+        timeout(Duration::from_secs(3), async {
+            while !matches!(control.link(), Link::Up) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        control
+    }
+
+    fn touches(phone: &Fake) -> (usize, usize) {
+        let actions = phone.actions();
+        let count = |prefix: &str| actions.iter().filter(|a| a.starts_with(prefix)).count();
+        (count("down "), count("up "))
+    }
+
+    async fn confirm_during_permit(index: usize, change: Front) {
+        let phone = Fake::default();
+        let control = connected(&phone).await;
+        phone.tells();
+        phone.tell();
+        let seen = control.capture().await.unwrap().id;
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = sent.clone();
+        let device = phone.clone();
+        let guarded = control.asking_first(move || {
+            if count.fetch_add(1, Ordering::SeqCst) == index {
+                // Join the publisher before allowing the worker to continue.
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            device.show(change.clone());
+                            device.tell();
+                        })
+                        .join()
+                        .unwrap();
+                });
+                let heard = device.state().heard.as_ref().unwrap().subscribe();
+                assert_eq!(heard.borrow().as_ref().unwrap().front, change);
+                assert_eq!(touches(&device), (index, index));
+            }
+            Ok(())
+        });
+        let tap = Step::Tap {
+            target: Target::Point(Point::new(0.5, 0.5).unwrap()),
+            press: Press::Once,
+        };
+        let report = guarded
+            .batch(Batch {
+                expect: Some(Expect::App(TARGET.into())),
+                seen: Some(seen),
+                steps: vec![tap; 2],
+                ..Batch::default()
+            })
+            .await;
+        let before_close = touches(&phone);
+        assert!(control.close().await);
+        assert_eq!(before_close, (index, index), "input after permit {index}");
+        assert_eq!(sent.load(Ordering::SeqCst), index + 1);
+        assert_eq!(touches(&phone), before_close);
+        assert!(!phone.is_held());
+        let stop = report.stopped.unwrap();
+        assert_eq!(
+            (stop.step, stop.more_sent, stop.report.outcome),
+            (index, 0, Outcome::NotSent)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_app_confirmed_during_permission_stops_the_first_down() {
+        confirm_during_permit(0, Front::App("com.example.other".into())).await;
+    }
+
+    #[tokio::test]
+    async fn an_app_confirmed_during_permission_stops_the_next_down() {
+        confirm_during_permit(1, Front::App("com.example.other".into())).await;
+    }
+
+    #[tokio::test]
+    async fn a_lock_confirmed_during_permission_stops_the_first_down() {
+        confirm_during_permit(0, Front::Locked).await;
+    }
+
+    #[tokio::test]
+    async fn unclear_news_during_permission_cannot_authorize_a_down() {
+        confirm_during_permit(0, Front::Unclear("switching".into())).await;
+    }
+
+    async fn tap(control: &Control) -> crate::control::Report {
+        control
+            .tap(Tap {
+                expect: Some(Expect::App(TARGET.into())),
+                seen: Some(control.capture().await.unwrap().id),
+                target: Target::Point(Point::new(0.5, 0.5).unwrap()),
+                press: Press::Once,
+                wait: Wait::Sent,
+            })
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_post_tap_answer_does_not_cross_a_listener_replacement() {
+        let phone = Fake::default();
+        let control = connected(&phone).await;
+        phone.state().heard = Some(watch::Sender::new(None));
+        phone.tell();
+        let old = phone.state().heard.as_ref().unwrap().subscribe();
+        assert_eq!(tap(&control).await.outcome, Outcome::Sent);
+        let asked = Instant::now();
+        let questions = phone.questions();
+        assert!(questions > 0);
+        assert_eq!(touches(&phone), (1, 1));
+        phone.state().heard = None;
+        assert!(old.has_changed().is_err());
+        let device = phone.clone();
+        phone.before_input(move || {
+            assert_eq!(device.questions(), questions);
+            let mut state = device.state();
+            state.log = Default::default();
+            state.heard = Some(watch::Sender::new(None));
+        });
+        let next = tap(&control).await;
+        let new = phone.state().heard.as_ref().unwrap().subscribe();
+        assert!(!old.same_channel(&new) && new.borrow().is_none());
+        assert!(asked.elapsed() < Duration::from_millis(500));
+        assert_eq!(touches(&phone), (1, 1), "input before a fresh answer");
+        assert_eq!(phone.questions(), questions);
+        assert_eq!(
+            (next.outcome, next.reason),
+            (Outcome::NotSent, Some(Reason::Interrupted))
+        );
+        // An actual question on the new channel can authorize a new tap.
+        let device = phone.clone();
+        let fresh = control.asking_first(move || {
+            assert!(device.questions() > questions);
+            Ok(())
+        });
+        assert_eq!(tap(&fresh).await.outcome, Outcome::Sent);
+        assert!(phone.questions() > questions);
+        assert_eq!(touches(&phone), (2, 2));
+        assert!(control.close().await);
+        assert!(!phone.is_held());
+    }
+
+    fn pick(tree: &crate::control::tree::Tree) -> Result<String, String> {
+        tree.elements
+            .iter()
+            .find(|item| item.name.as_deref() == Some("Pick"))
+            .map(|item| item.id.clone())
+            .ok_or_else(|| "missing button".into())
+    }
+
+    async fn replace_after_read(row: bool) {
+        use crate::control::{TapRead, TapRow, tree::Read};
+        let phone = Fake::default();
+        let control = connected(&phone).await;
+        phone.state().heard = Some(watch::Sender::new(None));
+        phone.tell();
+        assert_eq!(tap(&control).await.outcome, Outcome::Sent);
+        tokio::time::advance(Limits::default().news + Duration::from_millis(1)).await;
+        phone.tell();
+        let old = phone.state().heard.as_ref().unwrap().subscribe();
+        let scene = phone.state().screen.subscribe();
+        let prior = *scene.borrow();
+        let after_read = Arc::new(Mutex::new(None));
+        let after = after_read.clone();
+        let device = phone.clone();
+        phone.after_reading(move || {
+            *after.lock().unwrap() = Some((device.questions(), Instant::now()));
+        });
+        let device = phone.clone();
+        phone.before_input(move || {
+            let (at_read, at) = after_read.lock().unwrap().unwrap();
+            assert_eq!(device.questions(), at_read + 1);
+            assert!(at.elapsed() < Duration::from_millis(100));
+            let mut state = device.state();
+            assert!(prior.is_still);
+            assert_eq!(*state.screen.borrow(), prior);
+            state.log = Default::default();
+            state.heard = Some(watch::Sender::new(None));
+        });
+        let how = Read {
+            keep_out: vec!["com.example.excluded".into()],
+            ..Read::default()
+        };
+        let expect = Some(Expect::App(TARGET.into()));
+        let result = if row {
+            let request = TapRow {
+                how,
+                expect,
+                count: 2,
+                retry_after: false,
+                halt: Batch::default().halt,
+            };
+            let report = control
+                .tap_row(request, |tree, _| Ok(vec![pick(tree)?; 2]))
+                .await;
+            report.taps.stopped.map(|stop| stop.report)
+        } else {
+            let request = TapRead {
+                how,
+                expect,
+                seen: None,
+                press: Press::Once,
+                wait: Wait::Sent,
+            };
+            Some(control.tap_read(request, pick).await)
+        };
+        assert!(old.has_changed().is_err());
+        assert!(scene.same_channel(&phone.state().screen.subscribe()));
+        assert!(phone.state().heard.as_ref().unwrap().borrow().is_none());
+        assert_eq!(touches(&phone), (1, 1), "input from a previous reading");
+        let denied = result.unwrap();
+        assert_eq!(
+            (denied.outcome, denied.reason),
+            (Outcome::NotSent, Some(Reason::Interrupted))
+        );
+        for _ in 0..2 {
+            assert_eq!(tap(&control).await.outcome, Outcome::Sent);
+        }
+        assert_eq!(touches(&phone), (3, 3));
+        assert!(control.close().await);
+        assert!(!phone.is_held());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_button_cannot_cross_a_listener_replacement() {
+        replace_after_read(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_row_cannot_cross_a_listener_replacement() {
+        replace_after_read(true).await;
+    }
+
+    async fn permit_deadline(expire: Option<usize>) {
+        let phone = Fake::default();
+        let control = connected(&phone).await;
+        let seen = control.capture().await.unwrap().id;
+        let count = Arc::new(AtomicUsize::new(0));
+        let next = count.clone();
+        let device = phone.clone();
+        let limit = Duration::from_secs(1);
+        let start = Instant::now();
+        let guarded = control.asking_first(move || {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            assert!(start.elapsed() < limit);
+            if expire == Some(index) {
+                // The worker set its deadline before entering this callback.
+                let entered = Instant::now();
+                std::thread::sleep(limit);
+                assert!(entered.elapsed() >= limit);
+                assert_eq!(touches(&device), (index, index));
+            }
+            Ok(())
+        });
+        let tap = Step::Tap {
+            target: Target::Point(Point::new(0.5, 0.5).unwrap()),
+            press: Press::Once,
+        };
+        let report = guarded
+            .batch(Batch {
+                time: Some(limit),
+                expect: Some(Expect::App(TARGET.into())),
+                seen: Some(seen),
+                steps: vec![tap; 2],
+                ..Batch::default()
+            })
+            .await;
+        let delivered = touches(&phone);
+        assert!(control.close().await);
+        assert!(!phone.is_held());
+        let sent = expire.unwrap_or(2);
+        assert_eq!(count.load(Ordering::SeqCst), expire.map_or(2, |i| i + 1));
+        assert_eq!(delivered, (sent, sent), "input after the permit deadline");
+        assert_eq!(touches(&phone), delivered);
+        if let Some(i) = expire {
+            let stop = report.stopped.unwrap();
+            assert_eq!(
+                (
+                    stop.step,
+                    stop.more_sent,
+                    stop.report.outcome,
+                    stop.report.reason
+                ),
+                (i, 0, Outcome::NotSent, Some(Reason::OutOfTime))
+            );
+        } else {
+            assert!(report.stopped.is_none());
+            assert_eq!(report.done.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_permit_stops_the_first_down() {
+        permit_deadline(Some(0)).await;
+    }
+    #[tokio::test]
+    async fn a_late_permit_stops_the_next_down() {
+        permit_deadline(Some(1)).await;
+    }
+    #[tokio::test]
+    async fn timely_permits_allow_both_taps() {
+        permit_deadline(None).await;
+    }
+}
