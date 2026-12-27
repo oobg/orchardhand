@@ -322,7 +322,17 @@ pub fn begin(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
 
 /// Whether the owner still allows it, while its keys go out. Not when they allowed it anew.
 pub fn still_allowed(dir: &Path, asked: &Allowed) -> Result<()> {
-    match load(dir)?.allowed.iter().any(|a| a.is(asked)) {
+    require_grant(&load(dir)?, asked)
+}
+
+/// Keep a damaged list distinct from a grant the owner took back.
+pub(super) fn check_grant(dir: &Path, asked: &Allowed) -> std::result::Result<(), Why> {
+    let saved = load(dir).map_err(|e| unreadable(&e))?;
+    require_grant(&saved, asked).map_err(|e| Why::new(Code::NotAllowed, e.to_string()))
+}
+
+fn require_grant(saved: &Saved, asked: &Allowed) -> Result<()> {
+    match saved.allowed.iter().any(|a| a.is(asked)) {
         true => Ok(()),
         false => Err(Error::Invalid(
             "the owner does not allow this entry any more".into(),

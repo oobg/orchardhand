@@ -2791,7 +2791,7 @@ impl Session {
         let dir = self.rules.folder().to_owned();
         let (allowed, _) = self.before_the_vault(entry, true, timer).await?;
         let expect = Expect::App(allowed.app.clone());
-        // Asked again before the first key of every group.
+        // Check before each key, even inside a group.
         let (rules, before) = (self.rules.clone(), self.policy.clone());
         let uses = self.uses.clone();
         let (ending, folder, entry) = (self.ending.clone(), dir.clone(), allowed.clone());
@@ -2806,22 +2806,29 @@ impl Session {
             still.map_err(|why| why.message)?;
             logins::still_allowed(&folder, &entry).map_err(|e| e.to_string())
         });
+        let still_allowed = || {
+            let not_allowed = |why| Why::new(Code::NotAllowed, why);
+            let goes_on = goes_on.as_ref().map_or(Ok(()), |ask| ask());
+            goes_on.map_err(not_allowed)?;
+            logins::check_grant(&dir, &allowed)
+        };
         let place = allowed.place();
         let ended = || Why::new(Code::Stopped, ENDED);
         if self.ending.is_cancelled() {
             return Err(ended());
         }
-        logins::asking(&dir, &allowed)?;
-        vault::leave_no_dump();
-        let secret = program.password(&allowed.program, &place);
         let secret = async {
+            // Only count a request once the first permission check has passed.
+            logins::asking(&dir, &allowed)?;
+            vault::leave_no_dump();
+            let secret = program.password(&allowed.program, &place);
             let secret = timeout(self.agreeing, secret).await;
-            secret.unwrap_or(Err(Failure::Late))
+            Ok::<_, Why>(secret.unwrap_or(Err(Failure::Late)))
         };
         let secret = tokio::select! {
             biased;
             () = self.ending.cancelled() => return Err(ended()),
-            secret = self.while_permitted(secret) => secret?,
+            secret = self.while_permitted(secret, still_allowed) => secret??,
         };
         if matches!(secret, Ok(_) | Err(Failure::NotInstalled)) {
             logins::came(&dir, &allowed)?;
@@ -2844,13 +2851,6 @@ impl Session {
         }
         self.seen = None;
         let typing = control.type_password(expect, secret, submit);
-        let still_allowed = || {
-            let not_allowed = |why| Why::new(Code::NotAllowed, why);
-            let goes_on = goes_on.as_ref().map_or(Ok(()), |ask| ask());
-            goes_on.map_err(not_allowed)?;
-            let still = logins::still_allowed(&dir, &allowed);
-            still.map_err(|e| not_allowed(e.to_string()))
-        };
         let (report, stopped) = self.watched_with(typing, still_allowed).await;
         // Right before a key it only says that it was refused.
         let is_refused = matches!(report.reason, Some(Reason::Refused(_)));
@@ -2870,7 +2870,7 @@ impl Session {
             // The login is not over yet. How it went is known, whatever ends this.
             tokio::select! {
                 () = self.ending.cancelled() => {}
-                _ = self.while_permitted(sleep(self.last_letter)) => {}
+                _ = self.while_permitted(sleep(self.last_letter), || Ok(())) => {}
             }
         }
         let mut answer = self.conclude((report, stopped), false, timer).await;
@@ -2885,13 +2885,20 @@ impl Session {
     }
 
     /// Gives up on what sends nothing once the owner changes the rules.
-    async fn while_permitted<T>(&self, work: impl Future<Output = T>) -> Result<T, Why> {
+    async fn while_permitted<T>(
+        &self,
+        work: impl Future<Output = T>,
+        still: impl Fn() -> Result<(), Why>,
+    ) -> Result<T, Why> {
+        let check = || self.still_permitted().and_then(|_| still());
         tokio::pin!(work);
         loop {
+            check()?;
             tokio::select! {
                 biased;
-                done = &mut work => return self.still_permitted().map(|_| done),
-                () = sleep(WATCH) => { self.still_permitted()?; }
+                // A new grant can arrive between checks, even for the same entry.
+                done = &mut work => return check().map(|()| done),
+                () = sleep(WATCH) => {}
             }
         }
     }

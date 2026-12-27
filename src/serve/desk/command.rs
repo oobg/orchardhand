@@ -491,15 +491,29 @@ impl Desk {
 
 /// Why it cannot work at all, which an agent does not hear.
 fn tell_the_owner(why: &Why) {
-    let is = |code: Code| why.code == code.as_str();
-    if is(Code::RulesUnreadable) || is(Code::VaultFailed) {
-        warn(
-            Words::because(Line::AgentLoginRefused, &why.message),
-            || {
-                complain!("warning: a login of an agent was refused: {}", why.message);
-            },
-        );
+    if let Some(reason) = login_warning(why) {
+        warn(Words::because(Line::AgentLoginRefused, reason), || {
+            complain!("warning: a login of an agent was refused: {reason}");
+        });
     }
+}
+
+fn login_warning(why: &Why) -> Option<&'static str> {
+    if why.code == Code::RulesUnreadable.as_str() {
+        Some("the login rules could not be read")
+    } else if why.code == Code::VaultFailed.as_str() {
+        Some("the vault gave no usable password")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn login_warnings_omit_private_details() {
+    let warning = |code| login_warning(&Why::new(code, "private-warning-marker"));
+    assert!(warning(Code::RulesUnreadable) == Some("the login rules could not be read"));
+    assert!(warning(Code::VaultFailed) == Some("the vault gave no usable password"));
+    assert!(warning(Code::NotAllowed).is_none());
 }
 
 /// Why a command did not run to its end by itself.

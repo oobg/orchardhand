@@ -56,8 +56,8 @@ impl Vault for Pretend {
     fn password<'a>(&'a self, program: &'a Path, place: &'a Place) -> Asked<'a, Secret> {
         Box::pin(async move {
             self.asked.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(program, Path::new("/opt/pretend/op"));
-            assert_eq!((&*place.vault, &*place.item), ("v1", "shop1"));
+            assert!(program == Path::new("/opt/pretend/op"), "wrong provider");
+            assert!(place.vault == "v1" && place.item == "shop1", "wrong item");
             sleep(self.takes).await;
             match self.fails {
                 Some(failure) => Err(failure),
@@ -236,12 +236,25 @@ fn login(submit: bool) -> Request {
     }
 }
 
+// Equality diagnostics would print both values.
+fn assert_password(typed: &str) {
+    assert!(typed == PASSWORD, "unexpected password input");
+}
+
+#[test]
+fn a_password_mismatch_has_a_fixed_diagnostic() {
+    let failure = std::panic::catch_unwind(|| assert_password(&format!("{PASSWORD}!")))
+        .expect_err("accepted different input");
+    assert!(failure.downcast_ref::<&str>() == Some(&"unexpected password input"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_password_goes_into_the_field_and_nowhere_else() {
     let mut all = Setting::new().await;
     let answer = all.log_in().await;
-    assert_eq!((answer.outcome, &answer.reason), (Ending::Sent, &None));
-    assert_eq!(all.typed(), PASSWORD);
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert!(answer.reason.is_none());
+    assert_password(&all.typed());
     assert_eq!(answer.app.as_deref(), Some(APP));
     assert!(answer.timing.is_empty() && answer.calls.is_empty());
 
@@ -357,7 +370,6 @@ async fn without_exactly_one_password_field_nothing_is_typed() {
         let mut all = Setting::new().await;
         all.phone.at().tree = Some(page(elements));
         let answer = all.log_in().await;
-        println!("{what}");
         all.assert_refused(&answer, "no_password_field");
         assert_eq!(all.vault.asked.load(Ordering::SeqCst), 0, "{what}");
     }
@@ -449,7 +461,8 @@ async fn a_check_never_asks_the_vault() {
     let mut all = Setting::new().await;
     let before = all.saved();
     let answer = all.ask(check()).await;
-    assert_eq!((answer.outcome, &answer.reason), (Ending::Ok, &None));
+    assert_eq!(answer.outcome, Ending::Ok);
+    assert!(answer.reason.is_none());
     let checked = answer.check.as_ref().unwrap();
     assert!(checked.problems.is_empty());
     // It says so, and promises nothing.
@@ -458,9 +471,9 @@ async fn a_check_never_asks_the_vault() {
     assert!(answer.timing.is_empty() && answer.calls.is_empty());
     all.assert_untouched();
     // It used up no try and noted none.
-    assert_eq!(all.saved(), before);
+    assert!(all.saved() == before, "login settings changed");
     let answer = all.log_in().await;
-    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.outcome, Ending::Sent);
     assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1);
 
     let keys = all.phone.at().keys;
@@ -510,7 +523,7 @@ async fn a_check_does_not_tell_which_entries_there_are() {
         assert_eq!(why.code, "not_allowed");
         said.push(why.message.replace(entry, "-"));
     }
-    assert_eq!(said[0], said[1]);
+    assert!(said[0] == said[1]);
     all.assert_untouched();
 }
 
@@ -571,7 +584,6 @@ async fn what_changes_while_the_owner_agrees_counts() {
             }
         };
         let (answer, ()) = tokio::join!(all.log_in(), change);
-        println!("{what}");
         all.assert_refused(&answer, code);
         assert_eq!(all.vault.asked.load(Ordering::SeqCst), 1, "{what}");
     }
@@ -585,16 +597,23 @@ async fn an_entry_that_is_allowed_anew_is_for_a_new_login() {
     })
     .await;
     let dir = all.folder.0.clone();
+    let vault = all.vault.clone();
     let anew = async {
-        sleep(Duration::from_secs(3)).await;
+        wait_while!(vault.asked.load(Ordering::SeqCst) == 0);
         logins::remove(&dir, "Shop", English).unwrap();
         allow(&dir).await;
+        tokio::time::Instant::now()
     };
-    let (answer, ()) = tokio::join!(all.log_in(), anew);
+    let (answer, replaced) = tokio::join!(all.ask(login(true)), anew);
+    assert!(replaced.elapsed() < Duration::from_secs(1));
     all.assert_refused(&answer, "not_allowed");
+    sleep(Duration::from_secs(6)).await;
+    assert_eq!(vault.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(all.phone.at().keys, 0);
     let answer = all.log_in().await;
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
-    assert_eq!(all.typed(), PASSWORD);
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert_eq!(vault.asked.load(Ordering::SeqCst), 2);
+    assert_password(&all.typed());
 }
 
 #[tokio::test(start_paused = true)]
@@ -621,7 +640,7 @@ async fn an_entry_is_not_tried_again_at_once() {
     for (is_cut, outcome) in [(false, Ending::Sent), (true, Ending::NotSent)] {
         let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let it = &mut saved["allowed"][0];
-        assert_eq!(it["is_cut"], false);
+        assert!(it["is_cut"] == false, "expected an uncut login");
         it["tried"] = 1.into();
         it["is_cut"] = is_cut.into();
         std::fs::write(&file, saved.to_string()).unwrap();
@@ -656,7 +675,7 @@ async fn a_try_that_is_cut_off_is_not_repeated() {
     saved["allowed"][0]["tried"] = 1.into();
     std::fs::write(&file, saved.to_string()).unwrap();
     let entry = logins::find(&all.folder.0, "Shop", None);
-    assert_eq!(entry.unwrap_err().code, "tried_already");
+    assert!(matches!(entry, Err(why) if why.code == "tried_already"));
 }
 
 /// What the app does once so many keys went out.
@@ -692,12 +711,11 @@ async fn it_stops_when_the_field_changes_between_keys() {
             let change = after_keys(all.phone.clone(), 7, change);
             let (answer, ()) = tokio::join!(all.ask(login(submit)), change);
             // The last key of the group is the last one of all: no other, and no Return.
-            println!("{what}, {:?}", answer.reason);
             assert_eq!(answer.outcome, Ending::Unknown, "{what}");
             assert_eq!(answer.reason.unwrap().code, "field_changed", "{what}");
             assert_eq!(all.phone.at().keys, 10, "{what}");
             let entry = logins::find(&all.folder.0, "Shop", None);
-            assert_eq!(entry.unwrap_err().code, "tried_already");
+            assert!(matches!(entry, Err(why) if why.code == "tried_already"));
         }
     }
     // A new page with the same field, which is empty.
@@ -750,7 +768,7 @@ async fn a_field_that_only_fills_is_the_same() {
         tree.elements[1].frame = Some([20.0, 150.0, 300.0, 40.0]);
     });
     let (answer, ()) = tokio::join!(all.ask(login(true)), fills);
-    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.outcome, Ending::Sent);
     assert_eq!(all.phone.at().keys, PASSWORD.len() + 1);
     // Before the vault is asked, before typing, with the keyboard, and after both groups.
     assert_eq!(all.phone.at().trees - before, 5);
@@ -768,8 +786,8 @@ async fn a_reading_that_says_nothing_is_repeated_before_more_keys() {
         phone.at().tree.as_mut().unwrap().has_gaps = false;
     };
     let (answer, ()) = tokio::join!(all.log_in(), gaps);
-    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
-    assert_eq!(all.typed(), PASSWORD);
+    assert_eq!(answer.outcome, Ending::Sent);
+    assert_password(&all.typed());
 }
 
 #[tokio::test(start_paused = true)]
@@ -807,8 +825,8 @@ async fn the_vault_can_refuse() {
     all.assert_refused(&answer, "vault_failed");
     // The owner is not asked again at once, under any name.
     for name in ["Shop", "shop1"] {
-        let why = logins::find(&all.folder.0, name, None).unwrap_err();
-        assert_eq!(why.code, "tried_already");
+        let entry = logins::find(&all.folder.0, name, None);
+        assert!(matches!(entry, Err(why) if why.code == "tried_already"));
     }
     let answer = all.log_in().await;
     all.assert_refused(&answer, "tried_already");
@@ -816,11 +834,11 @@ async fn the_vault_can_refuse() {
     // The owner can allow it at once, for all names, and hears which.
     let names = "the same login as shop1, which can then be typed again at once too.";
     let asked = question(&all.folder.0, "Shop", APP).await;
-    assert!(asked.contains(names), "{asked}");
+    assert!(asked.contains(names));
     let asked = question(&all.folder.0, "Shop", APP).await;
     assert!(!asked.contains("again at once"), "nothing waits any more");
     // They still share the one try.
-    assert!(asked.contains("also allowed as shop1"), "{asked}");
+    assert!(asked.contains("also allowed as shop1"));
     assert!(logins::find(&all.folder.0, "shop1", None).is_ok());
     let answer = all.log_in().await;
     all.assert_refused(&answer, "vault_failed");
@@ -867,7 +885,6 @@ async fn letters_need_the_english_keyboard() {
         tree.elements.extend(keyboard(rows));
         all.phone.at().tree = Some(tree);
         let answer = all.log_in().await;
-        println!("{rows:?}");
         let code = match rows[1].is_empty() {
             true => "no_password_field",
             false => "screen_unreadable",
@@ -924,12 +941,9 @@ async fn only_the_owner_allows_an_entry() {
         (Some("yes"), "Shop", "com.google.chrome.ios"),
     ] {
         let done = allow_as(answer, dir, entry, app).await;
-        assert!(done.is_err(), "{answer:?} {entry} {app}");
+        assert!(done.is_err(), "unexpected grant");
     }
-    assert_eq!(
-        logins::describe(dir, English).unwrap(),
-        "No entry is allowed."
-    );
+    assert!(logins::describe(dir, English).unwrap() == "No entry is allowed.");
     // By its ID when the title is not enough.
     allow_as(Some("yes"), dir, "two2", APP).await.unwrap();
     allow(dir).await;
@@ -961,23 +975,20 @@ async fn the_owner_can_hear_it_in_korean_and_still_types_yes() {
         });
         let vault = Pretend::default();
         let done = logins::allow(dir, &vault, Some(&person), "Shop", APP, None, Korean).await;
-        assert_eq!(done.is_ok(), is_allowed, "{answer}");
+        assert_eq!(done.is_ok(), is_allowed);
         let said = done.unwrap_or_else(|e| e.to_string());
-        assert_eq!(said.contains("허락했습니다."), is_allowed, "{said}");
+        assert_eq!(said.contains("허락했습니다."), is_allowed);
     }
     let list = logins::describe(dir, Korean).unwrap();
     assert!(list.starts_with("Shop 항목") && list.contains(APP));
     logins::remove(dir, "Shop", Korean).unwrap();
-    assert_eq!(
-        logins::describe(dir, Korean).unwrap(),
-        "허락한 항목이 없습니다."
-    );
+    assert!(logins::describe(dir, Korean).unwrap() == "허락한 항목이 없습니다.");
 }
 
 #[tokio::test]
 async fn a_damaged_list_allows_nothing() {
     let folder = Folder::new();
     std::fs::write(folder.0.join("vault.json"), "{}").unwrap();
-    let why = logins::find(&folder.0, "Shop", None).unwrap_err();
-    assert_eq!(why.code, "rules_unreadable");
+    let entry = logins::find(&folder.0, "Shop", None);
+    assert!(matches!(entry, Err(why) if why.code == "rules_unreadable"));
 }
