@@ -22,33 +22,36 @@ use crate::{
 const PASSWORD: &str = "Xq7 ~Zebra";
 
 /// Stands in for 1Password.
+#[derive(Default)]
 struct Pretend {
     /// How long the owner takes to agree.
     takes: Duration,
-    asked: AtomicBool,
+    asked: AtomicU64,
+    supplied: AtomicU64,
+    finished: CancellationToken,
+    on_supply: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The owner agrees only once a test says so.
     agrees: Option<tokio::sync::Notify>,
 }
 
 impl Pretend {
     fn new(takes: Duration) -> Arc<Self> {
-        let (asked, agrees) = (AtomicBool::new(false), None);
         Arc::new(Self {
             takes,
-            asked,
-            agrees,
+            ..Self::default()
         })
     }
 
     /// Nobody agrees before [`Self::agree`].
     fn asking() -> Arc<Self> {
-        let (takes, asked) = (Duration::ZERO, AtomicBool::new(false));
-        let agrees = Some(tokio::sync::Notify::new());
         Arc::new(Self {
-            takes,
-            asked,
-            agrees,
+            agrees: Some(tokio::sync::Notify::new()),
+            ..Self::default()
         })
+    }
+
+    fn was_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst) != 0
     }
 
     fn agree(&self) {
@@ -63,12 +66,18 @@ impl Vault for Pretend {
 
     fn password<'a>(&'a self, _: &'a Path, _: &'a Place) -> Asked<'a, Secret> {
         Box::pin(async {
-            self.asked.store(true, Ordering::SeqCst);
+            let _done = self.finished.clone().drop_guard();
+            self.asked.fetch_add(1, Ordering::SeqCst);
             sleep(self.takes).await;
             if let Some(agrees) = &self.agrees {
                 agrees.notified().await;
             }
-            Secret::new(zeroize::Zeroizing::new(PASSWORD.into()))
+            let secret = Secret::new(zeroize::Zeroizing::new(PASSWORD.into()))?;
+            self.supplied.fetch_add(1, Ordering::SeqCst);
+            if let Some(then) = self.on_supply.lock().unwrap().take() {
+                then();
+            }
+            Ok(secret)
         })
     }
 
@@ -175,23 +184,37 @@ fn line(action: &str, result: &str) -> (String, String, String) {
     ("commands".into(), action.into(), result.into())
 }
 
+// Actions can include the keys of a password.
+fn assert_actions(actual: &[String], expected: &[String]) {
+    assert!(actual == expected, "unexpected phone actions");
+}
+
+#[test]
+fn a_key_mismatch_has_a_fixed_diagnostic() {
+    let failure = std::panic::catch_unwind(|| {
+        assert_actions(&["key 123".into(), "key 124".into()], &[]);
+    })
+    .expect_err("accepted different actions");
+    assert!(failure.downcast_ref::<&str>() == Some(&"unexpected phone actions"));
+}
+
 #[tokio::test]
 async fn a_password_is_typed_while_the_server_runs() {
     let both = ready(Pretend::new(Duration::ZERO)).await;
     let answer = both.ask(login()).await;
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
     let phone = &both.server.phone;
     assert_eq!(phone.actions().len(), PASSWORD.len());
     assert!(!phone.is_held());
 
     // Who and what, but neither the entry nor how long the password is.
-    assert_eq!(both.logged(), [line("login", "sent")]);
+    assert!(both.logged() == [line("login", "sent")]);
     assert!(answer.timing.is_empty() && answer.calls.is_empty());
     let events = serde_json::to_string(&both.desk.live().events()).unwrap();
-    assert!(events.contains("input.text"), "{events}");
-    assert!(events.contains(r#""length":null"#), "{events}");
+    assert!(events.contains("input.text"));
+    assert!(events.contains(r#""length":null"#));
     for secret in [PASSWORD, "Shop"] {
-        assert!(!events.contains(secret), "{events}");
+        assert!(!events.contains(secret));
     }
 
     // The one try is the same with and without the server.
@@ -211,11 +234,11 @@ async fn a_check_of_a_login_asks_no_vault_and_leaves_no_entry_in_the_log() {
             entry: entry.into(),
         };
         let answer = both.ask(check).await;
-        assert_eq!(answer.outcome, ending, "{answer:?}");
+        assert_eq!(answer.outcome, ending);
         let events = serde_json::to_string(&both.desk.live().events()).unwrap();
-        assert!(!events.contains(entry), "{events}");
+        assert!(!events.contains(entry));
     }
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(!vault.was_asked());
     assert!(phone.actions().is_empty());
     assert_eq!(phone.preparations(), armed);
     let logged = both.logged();
@@ -238,7 +261,7 @@ async fn an_entry_that_is_not_allowed_is_refused_by_the_server_too() {
     };
     let answer = both.ask(other).await;
     assert_eq!(answer.outcome, Ending::NotSent);
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(!vault.was_asked());
     assert!(both.server.phone.actions().is_empty());
 }
 
@@ -259,7 +282,7 @@ async fn the_page_shows_nothing_from_while_a_password_is_typed() {
     first_frame(&mut video).await;
     let answer = async {
         let answer = both.ask(login()).await;
-        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        assert_eq!(answer.outcome, Ending::Sent);
     };
     let hidden = async {
         window.until(|now| now["hidden"] == "password").await;
@@ -336,7 +359,7 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
                         assert!(before, "it showed nothing before the login");
                         return;
                     }
-                    ref other => panic!("{other:?} is from the login"),
+                    _ => panic!("frame from the login"),
                 }
                 data.drain(..5 + length);
             }
@@ -350,7 +373,7 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
             vault.agree();
         };
         let (answer, ()) = tokio::join!(both.ask(login()), agrees);
-        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        assert_eq!(answer.outcome, Ending::Sent);
     };
     let done = async { tokio::join!(watches, logs_in) };
     tokio::select! {
@@ -404,7 +427,7 @@ async fn no_still_picture_comes_out_while_a_password_is_typed() {
         assert_eq!(still.status(), 404);
         vault.agree();
     });
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
 }
 
 /// Long before the time to agree is over, or the last key would have gone out.
@@ -427,7 +450,7 @@ async fn while_asked(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
     let vault = Pretend::new(Duration::from_secs(60));
     let both = ready(vault.clone()).await;
     let (answer, ()) = tokio::join!(both.ask(login()), async {
-        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        wait_while!(!vault.was_asked());
         let began = std::time::Instant::now();
         end(&both).await;
         wait_while!(both.desk.logins().is_running());
@@ -449,7 +472,7 @@ async fn while_typed(end: impl AsyncFnOnce(&Both)) -> (Both, Told) {
         assert!(began.elapsed() < AT_ONCE);
     });
     let typed = both.server.phone.actions().len();
-    assert!(typed < PASSWORD.len(), "{typed}");
+    assert!(typed < PASSWORD.len());
     assert!(!both.server.phone.is_held());
     (both, answer)
 }
@@ -470,7 +493,7 @@ async fn ohand_stop_ends_a_login_and_the_server_goes_on() {
         (Ending::NotSent, "stopped")
     );
     let why = &answer.reason.unwrap().message;
-    assert!(why.contains("ohand stop"), "{why}");
+    assert!(why.contains("ohand stop"));
     goes_on(&both).await;
 
     let (both, answer) = while_typed(stop_the_login).await;
@@ -478,7 +501,7 @@ async fn ohand_stop_ends_a_login_and_the_server_goes_on() {
         (answer.outcome, code(&answer)),
         (Ending::Unknown, "stopped")
     );
-    assert_eq!(both.logged(), [line("login", "unknown")]);
+    assert!(both.logged() == [line("login", "unknown")]);
     slow_keys(&both.server.phone, Duration::ZERO);
     goes_on(&both).await;
     // Only the owner starts it again, by allowing it once more.
@@ -511,7 +534,7 @@ async fn ohand_stop_ends_nothing_but_a_login() {
         in_use(&both.server.phone).await;
         assert!(!keeper::end_login(&both.dir).await);
     });
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
 }
 
 #[tokio::test]
@@ -534,7 +557,7 @@ async fn a_command_that_leaves_ends_its_login_at_once() {
     let both = ready(vault.clone()).await;
     tokio::select! {
         _ = both.ask(login()) => panic!("nobody agreed"),
-        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+        () = async { wait_while!(!vault.was_asked()) } => {}
     }
     let began = std::time::Instant::now();
     wait_while!(both.desk.logins().is_running());
@@ -574,13 +597,179 @@ async fn nobody_hears_of_the_readings_in_between() {
     sleep(Duration::from_millis(300)).await;
     let mut heard = feed.listen();
     let answer = both.ask(login()).await;
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
     sleep(Duration::from_millis(300)).await;
     let mut kinds = Vec::new();
     while let Ok(notice) = heard.try_recv() {
         kinds.push(notice.kind);
     }
     assert!(kinds.len() <= 1, "{kinds:?}");
+}
+
+#[tokio::test]
+async fn a_pending_login_ends_before_the_vault_answers() {
+    for change in ["remove", "replace", "stop"] {
+        let vault = Pretend::asking();
+        let both = ready(vault.clone()).await;
+        let request = Request::Login {
+            entry: "Shop".into(),
+            submit: true,
+        };
+        let mut asking = std::pin::pin!(both.ask(request));
+        tokio::select! {
+            _ = &mut asking => panic!("nobody agreed yet"),
+            () = async { wait_while!(!vault.was_asked()) } => {}
+        }
+        let reason = match change {
+            "remove" => {
+                logins::remove(&both.dir, "Shop", Language::English).unwrap();
+                "not_allowed"
+            }
+            "replace" => {
+                // Same name, item and app, but a new grant.
+                allow(&both.dir).await;
+                "not_allowed"
+            }
+            _ => {
+                stop_the_login(&both).await;
+                "stopped"
+            }
+        };
+        let answer = timeout(Duration::from_secs(5), &mut asking)
+            .await
+            .expect("still waiting for the vault");
+        assert_eq!((answer.outcome, code(&answer)), (Ending::NotSent, reason));
+        assert!(!both.desk.logins().is_running());
+        // The provider future has already been dropped before late approval.
+        assert!(vault.finished.is_cancelled());
+        allow(&both.dir).await;
+        vault.agree();
+        assert_eq!(vault.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(vault.supplied.load(Ordering::SeqCst), 0);
+        assert!(both.server.phone.actions().is_empty());
+    }
+}
+
+// Only accepting the reply clears the pending mark on the other name.
+fn alias_pending(dir: &Path) -> bool {
+    let data = std::fs::read(dir.join("vault.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&data).unwrap();
+    let entries = saved["allowed"].as_array().unwrap();
+    let alias = entries.iter().find(|a| a["entry"] == "shop1").unwrap();
+    match alias.get("asked") {
+        Some(Value::Number(_)) => true,
+        Some(Value::Null) => false,
+        _ => panic!("missing pending mark"),
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_before_asking_does_not_use_up_the_try() {
+    let vault = Pretend::new(Duration::ZERO);
+    let both = with_agent(vault.clone()).await;
+    allow_as(&both.dir, "shop1", None, || {}).await.unwrap();
+    let id = &both.server.id;
+    let agent = logins::Agent {
+        id: id.clone(),
+        since: both.server.store.read().unwrap().connections[id].created,
+    };
+    let rules = Rules::in_folder(both.dir.clone());
+    let session = Session::start(both.server.phone.clone(), quick(), rules);
+    let mut session = session.with_vault(vault.clone());
+    session.log_in_for(Some(crate::cli::session::For {
+        agent,
+        may_go_on: Arc::new(|| Err("permission ended".into())),
+        typing: CancellationToken::new(),
+    }));
+    let answer = session.handle(&login(), &|_| {}).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "not_allowed")
+    );
+    assert!(!vault.was_asked());
+    assert!(both.server.phone.actions().is_empty());
+    assert!(!alias_pending(&both.dir));
+    let retry = agent_logs_in(&both).await;
+    assert!(retry["structuredContent"]["outcome"] == "sent");
+    assert_eq!(vault.asked.load(Ordering::SeqCst), 1);
+}
+
+fn damage_list(dir: &Path) {
+    std::fs::write(dir.join("vault.json"), "private-list-marker").unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_list_ends_the_wait_for_the_vault() {
+    let (_, answer) = while_asked(async |both: &Both| damage_list(&both.dir)).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::NotSent, "rules_unreadable")
+    );
+}
+
+#[tokio::test]
+async fn a_damaged_list_stops_the_next_key() {
+    let both = ready(Pretend::new(Duration::ZERO)).await;
+    let dir = both.dir.clone();
+    both.server.phone.during_input(move || damage_list(&dir));
+    let answer = both.ask(login()).await;
+    assert_eq!(
+        (answer.outcome, code(&answer)),
+        (Ending::Unknown, "rules_unreadable")
+    );
+    assert_eq!(both.server.phone.actions().len(), 1);
+    assert!(!both.server.phone.is_held());
+}
+
+#[tokio::test]
+async fn an_agent_does_not_hear_of_damage_while_waiting() {
+    let damage = async |both: &Both| damage_list(&both.dir);
+    let answer = while_an_agent_is_asked(damage).await;
+    assert!(detail(&answer).contains("did not allow you"));
+    assert!(!answer.to_string().contains("private-list-marker"));
+}
+
+#[tokio::test]
+async fn a_grant_revoked_as_the_vault_replies_stops_before_acceptance() {
+    for revoke in [false, true] {
+        let vault = Pretend::asking();
+        let both = ready(vault.clone()).await;
+        allow_as(&both.dir, "shop1", None, || {}).await.unwrap();
+        if revoke {
+            let dir = both.dir.clone();
+            // No yield between producing the secret, revoking and returning it.
+            *vault.on_supply.lock().unwrap() = Some(Box::new(move || {
+                logins::remove(&dir, "Shop", Language::English).unwrap();
+            }));
+        }
+        let request = Request::Login {
+            entry: "Shop".into(),
+            submit: true,
+        };
+        let (answer, ()) = tokio::join!(both.ask(request), async {
+            wait_while!(!vault.was_asked());
+            assert!(alias_pending(&both.dir));
+            vault.agree();
+        });
+        assert_eq!(vault.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(vault.supplied.load(Ordering::SeqCst), 1);
+        assert_eq!(alias_pending(&both.dir), revoke);
+        let actions = both.server.phone.actions();
+        let submit = format!("key {}", crate::control::keys::Stroke::RETURN.key);
+        let returns = actions.iter().filter(|a| **a == submit).count();
+        assert_eq!(returns, usize::from(!revoke));
+        if revoke {
+            assert_eq!(
+                (answer.outcome, code(&answer)),
+                (Ending::NotSent, "not_allowed")
+            );
+            assert!(actions.is_empty());
+        } else {
+            assert_eq!(answer.outcome, Ending::Sent);
+            assert_eq!(actions.len(), PASSWORD.len() + 1);
+            assert!(actions.last() == Some(&submit));
+        }
+    }
 }
 
 /// Whatever ends a login, it stays ended when the owner agrees a moment later.
@@ -607,10 +796,10 @@ async fn nothing_is_typed_when_the_vault_answers_after_the_end() {
         let vault = Pretend::asking();
         let both = ready(vault.clone()).await;
         let (answer, ()) = tokio::join!(both.ask(login()), async {
-            wait_while!(!vault.asked.load(Ordering::SeqCst));
+            wait_while!(!vault.was_asked());
             end(&both);
         });
-        assert_eq!(answer.outcome, Ending::NotSent, "{answer:?}");
+        assert_eq!(answer.outcome, Ending::NotSent);
         vault.agree();
         sleep(Duration::from_millis(1500)).await;
         assert!(both.server.phone.actions().is_empty());
@@ -623,7 +812,7 @@ async fn nothing_is_typed_when_the_vault_answers_after_the_end() {
     let both = ready(vault.clone()).await;
     tokio::select! {
         _ = both.ask(login()) => panic!("nobody agreed yet"),
-        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+        () = async { wait_while!(!vault.was_asked()) } => {}
     }
     wait_while!(both.desk.logins().is_running());
     vault.agree();
@@ -662,12 +851,12 @@ async fn a_login_that_waits_is_ended_too() {
         (Ending::NotSent, "stopped")
     );
     // Only the other command did something, and the entry was not tried.
-    assert_eq!(both.server.phone.actions(), ["home"]);
+    assert_actions(&both.server.phone.actions(), &["home".into()]);
     both.server.phone.show(app_in_front(APP));
     // The other one was cut off, so somebody has to look first.
     both.ask(Request::Screen).await;
     let answer = both.ask(login()).await;
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
 }
 
 fn lock() -> Request {
@@ -687,7 +876,7 @@ async fn turning_the_screen_off_does_not_wait_for_a_login() {
     let both = ready(vault.clone()).await;
     let began = std::time::Instant::now();
     let (answer, ()) = tokio::join!(both.ask(login()), async {
-        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        wait_while!(!vault.was_asked());
         locks(&both).await;
     });
     assert!(began.elapsed() < AT_ONCE);
@@ -695,7 +884,7 @@ async fn turning_the_screen_off_does_not_wait_for_a_login() {
         (answer.outcome, code(&answer)),
         (Ending::NotSent, "stopped")
     );
-    assert_eq!(both.server.phone.actions(), ["lock"]);
+    assert_actions(&both.server.phone.actions(), &["lock".into()]);
 
     let both = ready(Pretend::new(Duration::ZERO)).await;
     slow_keys(&both.server.phone, Duration::from_millis(500));
@@ -708,8 +897,8 @@ async fn turning_the_screen_off_does_not_wait_for_a_login() {
         (Ending::Unknown, "stopped")
     );
     let actions = both.server.phone.actions();
-    assert_eq!(actions.last().unwrap(), "lock");
-    assert!(actions.len() <= PASSWORD.len(), "{actions:?}");
+    assert!(actions.last().is_some_and(|action| action == "lock"));
+    assert!(actions.len() <= PASSWORD.len());
 }
 
 /// The same without the server, where a process in the background types.
@@ -734,7 +923,7 @@ async fn turning_the_screen_off_ends_a_login_without_the_server_too() {
             let (answer, ()) = tokio::join!(ask(login()), async {
                 match takes {
                     0 => in_use(&phone).await,
-                    _ => wait_while!(!vault.asked.load(Ordering::SeqCst)),
+                    _ => wait_while!(!vault.was_asked()),
                 }
                 assert_eq!(ask(lock()).await.outcome, Ending::Sent);
             });
@@ -746,8 +935,8 @@ async fn turning_the_screen_off_ends_a_login_without_the_server_too() {
             () = asking => {}
         }
         let actions = phone.actions();
-        assert_eq!(actions.last().unwrap(), "lock");
-        assert!(actions.len() <= PASSWORD.len(), "{actions:?}");
+        assert!(actions.last().is_some_and(|action| action == "lock"));
+        assert!(actions.len() <= PASSWORD.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -793,7 +982,7 @@ async fn has_tool(both: &Both, token: &str) -> bool {
 
 fn detail(answer: &Value) -> &str {
     let content = &answer["structuredContent"];
-    assert_eq!(content["outcome"], "not_sent", "{answer}");
+    assert_eq!(content["outcome"], "not_sent");
     content["detail"].as_str().unwrap()
 }
 
@@ -802,12 +991,12 @@ async fn an_agent_logs_in_with_the_entry_that_the_owner_allowed_it() {
     let both = with_agent(Pretend::new(Duration::ZERO)).await;
     let answer = agent_logs_in(&both).await;
     // No times, no picture, and nothing about the field.
-    assert_eq!(answer["structuredContent"], json!({ "outcome": "sent" }));
+    assert!(answer["structuredContent"] == json!({ "outcome": "sent" }));
     assert_eq!(answer["content"].as_array().unwrap().len(), 1);
     assert_eq!(both.server.phone.actions().len(), PASSWORD.len());
 
     let who = ("Test".into(), "iphone_login".into(), "sent".into());
-    assert_eq!(both.logged(), [who]);
+    assert!(both.logged() == [who]);
     let events = both.desk.live().events();
     let event = events.last().unwrap();
     assert_eq!((event.agent.as_deref(), event.length), (Some("Test"), None));
@@ -842,19 +1031,16 @@ async fn an_agent_can_check_a_login_first_and_nothing_happens() {
     let entries = std::fs::read(both.dir.join("vault.json")).unwrap();
     let armed = phone.preparations();
     let good = agent_checks(&both, mine).await;
-    assert_ne!(good["isError"], true, "{good}");
+    assert!(good["isError"] != true);
     let said = &good["structuredContent"];
     let only: Vec<_> = said.as_object().unwrap().keys().collect();
-    assert_eq!(only, ["detail", "not_checked", "outcome"], "{good}");
-    assert!(detail(&good).contains("no promise"), "{good}");
+    assert!(only == ["detail", "not_checked", "outcome"]);
+    assert!(detail(&good).contains("no promise"));
     let left = said["not_checked"].as_array().unwrap();
-    assert!(
-        left.len() == 1 && left[0].as_str().unwrap().contains("vault"),
-        "{good}"
-    );
+    assert!(left.len() == 1 && left[0].as_str().unwrap().contains("vault"));
     assert_eq!(good["content"].as_array().unwrap().len(), 1);
     let logged = |result: &str| ("Test".into(), "iphone_login".into(), result.into());
-    assert_eq!(both.logged(), [logged("checked")]);
+    assert!(both.logged() == [logged("checked")]);
 
     // What stops a login is said in the same words.
     let mut full = sign_in();
@@ -865,29 +1051,27 @@ async fn an_agent_can_check_a_login_first_and_nothing_happens() {
         phone.show(app_in_front(app));
         phone.shows(screen);
         let check = agent_checks(&both, mine).await;
-        assert_eq!(check["isError"], true, "{check}");
-        assert_eq!(check, agent_logs_in(&both).await);
-        assert!(!check.to_string().contains("Shop"), "{check}");
+        assert!(check["isError"] == true);
+        assert!(check == agent_logs_in(&both).await);
+        assert!(!check.to_string().contains("Shop"));
     }
     assert!(both.logged().contains(&logged("failed")));
     assert!(!format!("{:?}", both.logged()).contains("Shop"));
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(!vault.was_asked());
     assert!(phone.actions().is_empty());
     assert_eq!(phone.preparations(), armed);
-    assert_eq!(std::fs::read(both.dir.join("vault.json")).unwrap(), entries);
+    assert!(std::fs::read(both.dir.join("vault.json")).unwrap() == entries);
     assert!(logins::screens::all(&both.dir).unwrap().is_empty());
     assert_open(&both, &another(&both), "Password").await;
 
     // The one try is still there, and afterwards a check says that it is gone.
     phone.show(app_in_front(APP));
     phone.shows(sign_in());
-    assert_eq!(
-        agent_logs_in(&both).await["structuredContent"],
-        json!({ "outcome": "sent" })
-    );
+    let content = agent_logs_in(&both).await;
+    assert!(content["structuredContent"] == json!({ "outcome": "sent" }));
     let used = agent_checks(&both, mine).await;
-    assert!(detail(&used).contains("cannot be used now"), "{used}");
-    assert_eq!(used, agent_logs_in(&both).await);
+    assert!(detail(&used).contains("cannot be used now"));
+    assert!(used == agent_logs_in(&both).await);
 }
 
 #[tokio::test]
@@ -898,20 +1082,20 @@ async fn a_check_does_not_tell_an_agent_whether_an_entry_is_there() {
     let other = another(&both);
     // Somebody else's.
     let first = agent_checks(&both, &other).await;
-    assert!(detail(&first).contains("did not allow you"), "{first}");
+    assert!(detail(&first).contains("did not allow you"));
     let real = call(&both, &other, "iphone_login", shop()).await;
-    assert_eq!(real, first);
+    assert!(real == first);
     both.server.phone.show(app_in_front(MAPS_APP));
-    assert_eq!(agent_checks(&both, &other).await, first);
+    assert!(agent_checks(&both, &other).await == first);
     logins::remove(&both.dir, "Shop", Language::English).unwrap();
-    assert_eq!(agent_checks(&both, &other).await, first);
+    assert!(agent_checks(&both, &other).await == first);
     std::fs::write(both.dir.join("vault.json"), "{}").unwrap();
-    assert_eq!(agent_checks(&both, &other).await, first);
+    assert!(agent_checks(&both, &other).await == first);
     // The fifth, and from then on it hears nothing at all.
-    assert_eq!(agent_checks(&both, &other).await, first);
+    assert!(agent_checks(&both, &other).await == first);
     let often = agent_checks(&both, &other).await;
-    assert!(detail(&often).contains("too often"), "{often}");
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(detail(&often).contains("too often"));
+    assert!(!vault.was_asked());
     both.server.assert_untouched();
 }
 
@@ -938,7 +1122,7 @@ async fn agents_can_only_check_a_login_so_often() {
             assert!(!is_too_many(&agent_checks(&both, who).await));
         }
         let often = agent_checks(&both, who).await;
-        assert!(is_too_many(&often), "{often}");
+        assert!(is_too_many(&often));
         often
     };
     // Those without an entry take nothing from the others, and hear the same.
@@ -961,7 +1145,7 @@ async fn agents_can_only_check_a_login_so_often() {
     let command = both.ask(Request::CheckLogin { entry }).await;
     assert_eq!(code(&command), "not_allowed");
     let answer = agent_logs_in(&both).await;
-    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    assert_eq!(answer["structuredContent"]["outcome"], "sent");
 }
 
 #[tokio::test]
@@ -980,12 +1164,12 @@ async fn a_check_of_a_login_says_that_the_user_took_control_meanwhile() {
             store.update(|s| s.take()).unwrap();
         });
         let answer = agent_checks(&both, &both.server.tokens).await;
-        assert_eq!(answer["isError"], true, "{answer}");
+        assert_eq!(answer["isError"], true);
         let (_, _, result) = both.logged().pop().unwrap();
-        assert_eq!(result, "failed (taken over)", "{answer}");
+        assert_eq!(result, "failed (taken over)");
         heard.push(answer);
     }
-    assert_eq!(heard[0], heard[1]);
+    assert!(heard[0] == heard[1]);
 }
 
 /// Also with an entry of its own, a check says no more than a login.
@@ -996,14 +1180,14 @@ async fn a_check_of_a_login_says_nothing_of_an_app_that_is_closed_to_the_agent()
     logins::screens::close(&both.dir, APP, None).unwrap();
     let mine = &both.server.tokens;
     let first = agent_checks(&both, mine).await;
-    assert!(detail(&first).contains("ohand vault share"), "{first}");
-    assert_eq!(first, agent_logs_in(&both).await);
+    assert!(detail(&first).contains("ohand vault share"));
+    assert!(first == agent_logs_in(&both).await);
     let mut without = sign_in();
     without.elements.remove(0);
     both.server.phone.shows(without);
-    assert_eq!(agent_checks(&both, mine).await, first);
+    assert!(agent_checks(&both, mine).await == first);
     goes_to(&both, MAPS_APP).await;
-    assert_eq!(agent_checks(&both, mine).await, first);
+    assert!(agent_checks(&both, mine).await == first);
     both.server.assert_untouched();
 }
 
@@ -1032,7 +1216,7 @@ async fn an_agent_cannot_tell_whether_an_entry_is_there() {
     let (other, _) = connect(&both.server.store, Rights::ALL, &resource);
     let ask = async || {
         let answer = agent_logs_in(&both).await;
-        assert!(detail(&answer).contains("did not allow you"), "{answer}");
+        assert!(detail(&answer).contains("did not allow you"));
         answer
     };
     // It is for the commands.
@@ -1040,22 +1224,19 @@ async fn an_agent_cannot_tell_whether_an_entry_is_there() {
     allow_as(&both.dir, "Shop", Some(&other), || {})
         .await
         .unwrap();
-    assert_eq!(ask().await, first);
+    assert!(ask().await == first);
     // Another app is in front, which would say more.
     both.server.phone.show(app_in_front("com.example.other"));
-    assert_eq!(ask().await, first);
+    assert!(ask().await == first);
     both.server.phone.show(app_in_front(APP));
     logins::remove(&both.dir, "Shop", Language::English).unwrap();
-    assert_eq!(ask().await, first);
+    assert!(ask().await == first);
     std::fs::write(both.dir.join("vault.json"), "{}").unwrap();
-    assert_eq!(ask().await, first);
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(ask().await == first);
+    assert!(!vault.was_asked());
     assert!(both.server.phone.actions().is_empty());
     let log = format!("{:?}", both.logged());
-    assert!(
-        log.contains("iphone_login") && !log.contains("Shop"),
-        "{log}"
-    );
+    assert!(log.contains("iphone_login") && !log.contains("Shop"));
 }
 
 #[tokio::test]
@@ -1066,6 +1247,30 @@ async fn a_command_does_not_use_the_entry_of_an_agent() {
         (answer.outcome, code(&answer)),
         (Ending::NotSent, "not_allowed")
     );
+}
+
+fn mark_cut(saved: &mut Value) {
+    let entries = saved
+        .get_mut("allowed")
+        .and_then(Value::as_array_mut)
+        .expect("missing entries");
+    assert!(entries.len() == 2, "expected two login entries");
+    for entry in entries {
+        assert!(entry["is_cut"] == false, "expected an uncut login");
+        entry["is_cut"] = true.into();
+    }
+}
+
+#[test]
+fn a_grant_mismatch_has_a_fixed_diagnostic() {
+    let spaced = r#"{"allowed":[{"is_cut" : false},{"is_cut" : false}],"note":"grant-sentinel"}"#;
+    let mut saved: Value = serde_json::from_str(spaced).unwrap();
+    mark_cut(&mut saved);
+    assert!(saved["allowed"][0]["is_cut"] == true && saved["allowed"][1]["is_cut"] == true);
+    assert!(saved["note"] == "grant-sentinel", "unrelated field changed");
+    let failure = std::panic::catch_unwind(move || mark_cut(&mut saved))
+        .expect_err("accepted an already cut login");
+    assert!(failure.downcast_ref::<&str>() == Some(&"expected an uncut login"));
 }
 
 #[tokio::test]
@@ -1080,13 +1285,11 @@ async fn an_agent_hears_the_same_however_the_last_try_went() {
     assert_eq!(both.ask(mine).await.outcome, Ending::Sent);
     let typed = agent_logs_in(&both).await;
     let file = both.dir.join("vault.json");
-    let saved = std::fs::read_to_string(&file).unwrap();
-    let cut = saved.replace("\"is_cut\":false", "\"is_cut\":true");
-    let cut = cut.replace("\"is_cut\": false", "\"is_cut\": true");
-    assert_ne!(cut, saved);
-    std::fs::write(&file, cut).unwrap();
-    assert_eq!(agent_logs_in(&both).await, typed);
-    assert!(detail(&typed).contains("cannot be used now"), "{typed}");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    mark_cut(&mut saved);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    assert!(agent_logs_in(&both).await == typed);
+    assert!(detail(&typed).contains("cannot be used now"));
 }
 
 /// Ends the login of an agent while the vault is asked, which answers right after that.
@@ -1094,7 +1297,7 @@ async fn while_an_agent_is_asked(end: impl AsyncFnOnce(&Both)) -> Value {
     let vault = Pretend::asking();
     let both = with_agent(vault.clone()).await;
     let (answer, ()) = tokio::join!(agent_logs_in(&both), async {
-        wait_while!(!vault.asked.load(Ordering::SeqCst));
+        wait_while!(!vault.was_asked());
         end(&both).await;
         vault.agree();
     });
@@ -1150,7 +1353,7 @@ async fn an_agent_that_leaves_ends_its_login_only_before_the_first_key() {
     let both = with_agent(vault.clone()).await;
     tokio::select! {
         _ = agent_logs_in(&both) => panic!("nobody agreed yet"),
-        () = async { wait_while!(!vault.asked.load(Ordering::SeqCst)) } => {}
+        () = async { wait_while!(!vault.was_asked()) } => {}
     }
     wait_while!(both.desk.logins().is_running());
     vault.agree();
@@ -1182,13 +1385,13 @@ async fn an_agent_needs_both_permissions_to_log_in() {
     let mine = agent_logs_in(&both).await;
     let none = json!({ "entry": "None" });
     let none = result(both.server.call("iphone_login", none)).await;
-    assert_eq!(mine, none);
+    assert!(mine == none);
     detail(&mine);
     assert!(both.server.phone.actions().is_empty());
     let why = allow_as(&both.dir, "Shop", Some(&id), || {})
         .await
         .unwrap_err();
-    assert!(why.to_string().contains("see and control"), "{why}");
+    assert!(why.to_string().contains("see and control"));
 }
 
 #[tokio::test]
@@ -1199,7 +1402,7 @@ async fn an_entry_is_for_one_connection_and_ends_with_it() {
     let why = allow_as(&both.dir, "Shop", Some("Test"), || {})
         .await
         .unwrap_err();
-    assert!(why.to_string().contains("ohand connections"), "{why}");
+    assert!(why.to_string().contains("ohand connections"));
     // The connection in the question is gone when the owner agrees.
     let (store, gone) = (both.server.store.clone(), id.clone());
     let again = move || {
@@ -1209,18 +1412,18 @@ async fn an_entry_is_for_one_connection_and_ends_with_it() {
     let why = allow_as(&both.dir, "Shop", Some(&id), again)
         .await
         .unwrap_err();
-    assert!(why.to_string().contains("nothing was allowed"), "{why}");
+    assert!(why.to_string().contains("nothing was allowed"));
 
     allow_as(&both.dir, "Shop", Some(&id), || {}).await.unwrap();
     let list = logins::describe(&both.dir, Language::English).unwrap();
-    assert!(list.contains("only for the agent Test"), "{list}");
+    assert!(list.contains("only for the agent Test"));
     // Another connection that happens to have the same ID.
     let since = |s: &mut state::State| s.connections.get_mut(&id).unwrap().created += 1;
     both.server.store.update(since).unwrap();
     assert!(!has_tool(&both, &both.server.tokens.access).await);
     detail(&agent_logs_in(&both).await);
     let list = logins::describe(&both.dir, Language::English).unwrap();
-    assert!(list.contains("not connected any more"), "{list}");
+    assert!(list.contains("not connected any more"));
 }
 
 #[tokio::test]
@@ -1237,7 +1440,7 @@ async fn an_entry_that_is_taken_back_types_no_more_within_a_moment() {
     );
     // It would be asked again only after a group of five.
     let typed = both.server.phone.actions().len();
-    assert!(typed < 5, "{typed}");
+    assert!(typed < 5);
 }
 
 #[tokio::test]
@@ -1284,7 +1487,7 @@ async fn told_meanwhile(both: &Both, message: ToKeeper) -> (usize, usize) {
             }
         }
     };
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
     while next(Duration::from_secs(1)).await {
         after += 1;
     }
@@ -1359,7 +1562,7 @@ async fn states_around(
         answer = login => answer,
         () = polling => unreachable!("never ends"),
     };
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
     let after = after.await;
     [before, during.into_inner().unwrap(), after]
 }
@@ -1377,7 +1580,7 @@ fn assert_stands_still([before, during, after]: [Vec<Value>; 3]) {
     assert_eq!(but_age(&during[0]), but_age(&before[0]));
     // Then it says one more thing, and that is all.
     let one = but_age(&after[0]);
-    assert!(after.iter().all(|state| but_age(state) == one), "{after:?}");
+    assert!(after.iter().all(|state| but_age(state) == one));
     assert_eq!(one["app"], APP);
     assert_ne!(one["at"], before[0]["at"]);
 }
@@ -1523,7 +1726,7 @@ async fn during_a_login<T>(
     });
     let login = async {
         let answer = both.ask(login()).await;
-        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        assert_eq!(answer.outcome, Ending::Sent);
     };
     let others = async {
         in_use(phone).await;
@@ -1555,7 +1758,7 @@ async fn a_row_of_keys_gives_no_picture_and_no_news_while_a_login_runs() {
         phone.shows(calculator());
     };
     let ((answer, answered), ended) = during_a_login(&both, pressing, calculator).await;
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
     assert!(answered > ended);
     let actions = both.server.phone.actions();
     assert_eq!(actions.len(), PASSWORD.len() + 2 * 3);
@@ -1594,7 +1797,7 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
     let command = async |request| {
         let answer = both.ask(request).await;
         let answered = std::time::Instant::now();
-        assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+        assert_eq!(answer.outcome, Ending::Sent);
         // The owner's page still waits, because a picture may be from before.
         assert_eq!(still().await, 404);
         answered
@@ -1602,7 +1805,7 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
     let agent = async |tool, arguments| {
         let answer = result(both.server.call(tool, arguments)).await;
         let outcome = &answer["structuredContent"]["outcome"];
-        assert_eq!(outcome, "sent", "{answer}");
+        assert_eq!(outcome, "sent");
         std::time::Instant::now()
     };
     let step = json!({ "action": "open_app", "app": MAPS, "link": LINK });
@@ -1619,10 +1822,8 @@ async fn no_link_goes_out_and_nothing_is_shown_while_a_login_runs() {
     let ((alone, batch, one, several), ended) = during_a_login(&both, others, elsewhere).await;
     assert!([alone, batch, one, several].iter().all(|at| *at > ended));
     let actions = both.server.phone.actions();
-    assert_eq!(
-        actions[PASSWORD.len()..],
-        vec![format!("open {MAPS} {LINK}"); 4]
-    );
+    let expected = vec![format!("open {MAPS} {LINK}"); 4];
+    assert_actions(&actions[PASSWORD.len()..], &expected);
 }
 
 #[tokio::test]
@@ -1648,7 +1849,7 @@ async fn whoever_ends_a_login_does_not_wait_for_its_last_letter() {
         stop_the_login(&both).await;
     });
     // It was typed all the same.
-    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(answer.outcome, Ending::Sent);
 }
 
 #[tokio::test]
@@ -1741,30 +1942,27 @@ fn ways() -> Vec<(&'static str, Value)> {
 async fn assert_closed(both: &Both, who: &Tokens) {
     let before = both.server.phone.actions();
     for (tool, arguments) in ways() {
-        let answer = call(both, who, tool, arguments.clone()).await;
+        let answer = call(both, who, tool, arguments).await;
         let said = answer.to_string();
-        assert!(
-            said.contains("ohand vault share"),
-            "{tool} {arguments}: {said}"
-        );
-        assert!(!said.contains("Password"), "{tool} {arguments}: {said}");
+        assert!(said.contains("ohand vault share"), "{tool}");
+        assert!(!said.contains("Password"), "{tool}");
         assert_eq!((images(&answer), &answer["isError"]), (0, &json!(true)));
     }
     let status = call(both, who, "iphone_status", json!({})).await;
     let screen = &status["structuredContent"]["screen"];
-    assert_eq!(screen["app"], "hidden", "{status}");
-    assert_eq!(screen["keyboard"], "unknown", "{status}");
-    assert_eq!(screen["orientation"], "unknown", "{status}");
-    assert!(status.to_string().contains("ohand vault share"), "{status}");
-    assert!(!status.to_string().contains(APP), "{status}");
-    assert_eq!(both.server.phone.actions(), before);
+    assert_eq!(screen["app"], "hidden");
+    assert_eq!(screen["keyboard"], "unknown");
+    assert_eq!(screen["orientation"], "unknown");
+    assert!(status.to_string().contains("ohand vault share"));
+    assert!(!status.to_string().contains(APP));
+    assert_actions(&both.server.phone.actions(), &before);
 }
 
 async fn assert_open(both: &Both, who: &Tokens, text: &str) {
     let picture = call(both, who, "iphone_screenshot", json!({})).await;
-    assert_eq!(images(&picture), 1, "{picture}");
+    assert_eq!(images(&picture), 1);
     let read = call(both, who, "iphone_read_screen", json!({})).await;
-    assert!(read.to_string().contains(text), "{read}");
+    assert!(read.to_string().contains(text));
 }
 
 /// Then nothing but the login itself keeps an app closed.
@@ -1775,7 +1973,7 @@ fn protect_nothing(both: &Both) {
 
 async fn share(both: &Both, answer: &'static str) -> Result<&'static str> {
     let person = logins::Person::new(Language::English, move |question| {
-        assert!(question.contains(APP), "{question}");
+        assert!(question.contains(APP));
         Box::pin(async move { Some(answer.into()) })
     });
     logins::share(&both.dir, Some(&person), APP, Language::English).await
@@ -1790,7 +1988,7 @@ async fn only_the_agent_that_logged_in_sees_the_app_afterwards() {
     let opened = call(&both, &other, "iphone_open_app", open_app()).await;
     assert_eq!(opened["structuredContent"]["outcome"], "sent", "{opened}");
     let answer = agent_logs_in(&both).await;
-    assert_eq!(answer["structuredContent"], json!({ "outcome": "sent" }));
+    assert!(answer["structuredContent"] == json!({ "outcome": "sent" }));
 
     assert_closed(&both, &other).await;
     // Its own steps from before are no preset either.
@@ -1857,7 +2055,7 @@ async fn the_owner_shares_only_the_login_in_the_question() {
         });
         let done = logins::share(&both.dir, Some(&person), APP, Language::English).await;
         let why = done.unwrap_err().to_string();
-        assert!(why.contains("another one now"), "{why}");
+        assert!(why.contains("another one now"));
         assert_closed(&both, &other).await;
     }
     share(&both, "yes").await.unwrap();
@@ -1878,7 +2076,7 @@ async fn without_its_list_an_app_that_had_a_login_is_closed_to_every_agent() {
     let before = std::fs::read(&entries).unwrap();
     let mut old: Value = serde_json::from_slice(&before).unwrap();
     let apps = old.as_object_mut().unwrap().remove("typed_into");
-    assert_eq!(apps, Some(json!([APP.to_ascii_lowercase()])));
+    assert!(apps == Some(json!([APP.to_ascii_lowercase()])));
     std::fs::write(&entries, old.to_string()).unwrap();
     assert_closed(&both, &both.server.tokens).await;
     std::fs::write(&entries, before).unwrap();
@@ -1946,14 +2144,14 @@ async fn an_agent_does_not_log_in_to_an_app_that_is_closed_to_it() {
     // The owner allows it another try, which does not open the app.
     let id = Some(&*both.server.id);
     allow_as(&both.dir, "Shop", id, || {}).await.unwrap();
-    vault.asked.store(false, Ordering::SeqCst);
+    vault.asked.store(0, Ordering::SeqCst);
     let typed = both.server.phone.actions().len();
     let answer = agent_logs_in(&both).await;
-    assert!(detail(&answer).contains("ohand vault share"), "{answer}");
-    assert!(!vault.asked.load(Ordering::SeqCst));
+    assert!(detail(&answer).contains("ohand vault share"));
+    assert!(!vault.was_asked());
     share(&both, "yes").await.unwrap();
     let answer = agent_logs_in(&both).await;
-    assert_eq!(answer["structuredContent"]["outcome"], "sent", "{answer}");
+    assert_eq!(answer["structuredContent"]["outcome"], "sent");
     assert_eq!(both.server.phone.actions().len(), typed + PASSWORD.len());
 }
 
@@ -1986,11 +2184,11 @@ async fn a_batch_that_the_app_interrupts_shows_nothing_of_it() {
         phone.shows(sign_in());
     });
     let answer = call(&both, &other, "iphone_batch", batch).await;
-    assert_eq!(both.server.phone.front_now(), app_in_front(APP), "{answer}");
-    assert_eq!(images(&answer), 0, "{answer}");
-    assert_eq!(answer["isError"], true, "{answer}");
+    assert_eq!(both.server.phone.front_now(), app_in_front(APP));
+    assert_eq!(images(&answer), 0);
+    assert_eq!(answer["isError"], true);
     let said = answer.to_string();
-    assert!(!said.contains("Password") && !said.contains(APP), "{said}");
+    assert!(!said.contains("Password") && !said.contains(APP));
 }
 
 /// A check says as little as a run, also when the app comes to the front meanwhile.
@@ -2029,7 +2227,7 @@ async fn a_check_tells_another_agent_nothing_of_the_app() {
         let same = ask(&other, not, true).await;
         assert_eq!(&same["problems"], problems);
         assert_eq!(same["not_checked"], checked["not_checked"]);
-        assert!(!checked.to_string().contains(APP), "{checked}");
+        assert!(!checked.to_string().contains(APP));
     }
     let open = json!({ "app": APP, "link": "notes-example://private-word", "check": true });
     let checked = call(&both, &other, "iphone_open_app", open).await;
@@ -2041,7 +2239,7 @@ async fn a_check_tells_another_agent_nothing_of_the_app() {
     // The agent that logged in hears what is there.
     let mine = &both.server.tokens;
     let checked = ask(mine, &named("Password"), true).await;
-    assert_eq!(checked["problems"], json!([]), "{checked}");
+    assert_eq!(checked["problems"], json!([]));
 
     // It was not there when the check began.
     let mut heard = Vec::new();
@@ -2058,13 +2256,13 @@ async fn a_check_tells_another_agent_nothing_of_the_app() {
             app.shows(sign_in());
         });
         let checked = ask(&other, &named(name), true).await;
-        assert_eq!(phone.front_now(), app_in_front(APP), "{checked}");
-        assert!(!checked.to_string().contains(APP), "{checked}");
+        assert_eq!(phone.front_now(), app_in_front(APP));
+        assert!(!checked.to_string().contains(APP));
         heard.push((checked["problems"].clone(), checked["not_checked"].clone()));
     }
-    assert_ne!(heard[0].0, json!([]));
-    assert_eq!(heard[0], heard[1]);
-    assert_eq!(phone.actions(), typed);
+    assert!(heard[0].0 != json!([]));
+    assert!(heard[0] == heard[1]);
+    assert_actions(&phone.actions(), &typed);
 }
 
 /// Commands use the app as before, so a check has to say what a run says. The entry is still
@@ -2075,7 +2273,7 @@ async fn a_check_tells_a_command_no_more_than_a_run_after_the_login_of_an_agent(
     let both = with_agent(vault.clone()).await;
     protect_nothing(&both);
     agent_logs_in(&both).await;
-    vault.asked.store(false, Ordering::SeqCst);
+    vault.asked.store(0, Ordering::SeqCst);
     let phone = &both.server.phone;
     let typed = phone.actions();
     let steps = |name: &str| {
@@ -2098,7 +2296,7 @@ async fn a_check_tells_a_command_no_more_than_a_run_after_the_login_of_an_agent(
         show: false,
     };
     let run = both.ask(run).await;
-    assert_eq!(Some(&problems[0].why), run.reason.as_ref());
+    assert!(Some(&problems[0].why) == run.reason.as_ref());
 
     let login = async |entry: &str| {
         let entry = entry.into();
@@ -2106,15 +2304,15 @@ async fn a_check_tells_a_command_no_more_than_a_run_after_the_login_of_an_agent(
     };
     let first = login("Nowhere").await.expect("it is not allowed");
     assert_eq!(first.code, "not_allowed");
-    assert_eq!(login("Shop").await.as_ref(), Some(&first));
+    assert!(login("Shop").await.as_ref() == Some(&first));
     let mut without_field = sign_in();
     without_field.elements.remove(0);
     phone.shows(without_field);
-    assert_eq!(login("Shop").await.as_ref(), Some(&first));
+    assert!(login("Shop").await.as_ref() == Some(&first));
     goes_to(&both, MAPS_APP).await;
-    assert_eq!(login("Shop").await.as_ref(), Some(&first));
-    assert!(!vault.asked.load(Ordering::SeqCst));
-    assert_eq!(phone.actions(), typed);
+    assert!(login("Shop").await.as_ref() == Some(&first));
+    assert!(!vault.was_asked());
+    assert_actions(&phone.actions(), &typed);
 }
 
 /// Waiting for news tells an agent no more of the app than of a protected one.
@@ -2166,7 +2364,7 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
             ..sign_in()
         });
         let read = call(&both, mine, "iphone_read_screen", json!({})).await;
-        assert_ne!(read["isError"], true, "{read}");
+        assert_ne!(read["isError"], true);
         sleep(Duration::from_millis(500)).await;
     };
     // What both agents hear of the next reading.
@@ -2213,7 +2411,7 @@ async fn agents_hear_that_the_screen_turned_but_not_in_an_app_that_one_logged_in
     });
     goes_to(&both, MAPS_APP).await;
     let read = call(&both, &other, "iphone_read_screen", json!({})).await;
-    assert_ne!(read["isError"], true, "{read}");
+    assert_ne!(read["isError"], true);
     sleep(Duration::from_millis(500)).await;
     let mut turns = Vec::new();
     while let Ok(notice) = heard.try_recv() {
