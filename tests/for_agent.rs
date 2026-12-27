@@ -355,6 +355,11 @@ async fn return_copies_again_and_lets_go_of_another_device() {
 async fn the_agent_hears_only_of_the_iphone_that_was_chosen() {
     let both = || Tailnet::On(vec![iphone("one", 1), iphone("two", 2)]);
     let ends = || Ok(Ok(Some(Tried::Connected)));
+    let world = Pretend::new([Types("42")], ends()).sees([Tailnet::Unclear, both()]);
+    assert!(!world.run(Some("one")).await.unwrap());
+    assert_eq!(world.iphone.get(), None);
+    assert_eq!(world.lines(), [Line::ChoicesChanged]);
+
     let world = Pretend::new([Types("42")], ends()).sees([both()]);
     assert!(!world.run(None).await.unwrap());
     assert_eq!(world.lines(), [Line::ManyForAgent]);

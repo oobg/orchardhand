@@ -2,7 +2,7 @@
 //! That is only a look at this computer, and nothing is sent to the iPhone.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     net::IpAddr,
     path::{Path, PathBuf},
@@ -10,8 +10,15 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
-use tokio::{process::Command, time::timeout};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, SeqAccess, Visitor},
+};
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    time::{Instant, timeout_at},
+};
 
 use super::{session, setup::words::Language};
 use crate::serve::tailnet;
@@ -120,17 +127,7 @@ struct Entry {
 /// Everything stays unknown when there is no Tailscale command here, or when it
 /// says something else than expected.
 pub async fn find(host: IpAddr) -> Way {
-    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
-    said.map_or_else(Way::default, |said| read(&said, host))
-}
-
-async fn ask_any() -> Option<Vec<u8>> {
-    for program in programs() {
-        if let Some(said) = ask(&program).await {
-            return Some(said);
-        }
-    }
-    None
+    read(ask_any(LIMIT).await.ok(), host)
 }
 
 /// What Tailscale on this computer says about all iPhones.
@@ -138,6 +135,8 @@ async fn ask_any() -> Option<Vec<u8>> {
 pub enum Tailnet {
     /// There is no Tailscale command here, or it says something else than expected.
     Unknown,
+    /// An ambiguous or refused lookup must stop even a saved connection attempt.
+    Unclear,
     /// Turned off, or not logged in.
     Off,
     /// Also iPads, because Tailscale gives both the same name.
@@ -155,12 +154,14 @@ pub struct Iphone {
 }
 
 pub async fn tailnet() -> Tailnet {
-    let said = timeout(LIMIT_ONCE, ask_any()).await.ok().flatten();
-    said.map_or(Tailnet::Unknown, |said| read_iphones(&said))
+    match ask_any(LIMIT_ONCE).await {
+        Err(Failure::Stop) => Tailnet::Unclear,
+        result => read_iphones(result.ok()),
+    }
 }
 
-fn read_iphones(said: &[u8]) -> Tailnet {
-    let Ok(status) = serde_json::from_slice::<Status>(said) else {
+fn read_iphones(status: Option<Status>) -> Tailnet {
+    let Some(status) = status else {
         return Tailnet::Unknown;
     };
     if status.state != "Running" {
@@ -194,12 +195,11 @@ fn read_iphones(said: &[u8]) -> Tailnet {
 /// The names of this computer that other devices in the tailnet can use, the short
 /// one last. None when Tailscale does not say.
 pub async fn own_names() -> Vec<String> {
-    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
-    said.map_or(Vec::new(), |said| read_names(&said))
+    read_names(ask_any(LIMIT).await.ok())
 }
 
-fn read_names(said: &[u8]) -> Vec<String> {
-    let Ok(status) = serde_json::from_slice::<Status>(said) else {
+fn read_names(status: Option<Status>) -> Vec<String> {
+    let Some(status) = status else {
         return Vec::new();
     };
     let has_names = status.tailnet.is_some_and(|tailnet| tailnet.has_names);
@@ -277,11 +277,10 @@ fn shown(name: &str) -> String {
 
 /// Which devices these are. Asks nobody when none of them is an address of Tailscale.
 pub async fn devices(addresses: &[IpAddr]) -> Vec<Device> {
-    let said = match addresses.iter().any(|ip| tailnet::in_range(*ip)) {
+    let status = match addresses.iter().any(|ip| tailnet::in_range(*ip)) {
         false => None,
-        true => timeout(LIMIT, ask_any()).await.ok().flatten(),
+        true => ask_any(LIMIT).await.ok(),
     };
-    let status = said.and_then(|said| serde_json::from_slice(&said).ok());
     let device = |ip: &IpAddr| {
         let known = status.as_ref().and_then(|status| read_device(status, *ip));
         known.unwrap_or(Device::Unknown(*ip))
@@ -309,8 +308,7 @@ pub enum Whose {
 }
 
 pub async fn whose(ip: IpAddr) -> Whose {
-    let said = timeout(LIMIT, ask_any()).await.ok().flatten();
-    let status = said.and_then(|said| serde_json::from_slice(&said).ok());
+    let status = ask_any(LIMIT).await.ok();
     let whose = status.and_then(|status| read_whose(&status, ip));
     whose.unwrap_or(Whose::Unknown)
 }
@@ -360,8 +358,8 @@ fn read_device(status: &Status, ip: IpAddr) -> Option<Device> {
     })
 }
 
-/// The command, and where the app of macOS or Windows keeps it.
-fn programs() -> impl Iterator<Item = PathBuf> {
+/// The installed app, only if the command does not already point to it.
+fn other_program() -> Option<PathBuf> {
     let app = if cfg!(target_os = "macos") {
         Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale".into())
     } else if cfg!(windows) {
@@ -370,25 +368,189 @@ fn programs() -> impl Iterator<Item = PathBuf> {
     } else {
         None
     };
-    std::iter::once("tailscale".into()).chain(app)
+    let app = app.filter(|path| path.is_absolute() && path.is_file())?;
+    let target = app.canonicalize().ok()?;
+    // Check for a duplicate only. Keep executable search in Command.
+    let beside = std::env::current_exe()
+        .ok()
+        .filter(|_| cfg!(windows))
+        .map(|exe| exe.with_file_name("tailscale.exe"));
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
+    let first = beside
+        .into_iter()
+        .chain(std::env::split_paths(&folders).map(|p| p.join(&name)))
+        .find(|file| file.is_file());
+    if first.and_then(|file| file.canonicalize().ok()).as_ref() == Some(&target) {
+        return None;
+    }
+    Some(app)
 }
 
-async fn ask(program: &Path) -> Option<Vec<u8>> {
-    let mut command = Command::new(program);
-    command
+enum Failure {
+    Retry,
+    Stop,
+}
+
+async fn ask_any(limit: Duration) -> Result<Status, Failure> {
+    let start = Instant::now();
+    lookup(start, limit, other_program(), ask).await
+}
+
+async fn lookup(
+    start: Instant,
+    limit: Duration,
+    other: Option<PathBuf>,
+    run: impl AsyncFn(&Path, Instant) -> Result<Status, Failure>,
+) -> Result<Status, Failure> {
+    let end = start + limit;
+    let first = if other.is_some() {
+        end - limit / 2
+    } else {
+        end
+    };
+    match run(Path::new("tailscale"), first).await {
+        Err(Failure::Retry) => run(&other.ok_or(Failure::Retry)?, end).await,
+        result => result,
+    }
+}
+
+async fn ask(program: &Path, end: Instant) -> Result<Status, Failure> {
+    if Instant::now() >= end {
+        return Err(Failure::Stop);
+    }
+    let mut child = Command::new(program)
         .args(["status", "--json"])
         // The app of macOS is its own command line, and must not open a window.
         .env("TAILSCALE_BE_CLI", "1")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let output = command.output().await.ok()?;
-    // It also fails when it is turned off, and still says so.
-    (!output.stdout.is_empty()).then_some(output.stdout)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Failure::Stop,
+            _ => Failure::Retry,
+        })?;
+    let mut out = child.stdout.take().ok_or(Failure::Stop)?;
+    let mut err = child.stderr.take().ok_or(Failure::Stop)?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let read = async {
+        tokio::try_join!(
+            child.wait(),
+            out.read_to_end(&mut stdout),
+            err.read_to_end(&mut stderr)
+        )
+    };
+    match timeout_at(end, read).await {
+        Ok(Ok((exit, _, _))) if Instant::now() < end => answer(&stdout, &stderr, exit.code()),
+        // A command that already reported a refusal can hang too.
+        Err(_) if stdout.is_empty() && stderr.is_empty() => Err(Failure::Retry),
+        _ => Err(Failure::Stop),
+    }
 }
 
-fn read(said: &[u8], host: IpAddr) -> Way {
-    let Ok(status) = serde_json::from_slice::<Status>(said) else {
+// Check decoded keys before deserializing any maps. A repeated peer could
+// otherwise replace the one the owner meant. Each object has its own keys.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("JSON with unique keys")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(serde::de::Error::custom("repeated field"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+}
+
+fn answer(stdout: &[u8], stderr: &[u8], code: Option<i32>) -> Result<Status, Failure> {
+    // Even a failing command can tell us that Tailscale is off.
+    let text = stdout.trim_ascii();
+    if !text.is_empty() && text != b"{" && serde_json::from_slice::<UniqueKeys>(stdout).is_err() {
+        return Err(Failure::Stop);
+    }
+    if let Ok(status) = serde_json::from_slice(stdout) {
+        return Ok(status);
+    }
+    // Do not try another client after a refusal, including a diagnostic in another language.
+    if !stderr.trim_ascii().is_empty() {
+        return Err(Failure::Stop);
+    }
+    // Only a silent success or generic failure counts as an empty reply.
+    if text.is_empty() && matches!(code, Some(0 | 1)) {
+        return Err(Failure::Retry);
+    }
+    if code != Some(0) {
+        return Err(Failure::Stop);
+    }
+    // A map would keep only the last occurrence of a repeated field.
+    // Accept only empty shapes. A fragment can already contain a refusal.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EmptyStatus<'a> {
+        #[serde(rename = "BackendState", default = "running")]
+        state: &'a str,
+        #[serde(rename = "Peer", default)]
+        _peers: [(); 0],
+    }
+    fn running() -> &'static str {
+        "Running"
+    }
+    let damaged = matches!(text, b"{" | b"null")
+        || serde_json::from_slice::<[(); 0]>(text).is_ok()
+        || text.starts_with(b"{")
+            && serde_json::from_slice::<EmptyStatus>(text)
+                .is_ok_and(|reply| reply.state == "Running");
+    Err(if damaged {
+        Failure::Retry
+    } else {
+        Failure::Stop
+    })
+}
+
+fn read(status: Option<Status>, host: IpAddr) -> Way {
+    let Some(status) = status else {
         return Way::default();
     };
     if status.state != "Running" {
@@ -425,9 +587,183 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn a_second_command_shares_the_deadline_only_after_a_retryable_failure() {
+        use std::cell::Cell;
+
+        for limit in [LIMIT, LIMIT_ONCE] {
+            for (retry, has_app) in [(true, true), (false, true), (true, false)] {
+                let calls = Cell::new(0);
+                let start = Instant::now();
+                let app = has_app.then(|| PathBuf::from("app"));
+                let run = async |path: &Path, end: Instant| {
+                    calls.set(calls.get() + 1);
+                    if path == Path::new("tailscale") {
+                        assert_eq!(end - start, if has_app { limit / 2 } else { limit });
+                        tokio::time::sleep_until(end).await;
+                        return Err(if retry { Failure::Retry } else { Failure::Stop });
+                    }
+                    assert_eq!(path, Path::new("app"));
+                    assert_eq!(end - start, limit);
+                    answer(br#"{"BackendState":"Stopped"}"#, b"", Some(1))
+                };
+                let found = lookup(start, limit, app, run).await;
+                assert_eq!(found.is_ok(), retry && has_app);
+                assert_eq!(calls.get(), if retry && has_app { 2 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_the_first_status_even_when_the_command_fails() {
+        for state in ["Running", "Stopped", "NeedsLogin", "Starting"] {
+            let said = json!({"BackendState":state,"Peer":null}).to_string();
+            assert!(answer(said.as_bytes(), b"warning", Some(1)).is_ok_and(|s| s.state == state));
+        }
+    }
+
+    #[test]
+    fn does_not_retry_a_refusal_or_a_partial_identity() {
+        for text in [
+            "access denied",
+            r#"{"Error":"denied""#,
+            r#"{"BackendState":"Stopped","#,
+            r#"{"Error":"denied"}"#,
+            r#"{"BackendState":"NeedsLogin","Peer":[]}"#,
+            r#"{"Self":{"UserID":2},"Peer":[]}"#,
+            r#"{"Peer":{"other":{"Online":false}}}"#,
+        ] {
+            assert!(matches!(
+                answer(text.as_bytes(), b"", Some(0)),
+                Err(Failure::Stop)
+            ));
+        }
+        assert!(matches!(
+            answer(b"", b"denied", Some(1)),
+            Err(Failure::Stop)
+        ));
+        assert!(matches!(answer(b"", b"", Some(5)), Err(Failure::Stop)));
+        assert!(matches!(answer(b"{", b"", Some(1)), Err(Failure::Stop)));
+    }
+
+    #[test]
+    fn duplicate_fields_never_replace_a_state_or_a_device() {
+        for (key, first, last) in [
+            ("BackendState", r#""Stopped""#, r#""Running""#),
+            ("BackendState", r#""NeedsLogin""#, r#""Running""#),
+            ("Peer", r#"{"other":{"UserID":2,"Online":false}}"#, "[]"),
+        ] {
+            for (a, b) in [(first, last), (last, first)] {
+                let extra = if key == "Peer" {
+                    r#""BackendState":"Running""#
+                } else {
+                    r#""Peer":[]"#
+                };
+                let text = format!(r#"{{"{key}":{a},"{key}":{b},{extra}}}"#);
+                assert!(matches!(
+                    answer(text.as_bytes(), b"", Some(0)),
+                    Err(Failure::Stop)
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_peer_keys_cannot_select_a_device_or_another_client() {
+        use std::cell::Cell;
+
+        for key in ["x", r"\u0078"] {
+            for (one, two) in [(1, 2), (2, 1)] {
+                let text = format!(
+                    r#"{{"BackendState":"Running","Peer":{{"x":{{"UserID":{one}}},"{key}":{{"UserID":{two}}}}}}}"#
+                );
+                for secondary in [false, true] {
+                    let calls = Cell::new(0);
+                    let run = async |_: &Path, _: Instant| {
+                        calls.set(calls.get() + 1);
+                        if secondary && calls.get() == 1 {
+                            return answer(b"{}", b"", Some(0));
+                        }
+                        answer(text.as_bytes(), b"", Some(0))
+                    };
+                    let result = lookup(Instant::now(), LIMIT, Some("app".into()), run).await;
+                    assert!(matches!(result, Err(Failure::Stop)));
+                    assert_eq!(calls.get(), if secondary { 2 } else { 1 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn status_fields_are_unique_in_each_object() {
+        for fields in [
+            r#""Peer":{"x":{"DNSName":"a","DNS\u004eame":"b"}}"#,
+            r#""Peer":{"x":{"Online":true,"Online":false}}"#,
+            r#""Self":{"UserID":1,"User\u0049D":2}"#,
+            r#""User":{"1":{},"\u0031":{}}"#,
+            r#""User":{"1":{"LoginName":"a","LoginName":"b"}}"#,
+            r#""CurrentTailnet":{"MagicDNSEnabled":true,"MagicDNSEnabled":false}"#,
+            r#""Extra":[{"id":1,"\u0069d":2}]"#,
+        ] {
+            let text = format!(r#"{{"BackendState":"Running",{fields}}}"#);
+            assert!(matches!(
+                answer(text.as_bytes(), b"", Some(0)),
+                Err(Failure::Stop)
+            ));
+        }
+
+        let text = br#"{"BackendState":"Running","Self":{"UserID":1},
+            "Peer":{"x":{"UserID":1,"Online":true},"\u0079":{"UserID":2,"Online":false}},
+            "Extra":[{"id":1},{"id":2},null,1.5,-1]}"#;
+        let status = answer(text, b"", Some(0)).ok().unwrap();
+        let peers = status.peers.unwrap();
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers["x"].owner, Some(1));
+        assert_eq!(peers["y"].owner, Some(2));
+    }
+
+    #[test]
+    fn unquoted_diagnostics_do_not_start_another_command() {
+        for text in [
+            "{access denied}",
+            "{BackendState: NeedsLogin}",
+            "{Self: {UserID: 2}}",
+            "{unknown",
+        ] {
+            assert!(matches!(
+                answer(text.as_bytes(), b"", Some(0)),
+                Err(Failure::Stop)
+            ));
+        }
+    }
+
+    #[test]
+    fn retries_empty_and_broken_status_replies() {
+        for text in [
+            "",
+            "  ",
+            "{",
+            "{}",
+            "{  }",
+            r#"{"Peer":[]}"#,
+            "[]",
+            "null",
+            r#"{"BackendState":"Running","Peer":[]}"#,
+        ] {
+            assert!(matches!(
+                answer(text.as_bytes(), b"", Some(0)),
+                Err(Failure::Retry)
+            ));
+        }
+        assert!(matches!(answer(b"", b"", Some(1)), Err(Failure::Retry)));
+    }
+
     fn way(peer: serde_json::Value) -> Way {
         let said = json!({"BackendState": "Running", "Peer": {"nodekey:x": peer}});
-        read(said.to_string().as_bytes(), "100.64.0.1".parse().unwrap())
+        read(
+            serde_json::from_value(said).ok(),
+            "100.64.0.1".parse().unwrap(),
+        )
     }
 
     #[test]
@@ -461,17 +797,23 @@ mod tests {
             is_own,
         };
         assert_eq!(
-            read_iphones(said.to_string().as_bytes()),
+            read_iphones(serde_json::from_value(said).ok()),
             Tailnet::On(vec![
                 iphone(1, true, true),
                 iphone(2, false, true),
                 iphone(3, true, false)
             ])
         );
-        assert_eq!(read_iphones(b"{}"), Tailnet::Unknown);
+        assert_eq!(
+            read_iphones(serde_json::from_slice(b"{}").ok()),
+            Tailnet::Unknown
+        );
         for state in ["Stopped", "NeedsLogin", "Starting"] {
             let said = json!({"BackendState": state, "Self": null, "Peer": null});
-            assert_eq!(read_iphones(said.to_string().as_bytes()), Tailnet::Off);
+            assert_eq!(
+                read_iphones(serde_json::from_value(said).ok()),
+                Tailnet::Off
+            );
         }
     }
 
@@ -545,7 +887,8 @@ mod tests {
             let asked = asks(1, &|a| a[key] = value.clone());
             assert_eq!(asked, Some(Whose::Other), "{key} {value}");
         }
-        let names = |said: &serde_json::Value| read_names(said.to_string().as_bytes());
+        let names =
+            |said: &serde_json::Value| read_names(serde_json::from_value(said.clone()).ok());
         assert_eq!(names(&said), ["my-mac.example.ts.net", "my-mac"]);
         let mut off = said;
         off["CurrentTailnet"]["MagicDNSEnabled"] = false.into();
@@ -592,7 +935,7 @@ mod tests {
         assert_eq!(way(off).peer, Peer::Offline);
         for said in ["", "[]", r#"{"BackendState":"Stopped","Peer":null}"#] {
             let host = "100.64.0.1".parse().unwrap();
-            assert_eq!(read(said.as_bytes(), host), Way::default());
+            assert_eq!(read(serde_json::from_str(said).ok(), host), Way::default());
         }
     }
 }
