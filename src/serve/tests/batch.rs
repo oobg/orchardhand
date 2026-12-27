@@ -248,6 +248,7 @@ async fn taking_control_or_protecting_an_app_ends_a_batch() {
         let report = &answer["structuredContent"];
         assert_eq!(report["reason"] == "taken_over", taken, "{answer}");
         assert_eq!(server.phone.looks(), 0, "it was stopped");
+        assert_eq!(report["recovery"]["screen"], "not_compared");
         assert_eq!(report["outcome"], "unknown", "{answer}");
         assert_eq!(
             (&report["done"], &report["stopped"]["step"]),
@@ -325,6 +326,15 @@ async fn a_batch_stops_at_a_step_that_may_have_arrived() {
     assert_eq!(
         (&report["done"], &report["stopped"]["step"]),
         (&0.into(), &1.into())
+    );
+    assert_eq!(report["recovery"]["step"], 1);
+    assert_eq!(report["recovery"]["delivery"], "uncertain");
+    assert_eq!(report["recovery"]["screen"], "not_compared");
+    assert!(
+        report["recovery"]["advice"]
+            .as_str()
+            .unwrap()
+            .contains("Do not replay")
     );
     assert_eq!(server.phone.actions(), ["home"], "never repeated");
 }

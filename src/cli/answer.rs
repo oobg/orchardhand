@@ -698,9 +698,8 @@ impl From<&Reason> for Why {
             Reason::SecondTapUnsafe => {
                 return Self::new(
                     Code::SecondTapUnsafe,
-                    "the iPhone did not answer in time to be sure that the second tap goes to the \
-                     same screen, so it was held back. With not_sent, nothing went out. With \
-                     unknown, only the first tap did, so look before you try again",
+                    "The second tap was held back. With not_sent, neither tap went out. With \
+                     unknown, only the first tap went out. Check its result on the iPhone.",
                 );
             }
             Reason::StillDown => {
@@ -728,6 +727,56 @@ impl From<&Reason> for Why {
             _ => Code::Refused,
         };
         Self::new(code, reason.to_string())
+    }
+}
+
+/// A screen observation cannot confirm delivery or the effect of an input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recovery {
+    pub step: usize,
+    pub more_uncertain: usize,
+    pub delivery: Delivery,
+    pub screen: Comparison,
+    pub advice: String,
+    /// Only on the copy prepared for terminal output.
+    #[serde(skip)]
+    pub(crate) korean: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Sent,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    Changed,
+    NoChangeSeen,
+    NotCompared,
+}
+
+impl Recovery {
+    pub(crate) fn new(step: usize, more: usize, tap: Option<&control::StoppedTap>) -> Self {
+        let delivery = match tap {
+            Some(tap) if tap.sent => Delivery::Sent,
+            _ => Delivery::Uncertain,
+        };
+        let screen = match tap.and_then(|tap| tap.screen.as_ref()) {
+            Some((_, control::Change::Changed)) => Comparison::Changed,
+            Some((_, control::Change::Same)) => Comparison::NoChangeSeen,
+            _ => Comparison::NotCompared,
+        };
+        Self {
+            step: step + 1,
+            more_uncertain: more,
+            delivery,
+            screen,
+            korean: false,
+            advice: "Do not replay the steps. Check the result on the iPhone first. A screen change does not prove success.".into(),
+        }
     }
 }
 
@@ -863,6 +912,8 @@ pub struct Answer {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub done: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub recovery: Option<Recovery>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub apps: Option<Vec<Installed>>,
     /// Those that have the wanted name.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -924,6 +975,7 @@ impl Answer {
             capture: None,
             grid: None,
             done: None,
+            recovery: None,
             apps: None,
             choices: Vec::new(),
             screen: None,

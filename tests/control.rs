@@ -180,6 +180,8 @@ struct Phone {
     emoji_keyboard: bool,
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
+    video_since: Option<Instant>,
+    video_until: Option<Instant>,
     change_delay: Option<Duration>,
     /// The stream may miss small changes.
     flickers: bool,
@@ -907,6 +909,11 @@ impl Device for Line {
         !p.keeps_keys
     }
 
+    fn video_span(&self) -> Option<(Instant, Instant)> {
+        let phone = at(&self.0);
+        Some((phone.video_since?, phone.video_until?))
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         let p = self.0.lock().unwrap();
         p.stream.as_ref().map(|s| s.subscribe())
@@ -1093,6 +1100,8 @@ fn phone() -> Shared {
         arm_delay: Duration::ZERO,
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
+        video_since: None,
+        video_until: None,
         change_delay: None,
         flickers: false,
         moves: Vec::new(),
@@ -3762,6 +3771,62 @@ async fn nothing_more_is_sent_once_something_else_is_in_front() {
     }
 }
 
+/// Simulated frames arrive independently. Asking for the last one never
+/// creates a new observation.
+fn video_frames(phone: &Shared) {
+    let phone = Arc::downgrade(phone);
+    tokio::spawn(async move {
+        for _ in 0..500 {
+            sleep(Duration::from_millis(40)).await;
+            let Some(phone) = phone.upgrade() else { return };
+            at(&phone).video_until = Some(Instant::now());
+        }
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_observation_does_not_resolve_an_unknown_tap() {
+    for change in [Change::Changed, Change::Same, Change::NotCompared] {
+        let phone = phone();
+        telling(&phone);
+        sleep(Duration::from_millis(150)).await;
+        let control = Control::start(
+            Fake(phone.clone()),
+            Limits {
+                event: Duration::from_secs(4),
+                ..Limits::default()
+            },
+        );
+        if change != Change::NotCompared {
+            video_frames(&phone);
+            at(&phone).video_since = Some(Instant::now());
+        }
+        {
+            let mut p = at(&phone);
+            p.broken = Some((1, Break::Hang));
+            // Allow the existing foreground updates to cover the tap.
+            p.read_delay = Duration::from_millis(1200);
+            if change == Change::Changed {
+                p.moves.push((Event::Down, 250, 500));
+            }
+        }
+        let report = control
+            .batch(steps([
+                point(),
+                Step::Pause(Duration::from_millis(100)),
+                point(),
+            ]))
+            .await;
+        assert_eq!(stop(&report).1, Outcome::Unknown);
+        let tap = report.stopped_tap.unwrap();
+        assert!(!tap.sent);
+        let expected = (change != Change::NotCompared).then_some((here_front(), change));
+        assert_eq!(tap.screen, expected);
+        assert_eq!(at(&phone).reads, 3);
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unknown_step_ends_the_batch_and_is_never_repeated() {
     for at_event in [2, 3] {
@@ -4990,6 +5055,8 @@ async fn only_a_few_quick_taps_go_out_after_the_app_has_gone() {
             assert_eq!(stopped.step, report.done.len());
             if stopped.report.outcome == Outcome::Unknown {
                 assert_eq!(stopped.step + 1 + stopped.more_sent, taps(&phone));
+                let tap = report.stopped_tap.unwrap();
+                assert!(tap.sent && tap.screen.is_none());
             } else {
                 assert_eq!((stopped.step, stopped.more_sent), (taps(&phone), 0));
             }
@@ -6141,6 +6208,37 @@ fn repeat(body: usize) -> Step {
         time: Duration::from_secs(60),
         times: 3,
         body,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_reports_only_the_stopped_rounds_tap() {
+    for round in [2usize, 3] {
+        for sent in [true, false] {
+            let phone = phone();
+            if sent {
+                at(&phone).after_touches = Some((round, |p| p.front_lost = true));
+            } else {
+                at(&phone).broken = Some(((round - 1) * 2, Break::Lose));
+            }
+            let batch = steps([repeat(1), point(), point()]);
+            let report = start(&phone).batch(batch).await;
+            assert_eq!(stop(&report).0, 1);
+            assert_eq!(stop(&report).1, Outcome::Unknown);
+            assert_eq!(report.rounds, [(0, (round - 1) as u32)]);
+            let tap = report.stopped_tap.unwrap();
+            assert_eq!(tap.sent, sent, "round {round}");
+            assert!(tap.screen.is_none());
+            let p = at(&phone);
+            let downs = p.events.iter().filter(|e| **e == Event::Down).count();
+            assert_eq!(downs, round - 1 + usize::from(sent));
+            if round == 2 && sent {
+                assert_eq!(
+                    (p.questions, p.reads, p.tree_requests, p.captures),
+                    (12, 2, 2, 0)
+                );
+            }
+        }
     }
 }
 

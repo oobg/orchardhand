@@ -338,6 +338,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.unplug_keys().await
     }
 
+    fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
+        self.inner.video_span()
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
     }

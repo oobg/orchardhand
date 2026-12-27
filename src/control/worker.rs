@@ -310,6 +310,14 @@ fn note_apps<T>(silent: &AtomicBool, answer: &Result<T, Fault>) {
 /// The answer once it has come, for everyone who needs it.
 type Answered = watch::Receiver<Option<Result<Front, Fault>>>;
 
+struct BatchWatch {
+    changes: Changes,
+    first: Instant,
+    was_still: bool,
+    /// Only this input can be compared, and only if it began on a still screen.
+    last_clear: Option<usize>,
+}
+
 /// What the screen was doing when a finger went down.
 struct Watched {
     changes: Option<Changes>,
@@ -458,7 +466,7 @@ pub(super) struct Worker<C: Connect> {
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
-    text_answers: std::sync::Weak<super::FrontLog>,
+    direct_answers: std::sync::Weak<super::FrontLog>,
     latest: Option<Screen>,
     pending: Option<Pending>,
     /// The names of the last screens that callers got, what was in front and what they
@@ -550,7 +558,7 @@ pub(super) struct Worker<C: Connect> {
     /// The last answer that is not from the news. [`Worker::read_tree`] takes it.
     answered: Option<told::Answer>,
     /// From the first tap of a batch, and whether the screen was still then.
-    batch_watch: Option<(Changes, Instant, bool)>,
+    batch_watch: Option<BatchWatch>,
     /// The last reading for a tap had everything but the identifiers.
     lacks_ids: bool,
 }
@@ -608,7 +616,7 @@ impl<C: Connect> Worker<C> {
             unreadable: false,
             caps_switches: None,
             careful: false,
-            text_answers: Default::default(),
+            direct_answers: Default::default(),
             latest: None,
             pending: None,
             screens: VecDeque::new(),
@@ -1875,7 +1883,7 @@ impl<C: Connect> Worker<C> {
     /// With apps to keep out of, [`Self::picture`] has already made sure.
     async fn still_shows(&mut self, before: &Front) -> Result<(), Reason> {
         let after = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
-        if let Some(span) = self.text_answers.upgrade() {
+        if let Some(span) = self.direct_answers.upgrade() {
             span.record(&after);
         }
         match after {
@@ -2060,9 +2068,29 @@ impl<C: Connect> Worker<C> {
 
     /// Read until two readings in a row look the same. The flag tells whether
     /// they did; it is `None` when `wait` is false.
-    async fn read_settled(&mut self, wait: bool) -> Option<(Screen, Option<bool>)> {
+    async fn read_settled(
+        &mut self,
+        wait: bool,
+        comparing: bool,
+    ) -> Option<(Screen, Option<bool>)> {
+        // The ordinary settling rule compares elements only. Keep a separate
+        // veto for every reading, even one replaced by a later picture.
+        let usable = |s: &Screen| {
+            matches!(s.front, Front::App(_)) && s.covered == Some(false) && !s.is_empty()
+        };
         let until = Instant::now() + self.limits.settle;
-        let mut screen = self.read_screen().await.ok()?;
+        let mut screen = match self.read_screen().await {
+            Ok(screen) => screen,
+            Err(why) => {
+                if comparing && !matches!(why, Reason::NoScreen(Fault::Unsupported)) {
+                    self.batch_watch = None;
+                }
+                return None;
+            }
+        };
+        if comparing && !usable(&screen) {
+            self.batch_watch = None;
+        }
         if !wait {
             return Some((screen, None));
         }
@@ -2071,6 +2099,9 @@ impl<C: Connect> Worker<C> {
             let Ok(next) = self.read_screen().await else {
                 break;
             };
+            if comparing && (!usable(&next) || next.front != screen.front) {
+                self.batch_watch = None;
+            }
             let same = next.looks_like(&screen);
             screen = next;
             if same {
@@ -2135,7 +2166,7 @@ impl<C: Connect> Worker<C> {
         });
         let (asked, answer_ms) = (Instant::now(), self.answer_ms.clone());
         // Bind the answer to the request that asked, even if news wins the race.
-        let span = self.text_answers.clone();
+        let span = self.direct_answers.clone();
         Ok(tokio::spawn(async move {
             let answer = asking.await.unwrap_or(Err(Fault::Slow));
             if let Ok(front) = &answer
@@ -2400,7 +2431,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Look at the screen stream right before a touch.
-    fn watch(&mut self) -> Watched {
+    fn watch(&mut self, before: Option<&Screen>) -> Watched {
         let changes = self.device.as_mut().and_then(Device::changes);
         let scene = changes.as_ref().map(|c| *c.borrow()).unwrap_or_default();
         let is_clear = self.is_clear(scene);
@@ -2408,8 +2439,23 @@ impl<C: Connect> Worker<C> {
         if self.reached.is_none() {
             self.last_down.send_replace(Some(down));
         }
-        if self.tracks.batch.is_some() && self.batch_watch.is_none() {
-            self.batch_watch = changes.clone().map(|c| (c, down, scene.is_still));
+        if self.tracks.batch.is_some() {
+            // An older capture can authorize a tap even when the current
+            // reading is empty or cannot tell whether the app is covered.
+            let usable = before.is_none_or(|s| {
+                self.basis == Some(Basis::Tree) && matches!(s.front, Front::App(_))
+            });
+            let last_clear = (is_clear && usable).then_some(self.tracks.current);
+            if let Some(batch) = &mut self.batch_watch {
+                batch.last_clear = last_clear;
+            } else {
+                self.batch_watch = changes.clone().map(|changes| BatchWatch {
+                    changes,
+                    first: down,
+                    was_still: scene.is_still,
+                    last_clear,
+                });
+            }
         }
         Watched {
             changes,
@@ -2421,11 +2467,17 @@ impl<C: Connect> Worker<C> {
     /// The tap went out. Tell when the screen changes. With an answer to wait for,
     /// nobody else finds out if the connection carried the touch.
     fn follow(&mut self, watched: Watched, answer: Option<Answered>) -> Option<JoinHandle<()>> {
-        let track = self.track.clone()?;
         if self.tracks.batch.is_some() {
-            track.sent(Instant::now(), None);
+            self.tracks.last_sent_tap = Some(self.tracks.current);
+            if let Some(gate) = &self.tracks.gate {
+                gate.tap_sent(self.tracks.current);
+            }
+            if let Some(track) = &self.track {
+                track.sent(Instant::now(), None);
+            }
             return None;
         }
+        let track = self.track.clone()?;
         track.sent(Instant::now(), None);
         let (limit, doubt) = (self.limits.change, self.doubt.clone());
         let (soonest, trip) = (self.soonest(), self.trip.unwrap_or_default());
@@ -2602,7 +2654,7 @@ impl<C: Connect> Worker<C> {
         let mut pictured = None;
         let look = match after {
             After::Front => None,
-            _ => self.read_settled(settle).await,
+            _ => self.read_settled(settle, false).await,
         };
         if let Some((screen, settled)) = look {
             report.change = match before {
@@ -3109,7 +3161,7 @@ impl<C: Connect> Worker<C> {
         if let Some(track) = &self.track {
             track.begin(Some(expect), Some(point));
         }
-        let watched = self.watch();
+        let watched = self.watch(before);
         match press {
             Press::Once => {
                 self.gesture(expect, &[(point, self.limits.tap_hold)])
@@ -3472,7 +3524,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn recents(&mut self) -> Result<Report, Reason> {
-        let watched = self.watch();
+        let watched = self.watch(None);
         let before = (self.switcher.clone(), self.hides_switcher);
         // Opened again, it is the same one.
         self.hides_switcher =
@@ -4124,7 +4176,7 @@ impl<C: Connect> Worker<C> {
         if is_under {
             self.wait_until_still().await?;
         }
-        let watched = is_under.then(|| self.watch());
+        let watched = is_under.then(|| self.watch(None));
         self.has_permit()?;
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.goes_out()?;

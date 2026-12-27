@@ -3518,6 +3518,14 @@ fn present(answer: &Answer, image: Option<&Path>, out: Out, began: Instant) -> R
 }
 
 fn next_of(answer: &Answer) -> Option<String> {
+    if let Some(recovery) = &answer.recovery {
+        return Some(match recovery.korean {
+            true => "입력을 더 보내기 전에 `ohand screen`으로 결과를 확인하세요.".into(),
+            false => {
+                "Run `ohand screen` and verify what happened before sending any more input.".into()
+            }
+        });
+    }
     if answer.screen.is_some() && answer.outcome == Ending::NotSent {
         return Some(reason::CHOOSE_AGAIN.into());
     }
@@ -3542,12 +3550,16 @@ fn forget_picture(file: &Path) -> bool {
     is_picture && std::fs::remove_file(file).is_ok()
 }
 
-/// With the reason in the language of whoever reads it, where that is known. The code and
-/// all other words stay.
+/// Translate reasons and recovery guidance. Machine-readable codes stay the same.
 fn told_in(answer: &Answer, language: setup::words::Language) -> Answer {
     let mut answer = answer.clone();
     if language != setup::words::Language::Korean {
         return answer;
+    }
+    if let Some(recovery) = &mut answer.recovery {
+        recovery.korean = true;
+        recovery.advice =
+            "같은 단계를 다시 실행하지 마세요. 화면이 바뀌어도 성공 여부는 알 수 없습니다.".into();
     }
     let mut texts: Vec<_> = answer
         .reason
@@ -3644,8 +3656,55 @@ pub(crate) fn describe(answer: &Answer) -> String {
         Ending::Partial => "partial",
     }
     .to_owned();
+    let korean = answer.recovery.as_ref().is_some_and(|r| r.korean);
     if let Some(done) = answer.done {
-        text += &format!("{gap}steps done: {done}");
+        if korean {
+            text += &format!("{gap}완료한 단계 수 {done}");
+        } else {
+            text += &format!("{gap}steps done: {done}");
+        }
+    }
+    if let Some(recovery) = &answer.recovery
+        && korean
+    {
+        let delivery = match recovery.delivery {
+            answer::Delivery::Sent => "탭을 보냈습니다.",
+            answer::Delivery::Uncertain => "입력이 전송됐는지 알 수 없습니다.",
+        };
+        let screen = match recovery.screen {
+            answer::Comparison::Changed => "화면이 바뀌었습니다.",
+            answer::Comparison::NoChangeSeen => "화면 변화를 관찰하지 못했습니다.",
+            answer::Comparison::NotCompared => "화면을 비교할 수 없습니다.",
+        };
+        text += &format!(
+            "{gap}{}단계 결과 미확정. {delivery} {screen}",
+            recovery.step
+        );
+        if recovery.more_uncertain > 0 {
+            text += &format!(
+                "{gap}이후 탭 {}회도 결과를 알 수 없습니다.",
+                recovery.more_uncertain
+            );
+        }
+        text += &format!("{gap}{}", recovery.advice);
+    } else if let Some(recovery) = &answer.recovery {
+        let delivery = match recovery.delivery {
+            answer::Delivery::Sent => "the tap was sent",
+            answer::Delivery::Uncertain => "the input may have been sent",
+        };
+        let screen = match recovery.screen {
+            answer::Comparison::Changed => "the screen changed",
+            answer::Comparison::NoChangeSeen => "no screen change was noticed",
+            answer::Comparison::NotCompared => "the screen could not be compared",
+        };
+        text += &format!("{gap}step {}: {delivery}, {screen}", recovery.step);
+        if recovery.more_uncertain > 0 {
+            text += &format!(
+                "{gap}later taps also uncertain: {}",
+                recovery.more_uncertain
+            );
+        }
+        text += &format!("{gap}{}", recovery.advice);
     }
     match answer.state {
         Some(Noticed::Seen) => text += &format!("{gap}the screen changed"),
@@ -3674,7 +3733,11 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("{gap}found by sound: {name}");
     }
     if let Some(next) = next_of(answer) {
-        text += &format!("\nNext: {}", cause::by_line(&next));
+        if korean {
+            text += &format!("\n{next}");
+        } else {
+            text += &format!("\nNext: {}", cause::by_line(&next));
+        }
     }
     if let Some(screen) = &answer.screen {
         text += &format!("\nThe screen now: {}", screen.trim_end());
@@ -3715,6 +3778,70 @@ fn show_total(began: Instant) {
 #[cfg(test)]
 mod tests {
     use super::{setup::words::Language, *};
+
+    #[test]
+    fn a_sent_tap_can_still_have_an_unknown_result() {
+        use crate::control::{Change, Front, StoppedTap};
+        for (change, label, korean) in [
+            (Change::Changed, "changed", "화면이 바뀌었습니다."),
+            (
+                Change::Same,
+                "no_change_seen",
+                "화면 변화를 관찰하지 못했습니다.",
+            ),
+            (
+                Change::NotCompared,
+                "not_compared",
+                "화면을 비교할 수 없습니다.",
+            ),
+        ] {
+            let tap = StoppedTap {
+                sent: true,
+                screen: Some((Front::App("com.example.private".into()), change)),
+            };
+            let mut result = Answer::new(Ending::Unknown, None);
+            result.recovery = Some(answer::Recovery::new(2, 0, Some(&tap)));
+            let plain = describe(&result);
+            assert!(plain.contains("step 3: the tap was sent"));
+            assert!(plain.contains("does not prove success"));
+            assert!(!plain.contains("--image"));
+            let told = told_in(&result, Language::Korean);
+            let translated = describe(&told);
+            assert!(translated.contains("3단계 결과 미확정. 탭을 보냈습니다."));
+            assert!(translated.contains(korean));
+            assert!(translated.contains("다시 실행하지 마세요"));
+            assert!(translated.contains("성공 여부는 알 수 없습니다"));
+            assert!(translated.contains("`ohand screen`으로 결과를 확인하세요"));
+            assert!(!translated.contains("Next:"));
+            let wire = serde_json::to_value(told).unwrap();
+            assert_eq!(wire["recovery"]["screen"], label);
+            assert!(wire["recovery"].get("korean").is_none());
+            let json = serde_json::to_value(&result).unwrap();
+            assert_eq!(json["outcome"], "unknown");
+            assert_eq!(json["recovery"]["screen"], label);
+            assert_eq!(json["recovery"]["delivery"], "sent");
+            assert!(!json.to_string().contains("com.example.private"));
+        }
+    }
+
+    #[test]
+    fn uncertain_delivery_and_later_taps_are_explained_in_korean() {
+        let reason = Why::from(&crate::control::Reason::SecondTapUnsafe);
+        let mut answer = Answer::new(Ending::Unknown, Some(reason));
+        answer.done = Some(1);
+        answer.recovery = Some(answer::Recovery::new(1, 2, None));
+        let translated = describe(&told_in(&answer, Language::Korean));
+        for part in [
+            "완료한 단계 수 1",
+            "2단계 결과 미확정. 입력이 전송됐는지 알 수 없습니다.",
+            "이후 탭 2회도 결과를 알 수 없습니다.",
+            "두 번째 탭을 보류했습니다.",
+            "같은 단계를 다시 실행하지 마세요.",
+        ] {
+            assert!(translated.contains(part), "{translated}");
+        }
+        assert!(!translated.contains("try again"));
+    }
 
     #[test]
     fn a_check_is_told_line_by_line_and_promises_nothing() {

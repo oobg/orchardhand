@@ -2478,6 +2478,11 @@ impl Session {
             .as_ref()
             .is_some_and(|stopped| stopped.report.reason == Some(Reason::Halted));
         let stops = report.stopped.is_some();
+        let uncertain = report
+            .stopped
+            .as_ref()
+            .filter(|stop| stop.report.outcome == Outcome::Unknown)
+            .map(|stop| (stop.step, stop.more_sent));
         let added = report.added_to().map(|_| Reason::TextAdded);
         let mut last = match report.stopped {
             None => {
@@ -2522,6 +2527,24 @@ impl Session {
             answer.outcome = Ending::Partial;
         }
         answer.done = Some(done);
+        if let Some((step, more)) = uncertain {
+            if let Some(tap) = &mut report.stopped_tap
+                && let Some((front, _)) = &tap.screen
+                && (self.still_permitted().is_err()
+                    || self.allowed(front).is_err()
+                    || (show
+                        && (answer.capture.is_none()
+                            || answer.png.as_ref().is_none_or(Vec::is_empty)
+                            || answer.app != name_of(front))))
+            {
+                tap.screen = None;
+            }
+            answer.recovery = Some(answer::Recovery::new(
+                step,
+                more,
+                report.stopped_tap.as_ref(),
+            ));
+        }
         answer.choices = choices;
         Ok(answer)
     }

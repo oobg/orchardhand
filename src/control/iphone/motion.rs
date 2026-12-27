@@ -41,9 +41,149 @@ const PULSE: usize = 45;
 /// A key frame came 0.1 to 0.15 seconds after the request. After this long, it is lost.
 const KEY_LATEST: Duration = Duration::from_secs(1);
 
+/// A packet still missing after this long is lost to the video assembler.
+/// A short interval alone never proves that the sequence is complete.
+pub(super) const VIDEO_GAP: Duration = super::video::OVERTAKEN;
+
+/// Separate from the movement detector. Doubt here must never trigger a key
+/// request, delay an input or change how a normal tap settles.
+#[derive(Default)]
+struct Coverage {
+    sender: u32,
+    sequence: u16,
+    stamp: u32,
+    frame: Option<Instant>,
+    fragment: Option<(u8, u8, u8)>,
+    picture: bool,
+    ended: bool,
+    bytes: usize,
+    previous: usize,
+    steady: u32,
+    since: Option<Instant>,
+}
+
+impl Coverage {
+    /// No buffering. Even a reorder starts a new interval for comparisons.
+    /// Only a marked, complete frame after a known boundary can extend it.
+    fn packet(
+        &mut self,
+        sender: u32,
+        sequence: u16,
+        stamp: u32,
+        payload: &[u8],
+        marker: bool,
+        now: Instant,
+    ) -> Option<(Instant, Instant)> {
+        let advance = stamp.wrapping_sub(self.stamp).cast_signed();
+        let new = advance != 0;
+        if self
+            .frame
+            .is_none_or(|at| now.duration_since(at) >= VIDEO_GAP)
+            || sender != self.sender
+            || sequence != self.sequence.wrapping_add(1)
+            || !(0..super::video::MAX_FRAME_TICKS).contains(&advance)
+            || new != self.ended
+        {
+            *self = Self::default();
+        }
+        if new || self.frame.is_none() {
+            self.frame = Some(now);
+            self.bytes = 0;
+            self.picture = false;
+            self.ended = false;
+        }
+        self.sender = sender;
+        self.sequence = sequence;
+        self.stamp = stamp;
+        if !self.add(payload) || (marker && self.fragment.is_some()) {
+            *self = Self::default();
+            return None;
+        }
+        self.bytes = self.bytes.saturating_add(payload.len());
+        self.ended = marker;
+        if !marker {
+            return None;
+        }
+        if !self.picture {
+            *self = Self::default();
+            return None;
+        }
+        // Do not inherit a still scene from before a gap. The first frame
+        // may itself have started before we began listening.
+        if self.since.is_none() {
+            self.steady = if self.bytes.abs_diff(self.previous) <= SAME {
+                self.steady + 1
+            } else {
+                0
+            };
+            self.previous = self.bytes;
+            if self.steady <= STILL_FRAMES {
+                return None;
+            }
+        }
+        Some((*self.since.get_or_insert(now), now))
+    }
+
+    fn add(&mut self, payload: &[u8]) -> bool {
+        let Some(&[first, second]) = payload.first_chunk::<2>() else {
+            return false;
+        };
+        if first & 0x80 != 0 || second & 7 == 0 || payload.len() < 3 {
+            return false;
+        }
+        let kind = (first >> 1) & 0x3f;
+        if kind == 49 {
+            let header = payload[2];
+            let (start, end, unit) = (header & 128 != 0, header & 64 != 0, header & 63);
+            if payload.len() < 4 || unit >= 48 || (start && end) {
+                return false;
+            }
+            // Every piece repeats the layer and temporal ID as well as the unit type.
+            let identity = (first, second, unit);
+            if start {
+                if self.fragment.replace(identity).is_some() {
+                    return false;
+                }
+            } else if self.fragment != Some(identity) {
+                return false;
+            }
+            if end {
+                self.fragment = None;
+                self.picture |= unit < 32;
+            }
+            return true;
+        }
+        if self.fragment.is_some() || kind > 48 {
+            return false;
+        }
+        if kind == 48 {
+            let mut rest = &payload[2..];
+            while !rest.is_empty() {
+                let Some((length, data)) = rest.split_first_chunk::<2>() else {
+                    return false;
+                };
+                let size = usize::from(u16::from_be_bytes(*length));
+                if size < 3 || size > data.len() || (data[0] >> 1) & 63 >= 48 {
+                    return false;
+                }
+                if !self.add(&data[..size]) {
+                    return false;
+                }
+                rest = &data[size..];
+            }
+        } else {
+            self.picture |= kind < 32;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct Motion {
     frame: Option<Frame>,
+    /// Only advancing video frames count, even if control packets keep arriving.
+    pub(super) video_span: Option<(Instant, Instant)>,
+    coverage: Coverage,
     /// The size of the last frame, and how many before it had the same.
     size: usize,
     same: u32,
@@ -70,7 +210,18 @@ impl Motion {
         if is_rtcp(datagram) {
             return None;
         }
-        let packet = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO)?;
+        let Some(packet) = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO) else {
+            self.break_coverage();
+            return None;
+        };
+        self.video_span = self.coverage.packet(
+            packet.ssrc,
+            packet.sequence_number,
+            packet.timestamp,
+            packet.payload,
+            datagram[1] & 0x80 != 0,
+            now,
+        );
         let kind = unit_kind(packet.payload)?;
         let before = self.scene;
         if self
@@ -111,9 +262,15 @@ impl Motion {
         (self.scene != before).then_some(self.scene)
     }
 
+    fn break_coverage(&mut self) {
+        self.coverage = Coverage::default();
+        self.video_span = None;
+    }
+
     /// A key frame is about to be asked for. Gives the scene when it is another one now.
     pub fn asks_for_key(&mut self, now: Instant) -> Option<Scene> {
         let before = self.scene;
+        self.break_coverage();
         self.asked = Some(now);
         self.is_unsure = true;
         if self.scene.is_still {
@@ -198,6 +355,39 @@ mod tests {
     }
 
     const PLAIN: [u8; 2] = [1 << 1, 1];
+
+    #[test]
+    fn video_coverage_requires_new_frames_and_restarts_after_a_gap() {
+        let mut motion = Motion::default();
+        let start = Instant::now();
+        let feed = |motion: &mut Motion, seq: u16, now| {
+            let mut bytes = packet(u32::from(seq) * 400, &PLAIN, 600);
+            bytes[1] |= 128;
+            bytes[2..4].copy_from_slice(&seq.to_be_bytes());
+            motion.take(&bytes, now);
+        };
+        for i in 0..10 {
+            feed(
+                &mut motion,
+                i,
+                start + Duration::from_millis(u64::from(i) * 17),
+            );
+        }
+        assert!(motion.video_span.is_some());
+        let resumed = start + Duration::from_millis(9 * 17) + VIDEO_GAP;
+        feed(&mut motion, 10, resumed);
+        assert!(motion.video_span.is_none());
+        for i in 1..10 {
+            feed(
+                &mut motion,
+                10 + i,
+                resumed + Duration::from_millis(u64::from(i) * 17),
+            );
+        }
+        assert!(motion.video_span.unwrap().0 >= resumed);
+        motion.asks_for_key(resumed + Duration::from_millis(170));
+        assert!(motion.video_span.is_none());
+    }
 
     /// Counts the changes in frames of these sizes, and says if it ends still.
     fn count(motion: &mut Motion, sizes: &[usize]) -> (usize, bool) {
