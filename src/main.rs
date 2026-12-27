@@ -657,7 +657,7 @@ async fn status(
                 checks: read.then(status::Checks::unsupported),
                 ..Status::default()
             },
-            Err(e) => Status::failed(&e.to_string(), Way::default()),
+            Err(e) => Status::runner_failed(&e),
         },
         (None, Ok(dir)) => {
             let found = Box::pin(find_status(target, &dir, &tell, read, try_seven)).await;

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use crate::phone::{Error, Node, Phone, Point, Reach, Result};
 
+pub(crate) const NOT_READY: &str = "the runner is up but not ready";
+
 /// The address of a runner.
 pub struct RunnerAt(pub String);
 
@@ -123,13 +125,30 @@ enum Reached {
     Maybe,
 }
 
+/// Only display a short numeric major.minor or major.minor.patch from the runner.
+fn ios_version(text: &str) -> bool {
+    if text.len() > 11 || text.starts_with('0') {
+        return false;
+    }
+    let mut parts = text.split('.');
+    (2..=3).contains(&parts.clone().count())
+        && parts.all(|part| {
+            (1..=3).contains(&part.len())
+                && (part == "0" || !part.starts_with('0'))
+                && part.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 impl Phone for Runner {
     async fn status(&mut self) -> Result<String> {
         let value = self.call(Method::GET, "/status", None).await?;
         if value["ready"].as_bool() != Some(true) {
-            return Err(Error::Device("the runner is up but not ready".into()));
+            return Err(Error::Device(NOT_READY.into()));
         }
-        let ios = value["os"]["version"].as_str().unwrap_or("unknown");
+        let ios = value["os"]["version"]
+            .as_str()
+            .filter(|version| ios_version(version))
+            .unwrap_or("unknown");
         Ok(format!("ready (runner, iOS {ios})"))
     }
 
