@@ -83,6 +83,7 @@ pub trait Ask: Send + 'static {
 
 pub struct Listener {
     pub(super) log: FrontLog,
+    after_end: Option<crate::control::AfterEnd>,
     heard: Fronts,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -161,6 +162,7 @@ impl Listener {
             stop,
             task,
             log,
+            after_end: None,
         }
     }
 
@@ -174,10 +176,19 @@ impl Listener {
         let ended = self.heard.has_changed().is_err();
         let mut revision = self.log.revision();
         if ended {
+            revision.after_end = self.after_end.clone();
             revision.doubts += 1;
             revision.unclear = true;
         }
         revision
+    }
+
+    // Replace the slot before dispatch. An older reply cannot fill a newer
+    // question's slot, and a live channel never accepts a query as news.
+    pub(super) fn question_after_end(&mut self) -> Option<crate::control::AfterEnd> {
+        self.heard.has_changed().err()?;
+        self.after_end = Some(Default::default());
+        self.after_end.clone()
     }
 
     // Even an immediate open error must keep its wait separate from queries.
@@ -894,6 +905,22 @@ mod tests {
             assert_eq!(s.listener.front().await, Some(app(NOTES)));
             assert!(heard.borrow().as_ref().unwrap().asked >= now);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_latest_question_after_closure_can_confirm_a_touch() {
+        let mut s = setup().await;
+        assert!(s.listener.question_after_end().is_none());
+        s.orders.send(Do::Hush).ok().unwrap();
+        assert_eq!(s.listener.front().await, None);
+        let first = s.listener.question_after_end().unwrap();
+        let second = s.listener.question_after_end().unwrap();
+        first.set((Instant::now(), app(NOTES))).unwrap();
+        assert!(s.listener.revision().after_end.unwrap().get().is_none());
+        second.set((Instant::now(), app(NOTES))).unwrap();
+        let closed = s.listener.revision();
+        assert!(closed.unclear);
+        assert_eq!(closed.after_end.unwrap().get().unwrap().1, app(NOTES));
     }
 
     #[tokio::test(start_paused = true)]

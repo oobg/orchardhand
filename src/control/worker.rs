@@ -533,8 +533,8 @@ pub(super) struct Worker<C: Connect> {
     home_up: Option<Instant>,
     /// Set in the background when nobody knows if a tap arrived.
     doubt: Arc<AtomicBool>,
-    /// The question from right after the last tap, and when it was asked.
-    checking: Option<(Instant, Answered)>,
+    /// The question after the last tap, with its time and listener.
+    checking: Option<(Instant, Option<u64>, Answered)>,
     /// When a finger last went down for a tap.
     last_down: watch::Sender<Option<Instant>>,
     last_up: Option<Instant>,
@@ -1663,9 +1663,10 @@ impl<C: Connect> Worker<C> {
         // Another app may have come to the front meanwhile, and be what was read.
         self.answered = None;
         let watched = self.watched_still();
+        let source = self.front_source();
         let after = self.front_after(&before, began).await;
         let after = after.map_err(Unread::Refused)?;
-        let said = self.said_since(watched);
+        let said = self.said_since(watched, source);
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
@@ -2297,12 +2298,24 @@ impl<C: Connect> Worker<C> {
         }
         self.still_wanted()?;
         self.prepare(Input::Touch).await?;
+        // A still screen can outlive its listener. The previous reply
+        // cannot establish the foreground on the replacement.
+        if said.source != self.front_source() {
+            return Err(Reason::Interrupted);
+        }
         // That may have taken a while.
         if !self.is_enough(said, expect) {
             self.check_front(expect).await?;
         }
         self.still_wanted()?;
         Ok(true)
+    }
+
+    fn front_source(&self) -> Option<u64> {
+        self.device
+            .as_ref()
+            .and_then(Device::front_revision)
+            .map(|r| r.source)
     }
 
     /// Get ready for a touch and make sure that the right app is in front. Gives
@@ -2317,24 +2330,29 @@ impl<C: Connect> Worker<C> {
         // Where the phone has told enough by itself, there is nothing to ask.
         if was_there && !self.is_proven() {
             self.still_wanted()?;
-            // The question from after the last tap is as good as a new one.
+            // Reuse a post-tap question only on the listener it came from.
             let last = self.checking.take();
-            let recent = last.filter(|(asked, _)| asked.elapsed() <= STILL_GOOD);
+            let recent = last.filter(|(asked, ..)| asked.elapsed() <= STILL_GOOD);
             let is_new = recent.is_none();
-            let (mut asked, mut question) = match recent {
-                Some((asked, mut answer)) => {
+            let (mut asked, source, mut question) = match recent {
+                Some((asked, source, mut answer)) => {
                     let answer = async move {
                         let answer = answer.wait_for(Option::is_some).await;
                         let answer = answer.ok().and_then(|a| a.clone());
                         answer.unwrap_or(Err(Fault::Slow))
                     };
-                    (asked, tokio::spawn(answer))
+                    (asked, source, tokio::spawn(answer))
                 }
-                None => (Instant::now(), self.question()?),
+                None => (Instant::now(), self.front_source(), self.question()?),
             };
             self.prepare(Input::Touch).await?;
             match self.answer(&mut question, self.limits.call).await? {
                 Some(Ok(front)) => {
+                    // A new question can accompany the first open. Replacing an
+                    // existing listener breaks the evidence for this touch.
+                    if (!is_new || source.is_some()) && source != self.front_source() {
+                        return Err(Reason::Interrupted);
+                    }
                     if let Err(reason) = self.judge(front, expect) {
                         self.front = None;
                         self.release().await;
@@ -2522,6 +2540,7 @@ impl<C: Connect> Worker<C> {
     /// A tap that comes back before the app in front was checked again.
     async fn follow_alone(&mut self, watched: Watched, after: After) -> Result<Report, Reason> {
         self.guard = None;
+        let source = self.front_source();
         let asked = Instant::now();
         let question = self.question()?;
         let (tx, answer) = watch::channel(None);
@@ -2530,7 +2549,7 @@ impl<C: Connect> Worker<C> {
             tx.send_replace(Some(answer));
         });
         // The next tap can build on it.
-        self.checking = Some((asked, answer.clone()));
+        self.checking = Some((asked, source, answer.clone()));
         let mut following = self.follow(watched, Some(answer));
         let mut report = Report::new(Outcome::Sent, None);
         if let (After::Change, Some(following)) = (after, &mut following) {
@@ -2734,6 +2753,28 @@ impl<C: Connect> Worker<C> {
             self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
         }
         self.permitted()?;
+        // Permission can return after this request has expired.
+        self.go_on()?;
+        // Check after the permit callback, before the first down. Never
+        // interfere with lifting a finger already held on the screen.
+        if let Some(revision) = self.device.as_ref().and_then(Device::front_revision)
+            && (revision.provisional
+                || revision.unclear
+                || revision
+                    .last
+                    .as_deref()
+                    .is_some_and(|front| !is_expected(front, expect))
+                || (revision.gaps != 0 && revision.observed == 0))
+            && !revision
+                .after_end
+                .as_ref()
+                .and_then(|slot| slot.get())
+                .is_some_and(|(asked, front)| {
+                    asked.elapsed() <= self.limits.fresh && is_expected(front, expect)
+                })
+        {
+            return Err(Reason::Interrupted);
+        }
         self.begin_input();
         for &(touch, pause) in path {
             last = touch;
@@ -3185,7 +3226,7 @@ impl<C: Connect> Worker<C> {
         // A quick answer may already be available. Do not wait for one or guess
         // why the app changed.
         if report.outcome == Outcome::Sent && matches!(expect, Expect::App(_)) {
-            let answer = self.checking.as_ref().map(|(_, answer)| answer.borrow());
+            let answer = self.checking.as_ref().map(|(.., answer)| answer.borrow());
             let front = report
                 .front
                 .as_ref()

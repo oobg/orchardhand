@@ -1088,7 +1088,18 @@ impl Device for IPhone {
             peer.count(|c| c.asks += 1);
         }
         let questions = self.questions.clone();
-        Box::pin(async move { questions.ask(|q| Box::pin(q.front())).await })
+        let after_end = self
+            .listener
+            .as_mut()
+            .and_then(Listener::question_after_end);
+        Box::pin(async move {
+            let asked = Instant::now();
+            let answer = questions.ask(|q| Box::pin(q.front())).await;
+            if let (Some(slot), Ok(front)) = (after_end, &answer) {
+                let _ = slot.set((asked, front.clone()));
+            }
+            answer
+        })
     }
 
     /// Goes on when nobody waits any more, so that the service is open the next

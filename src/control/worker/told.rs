@@ -20,6 +20,7 @@ pub(super) struct Answer {
 
 /// The answer at the end of a reading, and the screen from before that question on.
 pub(super) struct Said {
+    pub(super) source: Option<u64>,
     answer: Answer,
     scene: Scene,
     changes: Changes,
@@ -207,10 +208,15 @@ impl<C: Connect> Worker<C> {
     }
 
     /// The answer to the only question since `before`, for a tap on what was just read.
-    pub(super) fn said_since(&mut self, before: Option<(Scene, Changes)>) -> Option<Said> {
+    pub(super) fn said_since(
+        &mut self,
+        before: Option<(Scene, Changes)>,
+        source: Option<u64>,
+    ) -> Option<Said> {
         let answer = self.answered.take()?;
         let (scene, changes) = before?;
         Some(Said {
+            source,
             answer,
             scene,
             changes,
