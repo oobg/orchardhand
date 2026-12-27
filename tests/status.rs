@@ -708,15 +708,12 @@ async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_runner_only_gets_the_connection_question() {
+async fn runner_reply(folder: &Folder, body: &str, args: &[&str]) -> std::process::Output {
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
     };
 
-    let (phone, folder) = (Fake::new(), Folder::new());
-    let _keeping = keep(&folder, &phone, LONG).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let mut requests = Vec::new();
@@ -729,7 +726,6 @@ async fn a_runner_only_gets_the_connection_question() {
             while !line.ends_with("\r\n\r\n") {
                 assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
             }
-            let body = r#"{"value":{"ready":true}}"#;
             let reply = format!(
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
@@ -737,15 +733,113 @@ async fn a_runner_only_gets_the_connection_question() {
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
     };
-    let args = ["--runner", url.as_str(), "--try-seven"];
+    let args = [&["--runner", url.as_str()][..], args].concat();
     let out = tokio::select! {
-        out = status(&folder, &args) => out,
+        out = status(folder, &args) => out,
         _ = replies => unreachable!(),
     };
+    assert_eq!(requests, ["GET /status HTTP/1.1"]);
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_only_gets_the_connection_question() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let body = r#"{"value":{"ready":true}}"#;
+    let out = runner_reply(&folder, body, &["--try-seven"]).await;
     let said = text(&out.stdout);
     assert!(said.contains("Screen reading not checked."), "{said}");
     assert!(said.contains("Input not checked."), "{said}");
-    assert_eq!(requests, ["GET /status HTTP/1.1"]);
     assert_eq!(phone.at().trees, 0);
     assert_eq!(phone.taps(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runner_errors_keep_the_cause_and_hide_the_reply() {
+    let folder = Folder::new();
+    for (detail, cause) in [("stayed locked", Cause::Locked), ("odd", Cause::Unknown)] {
+        let message = format!("{detail} com.example.private 192.0.2.1");
+        let body = serde_json::json!({
+            "value": {"error": "failed", "message": message}
+        });
+        for args in [
+            &[][..],
+            &["--verbose"],
+            &["--json"],
+            &["--verbose", "--json"],
+        ] {
+            let out = runner_reply(&folder, &body.to_string(), args).await;
+            assert_eq!(out.status.code(), Some(1));
+            for stream in [&out.stdout, &out.stderr] {
+                assert!(!text(stream).contains("com.example.private"));
+                assert!(!text(stream).contains("192.0.2.1"));
+            }
+            let message = cause.without_message().0;
+            if args.contains(&"--json") {
+                let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(answer["connected"], false);
+                assert_eq!(answer["reason"]["code"], cause.as_str());
+                assert_eq!(answer["reason"]["message"], message);
+                assert_eq!(answer["next"], cause.next());
+                let locked = (cause == Cause::Locked).then_some(true);
+                assert_eq!(answer["locked"].as_bool(), locked);
+            } else {
+                let said = text(&out.stderr);
+                assert!(said.contains(message));
+                assert!(said.contains(&by_line(cause.next())));
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runner_versions_are_bounded_and_never_change_readiness() {
+    use serde_json::json;
+
+    let folder = Folder::new();
+    for (os, expected) in [
+        (json!({"version": "27.0"}), "27.0"),
+        (json!({"version": "27.2.1"}), "27.2.1"),
+        (json!({"version": "999.999.999"}), "999.999.999"),
+        (json!({}), "unknown"),
+        (json!({"version": 27}), "unknown"),
+        (json!({"version": "27.0\n\u{1b}\0\u{202e}"}), "unknown"),
+        (json!({"version": "27.0 extra"}), "unknown"),
+        (json!({"version": "27.0.0.1"}), "unknown"),
+        (json!({"version": "27.0000"}), "unknown"),
+        (json!({"version": "27..1"}), "unknown"),
+    ] {
+        let body = json!({"value": {"ready": true, "os": os}}).to_string();
+        for args in [
+            &[][..],
+            &["--verbose"],
+            &["--json"],
+            &["--verbose", "--json"],
+        ] {
+            let out = runner_reply(&folder, &body, args).await;
+            assert!(out.status.success());
+            assert!(out.stderr.is_empty());
+            if args.contains(&"--json") {
+                let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(answer["connected"], true);
+                assert_eq!(answer["way"], "runner");
+                assert!(answer["reason"].is_null() && answer["next"].is_null());
+                let fields = answer.as_object().unwrap();
+                for (key, value) in fields {
+                    if !matches!(key.as_str(), "connected" | "way") {
+                        assert!(value.is_null());
+                    }
+                }
+            } else {
+                let ready = format!("ready (runner, iOS {expected})");
+                let lines = [
+                    ready.as_str(),
+                    "Screen reading not checked.",
+                    "Input not checked.",
+                ];
+                assert!(text(&out.stdout).lines().eq(lines));
+            }
+        }
+    }
 }

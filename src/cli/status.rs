@@ -180,8 +180,22 @@ impl Status {
         Self::default().because(message, &way).reached(way)
     }
 
-    fn because(mut self, message: &str, way: &Way) -> Self {
-        let cause = Cause::of(message).with(way);
+    /// Runner errors can name the app or include the runner's address.
+    pub fn runner_failed(error: &Error) -> Self {
+        let message = error.to_string();
+        let cause = Cause::of(&message);
+        let safe = match error {
+            Error::Device(why) if why == crate::runner::NOT_READY => message.as_str(),
+            _ => cause.without_message().0,
+        };
+        Self::default().with_cause(cause, safe)
+    }
+
+    fn because(self, message: &str, way: &Way) -> Self {
+        self.with_cause(Cause::of(message).with(way), message)
+    }
+
+    fn with_cause(mut self, cause: Cause, message: &str) -> Self {
         match cause {
             Cause::PairingRefused => self.paired = Some(false),
             Cause::DeveloperMode => self.developer_mode = Some(false),
