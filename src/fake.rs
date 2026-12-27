@@ -1081,6 +1081,142 @@ mod touch_boundaries {
             .await
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum DuringPermit {
+        Replace,
+        Remove,
+        Return,
+        Repeat,
+    }
+
+    async fn change_during_tap(change: DuringPermit, second: bool) {
+        let phone = Fake::default();
+        let control = connected(&phone).await;
+        phone.state().heard = Some(watch::Sender::new(None));
+        phone.tell();
+        let device = phone.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let permits = calls.clone();
+        let index = usize::from(second);
+        let guarded = control.asking_first(move || {
+            if permits.fetch_add(1, Ordering::SeqCst) == index {
+                assert_eq!(touches(&device), (index, index));
+                let old = device.state().heard.as_ref().unwrap().subscribe();
+                match change {
+                    DuringPermit::Replace | DuringPermit::Remove => {
+                        let mut state = device.state();
+                        state.heard = matches!(change, DuringPermit::Replace)
+                            .then(|| watch::Sender::new(None));
+                        state.log = Default::default();
+                        assert!(old.has_changed().is_err());
+                    }
+                    DuringPermit::Return => {
+                        device.show(Front::App("com.example.other".into()));
+                        device.tell();
+                        device.show(Front::App(TARGET.into()));
+                        device.tell();
+                    }
+                    DuringPermit::Repeat => device.tell(),
+                }
+            }
+            Ok(())
+        });
+        let sent = if second {
+            let step = Step::Tap {
+                target: Target::Point(Point::new(0.5, 0.5).unwrap()),
+                press: Press::Once,
+            };
+            let report = guarded
+                .batch(Batch {
+                    expect: Some(Expect::App(TARGET.into())),
+                    seen: Some(control.capture().await.unwrap().id),
+                    steps: vec![step; 3],
+                    ..Batch::default()
+                })
+                .await;
+            if let Some(stop) = report.stopped {
+                assert_eq!((stop.step, stop.more_sent), (index, 0));
+                assert_eq!(stop.report.outcome, Outcome::NotSent);
+                false
+            } else {
+                true
+            }
+        } else {
+            let report = tap(&guarded).await;
+            assert!(matches!(report.outcome, Outcome::Sent | Outcome::NotSent));
+            report.outcome == Outcome::Sent
+        };
+        let count = touches(&phone);
+        let allowed = matches!(change, DuringPermit::Repeat);
+        let expected = if allowed && second {
+            3
+        } else {
+            index + usize::from(allowed)
+        };
+        let total = calls.load(Ordering::SeqCst);
+        assert!(!phone.is_held());
+        assert_eq!(
+            (count, sent),
+            ((expected, expected), allowed),
+            "{change:?} second={second} permits={total}"
+        );
+        assert_eq!(total, if allowed { expected } else { index + 1 });
+        // A separate request can use a fresh answer after the interruption.
+        if !allowed {
+            tokio::time::advance(Limits::default().seen + Duration::from_secs(1)).await;
+            let before = phone.questions();
+            let device = phone.clone();
+            let fresh = control.asking_first(move || {
+                assert!(device.questions() > before);
+                Ok(())
+            });
+            assert_eq!(tap(&fresh).await.outcome, Outcome::Sent);
+            assert_eq!(touches(&phone), (expected + 1, expected + 1));
+        }
+        assert!(control.close().await);
+        assert!(!phone.is_held());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_single_replace() {
+        change_during_tap(DuringPermit::Replace, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_batch_replace() {
+        change_during_tap(DuringPermit::Replace, true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_single_remove() {
+        change_during_tap(DuringPermit::Remove, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_batch_remove() {
+        change_during_tap(DuringPermit::Remove, true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_single_return() {
+        change_during_tap(DuringPermit::Return, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_batch_return() {
+        change_during_tap(DuringPermit::Return, true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_single_repeat() {
+        change_during_tap(DuringPermit::Repeat, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tap_permission_batch_repeat() {
+        change_during_tap(DuringPermit::Repeat, true).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_post_tap_answer_does_not_cross_a_listener_replacement() {
         let phone = Fake::default();
