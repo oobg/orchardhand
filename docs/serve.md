@@ -255,9 +255,9 @@ send it.
 If you took control, the answer also has `"reason": "taken_over"`.
 
 The server never repeats an action by itself and runs one request at a time. If the agent leaves, a waiting request is
-dropped and a started one is finished. If you take control, disconnect the agent or stop the server, a started action stops and
-the finger or key is lifted. If the iPhone does not confirm that, the answer, the activity log and the server's output
-say that it may still be pressed.
+dropped and a started one is finished. If you take control, disconnect the agent or stop the server, the server tries to
+stop the action and lift the finger or key. If the iPhone does not confirm the lift, the answer, the activity log and
+the server's output say that it may still be pressed.
 
 Each agent can have 4 requests waiting or running, and all agents together 32. A request whose turn does not come within
 a minute is given up: an action answers `not_sent`, and nothing of it goes out later. This also counts for your own

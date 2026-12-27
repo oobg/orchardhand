@@ -2135,6 +2135,13 @@ fn extra(command: &str) -> String {
     if command == "wait" && super::language_of_the_reader() == crate::elements::Language::Korean {
         text.push_str("설정 안내 실험에서 --guide --focus는 터치 없이 초점을 최대 한 번 요청합니다. macOS나 Linux 터미널에서는 지원되는 낭독기와 --speak 또는 --speak=ko로 준비와 종료 결과를 들을 수 있습니다. 낭독 없이 쓰려면 유닉스의 전용 비차단 표준 오류 파이프나 소켓이 필요합니다. Windows에서는 준비 신호를 지원하지 않습니다. 처음부터 목표 상태이거나 빠르게 변경하면 종료 코드 5입니다. 다시 허용해도 이전 대기는 끝납니다. 낭독만으로 성공을 판단하지 마세요. 설정은 그대로 두세요.\n");
     }
+    if command == "disconnect" {
+        text.push_str(
+            "--all ends agent connections for every iPhone on this server.\n\
+             It cancels pending logins and unused invitations even when the count is zero.\n\
+             The count covers only connections. It does not confirm that a finger or key was released.\n",
+        );
+    }
     for note in more.notes {
         writeln!(text, "- {note}").ok();
     }
