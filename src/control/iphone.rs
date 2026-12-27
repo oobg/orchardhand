@@ -1030,7 +1030,11 @@ impl IPhone {
             end(self.stream.take(), self.listener.take()).await;
             self.listen();
             #[cfg(test)]
-            if let Some(peer) = synthetic::find(&self.rsd) {
+            if let Some(peer) = synthetic::find(&self.rsd)
+                // A missing display must enter media::start below. The peer
+                // advertises no services, so opening fails before any I/O.
+                && !peer.missing_display().await
+            {
                 self.stream = Some(synthetic::video(peer));
                 return Ok(());
             }
@@ -1048,6 +1052,13 @@ impl IPhone {
                     ));
                 }
                 Err(e) => {
+                    #[cfg(test)]
+                    if let Some(peer) = synthetic::find(&self.rsd) {
+                        assert!(
+                            matches!(&e, crate::phone::Error::Device(why) if why.contains("display service"))
+                        );
+                        peer.count(|c| c.display_errors += 1);
+                    }
                     end(None, self.listener.take()).await;
                     self.offer_events();
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
