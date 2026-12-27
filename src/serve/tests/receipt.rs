@@ -3,7 +3,7 @@
 use super::*;
 use crate::control::{
     Connect, Link,
-    iphone::synthetic::{CALC, OTHER, Phone, SECRET},
+    iphone::synthetic::{CALC, OTHER, Phone, SECRET, StopFault},
 };
 use crate::notices::{Kind, Side};
 use sha2::{Digest, Sha256};
@@ -692,4 +692,174 @@ async fn stream_reopens_a_dead_service_without_rebinding_old_readers() {
         (1, 2, 2, 1, 1, 1)
     );
     assert_eq!(r.feed.listeners(), 0);
+}
+
+// Hold the confirmation on the first socket until the second subscription
+// has a baseline. A lost reply never gets written, even after that point.
+async fn replace_after_unanswered_stop(r: &Rig, fault: StopFault) -> Child {
+    let mut old = r.wait(8, 1).await;
+    r.ready(1).await;
+    let (asked, release) = r.phone.stop_fault(fault);
+    old.kill().await.unwrap();
+    timeout(Duration::from_secs(5), asked)
+        .await
+        .unwrap()
+        .unwrap();
+    until(|| r.feed.listeners() == 0).await;
+    let fresh = r.wait(6, 1).await;
+    r.ready(2).await;
+    until(|| r.phone.counts().stop_eof == 1).await;
+    if fault != StopFault::LostReply {
+        release.send(()).unwrap();
+    }
+    until(|| r.phone.counts().closed == 1).await;
+    let c = r.phone.counts();
+    assert_eq!(c.unanswered, usize::from(fault == StopFault::LostReply));
+    assert_eq!(c.late_rejected, usize::from(fault != StopFault::LostReply));
+    assert_eq!(
+        (c.attempts, c.on, c.off, c.sent, c.fired, c.lists),
+        (2, 2, 1, 0, 0, 2)
+    );
+    assert_eq!(r.feed.listeners(), 1);
+    fresh
+}
+
+#[tokio::test]
+async fn late_or_lost_stop_reply_does_not_end_the_next_wait() {
+    for fault in [StopFault::LateReply, StopFault::LostReply] {
+        let r = Rig::new(Some(CALC)).await;
+        let [_, mut events] = r.feed.listen_for_hooks();
+        let fresh = replace_after_unanswered_stop(&r, fault).await;
+        no_app(&mut events);
+        r.phone.change(3, CALC, 4);
+        let event = app_notice(&mut events).await;
+        assert_eq!(event["place"], "home");
+        assert_eq!(
+            receipt(fresh).await,
+            format!("came {}", fingerprint(&event))
+        );
+        r.closed(2).await;
+        r.quiet();
+        let c = r.phone.counts();
+        assert_eq!(
+            (c.on, c.off, c.fired, c.sent, c.lists, c.locks),
+            (2, 2, 1, 1, 2, 3)
+        );
+        assert_eq!(r.feed.listeners(), 0);
+        no_app(&mut events);
+    }
+}
+
+// A counterexample to assuming that OFF is per socket. No claim that a
+// particular device behaves this way. Silence must not become a fake event.
+#[tokio::test]
+async fn late_device_wide_stop_can_silence_one_wait_without_inventing_a_change() {
+    let r = Rig::new(Some(CALC)).await;
+    let [_, mut events] = r.feed.listen_for_hooks();
+    let silent = replace_after_unanswered_stop(&r, StopFault::LateSwitch).await;
+    r.phone.change(3, CALC, 4);
+    until(|| r.phone.counts().suppressed == 1).await;
+    assert_eq!(receipt(silent).await, "unknown");
+    r.closed(2).await;
+    assert_eq!(r.phone.counts().sent, 0);
+    assert_eq!(r.feed.listeners(), 0);
+    no_app(&mut events);
+
+    // The missed transition is now the baseline. It must not be replayed.
+    r.phone.answer_home();
+    let retry = r.wait(5, 1).await;
+    r.ready(3).await;
+    assert_eq!(r.feed.observed_side(), Some(Side::Home));
+    no_app(&mut events);
+    r.phone.change(3, SECRET, 8);
+    let event = app_notice(&mut events).await;
+    assert_eq!(event["app"], "hidden");
+    assert_eq!(
+        receipt(retry).await,
+        format!("came {}", fingerprint(&event))
+    );
+    r.closed(3).await;
+    r.quiet();
+    let c = r.phone.counts();
+    assert_eq!(
+        (c.on, c.off, c.fired, c.sent, c.lists, c.locks),
+        (3, 3, 2, 1, 3, 4)
+    );
+    assert_eq!(r.feed.listeners(), 0);
+    no_app(&mut events);
+}
+
+#[tokio::test]
+async fn missing_display_discards_the_provisional_channel_and_restores_idle_waits() {
+    let r = Rig::new(Some(CALC)).await;
+    let [_, mut events] = r.feed.listen_for_hooks();
+    let old = r.wait(9, 1).await;
+    r.ready(1).await;
+    let film = r.phone.film().unwrap();
+    let release = r.phone.hold_missing_display();
+    let viewer = r.desk.control().unwrap().watch().unwrap();
+    until(|| {
+        r.phone.counts().display_missing == 1
+            && viewer.fronts().is_some_and(|f| f.borrow().is_some())
+    })
+    .await;
+    let provisional = viewer.fronts().unwrap();
+    assert!(!film.idle_offered());
+    let gap = r.wait(7, 2).await;
+    // Only this provisional service hears the departure. Its new foreground
+    // must neither complete an old wait nor be replayed on the idle channel.
+    r.phone.change(3, CALC, 4);
+    until(|| {
+        provisional
+            .borrow()
+            .as_ref()
+            .is_some_and(|h| h.front == Front::Home)
+    })
+    .await;
+    r.phone.answer_home();
+    no_app(&mut events);
+    release.send(()).unwrap();
+    until(|| film.idle_offered() && provisional.has_changed().is_err()).await;
+    assert!(viewer.frames.is_empty() && viewer.fronts().is_none());
+    drop(viewer);
+    r.closed(2).await;
+    let c = r.phone.counts();
+    assert_eq!((c.on, c.off, c.sent, c.started, c.stopped), (2, 2, 1, 0, 0));
+    assert_eq!(c.display_errors, 1);
+    assert!(matches!(r.desk.control().unwrap().link(), Link::Up));
+    no_app(&mut events);
+
+    // Failed show() did not publish the provisional channel to arrivals.
+    // This is the third service but only the second published channel.
+    let fresh = r.wait(5, 3).await;
+    until(|| *r.feed.observed_channel.lock().unwrap() == Some(2) && r.phone.services() == 1).await;
+    assert_eq!(r.phone.counts().on, 3);
+    assert_eq!(r.feed.observed_side(), Some(Side::Home));
+    no_app(&mut events);
+    r.phone.change(3, SECRET, 8);
+    let event = app_notice(&mut events).await;
+    assert_eq!(event["app"], "hidden");
+    assert_eq!(
+        receipt(fresh).await,
+        format!("came {}", fingerprint(&event))
+    );
+    r.closed(3).await;
+    let (before, during) = tokio::join!(receipt(old), receipt(gap));
+    assert_eq!((before.as_str(), during.as_str()), ("unknown", "unknown"));
+    let c = r.phone.counts();
+    assert_eq!(
+        (c.attempts, c.on, c.off, c.sent, c.fired, c.connected),
+        (3, 3, 3, 2, 2, 1)
+    );
+    assert_eq!(
+        (
+            c.stream,
+            c.display_missing,
+            c.started,
+            c.stopped,
+            r.feed.listeners()
+        ),
+        (1, 1, 0, 0, 0)
+    );
+    no_app(&mut events);
 }

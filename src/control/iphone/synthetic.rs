@@ -24,6 +24,12 @@ pub(crate) struct Counts {
     pub closed: usize,
     pub started: usize,
     pub stopped: usize,
+    pub stop_eof: usize,
+    pub late_rejected: usize,
+    pub unanswered: usize,
+    pub suppressed: usize,
+    pub display_missing: usize,
+    pub display_errors: usize,
     pub fired: usize,
     pub sent: usize,
     pub lists: usize,
@@ -38,18 +44,37 @@ enum Signal {
     Change(Vec<u8>),
     End,
 }
+// SWITCH itself has no answer. Only interfere with the SIGN immediately
+// after OFF. A late device-wide effect is a separate hypothetical control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopFault {
+    LateReply,
+    LostReply,
+    LateSwitch,
+}
+
+struct StopGate {
+    fault: StopFault,
+    asked: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 struct State {
     counts: Counts,
     app: Option<&'static str>,
     locked: bool,
     refuse: bool,
     release: Option<oneshot::Receiver<()>>,
+    stop_gate: Option<StopGate>,
+    display_gate: Option<oneshot::Receiver<()>>,
     tunnel: Option<DuplexStream>,
 }
 struct Peer {
     uuid: String,
     state: Lock<State>,
     signal: broadcast::Sender<Signal>,
+    // Only LateSwitch can silence an already enabled successor.
+    silenced: AtomicBool,
     film: Film,
 }
 static PEERS: Lock<Vec<Weak<Peer>>> = Lock::new(Vec::new());
@@ -67,9 +92,12 @@ impl Phone {
                 locked: false,
                 refuse: false,
                 release: None,
+                stop_gate: None,
+                display_gate: None,
                 tunnel: None,
             }),
             signal: broadcast::Sender::new(16),
+            silenced: AtomicBool::new(false),
             film: Film::default(),
         });
         let mut peers = PEERS.lock().unwrap();
@@ -99,6 +127,30 @@ impl Phone {
         let (release, held) = oneshot::channel();
         self.0.state.lock().unwrap().release = Some(held);
         release
+    }
+    pub fn stop_fault(&self, fault: StopFault) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (asked, seen) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        let mut state = self.0.state.lock().unwrap();
+        assert!(state.stop_gate.is_none());
+        state.stop_gate = Some(StopGate {
+            fault,
+            asked,
+            release,
+        });
+        (seen, resume)
+    }
+    pub fn hold_missing_display(&self) -> oneshot::Sender<()> {
+        let (resume, held) = oneshot::channel();
+        self.0.state.lock().unwrap().display_gate = Some(held);
+        resume
+    }
+    pub(super) async fn missing_display(&self) -> bool {
+        let gate = self.0.state.lock().unwrap().display_gate.take();
+        let Some(held) = gate else { return false };
+        self.count(|c| c.display_missing += 1);
+        let _ = held.await;
+        true
     }
     pub fn services(&self) -> usize {
         self.0.signal.receiver_count()
@@ -226,6 +278,7 @@ async fn notifications(mut stream: DuplexStream, phone: Phone) -> std::io::Resul
     let mut inbox = dtx::Inbox::default();
     let mut changes = phone.0.signal.subscribe();
     let mut enabled = false;
+    let mut after_off = None;
     loop {
         tokio::select! {
             msg = inbox.next(&mut stream) => {
@@ -235,11 +288,13 @@ async fn notifications(mut stream: DuplexStream, phone: Phone) -> std::io::Resul
                     let flag = plist::from_bytes::<Value>(&msg.arguments[0]).unwrap();
                     enabled = format!("{flag:?}").contains("Boolean(true)");
                     if enabled {
+                        phone.0.silenced.store(false, Ordering::SeqCst);
                         phone.count(|c| {
                             c.overlap += usize::from(c.on != c.off + c.lost);
                             c.on += 1;
                         });
                     } else {
+                        after_off = phone.0.state.lock().unwrap().stop_gate.take();
                         phone.count(|c| c.closing += 1);
                         let held = phone.0.state.lock().unwrap().release.take();
                         if let Some(held) = held {
@@ -251,10 +306,22 @@ async fn notifications(mut stream: DuplexStream, phone: Phone) -> std::io::Resul
                         });
                     }
                 }
-                if msg.wants_reply { stream.write_all(&msg.acknowledgement()).await?; }
+                if msg.wants_reply {
+                    let ack = msg.acknowledgement();
+                    if let Some(gate) = after_off.take() {
+                        assert_eq!(method.root().and_then(Item::text), Some(listen::SIGN));
+                        drop(changes);
+                        return stop_reply(stream, &phone, gate, &ack).await;
+                    }
+                    stream.write_all(&ack).await?;
+                }
             }
             change = changes.recv() => match change {
                 Ok(Signal::Change(data)) if enabled => {
+                    if phone.0.silenced.load(Ordering::SeqCst) {
+                        phone.count(|c| c.suppressed += 1);
+                        continue;
+                    }
                     stream.write_all(&data).await?;
                     phone.count(|c| c.sent += 1);
                 }
@@ -266,6 +333,31 @@ async fn notifications(mut stream: DuplexStream, phone: Phone) -> std::io::Resul
             }
         }
     }
+}
+
+async fn stop_reply(
+    mut stream: DuplexStream,
+    phone: &Phone,
+    gate: StopGate,
+    ack: &[u8],
+) -> std::io::Result<()> {
+    let _ = gate.asked.send(());
+    // Keep the socket open without replying. The actual listener must reach
+    // its own timeout and close first, even in the lost-response case.
+    assert_eq!(stream.read(&mut [0; 1]).await?, 0);
+    phone.count(|c| c.stop_eof += 1);
+    if gate.fault == StopFault::LostReply {
+        phone.count(|c| c.unanswered += 1);
+        return Ok(());
+    }
+    // The test releases only once the next listener has a baseline.
+    let _ = gate.release.await;
+    if gate.fault == StopFault::LateSwitch {
+        phone.0.silenced.store(true, Ordering::SeqCst);
+    }
+    assert!(stream.write_all(ack).await.is_err());
+    phone.count(|c| c.late_rejected += 1);
+    Ok(())
 }
 
 // The worker, IPhone and its notification services run as usual. No encoder,
@@ -374,4 +466,137 @@ pub(super) fn processes(phone: Phone) -> Socket {
         }
     });
     Box::new(ours)
+}
+
+// Use the real connection's listener gate and timer, without a server or
+// wall-clock sleeps. Both services run on this one paused Tokio runtime.
+#[tokio::test(start_paused = true)]
+async fn off_timeout_keeps_the_gate_until_one_second() {
+    for mode in [StopFault::LateReply, StopFault::LostReply] {
+        let mut phone = Phone::new(Some(CALC));
+        let device = phone.connect(&|_| {}).await.unwrap();
+        let film = phone.film().unwrap();
+        let (old, mut first) = film.app_events().unwrap();
+        let bounded = Duration::from_secs(5);
+        timeout(bounded, first.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        let (asked, release) = phone.stop_fault(mode);
+        drop(old);
+        timeout(bounded, asked).await.unwrap().unwrap();
+        assert!(first.has_changed().is_err());
+        // Cancel a queued replacement. It must not send a stray ON/OFF
+        // after its successor acquires the gate.
+        let (cancelled, mut never) = film.app_events().unwrap();
+        tokio::task::yield_now().await;
+        drop(cancelled);
+        assert!(
+            timeout(Duration::from_millis(100), never.changed())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        let (next, mut fresh) = film.app_events().unwrap();
+        // Let the replacement task contend for the lock before advancing.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(999)).await;
+        tokio::task::yield_now().await;
+        let c = phone.counts();
+        assert_eq!((c.attempts, c.on, c.off, c.stop_eof), (1, 1, 1, 0));
+        assert!(fresh.borrow().is_none());
+        tokio::time::advance(Duration::from_millis(2)).await;
+        timeout(Duration::from_millis(50), fresh.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(phone.counts().on, 2);
+        if mode == StopFault::LateReply {
+            release.send(()).unwrap();
+        }
+        timeout(bounded, async {
+            while phone.counts().closed != 1 {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let c = phone.counts();
+        assert_eq!(c.stop_eof, 1);
+        assert_eq!(c.late_rejected, usize::from(mode == StopFault::LateReply));
+        assert_eq!(c.unanswered, usize::from(mode == StopFault::LostReply));
+        film.end_events().await;
+        assert!(fresh.has_changed().is_err());
+        drop(next);
+        timeout(bounded, async {
+            while phone.counts().closed != 2 {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let c = phone.counts();
+        assert_eq!(
+            (c.attempts, c.on, c.off, c.overlap, phone.services()),
+            (2, 2, 2, 0, 0)
+        );
+        drop(device);
+    }
+}
+
+#[tokio::test]
+async fn missing_display_returns_the_actual_open_error_and_reoffers_idle() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    assert!(device.rsd.services.is_empty());
+    let film = phone.film().unwrap();
+    let resume = phone.hold_missing_display();
+    let release = async {
+        while film.fronts().is_none_or(|f| f.borrow().is_none()) {
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!film.idle_offered());
+        resume.send(()).unwrap();
+    };
+    let (result, ()) = timeout(Duration::from_secs(8), async {
+        tokio::join!(device.show(), release)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(Fault::Failed(_))));
+    assert_eq!(phone.counts().display_errors, 1);
+    assert!(device.listener.is_none() && device.stream.is_none());
+    assert!(film.fronts().is_none() && film.idle_offered());
+    let c = phone.counts();
+    assert_eq!(
+        (c.display_missing, c.started, c.stopped, c.on, c.off),
+        (1, 0, 0, 1, 1)
+    );
+    let (_lease, mut idle) = film.app_events().unwrap();
+    timeout(Duration::from_secs(5), idle.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.counts().on, 2);
+    film.end_events().await;
+    assert!(idle.has_changed().is_err());
+    timeout(Duration::from_secs(5), async {
+        while phone.counts().closed != 2 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let c = phone.counts();
+    assert_eq!(
+        (
+            c.off,
+            c.overlap,
+            c.asks,
+            c.input,
+            c.pictures,
+            phone.services()
+        ),
+        (2, 0, 0, 0, 0, 0)
+    );
 }
