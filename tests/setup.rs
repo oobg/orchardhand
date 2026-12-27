@@ -89,10 +89,12 @@ struct Pretend {
     /// An iPhone is on the cable, and what it answers.
     cable: RefCell<VecDeque<bool>>,
     proofs: RefCell<Vec<IpAddr>>,
+    block_save: Option<std::path::PathBuf>,
     looks: Cell<usize>,
     /// Every look takes long, and there is a relay.
     is_relayed: Cell<bool>,
     is_there: Cell<bool>,
+    input: Option<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>>,
     /// When somebody presses Return.
     presses: RefCell<VecDeque<Duration>>,
     /// What they type before that.
@@ -121,9 +123,11 @@ impl Pretend {
             events: RefCell::default(),
             cable: RefCell::default(),
             proofs: RefCell::default(),
+            block_save: None,
             looks: Cell::new(0),
             is_relayed: Cell::new(false),
             is_there: Cell::new(false),
+            input: None,
             presses: RefCell::default(),
             types: RefCell::default(),
             said: RefCell::default(),
@@ -139,6 +143,12 @@ impl Pretend {
     fn there(self) -> Self {
         self.is_there.set(true);
         self
+    }
+
+    fn with_input(mut self) -> (tokio::sync::mpsc::UnboundedSender<String>, Self) {
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        self.input = Some(tokio::sync::Mutex::new(receive));
+        (send, self)
     }
 
     fn sees(self, tailnets: impl IntoIterator<Item = Tailnet>) -> Self {
@@ -222,6 +232,9 @@ impl World for Pretend {
         if !self.is_there() {
             return None;
         }
+        if let Some(input) = &self.input {
+            return input.lock().await.recv().await;
+        }
         let next = self.presses.borrow().front().copied();
         let Some(after) = next else {
             return pending().await;
@@ -297,6 +310,9 @@ impl World for Pretend {
         let is_new = !address.pairing_file.ends_with("mine.plist");
         if address.host != self.at || is_new && self.newest_is_away.get() {
             return Err(Error::Connect(self.others.into()));
+        }
+        if let Some(path) = &self.block_save {
+            fs::create_dir(path).unwrap();
         }
         match self.unproven.borrow_mut().pop_front() {
             Some(why) => Err(Error::Invalid(why.into())),
@@ -1263,6 +1279,689 @@ async fn asks_which_iphone_it_is_when_there_are_several() {
     assert!(!world.run(&folder).await);
     assert_eq!(world.lines().last(), Some(&Line::ManyAlone));
     assert!(world.proofs.borrow().is_empty());
+}
+
+fn same_name() -> Tailnet {
+    Tailnet::On(vec![
+        Iphone {
+            name: "same".into(),
+            ..iphone(FIRST)
+        },
+        Iphone {
+            name: "SAME".into(),
+            ..iphone(SECOND)
+        },
+    ])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_name_needs_a_choice_even_with_the_flag() {
+    for named in [Some("Same"), None] {
+        let folder = Folder::new();
+        let world = Pretend {
+            named,
+            ..Pretend::new(same_name())
+        };
+        assert!(!world.run(&folder).await);
+        assert!(world.proofs.borrow().is_empty());
+        assert_eq!((world.pairs.get(), world.looks.get()), (0, 0));
+        assert!(Address::load(&folder.0).unwrap().is_none());
+        for language in [Language::English, Language::Korean] {
+            let line = world
+                .said
+                .borrow()
+                .last()
+                .unwrap()
+                .told_in(language, "ohand");
+            assert!(line.contains("ohand setup") && !line.contains("--iphone"));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_name_asks_only_about_the_matches() {
+    let folder = Folder::new();
+    let Tailnet::On(mut all) = same_name() else {
+        unreachable!()
+    };
+    let extra = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    all.push(Iphone {
+        name: "other".into(),
+        ..iphone(extra)
+    });
+    let world = Pretend {
+        named: Some("same"),
+        at: SECOND,
+        ..Pretend::new(Tailnet::On(all)).there()
+    };
+    world.presses.replace([seconds(1); 2].into());
+    world.types.replace(["3", "2"].into());
+    assert!(world.run(&folder).await);
+    assert_eq!(*world.proofs.borrow(), [SECOND]);
+    assert_eq!(saved(&folder).host, SECOND);
+    assert_eq!(world.count(Line::ManyIphones), 2);
+    assert!(!world.heard("other,") && !world.heard("Number 3,"));
+    for language in [Language::English, Language::Korean] {
+        let labels: Vec<_> = world
+            .said
+            .borrow()
+            .iter()
+            .filter(|s| s.line == Line::OneIphone)
+            .map(|s| s.told_in(language, "ohand"))
+            .collect();
+        assert_eq!(labels.len(), 4);
+        for (line, host) in labels.iter().zip([FIRST, SECOND]) {
+            let address = host.to_string();
+            assert!(line.contains(if language == Language::English {
+                "ending in"
+            } else {
+                "끝부분"
+            }));
+            assert!(line.contains(address.rsplit('.').next().unwrap()));
+            assert!(!line.contains(&address));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_name_does_not_read_out_an_address() {
+    let missing = |host: IpAddr| Iphone {
+        name: host.to_string(),
+        ..iphone(host)
+    };
+    let IpAddr::V4(one) = FIRST else {
+        unreachable!()
+    };
+    let other = IpAddr::V4((u32::from(one) + 256).into());
+    let list = || Tailnet::On(vec![missing(FIRST), missing(other)]);
+    let world = Pretend::new(list()).there();
+    world.presses.replace([seconds(1)].into());
+    world.types.replace(["1"].into());
+    assert!(world.run(&Folder::new()).await);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    for language in [Language::English, Language::Korean] {
+        let labels: Vec<_> = world
+            .said
+            .borrow()
+            .iter()
+            .filter(|s| s.line == Line::OneIphone)
+            .map(|s| s.told_in(language, "ohand"))
+            .collect();
+        assert_eq!(labels.len(), 2);
+        for (line, host) in labels.iter().zip([FIRST, other]) {
+            let address = host.to_string();
+            let tail = address.split('.').skip(2).collect::<Vec<_>>().join(".");
+            assert!(line.contains(&tail) && !line.contains(&address));
+            assert!(line.contains(if language == Language::English {
+                "unnamed"
+            } else {
+                "이름 없음"
+            }));
+        }
+    }
+    for named in [None, Some("absent")] {
+        let world = Pretend {
+            named,
+            ..Pretend::new(list())
+        };
+        assert!(!world.run(&Folder::new()).await);
+        assert!(world.proofs.borrow().is_empty());
+        assert!(world.heard("terminal"));
+        assert_eq!(world.pairs.get(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_choice_is_not_contacted() {
+    let both = || Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    for now in [
+        Tailnet::Off,
+        Tailnet::Unknown,
+        Tailnet::On(vec![iphone(SECOND)]),
+        Tailnet::On(vec![offline(FIRST)]),
+        Tailnet::On(vec![Iphone {
+            is_own: false,
+            ..iphone(FIRST)
+        }]),
+        Tailnet::On(vec![Iphone {
+            name: "changed".into(),
+            ..iphone(FIRST)
+        }]),
+    ] {
+        let folder = Folder::new();
+        let world = Pretend::ready().there().sees([both(), now]);
+        world.presses.replace([seconds(1)].into());
+        world.types.replace(["1"].into());
+        assert!(!world.run(&folder).await);
+        assert!(world.proofs.borrow().is_empty());
+        assert_eq!(world.looks.get(), 0);
+        assert!(Address::load(&folder.0).unwrap().is_none());
+        assert!(world.heard("confirm that choice"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_match_stops_an_automatic_choice() {
+    for named in [None, Some("same")] {
+        let Tailnet::On(mut only) = same_name() else {
+            unreachable!()
+        };
+        only.pop();
+        let world = Pretend {
+            named,
+            ..Pretend::ready().sees([Tailnet::On(only), same_name()])
+        };
+        assert!(!world.run(&Folder::new()).await);
+        assert!(world.proofs.borrow().is_empty());
+        assert_eq!(world.looks.get(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chosen_number_survives_reordering_but_still_needs_proof() {
+    for at in [FIRST, SECOND] {
+        let folder = Folder::new();
+        let world = Pretend {
+            at,
+            ..Pretend::ready().there().sees([
+                Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]),
+                Tailnet::On(vec![iphone(SECOND), iphone(FIRST)]),
+            ])
+        };
+        world.presses.replace([seconds(1)].into());
+        world.types.replace(["2"].into());
+        assert_eq!(world.run(&folder).await, at == SECOND);
+        assert_eq!(*world.proofs.borrow(), [SECOND]);
+        assert_eq!(Address::load(&folder.0).unwrap().is_some(), at == SECOND);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_shared_name_question_contacts_neither() {
+    let world = Pretend {
+        named: Some("same"),
+        ..Pretend::new(same_name()).there()
+    };
+    let folder = Folder::new();
+    assert!(
+        timeout(
+            seconds(6),
+            setup::run(&folder.0, false, world.named, &world)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(world.count(Line::ManyIphones), 1);
+    assert!(world.proofs.borrow().is_empty());
+    assert!(Address::load(&folder.0).unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_saved_choice_is_not_changed_by_a_shared_name() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let world = Pretend {
+        named: Some("same"),
+        ..Pretend::new(same_name())
+    };
+    assert!(!world.run(&folder).await);
+    assert_eq!(world.looks.get(), 0);
+    assert_eq!(saved(&folder).host, FIRST);
+    let world = Pretend::new(same_name());
+    assert!(world.run(&folder).await);
+    assert_eq!(world.looks.get(), 1);
+}
+
+fn shared(host: IpAddr) -> Iphone {
+    Iphone {
+        name: "same".into(),
+        ..iphone(host)
+    }
+}
+
+fn offset(host: IpAddr, by: u32) -> IpAddr {
+    let IpAddr::V4(v) = host else { unreachable!() };
+    IpAddr::V4((u32::from(v) + by).into())
+}
+
+fn returning() -> [Tailnet; 2] {
+    let third = offset(SECOND, 1);
+    [
+        Tailnet::On(vec![offline(FIRST), iphone(SECOND), shared(third)]),
+        Tailnet::On(vec![iphone(FIRST), iphone(SECOND), shared(third)]),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_saved_iphone_returning_does_not_answer_the_question() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let before = files(&folder);
+    let world = Pretend::ready().there().sees(returning());
+    let waiting = timeout(seconds(12), world.run(&folder)).await;
+    assert_eq!(world.looks.get(), 0);
+    assert!(world.proofs.borrow().is_empty());
+    assert_eq!(files(&folder), before);
+    assert!(waiting.is_err());
+    assert_eq!(world.count(Line::ManyIphones), 2);
+    assert!(world.heard("Number 3, "));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_returning_saved_iphone_can_be_chosen_or_declined() {
+    for (answer, at) in [("1", SECOND), ("3", FIRST)] {
+        let folder = Folder::new();
+        save(&folder, FIRST);
+        let (send, mut world) = Pretend::ready().there().sees(returning()).with_input();
+        world.at = at;
+        let mut run = std::pin::pin!(world.run(&folder));
+        assert!(timeout(seconds(5), &mut run).await.is_err());
+        assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+        send.send(answer.into()).unwrap();
+        assert!(run.await);
+        assert_eq!(*world.proofs.borrow(), [at]);
+        assert_eq!(world.looks.get(), 1);
+        assert_eq!(saved(&folder).host, at);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_input_after_the_saved_iphone_returns_chooses_nothing() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let before = files(&folder);
+    let (send, world) = Pretend::ready().there().sees(returning()).with_input();
+    let mut run = std::pin::pin!(world.run(&folder));
+    assert!(timeout(seconds(7), &mut run).await.is_err());
+    drop(send);
+    assert!(!run.await);
+    assert_eq!(world.looks.get(), 0);
+    assert!(world.proofs.borrow().is_empty());
+    assert_eq!(files(&folder), before);
+}
+
+fn retry_with_the_same_name(stays: bool) -> Pretend {
+    let one = Tailnet::On(vec![shared(FIRST)]);
+    let next = if stays {
+        same_name()
+    } else {
+        Tailnet::On(vec![shared(SECOND)])
+    };
+    Pretend {
+        named: Some("same"),
+        at: SECOND,
+        ..Pretend::ready().there().sees([one.clone(), one, next])
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_proof_does_not_choose_a_new_match() {
+    for stays in [true, false] {
+        let folder = Folder::new();
+        let (send, world) = retry_with_the_same_name(stays).with_input();
+        let mut run = std::pin::pin!(world.run(&folder));
+        let waiting = timeout(seconds(12), &mut run).await;
+        assert_eq!(*world.proofs.borrow(), [FIRST]);
+        assert_eq!(world.looks.get(), 0);
+        assert!(Address::load(&folder.0).unwrap().is_none());
+        assert!(waiting.is_err());
+        assert_eq!(world.count(Line::OneLeft), 1);
+        assert!(world.heard("address ending in"));
+        send.send("1".into()).unwrap();
+        assert!(run.await);
+        assert_eq!(*world.proofs.borrow(), [FIRST, SECOND]);
+        assert_eq!(saved(&folder).host, SECOND);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_after_cancellation_cannot_choose_a_new_match() {
+    let folder = Folder::new();
+    let (send, world) = retry_with_the_same_name(true).with_input();
+    assert!(timeout(seconds(30), world.run(&folder)).await.is_err());
+    let before = files(&folder);
+    send.send("1".into()).unwrap();
+    sleep(seconds(10)).await;
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(world.looks.get(), 0);
+    assert!(Address::load(&folder.0).unwrap().is_none());
+    assert_eq!(files(&folder), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timeout_does_not_transfer_a_name_to_another_iphone() {
+    let folder = Folder::new();
+    let mut world = retry_with_the_same_name(false);
+    world.others = "timed out";
+    assert!(timeout(seconds(15), world.run(&folder)).await.is_err());
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(world.looks.get(), 0);
+    assert!(Address::load(&folder.0).unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_terminal_means_no_retry_on_another_match() {
+    let folder = Folder::new();
+    let world = retry_with_the_same_name(true);
+    world.is_there.set(false);
+    assert!(!world.run(&folder).await);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(world.looks.get(), 0);
+    assert!(Address::load(&folder.0).unwrap().is_none());
+    let world = Pretend {
+        named: Some("same"),
+        ..Pretend::new(same_name())
+    };
+    assert!(!world.run(&folder).await);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_number_is_not_reused_for_a_renamed_candidate() {
+    let folder = Folder::new();
+    let renamed = Iphone {
+        name: "changed".into(),
+        ..iphone(FIRST)
+    };
+    let (send, world) = Pretend::ready()
+        .there()
+        .sees([
+            Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]),
+            Tailnet::On(vec![iphone(SECOND), renamed]),
+        ])
+        .with_input();
+    let mut run = std::pin::pin!(world.run(&folder));
+    assert!(timeout(seconds(4), &mut run).await.is_err());
+    send.send("1".into()).unwrap();
+    assert!(timeout(seconds(4), &mut run).await.is_err());
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert!(world.heard("Number 3, changed."));
+    send.send("3".into()).unwrap();
+    assert!(run.await);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn matching_names_and_address_endings_need_a_distinct_hint() {
+    for (by, parts) in [(256, 2), (65536, 3)] {
+        let other = offset(FIRST, by);
+        let world = Pretend {
+            named: Some("same"),
+            at: other,
+            ..Pretend::new(Tailnet::On(vec![shared(FIRST), shared(other)])).there()
+        };
+        world.presses.replace([seconds(1)].into());
+        world.types.replace(["2"].into());
+        assert!(world.run(&Folder::new()).await);
+        assert_eq!(*world.proofs.borrow(), [other]);
+        for language in [Language::English, Language::Korean] {
+            let labels: Vec<_> = world
+                .said
+                .borrow()
+                .iter()
+                .filter(|s| s.line == Line::OneIphone)
+                .map(|s| s.told_in(language, "ohand"))
+                .collect();
+            assert_eq!(labels.len(), 2);
+            for (label, host) in labels.iter().zip([FIRST, other]) {
+                let address = host.to_string();
+                let hint = address
+                    .split('.')
+                    .skip(4 - parts)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                assert!(label.contains(&hint) && !label.contains(&address));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn indistinguishable_choices_stop_without_proof() {
+    let folder = Folder::new();
+    let world = Pretend::new(Tailnet::On(vec![shared(FIRST), shared(FIRST)])).there();
+    world.presses.replace([seconds(1)].into());
+    world.types.replace(["1"].into());
+    assert!(!world.run(&folder).await);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert!(Address::load(&folder.0).unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_eligible_name_still_needs_no_number() {
+    for terminal in [false, true] {
+        let folder = Folder::new();
+        let world = Pretend {
+            named: Some("SAME"),
+            ..Pretend::new(Tailnet::On(vec![
+                shared(FIRST),
+                Iphone {
+                    is_own: false,
+                    ..shared(SECOND)
+                },
+                Iphone {
+                    online: false,
+                    ..shared(offset(SECOND, 1))
+                },
+            ]))
+        };
+        world.is_there.set(terminal);
+        assert!(world.run(&folder).await);
+        assert_eq!(world.count(Line::OneIphone), 0);
+        assert_eq!(*world.proofs.borrow(), [FIRST]);
+        assert_eq!(world.looks.get(), 1);
+        assert_eq!(saved(&folder).host, FIRST);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remaining_namesake_keeps_its_hint_and_number() {
+    let folder = Folder::new();
+    let (send, mut world) = Pretend::ready()
+        .there()
+        .sees([same_name(), Tailnet::On(vec![shared(SECOND)])])
+        .with_input();
+    world.at = SECOND;
+    let mut run = std::pin::pin!(world.run(&folder));
+    assert!(timeout(seconds(6), &mut run).await.is_err());
+    for lang in [Language::English, Language::Korean] {
+        let labels: Vec<_> = world
+            .said
+            .borrow()
+            .iter()
+            .filter(|s| s.line == Line::OneIphone)
+            .map(|s| s.told_in(lang, "ohand"))
+            .collect();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels[1].to_lowercase(), labels[2].to_lowercase());
+        assert!(labels[2].contains(if lang == Language::English {
+            "ending in"
+        } else {
+            "끝부분"
+        }));
+    }
+    send.send("1".into()).unwrap();
+    assert!(timeout(seconds(3), &mut run).await.is_err());
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    send.send("2".into()).unwrap();
+    assert!(run.await);
+    assert_eq!(*world.proofs.borrow(), [SECOND]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unrelated_name_does_not_lengthen_the_hint() {
+    let mut other = iphone(offset(FIRST, 256));
+    other.name = "other".into();
+    let world = Pretend::new(Tailnet::On(vec![shared(FIRST), shared(SECOND), other])).there();
+    world.presses.replace([seconds(1)].into());
+    world.types.replace(["1"].into());
+    assert!(world.run(&Folder::new()).await);
+    let address = FIRST.to_string();
+    let last = address.rsplit('.').next().unwrap();
+    assert!(world.heard(&format!("address ending in {last}.")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_that_cannot_be_distinguished_stops_setup() {
+    let folder = Folder::new();
+    let other = offset(FIRST, 1 << 24);
+    let world = Pretend::new(Tailnet::On(vec![shared(FIRST), shared(other)])).there();
+    world.presses.replace([seconds(1)].into());
+    world.types.replace(["1"].into());
+    assert!(!world.run(&folder).await);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert!(world.heard("confirm that choice"));
+    assert!(Address::load(&folder.0).unwrap().is_none());
+}
+
+fn restarting(back: Tailnet) -> Pretend {
+    let both = Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]);
+    let away = Tailnet::On(vec![offline(FIRST), iphone(SECOND)]);
+    let world = Pretend::ready()
+        .there()
+        .refuse("not_connected", "Developer Mode is off")
+        .sees([both.clone(), both, away, back]);
+    world.presses.replace([seconds(1)].into());
+    world.types.replace(["1"].into());
+    world
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_proven_and_saved_choice_resumes_after_restart() {
+    for back in [
+        vec![iphone(FIRST), iphone(SECOND)],
+        vec![iphone(SECOND), iphone(FIRST)],
+        vec![iphone(FIRST)],
+    ] {
+        let folder = Folder::new();
+        let world = restarting(Tailnet::On(back));
+        assert!(
+            timeout(seconds(20), world.run(&folder))
+                .await
+                .unwrap_or(false)
+        );
+        assert_eq!(world.count(Line::ManyIphones), 1);
+        assert_eq!(world.count(Line::OneLeft), 0);
+        assert_eq!(world.count(Line::Restarting), 1);
+        assert_eq!(world.count(Line::Back), 1);
+        assert_eq!(*world.proofs.borrow(), [FIRST]);
+        assert_eq!((world.pairs.get(), world.looks.get()), (1, 2));
+        assert_eq!(saved(&folder).host, FIRST);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_offer_another_iphone() {
+    for back in [
+        vec![offline(FIRST), iphone(SECOND)],
+        vec![iphone(SECOND)],
+        vec![Iphone {
+            name: "changed".into(),
+            ..iphone(FIRST)
+        }],
+        vec![Iphone {
+            is_own: false,
+            ..iphone(FIRST)
+        }],
+    ] {
+        let folder = Folder::new();
+        let world = restarting(Tailnet::On(back));
+        assert!(timeout(seconds(20), world.run(&folder)).await.is_err());
+        assert_eq!(world.count(Line::OneLeft), 0);
+        assert_eq!(world.count(Line::Back), 0);
+        assert_eq!(*world.proofs.borrow(), [FIRST]);
+        assert_eq!(world.looks.get(), 1);
+        assert_eq!(saved(&folder).host, FIRST);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_restart_keeps_the_saved_choice() {
+    let folder = Folder::new();
+    let (send, world) = restarting(Tailnet::On(vec![iphone(SECOND)])).with_input();
+    let mut run = std::pin::pin!(world.run(&folder));
+    assert!(timeout(seconds(2), &mut run).await.is_err());
+    send.send("1".into()).unwrap();
+    assert!(timeout(seconds(8), &mut run).await.is_err());
+    let before = files(&folder);
+    drop(send);
+    assert!(!run.await);
+    assert_eq!(world.looks.get(), 1);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(saved(&folder).host, FIRST);
+    assert_eq!(files(&folder), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_different_saved_record_cannot_resume_the_choice() {
+    let folder = Folder::new();
+    let world = restarting(Tailnet::On(vec![iphone(FIRST), iphone(SECOND)]));
+    let mut run = std::pin::pin!(world.run(&folder));
+    assert!(timeout(seconds(3), &mut run).await.is_err());
+    assert_eq!(world.looks.get(), 1);
+    save(&folder, SECOND);
+    let before = files(&folder);
+    assert!(!timeout(seconds(15), run).await.unwrap());
+    assert_eq!(world.looks.get(), 1);
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(files(&folder), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wrong_choice_after_return_can_be_corrected() {
+    for correct in [false, true] {
+        let folder = Folder::new();
+        save(&folder, FIRST);
+        let before = files(&folder);
+        let (send, world) = Pretend::ready().there().sees(returning()).with_input();
+        let mut run = std::pin::pin!(world.run(&folder));
+        assert!(timeout(seconds(5), &mut run).await.is_err());
+        assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+        send.send("1".into()).unwrap();
+        assert!(timeout(seconds(5), &mut run).await.is_err());
+        assert_eq!(*world.proofs.borrow(), [SECOND]);
+        assert_eq!(world.looks.get(), 0);
+        assert_eq!(files(&folder), before);
+        assert_eq!(world.count(Line::NotThatOne), 1);
+        assert_eq!(world.count(Line::ManyIphones), 3);
+        if correct {
+            send.send("3".into()).unwrap();
+            assert!(timeout(seconds(5), run).await.unwrap_or(false));
+            assert_eq!(*world.proofs.borrow(), [SECOND, FIRST]);
+            assert_eq!(world.looks.get(), 1);
+        } else {
+            drop(send);
+            assert!(!run.await);
+            assert_eq!(*world.proofs.borrow(), [SECOND]);
+            assert_eq!(world.looks.get(), 0);
+            assert_eq!(files(&folder), before);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsaved_choice_never_reaches_the_picture() {
+    let folder = Folder::new();
+    let mut world = restarting(Tailnet::On(vec![iphone(FIRST)]));
+    world.block_save = Some(folder.0.join("iphone.json"));
+    let result = timeout(seconds(15), setup::run(&folder.0, false, None, &world))
+        .await
+        .unwrap();
+    assert!(matches!(result, Ok(None)));
+    assert_eq!(*world.proofs.borrow(), [FIRST]);
+    assert_eq!(world.looks.get(), 0);
+    assert!(folder.0.join("iphone.json").is_dir());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unattended_alternatives_do_not_replace_a_saved_iphone() {
+    let folder = Folder::new();
+    save(&folder, FIRST);
+    let before = files(&folder);
+    let world = Pretend::ready().sees(returning());
+    assert!(!world.run(&folder).await);
+    assert!(world.proofs.borrow().is_empty() && world.looks.get() == 0);
+    assert_eq!(files(&folder), before);
 }
 
 /// Also without a terminal, and no other one is asked for its proof.

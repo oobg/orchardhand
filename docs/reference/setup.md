@@ -23,7 +23,14 @@ It goes through these steps:
    are online, setup shows their names and asks which one it is. From then on it connects only to one that you chose, also
    when only one is left. If only one is online from the start, it does not ask. The one you choose has to prove that it
    is the paired one. Without a terminal, setup ends there and says the names. `ohand setup --iphone NAME` names the one
-   in advance. If another one is saved already, setup says so and stops. The same check finds a saved iPhone that came back with a new address.
+   in advance. If several online iPhones match, choose by number in a terminal. For a shared or missing name, compare
+   the last part of the address in Tailscale. Once asked, you must choose even if your saved iPhone comes back.
+   If proof fails and another iPhone appears under that name, setup asks before trying it.
+   If you chose the wrong number, setup asks again. After a restart, it waits for the iPhone you chose
+   and saved. Without a terminal, an ambiguous choice stops setup.
+   Setup checks the selection against a fresh list before asking for proof. If it cannot confirm the choice, run setup
+   again. The list alone cannot prove identity. If another iPhone is saved already, setup says so and stops.
+   The same pairing check finds a saved iPhone that came back with a new address.
    After the first pairing on this computer, agents may [open Settings for you](../access.md#protected-apps) from then on. Setup
    says so, and how to keep them out. Settings stays as it was without a terminal, when there already was a pairing, when you
    changed the rules, or when it was decided before with `ohand protected` or by setup. Deleting the pairings does not
