@@ -5,7 +5,7 @@
 //! watches, but not while the owner uses the iPhone. Nothing is kept.
 
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -14,7 +14,16 @@ use tokio::{
     time::Instant,
 };
 
-use super::Fronts;
+use super::{Fronts, iphone::Listener};
+
+pub(crate) type Start = dyn Fn() -> Option<Listener> + Send + Sync;
+pub(crate) type Lease = Arc<Mutex<Option<Listener>>>;
+
+#[derive(Default)]
+struct Events {
+    start: Option<Weak<Start>>,
+    active: Weak<Mutex<Option<Listener>>>,
+}
 
 /// How many frames wait for somebody who is slow, about two seconds. Older ones are
 /// dropped, so nobody holds up the stream or an input.
@@ -37,6 +46,7 @@ pub struct VideoFrame {
 /// Where a connection puts the frames. It stays the same over all connections.
 #[derive(Clone)]
 pub struct Film {
+    events: Arc<Mutex<Events>>,
     frames: broadcast::Sender<VideoFrame>,
     /// How many people ever began to watch. Each needs a key frame.
     begun: Arc<watch::Sender<u64>>,
@@ -59,6 +69,7 @@ pub struct Wanted {
 impl Default for Film {
     fn default() -> Self {
         Self {
+            events: Arc::default(),
             frames: broadcast::Sender::new(WAITING),
             begun: Arc::default(),
             fronts: Arc::default(),
@@ -70,6 +81,56 @@ impl Default for Film {
 }
 
 impl Film {
+    #[cfg(test)]
+    pub(crate) fn idle_offered(&self) -> bool {
+        self.events
+            .lock()
+            .unwrap()
+            .start
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some()
+    }
+
+    pub(crate) fn offer(&self, start: &Arc<Start>) {
+        self.events.lock().unwrap().start = Some(Arc::downgrade(start));
+    }
+
+    // No viewer, frame subscription or request to open video. The last waiter
+    // drops the listener and closes its stop channel, including on cancellation.
+    pub(super) fn app_events(&self) -> Option<(Lease, Fronts)> {
+        let mut events = self.events.lock().unwrap();
+        if self.is_paused() {
+            return None;
+        }
+        let start = events.start.as_ref()?.upgrade()?;
+        // A caller can still be waiting when its service has ended. Check the
+        // sender too, not just the reference count of that caller's lease.
+        if let Some(lease) = events.active.upgrade() {
+            let heard = lease.lock().unwrap().as_ref().and_then(Listener::heard);
+            if let Some(heard) = heard {
+                return Some((lease, heard));
+            }
+        }
+        let listener = start()?;
+        let heard = listener.channel();
+        let lease = Arc::new(Mutex::new(Some(listener)));
+        events.active = Arc::downgrade(&lease);
+        Some((lease, heard))
+    }
+
+    pub(super) async fn end_events(&self) {
+        let active = {
+            let mut events = self.events.lock().unwrap();
+            events.start = None;
+            std::mem::take(&mut events.active).upgrade()
+        };
+        let listener = active.and_then(|lease| lease.lock().unwrap().take());
+        if let Some(listener) = listener {
+            listener.stop().await;
+        }
+    }
+
     pub fn watch(&self) -> Viewer {
         let frames = self.frames.subscribe();
         self.wants_key();
@@ -98,6 +159,12 @@ impl Film {
     pub fn pause(&self, is_paused: bool) {
         self.wanted
             .send_modify(|wanted| wanted.is_paused = is_paused);
+        if is_paused {
+            let active = std::mem::take(&mut self.events.lock().unwrap().active);
+            if let Some(lease) = active.upgrade() {
+                lease.lock().unwrap().take();
+            }
+        }
         if !is_paused && self.has_gap.load(Ordering::SeqCst) {
             self.wants_key();
         }

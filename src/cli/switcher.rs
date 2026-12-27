@@ -622,6 +622,9 @@ impl<D: Device> Device for Watched<D> {
 
     async fn show(&mut self) -> Result<(), Fault> {
         let result = self.inner.show().await;
+        if result.is_ok() {
+            self.watch.shown.hears(self.inner.fronts());
+        }
         self.watch.shown.keyboard_changes();
         self.watch.shown.is_watched(self.inner.changes());
         result

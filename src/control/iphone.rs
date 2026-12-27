@@ -13,6 +13,8 @@ mod listen;
 mod motion;
 mod processes;
 mod quiet;
+#[cfg(test)]
+pub(crate) mod synthetic;
 mod video;
 
 use std::{
@@ -51,7 +53,8 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use listen::{Listener, Shown};
+pub(crate) use listen::Listener;
+use listen::Shown;
 use motion::Motion;
 use processes::Processes;
 use quiet::Quiet;
@@ -255,6 +258,9 @@ pub struct IPhone {
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
     listener: Option<Listener>,
+    idle: Option<Arc<super::watching::Start>>,
+    // A dropped wait may still be switching monitoring off on this connection.
+    monitoring: Arc<Mutex<()>>,
     has_emoji_keyboard: Arc<AtomicBool>,
     film: Film,
     quiet: watch::Sender<Quiet>,
@@ -314,7 +320,7 @@ impl IPhone {
             has_emoji_keyboard: Arc::default(),
             last_list: Arc::default(),
         };
-        Self {
+        let mut phone = Self {
             film,
             quiet: watch::Sender::new(Quiet::new(Instant::now())),
             has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
@@ -332,7 +338,61 @@ impl IPhone {
             keyboard: None,
             stream: None,
             listener: None,
-        }
+            idle: None,
+            monitoring: Arc::default(),
+        };
+        phone.offer_events();
+        phone
+    }
+
+    // The connection owns this capability. Keeping Film alive cannot keep it open.
+    fn offer_events(&mut self) {
+        #[cfg(test)]
+        let Some(service) = synthetic::endpoint(&self.rsd) else {
+            return;
+        };
+        #[cfg(not(test))]
+        let Some(service) = self.rsd.services.get(listen::SERVICE) else {
+            return;
+        };
+        let port = service.port;
+        let (adapter, rsd) = (self.adapter.clone(), self.rsd.clone());
+        let (questions, screens) = (self.questions.clone(), self.system_screens.clone());
+        let monitoring = self.monitoring.clone();
+        let start: Arc<super::watching::Start> = Arc::new(move || {
+            if questions.is_resting() {
+                return None;
+            }
+            let mut opener = adapter.clone();
+            #[cfg(test)]
+            let open = {
+                let peer = service.peer.clone();
+                async move { synthetic::open(&mut opener, port, peer).await }
+            };
+            #[cfg(not(test))]
+            let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+            Some(Listener::begin(
+                open,
+                Sidelines {
+                    questions: questions.clone(),
+                    adapter: adapter.clone(),
+                    rsd: rsd.clone(),
+                    system_screens: screens.clone(),
+                    settings: Mutex::default(),
+                    has_emoji_keyboard: Arc::default(),
+                    last_list: Arc::default(),
+                },
+                true,
+                monitoring.clone(),
+            ))
+        });
+        self.film.offer(&start);
+        self.idle = Some(start);
+    }
+
+    async fn end_events(&mut self) {
+        self.idle = None;
+        self.film.end_events().await;
     }
 
     /// Start to hear about the app in front, unless that is under way already.
@@ -341,12 +401,23 @@ impl IPhone {
         if self.listener.as_ref().is_some_and(Listener::is_live) || self.questions.is_resting() {
             return;
         }
+        #[cfg(test)]
+        let Some(service) = synthetic::endpoint(&self.rsd) else {
+            return;
+        };
+        #[cfg(not(test))]
         let Some(service) = self.rsd.services.get(listen::SERVICE) else {
             return;
         };
         let (mut opener, port) = (self.adapter.clone(), service.port);
+        #[cfg(test)]
+        let open = {
+            let peer = service.peer.clone();
+            async move { synthetic::open(&mut opener, port, peer).await }
+        };
+        #[cfg(not(test))]
         let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
-        self.listener = Some(Listener::start(
+        self.listener = Some(Listener::begin(
             open,
             Sidelines {
                 questions: self.questions.clone(),
@@ -357,6 +428,8 @@ impl IPhone {
                 has_emoji_keyboard: self.has_emoji_keyboard.clone(),
                 last_list: self.last_list.clone(),
             },
+            false,
+            self.monitoring.clone(),
         ));
         self.film
             .hears(self.listener.as_ref().and_then(Listener::heard));
@@ -647,6 +720,8 @@ impl Questions {
         let asked = Instant::now();
         let service = Processes::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
+        #[cfg(test)]
+        let has_list = has_list || synthetic::find(&self.rsd).is_some();
         // Both at once, because each takes a trip to the iPhone and back.
         let (list, locked) = tokio::join!(
             async {
@@ -754,6 +829,12 @@ async fn try_processes(
     rsd: &RsdHandshake,
     service: &mut Option<Processes>,
 ) -> Result<Vec<Dictionary>, IdeviceError> {
+    #[cfg(test)]
+    if service.is_none()
+        && let Some(peer) = synthetic::find(rsd)
+    {
+        *service = Some(Processes::from_stream(synthetic::processes(peer)).await?);
+    }
     let mut client: Processes = match service.take() {
         Some(client) => client,
         None => media::open_service(adapter, rsd).await?,
@@ -768,6 +849,12 @@ async fn try_locked(
     rsd: &RsdHandshake,
     service: &mut Option<LockdownClient>,
 ) -> Result<Option<bool>, IdeviceError> {
+    #[cfg(test)]
+    if service.is_none()
+        && let Some(peer) = synthetic::find(rsd)
+    {
+        *service = Some(synthetic::lockdown(peer));
+    }
     let mut client: LockdownClient = match service.take() {
         Some(client) => client,
         None => media::open_service(adapter, rsd).await?,
@@ -930,10 +1017,23 @@ fn add_names(icons: &Value, depth: usize, names: &mut Vec<AtHome>) {
 impl IPhone {
     /// iOS drops input from a computer unless a screen stream is running.
     async fn open_stream(&mut self) -> Result<(), Fault> {
+        #[cfg(test)]
+        if let Some(peer) = synthetic::find(&self.rsd) {
+            peer.count(|c| c.stream += 1);
+        }
         if !self.stream.as_ref().is_some_and(LiveStream::is_live) {
             // Input services have to be opened after the stream they rely on.
-            self.release().await;
+            self.end_events().await;
+            self.touches = None;
+            self.buttons = None;
+            self.unplug().await;
+            end(self.stream.take(), self.listener.take()).await;
             self.listen();
+            #[cfg(test)]
+            if let Some(peer) = synthetic::find(&self.rsd) {
+                self.stream = Some(synthetic::video(peer));
+                return Ok(());
+            }
             // The first sender report for this session can already be queued
             // when wait_until_live returns.
             let requested = Instant::now();
@@ -948,6 +1048,8 @@ impl IPhone {
                     ));
                 }
                 Err(e) => {
+                    end(None, self.listener.take()).await;
+                    self.offer_events();
                     let error = IdeviceError::UnexpectedResponse(e.to_string());
                     return Err(fault(&self.adapter, error).await);
                 }
@@ -970,6 +1072,10 @@ impl Device for IPhone {
     }
 
     fn ask_front(&mut self) -> Asking {
+        #[cfg(test)]
+        if let Some(peer) = synthetic::find(&self.rsd) {
+            peer.count(|c| c.asks += 1);
+        }
         let questions = self.questions.clone();
         Box::pin(async move { questions.ask(|q| Box::pin(q.front())).await })
     }
@@ -1037,6 +1143,7 @@ impl Device for IPhone {
     }
 
     async fn clear(&mut self) {
+        self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
         let (stream, listener) = (self.stream.take(), self.listener.take());
         tokio::join!(self.unplug(), end(stream, listener));
@@ -1066,6 +1173,10 @@ impl Device for IPhone {
     }
 
     async fn capture(&mut self) -> Result<Vec<u8>, Fault> {
+        #[cfg(test)]
+        if let Some(peer) = synthetic::find(&self.rsd) {
+            peer.count(|c| c.pictures += 1);
+        }
         let reused = self.images.is_some();
         let mut image = self.try_capture().await;
         if image.is_err() && reused {
@@ -1108,6 +1219,10 @@ impl Device for IPhone {
     }
 
     async fn arm(&mut self, input: Input) -> Result<(), Fault> {
+        #[cfg(test)]
+        if let Some(peer) = synthetic::find(&self.rsd) {
+            peer.count(|c| c.input += 1);
+        }
         Box::pin(self.open_stream()).await?;
         match self.try_arm(input).await {
             Ok(()) => Ok(()),
@@ -1120,6 +1235,9 @@ impl Device for IPhone {
         self.buttons = None;
         self.unplug().await;
         end(self.stream.take(), self.listener.take()).await;
+        if self.idle.is_none() {
+            self.offer_events();
+        }
     }
 
     async fn focus(&mut self, handle: &[u8]) -> Result<(), Fault> {
