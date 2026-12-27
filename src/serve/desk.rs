@@ -49,7 +49,7 @@ use crate::{
         cause::Cause,
         logins::screens::CLOSED,
         names, picture,
-        rules::{NO_LINK, Rules},
+        rules::{self, NO_LINK, Rules},
         runs,
         saved::Address,
         screen_state::ScreenState,
@@ -179,6 +179,11 @@ pub enum Order {
         screen: String,
         then: Then,
     },
+    /// Local rules only. Never passed to the phone.
+    CheckOpen {
+        app: String,
+        link: Option<Given>,
+    },
     Open {
         /// A bundle ID or the exact name of an installed app.
         app: String,
@@ -241,6 +246,7 @@ impl Order {
             | Self::Read { .. }
             | Self::Choices { .. }
             | Self::Check { .. }
+            | Self::CheckOpen { .. }
             | Self::Draft => false,
             Self::Tap { .. }
             | Self::TapNamed { .. }
@@ -288,7 +294,7 @@ impl Order {
             Self::Read { .. } | Self::Choices { .. } => "iphone_read_screen",
             Self::Tap { .. } | Self::TapNamed { .. } | Self::Pick { .. } => "iphone_tap",
             Self::Scroll { .. } | Self::ScrollRead { .. } => "iphone_scroll",
-            Self::Open { .. } => "iphone_open_app",
+            Self::Open { .. } | Self::CheckOpen { .. } => "iphone_open_app",
             Self::Type { .. } | Self::TypeRead { .. } => "iphone_enter_text",
             Self::Batch { .. } | Self::Check { .. } => "iphone_batch",
             Self::Draft => "iphone_draft_skill",
@@ -325,8 +331,13 @@ impl Order {
         if let Self::Batch { steps, .. } = self {
             return Answer::Batch(Box::new(Batched::failed(steps.len(), sent, why.into())));
         }
-        if let Self::Check { steps, .. } = self {
-            let check = CheckedSteps::failed(steps.len(), why.into());
+        let size = match self {
+            Self::Check { steps, .. } => Some(steps.len()),
+            Self::CheckOpen { .. } => Some(1),
+            _ => None,
+        };
+        if let Some(size) = size {
+            let check = CheckedSteps::failed(size, why.into());
             return Answer::Checked(Box::new(check));
         }
         match self.need() {
@@ -2131,6 +2142,9 @@ impl Hands<'_> {
             } => Box::pin(self.batch(run, reply, (steps, *capture, then)))
                 .await
                 .map(|batch| Answer::Batch(Box::new(batch))),
+            Order::CheckOpen { app, link } => self
+                .check_open(run, app, link.as_ref())
+                .map(|check| Answer::Checked(Box::new(check))),
             Order::Check {
                 steps,
                 wrong,

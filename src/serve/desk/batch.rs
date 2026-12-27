@@ -739,6 +739,38 @@ impl Hands<'_> {
         })
     }
 
+    fn count_check(&mut self, run: &Run<'_>) -> Result<(), String> {
+        if self.checks.count(&run.caller.connection, STEPS, true) {
+            Ok(())
+        } else {
+            Err(TOO_MANY_CHECKS.into())
+        }
+    }
+
+    /// The same report and limit as for steps, without asking for the screen.
+    pub(super) fn check_open(
+        &mut self,
+        run: &Run<'_>,
+        app: &str,
+        link: Option<&Given>,
+    ) -> Result<Checked, String> {
+        self.count_check(run)?;
+        let result = match link {
+            Some(link) => check_link(&**self.access, app, &link.0).map(|_| rules::LINK_UNCHECKED),
+            None => rules::check_guide(app, self.access.may_open(app)?).map_err(|why| why.message),
+        };
+        let (problems, not_checked) = match result {
+            Ok(reason) => (vec![], vec![(0, reason)]),
+            Err(why) => (vec![(0, why)], vec![]),
+        };
+        Ok(Checked {
+            problems,
+            not_checked,
+            is_cut: false,
+            taken_over: false,
+        })
+    }
+
     /// Does the checks of [`Self::batch`] and sends nothing. The answer is no permission: a
     /// run checks everything again.
     pub(super) async fn check(
@@ -748,9 +780,7 @@ impl Hands<'_> {
         (steps, wrong, capture): (&[Move], &[(usize, String)], Option<u64>),
     ) -> Result<Checked, String> {
         // Before anything is looked up, so that every try counts.
-        if !self.checks.count(&run.caller.connection, STEPS, true) {
-            return Err(TOO_MANY_CHECKS.into());
-        }
+        self.count_check(run)?;
         let mut problems = Problems::All(wrong.to_vec());
         let what = (steps, capture, &Then::Nothing);
         let ready = self.ready(run, reply, what, &mut problems).await;

@@ -2031,6 +2031,13 @@ async fn a_check_tells_another_agent_nothing_of_the_app() {
         assert_eq!(same["not_checked"], checked["not_checked"]);
         assert!(!checked.to_string().contains(APP), "{checked}");
     }
+    let open = json!({ "app": APP, "link": "notes-example://private-word", "check": true });
+    let checked = call(&both, &other, "iphone_open_app", open).await;
+    let said = checked.to_string();
+    assert!(said.contains("ohand vault share"));
+    for hidden in [APP, "private-word", "notes-example", "links allow"] {
+        assert!(!said.contains(hidden));
+    }
     // The agent that logged in hears what is there.
     let mine = &both.server.tokens;
     let checked = ask(mine, &named("Password"), true).await;

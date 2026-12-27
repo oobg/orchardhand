@@ -12,7 +12,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{answer::Why, reason::Code, saved};
+use super::{
+    alias::Aliases,
+    answer::{Answer, Checked, Problem, Unchecked, Why},
+    reason::Code,
+    rules::{self, Rules},
+    saved,
+};
 use crate::phone::{Error, Result};
 
 const FILE: &str = "checks.json";
@@ -90,6 +96,43 @@ fn count_at(dir: &Path, kind: Kind, now: u64) -> std::result::Result<(), Why> {
             Err(Why::new(Code::Refused, e.to_string()))
         }
     }
+}
+
+/// Stop at the local rules. No address, guide lease or question for the owner.
+pub(super) fn opening(dir: &Path, app: &str, link: Option<&str>) -> Answer {
+    let mut report = Checked::default();
+    match check_open(dir, app, link) {
+        Ok(message) => report.not_checked.push(Unchecked {
+            step: Some(1),
+            line: None,
+            message: message.into(),
+        }),
+        Err(why) => report.problems.push(Problem {
+            step: 1,
+            line: None,
+            why,
+        }),
+    }
+    Answer::checked(report)
+}
+
+fn check_open(dir: &Path, app: &str, link: Option<&str>) -> std::result::Result<&'static str, Why> {
+    let mut rules = Rules::in_folder(dir.to_owned());
+    rules.asked_at(rules.arrive()?);
+    count(dir, Kind::Steps)?;
+    let app = if app.contains('.') {
+        app.to_owned()
+    } else {
+        Aliases::load(dir)
+            .map_err(|e| Why::new(Code::Invalid, e.to_string()))?
+            .app(app)
+    };
+    let result = match link {
+        Some(link) => rules.check_link(&app, link).map(|_| rules::LINK_UNCHECKED),
+        None => rules::check_guide(&app, rules.permit()?.may_open(&app)),
+    };
+    rules.permit()?;
+    result
 }
 
 fn too_many(kind: Kind) -> Why {

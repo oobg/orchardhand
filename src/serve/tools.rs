@@ -397,6 +397,9 @@ struct Open {
     #[serde(default)]
     #[schemars(length(max = 2000))]
     link: Option<String>,
+    /// Only check the rules for a link or opening Settings. No contact with the iPhone or owner.
+    #[serde(default)]
+    check: bool,
     /// The default is "picture".
     #[serde(default)]
     #[schemars(with = "Shows")]
@@ -1234,7 +1237,11 @@ impl Tools {
         let then = then(open.answer, open.goal, open.show);
         let app = names::app(&self.store, open.app);
         let link = open.link.map(Given);
-        let order = Order::Open { app, link, then };
+        let order = if open.check {
+            Order::CheckOpen { app, link }
+        } else {
+            Order::Open { app, link, then }
+        };
         self.submit(&parts, left, order, open.small).await
     }
 

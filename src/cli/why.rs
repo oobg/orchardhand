@@ -252,6 +252,18 @@ whys! { ANSWERS:
     PROTECTED_THIS
         "the owner protects this app"
         "주인이 보호한 앱이라 열지 않았습니다.";
+    CHECK_TARGET
+        "give a link or the bundle ID of Settings for a check"
+        "확인할 링크나 설정 앱의 번들 ID를 넣으세요.";
+    GUIDE_NEEDED
+        "the owner must allow guidance first. Only the owner changes settings"
+        "주인이 먼저 설정 안내를 허용해야 합니다. 설정값은 주인만 바꿀 수 있습니다.";
+    GUIDE_UNCHECKED
+        "only the owner changes settings. The iPhone and the rows available for guidance were not checked"
+        "설정값은 주인만 바꿀 수 있습니다. 아이폰 상태와 안내할 수 있는 항목은 확인하지 않았습니다.";
+    LINK_UNCHECKED
+        "the iPhone was not checked. Only the app can show whether it opens the link"
+        "아이폰 상태는 확인하지 않았습니다. 링크가 열리는지는 앱에서 확인하세요.";
     PROTECTED_LINK
         "the owner protects this app, and it may only be opened without a link"
         "주인이 보호한 앱입니다. 링크 없이 여는 것만 됩니다.";
