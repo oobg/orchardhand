@@ -143,6 +143,7 @@ impl Last {
 /// What the iPhone tells on its own, from one connection to it.
 struct Teller {
     fronts: Fronts,
+    has_app: bool,
     /// Since when the first thing that it told is so, as far as it says. It may have been so
     /// for long.
     first: Option<Instant>,
@@ -156,6 +157,7 @@ impl Teller {
             Some(before) if before.fronts.same_channel(&now) => Some(before),
             _ => Some(Self {
                 fronts: now,
+                has_app: false,
                 first: None,
             }),
         }
@@ -237,7 +239,22 @@ pub(crate) async fn follow(screen: Memory, rules: Rules, logins: Logins, feed: F
                 known.side = None;
                 known.is_locked = None;
             }
-            if let Some((kind, seen)) = word.and_then(|w| known.learns(w, policy, signs.sent)) {
+            // Only a usable foreground can synchronize the first stream
+            // with an earlier command. An unclear list is still pending.
+            let initial_stream = !waiting
+                && signs.source == 1
+                && is_heard
+                && word.as_ref().is_some_and(|w| match w.front {
+                    Front::App(_) => true,
+                    Front::Home => !w.is_moving,
+                    _ => false,
+                })
+                && teller
+                    .as_mut()
+                    .is_some_and(|t| !std::mem::replace(&mut t.has_app, true));
+            if let Some((kind, seen)) = word.and_then(|w| known.learns(w, policy, signs.sent))
+                && !(initial_stream && kind == Kind::AppChanged)
+            {
                 feed.is_locked(kind == Kind::Locked);
                 feed.tell_from(kind, seen, source);
             }
@@ -463,6 +480,23 @@ mod tests {
                 Waited::TimedOut => "timed_out",
                 Waited::Unknown(_) => "unknown",
             }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_clear_stream_value_is_not_a_change_from_a_query() {
+        for first in [Front::Home, Front::Unclear("two apps".into())] {
+            let mut desk = Desk::new(false).await;
+            assert_eq!(desk.told().await, [""; 0]);
+            assert_eq!(desk.asks().await, [""; 0]);
+            assert_eq!(desk.feed.observed_side(), Some(Side::App(NOTES.into())));
+            desk.phone.show(first);
+            desk.phone.tells();
+            desk.device.arm(Input::Touch).await.unwrap();
+            assert_eq!(desk.told().await, [""; 0]);
+            assert_eq!(desk.shows(Front::Home).await, [""; 0]);
+            assert_eq!(desk.feed.observed_side(), Some(Side::Home));
+            assert_eq!(desk.shows(app(BANK)).await, ["app.changed hidden false"]);
         }
     }
 

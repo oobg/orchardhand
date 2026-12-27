@@ -91,6 +91,10 @@ It does not poll for the foreground app. The connection still has its usual keep
 does not count a later command's answer or a replacement subscription as its notification.
 The last waiter leaving asks the phone to stop. A hook or `ohand wait` alone does not start this subscription.
 
+When a stream opens the first notification channel, the first clear foreground sets the baseline.
+An unclear list leaves it pending. A difference from an earlier query alone does not trigger
+`app.changed`. A wait that spans startup can return `unknown`.
+
 Starting or stopping a screen stream can replace the notification channel. A wait stays on its original channel
 and may return `unknown` at its deadline. Start another wait for the new channel. Ending a wait leaves an active
 stream alone. Changes during a handoff can be missed. If no subscription is available, a command may still
