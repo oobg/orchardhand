@@ -397,6 +397,12 @@ impl<C: Connect> Worker<C> {
             } else if frame.down.iter().any(|key| !down.contains(key)) {
                 self.has_permit()?;
             }
+            if adds
+                && self.permit.is_some()
+                && let Some(state) = continuity
+            {
+                self.check_latest_source(state)?;
+            }
             // The phone may have caught up during a wait, which only makes this less.
             *behind = frame.behind;
             let was_caps = down.contains(&Stroke::SWITCH.key);
@@ -468,7 +474,10 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    pub(super) fn text_continuity(&mut self, mut initial: Continuity) -> Continuity {
+    pub(super) fn text_continuity(
+        &mut self,
+        mut initial: Continuity,
+    ) -> Result<Continuity, Reason> {
         // Bind the first listener before arming, but count all its news
         // from the start. A replacement during arming is a different source.
         let absent = initial.revision.is_none() && initial.legacy.is_none();
@@ -479,11 +488,39 @@ impl<C: Connect> Worker<C> {
                 revision.gaps = 0;
                 revision.doubts = 0;
             }
+            if first.legacy.is_some() {
+                // A latest-only receiver cannot describe the interval before subscription.
+                return Err(Reason::Interrupted);
+            }
             first.connection = initial.connection;
             initial = first;
         }
         // Even a short entry can span a field read and a direct answer.
-        initial
+        Ok(initial)
+    }
+
+    // A permit callback can publish news too. Do not await anything here.
+    pub(super) fn check_latest_source(&mut self, state: &Continuity) -> Result<(), Reason> {
+        if state.revision.is_some() {
+            return Ok(());
+        }
+        let current = self.device.as_mut().and_then(Device::fronts);
+        if let Some(old) = &state.legacy {
+            if current.as_ref().is_some_and(|rx| !rx.same_channel(old))
+                || old.borrow().as_ref().map(|h| h.since) != state.since
+            {
+                return Err(Reason::Interrupted);
+            }
+        } else if current.is_some()
+            && self
+                .device
+                .as_ref()
+                .and_then(Device::front_revision)
+                .is_none()
+        {
+            return Err(Reason::Interrupted);
+        }
+        Ok(())
     }
 
     /// Only local state is read in the ordinary case. An unclear interval
@@ -578,8 +615,8 @@ impl<C: Connect> Worker<C> {
                 // takes the doubts path above.
                 (None, Some(_)) | (Some(_), None) => return Err(Reason::Interrupted),
                 (None, None) => {
+                    let current = self.device.as_mut().and_then(Device::fronts);
                     if let Some(fronts) = &state.legacy {
-                        let current = self.device.as_mut().and_then(Device::fronts);
                         if current.as_ref().is_some_and(|rx| !rx.same_channel(fronts)) {
                             return Err(Reason::Interrupted);
                         }
@@ -600,6 +637,9 @@ impl<C: Connect> Worker<C> {
                                 _ => return Err(Reason::Interrupted),
                             }
                         }
+                    } else if current.is_some() {
+                        // A new latest-only channel cannot account for earlier changes.
+                        return Err(Reason::Interrupted);
                     }
                 }
             }

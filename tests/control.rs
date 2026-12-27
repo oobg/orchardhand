@@ -12904,3 +12904,190 @@ async fn a_first_publication_and_a_new_channel_are_different_at_return() {
         assert!(held_keys(&phone).is_empty());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_late_receiver_cannot_cover_the_start_of_the_text() {
+    for front in [Front::Home, here_front()] {
+        let phone = phone();
+        at(&phone).elements = field();
+        let control = start(&phone);
+        let job = tokio::spawn(async move { control.type_text(typing(&"가나".repeat(12))).await });
+        while key_downs(&phone).len() < 20 && !job.is_finished() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        let heard = Publisher {
+            latest_only: true,
+            ..Publisher::default()
+        };
+        tell(&heard, front);
+        at(&phone).heard = Some(heard);
+        let report = job.await.unwrap();
+        assert_eq!(report.outcome, Outcome::Unknown);
+        sleep(Duration::from_secs(6)).await;
+        assert_eq!(key_downs(&phone).len(), 20);
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_latest_only_receiver_cannot_authorize_the_first_input() {
+    fn open(p: &mut Phone) {
+        let tx = Publisher {
+            latest_only: true,
+            ..Publisher::default()
+        };
+        tell(&tx, here_front());
+        p.heard = Some(tx);
+    }
+    for stage in ["read", "arm", "permit"] {
+        for mode in ["plain", "clear", "paste", "submit", "replace"] {
+            let p = phone();
+            at(&p).elements = field();
+            let mut req = typing("!");
+            req.submit = mode == "submit";
+            req.clear = mode == "clear";
+            if req.clear || mode == "replace" {
+                at(&p).elements[0].value = Some("old".into());
+            }
+            if mode == "paste" {
+                req.method = Method::Paste;
+            }
+            if stage == "read" {
+                at(&p).during_read = Some(open);
+            }
+            if stage == "arm" {
+                at(&p).at_arm.push_back(open);
+            }
+            let copy = p.clone();
+            let control = start(&p).asking_first(move || {
+                if stage == "permit" {
+                    open(&mut at(&copy));
+                }
+                Ok(())
+            });
+            let report = control.type_text(req).await;
+            sleep(Duration::from_secs(8)).await;
+            assert_eq!(
+                report.outcome,
+                Outcome::NotSent,
+                "{stage} {mode} {:?}",
+                report.reason
+            );
+            assert!(at(&p).events.is_empty(), "{stage} {mode}");
+            assert!(held_keys(&p).is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_receiver_can_interrupt_an_entry_on_its_first_update() {
+    use std::sync::atomic::AtomicUsize;
+
+    fn publish(p: &mut Phone) {
+        tell(p.heard.as_ref().unwrap(), here_front());
+    }
+
+    for (when, action) in [
+        ("read", "paste"),
+        ("arm", "paste"),
+        ("first", "paste"),
+        ("first", "clear"),
+        ("first", "submit"),
+        ("first", "type"),
+        ("second", "paste"),
+        ("second", "clear"),
+    ] {
+        let phone = phone();
+        let mut request = typing("1");
+        request.submit = action == "submit";
+        request.clear = action == "clear";
+        if action == "paste" {
+            request.method = Method::Paste;
+        }
+        {
+            let mut p = at(&phone);
+            p.elements = field();
+            if request.clear {
+                p.elements[0].value = Some("old".into());
+            }
+            p.heard = Some(Publisher {
+                latest_only: true,
+                ..Publisher::default()
+            });
+            match when {
+                "read" => p.during_read = Some(publish),
+                "arm" => p.at_arm.push_back(publish),
+                _ => {}
+            }
+        }
+        let calls = AtomicUsize::new(0);
+        let copy = phone.clone();
+        let control = start(&phone).asking_first(move || {
+            if matches!(
+                (when, calls.fetch_add(1, Ordering::Relaxed)),
+                ("first", 0) | ("second", 1)
+            ) {
+                publish(&mut at(&copy));
+            }
+            Ok(())
+        });
+        let report = control.type_text(request).await;
+        let started = when == "second";
+        assert_eq!(
+            report.outcome,
+            if started {
+                Outcome::Unknown
+            } else {
+                Outcome::NotSent
+            },
+            "{when} {action}"
+        );
+        assert_eq!(report.reason, Some(Reason::Interrupted));
+        sleep(Duration::from_secs(8)).await;
+        assert!(held_keys(&phone).is_empty());
+        let p = at(&phone);
+        assert!(p.heard.as_ref().unwrap().borrow().is_some());
+        match (when, action) {
+            ("second", "paste") => assert_eq!(p.events, [Event::Paste]),
+            ("second", "clear") => assert_eq!(
+                p.events,
+                [
+                    Event::Key(keys::LEFT_COMMAND, true),
+                    Event::Key(keys::LEFT_COMMAND, false)
+                ]
+            ),
+            _ => assert!(p.events.is_empty()),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_verified_receiver_or_continuous_history_supports_repeated_entries() {
+    for latest_only in [true, false] {
+        let phone = phone();
+        let receiver = Publisher {
+            latest_only,
+            ..Publisher::default()
+        };
+        tell(&receiver, here_front());
+        at(&phone).heard = Some(receiver);
+        let control = start(&phone);
+        for _ in 0..3 {
+            {
+                let mut p = at(&phone);
+                p.elements = field();
+                p.field_after_keys = Some("!".into());
+                p.at_arm
+                    .push_back(|p| tell(p.heard.as_ref().unwrap(), here_front()));
+            }
+            let before = key_downs(&phone).len();
+            let report = control.type_text(typing("!")).await;
+            assert_eq!(report.outcome, Outcome::Sent);
+            assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+            assert!(at(&phone).at_arm.is_empty());
+            sleep(Duration::from_secs(8)).await;
+            assert_eq!(key_downs(&phone).len(), before + 2);
+            assert!(held_keys(&phone).is_empty());
+        }
+    }
+}

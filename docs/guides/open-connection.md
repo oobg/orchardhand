@@ -79,3 +79,16 @@ numbers and what is still assumed.
 
 With Developer Mode off, an iPhone does not say which app is in front. The module then refuses every touch, key and
 text. Turn Developer Mode on again.
+
+## Foreground updates during typing
+
+For Rust devices, start `Device::fronts` before typing. Publish the verified
+foreground and keep the same channel. Preserve `since` while the app stays
+in front. A late channel or the first update on an empty channel can stop
+even a valid entry. A latest value can hide a switch and return. For history,
+keep a separate `FrontLog` per source, record every change including returns,
+and expose it through `front_revision`.
+
+After a stop, wait for pending keys and check the app, field, selection and
+text. Enter only what is missing. The clipboard may already have changed.
+Check `Typed::returned` and the submission state before pressing Return.
