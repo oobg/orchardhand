@@ -165,6 +165,7 @@ pub struct Batched {
     pub of: usize,
     /// `None` when all of them were done.
     pub stopped: Option<Stopped>,
+    pub stopped_tap: Option<crate::control::StoppedTap>,
     pub detail: Option<String>,
     /// The steps that asked for a picture, counted from 0.
     pub pictures: Vec<(usize, Vec<u8>)>,
@@ -191,6 +192,22 @@ pub struct Stopped {
 }
 
 impl Batched {
+    /// The final view was optional. If requested, it must still show this app.
+    pub(super) fn shows_result(&self, then: &Then, app: &str) -> bool {
+        match then {
+            Then::Nothing => true,
+            Then::Picture => self
+                .view
+                .as_ref()
+                .is_some_and(|view| !view.png.is_empty() && view.app.as_deref() == Some(app)),
+            Then::Text => self.text.as_ref().is_some_and(|text| {
+                text.is_complete && !text.text.trim().is_empty() && text.app.as_deref() == Some(app)
+            }),
+            // A choice list is deliberately only part of the screen.
+            Then::Choices(_) => false,
+        }
+    }
+
     pub fn failed(of: usize, sent: bool, why: String) -> Self {
         let outcome = if sent {
             Outcome::Unknown
@@ -210,6 +227,7 @@ impl Batched {
                 more: 0,
                 why,
             }),
+            stopped_tap: None,
             detail: None,
             pictures: Vec::new(),
             view: None,
@@ -350,8 +368,9 @@ struct Counts {
     begun: usize,
     done: usize,
     left_out: Vec<usize>,
-    /// A step came again, so something was sent.
-    again: bool,
+    /// Only completed rounds. The interrupted round contributes no count.
+    rounds: Vec<(usize, u32)>,
+    last_sent_tap: Option<usize>,
     /// How the step ended that was not done.
     failed: Option<Outcome>,
     /// When each step began that has not ended, and how long it took.
@@ -359,6 +378,18 @@ struct Counts {
 }
 
 impl Counts {
+    fn completed(&mut self, step: usize, rounds: u32) {
+        match self.rounds.last_mut() {
+            Some((at, count)) if *at == step => *count = rounds,
+            _ => self.rounds.push((step, rounds)),
+        }
+        self.done = step;
+        self.begun = step;
+        self.left_out.retain(|&i| i < step);
+        self.failed = None;
+        self.last_sent_tap = None;
+    }
+
     fn time(&mut self, step: usize) -> &mut (Option<Instant>, Option<Duration>) {
         if self.times.len() <= step {
             self.times.resize(step + 1, (None, None));
@@ -384,8 +415,11 @@ impl Progress {
 
     /// The answer when the server ended the batch.
     pub fn cut(&self, steps: &[Move], why: String) -> Batched {
-        let took = self.took(steps.len());
+        // Take one snapshot even if the original request is still winding down.
         let counts = self.counts();
+        let took = (0..steps.len())
+            .map(|i| counts.times.get(i).and_then(|time| time.1))
+            .collect();
         let (done, begun) = (counts.done, counts.begun);
         let open = steps.get(done..begun).unwrap_or_default();
         let outcome = counts.failed.unwrap_or(if open.iter().any(Move::is_input) {
@@ -399,13 +433,30 @@ impl Progress {
             more: open.len().saturating_sub(1),
             why: why.clone(),
         };
+        let stopped_tap = if outcome == Outcome::Unknown
+            && matches!(
+                steps.get(done),
+                Some(Move::Tap { .. } | Move::TapNamed { .. })
+            ) {
+            Some(crate::control::StoppedTap {
+                // A later complete tap in the same quick row also proves this one.
+                sent: counts
+                    .last_sent_tap
+                    .is_some_and(|step| step >= done && step < begun),
+                screen: None,
+            })
+        } else {
+            None
+        };
         Batched {
             outcome: overall(
                 steps,
                 done,
-                (&counts.left_out, counts.again),
+                (&counts.left_out, !counts.rounds.is_empty()),
                 Some(&stopped),
             ),
+            rounds: counts.rounds.clone(),
+            stopped_tap,
             done,
             left_out: counts.left_out.clone(),
             took,
@@ -469,10 +520,6 @@ impl Gate for Guard {
             }
             self.check(&next)?;
             let mut counts = self.progress.counts();
-            if next.step < counts.done {
-                counts.done = next.step;
-                counts.again = true;
-            }
             counts.begun = next.step + 1;
             Ok(())
         })
@@ -484,6 +531,14 @@ impl Gate for Guard {
             return Ok(());
         };
         check_link(&*self.access, &launch.app, link).map(|_| ())
+    }
+
+    fn round_completed(&self, step: usize, rounds: u32) {
+        self.progress.counts().completed(step, rounds);
+    }
+
+    fn tap_sent(&self, step: usize) {
+        self.progress.counts().last_sent_tap = Some(step);
     }
 
     fn after(&self, step: usize, report: &Report) {
@@ -877,6 +932,7 @@ impl Hands<'_> {
             rounds: std::mem::take(&mut report.rounds),
             of: steps.len(),
             stopped,
+            stopped_tap: report.stopped_tap.take(),
             detail: match (run.held.get(), report.added_to()) {
                 (true, _) => Some(HELD.to_owned()),
                 (false, Some(step)) => Some(format!("Step {}: {}", step + 1, Reason::TextAdded)),
@@ -914,6 +970,11 @@ impl Hands<'_> {
         // Also when nothing had to be done.
         let is_worth_a_look = batched.outcome != Outcome::NotSent || batched.stopped.is_none();
         let may_look = self.access.permit(run.caller, Need::Look).is_ok();
+        if let Some(tap) = &mut batched.stopped_tap
+            && (!may_look || is_locking || self.may_be_in_switcher())
+        {
+            tap.screen = None;
+        }
         for (i, step) in report.done.iter_mut().enumerate() {
             if steps.get(i) == Some(&Move::Picture)
                 && let Some(shot) = step.capture.take()
@@ -1064,5 +1125,52 @@ impl Hands<'_> {
             Move::Wrong => stand_in(step),
         };
         Ok((step, None))
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn cutting_a_round_keeps_only_complete_taps_from_that_round() {
+        let steps = [
+            Move::Until {
+                wanted: Named::only("End".into(), None),
+                at_most: Duration::from_secs(5),
+                times: 3,
+                body: 1,
+            },
+            Move::TapNamed {
+                name: "private label".into(),
+                kind: None,
+                press: Press::Once,
+            },
+            Move::Home,
+        ];
+        let progress = Progress::default();
+        for rounds in [1, 2] {
+            {
+                let mut counts = progress.counts();
+                counts.last_sent_tap = Some(1);
+                counts.completed(0, rounds);
+                counts.done = 1;
+                counts.begun = 2;
+            }
+            for sent in [false, true] {
+                if sent {
+                    progress.counts().last_sent_tap = Some(1);
+                }
+                let cut = progress.cut(&steps, "stopped".into());
+                assert_eq!(cut.outcome, Outcome::Unknown);
+                assert_eq!(cut.rounds, [(0, rounds)]);
+                let stopped = cut.stopped.unwrap();
+                assert_eq!((stopped.step, stopped.more), (1, 0));
+                let tap = cut.stopped_tap.unwrap();
+                assert_eq!(tap.sent, sent);
+                assert!(tap.screen.is_none());
+                assert!(cut.view.is_none() && cut.text.is_none() && cut.pictures.is_empty());
+            }
+        }
     }
 }

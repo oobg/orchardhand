@@ -368,11 +368,18 @@ impl<C: Connect> Worker<C> {
             if let Some(turns) = run.turns.as_mut().filter(|turns| turns.end == i) {
                 // Look again. Each step only has one track.
                 turns.rounds += 1;
+                if let Some(gate) = &batch.gate {
+                    gate.round_completed(turns.at, turns.rounds);
+                }
                 turns.last = report.done.split_off(turns.at + 1);
                 report.done.pop();
                 let tracks = self.tracks.steps.iter_mut();
                 let again = tracks.take(turns.end).skip(turns.at);
                 again.for_each(|track| *track = None);
+                self.tracks.last_sent_tap = None;
+                if let Some(watch) = &mut self.batch_watch {
+                    watch.last_clear = None;
+                }
                 i = turns.at;
             }
             if i >= count {
@@ -404,6 +411,7 @@ impl<C: Connect> Worker<C> {
             run.at = i;
             let mut step = batch.steps[i].clone();
             self.start_input();
+            self.tracks.current = i;
             self.track = self.tracks.steps.get(i).cloned().flatten();
             let result = Box::pin(async {
                 if let Some(gate) = &batch.gate {
@@ -474,6 +482,20 @@ impl<C: Connect> Worker<C> {
         if let Some(turns) = run.turns.take().filter(|turns| turns.rounds > 0) {
             report.rounds.push((turns.at, turns.rounds));
         }
+        if let Some(stop) = &report.stopped
+            && stop.report.outcome == Outcome::Unknown
+            && matches!(
+                batch.steps.get(stop.step),
+                Some(Step::Tap { .. } | Step::TapRead { .. })
+            )
+        {
+            // A later completed quick tap also proves that the first open tap
+            // went out. Neither proves what happened in the app.
+            report.stopped_tap = Some(crate::control::StoppedTap {
+                sent: self.tracks.last_sent_tap.is_some_and(|i| i >= stop.step),
+                screen: None,
+            });
+        }
         self.end_tracks(&mut report, began, run.sent).await;
         let submission_stopped = report.stopped.as_ref().is_some_and(|stop| {
             matches!(
@@ -489,10 +511,26 @@ impl<C: Connect> Worker<C> {
                 .and_then(|stop| stop.report.front.clone());
             report.not_shown = batch.show.then_some(Reason::Interrupted);
         } else if batch.show {
+            // Keep every direct answer while preparing this view. A later
+            // reading of the expected app cannot undo an earlier departure.
+            let answers = report.stopped_tap.as_ref().map(|_| {
+                let log = Arc::new(crate::control::FrontLog::default());
+                self.direct_answers = Arc::downgrade(&log);
+                log
+            });
             if let Err(reason) = self.show_now(&mut report, run.sent).await {
                 report.screen = None;
                 report.capture = None;
                 report.not_shown = Some(self.why(reason));
+            }
+            if let Some(answers) = answers {
+                let seen = answers.revision();
+                if seen.different != 0
+                    || seen.doubts != 0
+                    || seen.last.as_deref() != report.front.as_ref()
+                {
+                    self.batch_watch = None;
+                }
             }
         } else {
             let last = match &report.stopped {
@@ -531,6 +569,25 @@ impl<C: Connect> Worker<C> {
                 Self::hide_step(step);
             }
         }
+        if let Some(tap) = &mut report.stopped_tap
+            && let Some(stop) = &report.stopped
+            && stop.more_sent == 0
+            && self.batch_watch.as_ref().and_then(|watch| watch.last_clear) == Some(stop.step)
+            && matches!(
+                stop.report.reason,
+                Some(Reason::Phone(Fault::Slow | Fault::Failed(_)))
+            )
+            && !self.protected_seen
+            && self.held.is_empty()
+            && !self.submission_batch
+            && self.switcher.is_none()
+            && self.unwanted().is_none()
+            && !batch.halt.is_set()
+            && report.not_shown.is_none()
+        {
+            tap.screen = self.tap_screen(run.expect.as_ref(), report.front.as_ref());
+        }
+        self.batch_watch = None;
         self.touched = run.sent;
         let _ = tx.send(report);
     }
@@ -635,12 +692,67 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    // Only use live local streams. The batch-wide change may belong to an earlier
+    // step. Allow for late foreground news without waiting or asking the phone.
+    fn tap_screen(
+        &mut self,
+        expect: Option<&Expect>,
+        after: Option<&Front>,
+    ) -> Option<(Front, Change)> {
+        let down = (*self.last_down.borrow())?;
+        let watch = self.batch_watch.as_ref()?;
+        let changes = self.device.as_mut()?.changes()?;
+        if !changes.same_channel(&watch.changes) || changes.has_changed().is_err() {
+            return None;
+        }
+        let scene = *changes.borrow();
+        if !scene.is_still || self.is_flickering() {
+            return None;
+        }
+        let (change, through) = match scene.changed {
+            Some(at) if at >= down + self.soonest() => (Change::Changed, at),
+            Some(at) if at >= down => return None,
+            _ => (Change::Same, down + self.limits.change),
+        };
+        // The channel may stay open after the receiver stops. Require frames
+        // on both sides of this gesture, including after release.
+        let (since, last) = self.device.as_ref()?.video_span()?;
+        let up = self.last_up?;
+        if since >= down || up < down || last <= up || last < through {
+            return None;
+        }
+        // A final picture can identify the app at one instant. It cannot
+        // rule out a switch before release whose notice is still in flight.
+        let through = through.max(up);
+        let (known, began) = self.told_from.as_ref()?;
+        let fronts = self.device.as_mut()?.fronts()?;
+        if *began > down || !fronts.same_channel(known) || fronts.has_changed().is_err() {
+            return None;
+        }
+        let news = fronts.borrow().clone()?;
+        if news.asked.elapsed() > self.limits.unseen
+            || !matches!(news.front, Front::App(_))
+            || !is_expected(&news.front, expect?)
+            || news.since > down
+            || news.moving_since.is_some()
+            || news.asked < through + self.limits.news
+            || after.is_some_and(|front| front != &news.front)
+        {
+            return None;
+        }
+        self.allowed(&news.front).ok()?;
+        Some((news.front, change))
+    }
+
     /// Whether the screen changed since the first tap, waiting for it if needed.
     async fn batch_change(&mut self) -> Change {
-        let Some((mut changes, first, was_still)) = self.batch_watch.take() else {
+        let soonest = self.soonest();
+        let Some(watch) = self.batch_watch.as_mut() else {
             return Change::NotCompared;
         };
-        let first = first + self.soonest();
+        let first = watch.first + soonest;
+        let was_still = watch.was_still;
+        let changes = &mut watch.changes;
         let last = self.last_down.borrow().unwrap_or(first);
         let left = (last + self.limits.change).saturating_duration_since(Instant::now());
         let over = over(self.turn.clone(), self.closing.clone());
@@ -1514,6 +1626,11 @@ impl<C: Connect> Worker<C> {
         }
         if report.screen.is_none() && report.capture.is_none() {
             let (front, _) = self.front_now().await.map_err(Reason::Phone)?;
+            if report.stopped_tap.is_some()
+                && let Some(log) = self.direct_answers.upgrade()
+            {
+                log.record(&front);
+            }
             report.front = Some(front.clone());
             if front == Front::Locked {
                 return Err(Reason::OutdatedPicture(front));
@@ -1522,8 +1639,12 @@ impl<C: Connect> Worker<C> {
             // Whatever ended the batch, there is time for one look.
             self.halt = Halt::default();
             self.deadline = Instant::now() + self.limits.settle;
-            match self.read_settled(true).await {
-                Some((screen, _)) if self.is_certain(&screen) => {
+            let comparing = report.stopped_tap.is_some();
+            match self.read_settled(true, comparing).await {
+                Some((screen, settled)) if self.is_certain(&screen) => {
+                    if comparing && settled != Some(true) {
+                        self.batch_watch = None;
+                    }
                     report.front = Some(screen.front.clone());
                     report.screen = Some(screen);
                 }

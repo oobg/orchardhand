@@ -2748,6 +2748,31 @@ fn batch(steps: Vec<Move>) -> Request {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_uncertain_run_names_the_step_without_repeating_it() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    phone.at().breaks = true;
+    let answer = ask(
+        &mut session,
+        batch(vec![name_step("Save", None), open_step(APP)]),
+    )
+    .await;
+    assert_eq!(answer.outcome, Ending::Unknown);
+    assert_eq!(answer.done, Some(0));
+    let json = serde_json::to_value(&answer).unwrap();
+    assert_eq!(json["recovery"]["step"], 1);
+    assert_eq!(json["recovery"]["delivery"], "uncertain");
+    assert_eq!(json["recovery"]["screen"], "not_compared");
+    let advice = json["recovery"]["advice"].as_str().unwrap();
+    assert!(advice.contains("Do not replay"));
+    assert!(!json["recovery"].to_string().contains("Save"));
+    assert!(phone.at().launched.is_empty());
+    let again = ask(&mut session, batch(vec![name_step("Save", None)])).await;
+    assert_refused(&again, "look_first");
+    assert!(again.recovery.is_none());
+}
+
 fn check_of(steps: Vec<Move>) -> Request {
     Request::CheckRun {
         steps,

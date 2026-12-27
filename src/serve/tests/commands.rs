@@ -423,7 +423,9 @@ async fn a_command_gets_the_same_answer_through_the_server() {
         (Front::Hidden, secret(), false),
         (Front::Locked, secret(), false),
     ];
-    let compared = states.map(|(front, tree, is_tapped)| async move {
+    // Let join_all collect the futures without first putting all six on the stack.
+    let cases = states.into_iter();
+    let compared = cases.map(|(front, tree, is_tapped)| async move {
         let phones = [Fake::default(), Fake::default()];
         for phone in &phones {
             phone.shows(tree.clone());

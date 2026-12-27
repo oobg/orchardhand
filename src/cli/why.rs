@@ -174,6 +174,12 @@ whys! { ALL:
 // What a command says about the iPhone. These are made in other files, and a test looks for
 // the English there.
 whys! { ANSWERS:
+    PHONE_TIMEOUT
+        "the iPhone did not answer in time"
+        "아이폰이 제시간에 응답하지 않았습니다.";
+    SECOND_TAP_HELD
+        "The second tap was held back. With not_sent, neither tap went out. With unknown, only the first tap went out. Check its result on the iPhone."
+        "두 번째 탭을 보류했습니다. not_sent이면 두 번 모두 보내지 않았습니다. unknown이면 첫 번째 탭만 보냈습니다. 아이폰에서 결과를 확인하세요.";
     CHECK_NOT_LOOKED
         "the screen was not looked at, because the steps would end before this one"
         "그 전에 끝나게 되어 있어서 화면을 보지 않았습니다.";

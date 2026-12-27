@@ -891,6 +891,8 @@ struct BatchReport {
     /// The step that ended the batch early.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<StoppedStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<crate::cli::answer::Recovery>,
     /// What you still have to check, or that the screen looks the same as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
@@ -1973,6 +1975,15 @@ fn batch_report(batch: Batched, reason: Option<BatchReason>, time: Times) -> Cal
                 })
                 .collect()
         },
+        recovery: batch
+            .stopped
+            .as_ref()
+            .filter(|stop| stop.outcome == control::Outcome::Unknown)
+            .map(|stop| crate::cli::answer::Recovery::new(
+                stop.step,
+                stop.more,
+                batch.stopped_tap.as_ref()
+            )),
         stopped: batch.stopped.map(|stopped| StoppedStep {
             step: stopped.step + 1,
             outcome: stopped.outcome.into(),

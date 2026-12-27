@@ -648,6 +648,10 @@ impl<D: Device> Device for Watched<D> {
         is_gone
     }
 
+    fn video_span(&self) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
+        self.inner.video_span()
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
     }

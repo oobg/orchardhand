@@ -315,6 +315,11 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Start and latest frame of the current uninterrupted video stream.
+    /// Only local evidence counts. A retained scene alone cannot establish this.
+    fn video_span(&self) -> Option<(Instant, Instant)> {
+        None
+    }
     /// Something small on the screen moves all the time, so [`Device::changes`] may
     /// miss another small change. Then a still screen alone never shows that the
     /// same app is in front. A device around another one has to pass this on.
@@ -1705,6 +1710,14 @@ pub trait Gate: fmt::Debug + Send + Sync {
         Ok(())
     }
 
+    /// A whole round has finished. Only the loop index and completed count
+    /// are known. The following round has not sent anything yet.
+    fn round_completed(&self, _step: usize, _rounds: u32) {}
+
+    /// All touches of this tap went out, before checking the result.
+    /// Like `after`, return immediately. No target or screen accompanies it.
+    fn tap_sent(&self, _step: usize) {}
+
     /// Told how each step ended, also a refused one and also when the caller has
     /// left. For taps in quick succession this comes after later ones have begun.
     /// The steps of a [`Step::Until`] can come again, and once more when it is over.
@@ -1758,6 +1771,8 @@ pub struct BatchReport {
     pub rounds: Vec<(usize, u32)>,
     /// `None` when every step was done.
     pub stopped: Option<Stopped>,
+    /// Only for an uncertain tap. Its delivery and the screen are independent.
+    pub stopped_tap: Option<StoppedTap>,
     /// Whether the screen stream showed a change since the first tap of the batch.
     /// [`Change::NotCompared`] when nobody could tell.
     pub change: Change,
@@ -1772,6 +1787,14 @@ pub struct BatchReport {
     /// Why there is neither `screen` nor `capture`, although [`Batch::show`] asked
     /// for one. The steps may still have worked.
     pub not_shown: Option<Reason>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoppedTap {
+    /// True only when the whole gesture went out. The app may have ignored it.
+    pub sent: bool,
+    /// Only the interval of this tap, with a known app at both ends.
+    pub screen: Option<(Front, Change)>,
 }
 
 impl BatchReport {
@@ -1954,6 +1977,10 @@ struct Tracks {
     batch: Option<Arc<Track>>,
     /// One for each step that is a tap.
     steps: Vec<Option<Arc<Track>>>,
+    /// Event tracks are used up by the first round. Delivery is per round.
+    current: usize,
+    last_sent_tap: Option<usize>,
+    gate: Option<Arc<dyn Gate>>,
 }
 
 /// Says why not.
@@ -2608,7 +2635,9 @@ impl Control {
         });
         Tracks {
             batch: whole,
+            gate: batch.gate.clone(),
             steps: steps.collect(),
+            ..Tracks::default()
         }
     }
 
@@ -2632,6 +2661,7 @@ impl Control {
         let tracks = Tracks {
             batch: Some(batch),
             steps: (0..most).map(|_| tap()).collect(),
+            ..Tracks::default()
         };
         let pick = Box::new(pick);
         self.ask(|tx| Ask::TapRow(row, pick, tracks, tx))
@@ -2745,6 +2775,7 @@ fn batch_begun(input: Option<u64>) -> BatchReport {
         done: Vec::new(),
         rounds: Vec::new(),
         stopped: None,
+        stopped_tap: None,
         change: Change::NotCompared,
         front: None,
         screen: None,

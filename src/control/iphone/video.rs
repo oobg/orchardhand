@@ -30,7 +30,9 @@ const DRIFT: f64 = 1e-4;
 /// timestamp is not what it should be, or the reports are not that fast yet.
 const TOO_SOON: f64 = 0.25;
 /// How long to wait for a packet that others have overtaken.
-const OVERTAKEN: Duration = Duration::from_millis(100);
+pub(super) const OVERTAKEN: Duration = Duration::from_millis(100);
+/// Equivalent upper bound on the sender clock, when its rate is confirmed.
+pub(super) const MAX_FRAME_TICKS: i32 = TICKS as i32 * OVERTAKEN.as_millis() as i32 / 1000;
 const MOST_PACKETS: usize = 2048;
 const MOST_BYTES: usize = 8 << 20;
 /// Between two requests for a key frame. It doubles while none comes.
@@ -51,6 +53,11 @@ pub struct Reel {
     /// Who asks, see [`crate::media::Stream::id`].
     id: u32,
     clock: Clock,
+    /// Earliest possible start of this session, before any packets could queue.
+    pub(super) requested: Option<Instant>,
+    /// Local interval with a usable sender clock. The end is bounded by
+    /// the latest corroborating sender report, never just arrival time.
+    pub(super) dated: Option<(Instant, Instant)>,
     parameters: Parameters,
     order: Order,
     frame: Option<Frame>,
@@ -71,6 +78,8 @@ impl Reel {
             film,
             id,
             clock: Clock::default(),
+            requested: None,
+            dated: None,
             parameters: Parameters::default(),
             order: Order::default(),
             frame: None,
@@ -91,15 +100,30 @@ impl Reel {
             let report = Report::parse(datagram)?;
             if self.sender == Some(report.sender) {
                 self.clock.compare(report, now);
+                if self.clock.span.is_zero() {
+                    self.dated = None;
+                }
             }
             return None;
         }
         let packet = RtpPacket::parse(datagram).filter(|p| p.payload_type == VIDEO)?;
         if self.sender.replace(packet.ssrc) != Some(packet.ssrc) {
             self.clock = Clock::default();
+            self.dated = None;
             self.starts_anew();
         }
         let made = self.clock.made(packet.timestamp, now);
+        self.dated = made.and_then(|estimate| {
+            let end = self.clock.through(self.requested?, packet.timestamp)?;
+            if end > estimate {
+                return None;
+            }
+            let since = self
+                .dated
+                .filter(|&(_, last)| end >= last)
+                .map_or(now, |(at, _)| at);
+            Some((since, end))
+        });
         // Also when the frame around them is not whole, like the very first one. They may
         // come only once.
         self.parameters.note(packet.payload);
@@ -119,16 +143,23 @@ impl Reel {
             payload: packet.payload.to_vec(),
         };
         if !self.order.put(packet.sequence_number, piece, now) {
+            self.dated = None;
             self.starts_anew();
         }
         while let Some(next) = self.order.next(now) {
             match next {
                 Next::Lost => {
+                    self.dated = None;
                     self.breaks();
                     self.frame = None;
                 }
                 Next::Piece(piece) => self.add(piece),
             }
+        }
+        // A missing packet is a gap even when the input quiet period
+        // or the request backoff prevents asking for a key frame.
+        if self.order.missing.is_some() || self.is_broken {
+            self.dated = None;
         }
         if may_ask {
             self.request(packet.ssrc, now)
@@ -175,6 +206,7 @@ impl Reel {
 
     fn finish(&mut self, frame: Frame) {
         if !frame.is_whole || frame.open.is_some() {
+            self.dated = None;
             self.breaks();
             return;
         }
@@ -276,6 +308,8 @@ struct Clock {
     /// When two reports last agreed that the ticks are what they should be, and when the
     /// second one was made.
     confirmed: Option<(Instant, Instant)>,
+    /// Time covered by consecutive reports, for tap recovery only.
+    span: Duration,
 }
 
 impl Clock {
@@ -306,6 +340,8 @@ impl Clock {
             return;
         }
         self.report = Some((report, now));
+        // An inconsistent pair must break coverage even if playback can continue.
+        let previous = std::mem::take(&mut self.span);
         // The clock was set back, or one report overtook another.
         if seconds < 0.0 {
             return;
@@ -326,6 +362,23 @@ impl Clock {
         let late = Duration::try_from_secs_f64(delay - known).ok();
         let made = late.and_then(|late| now.checked_sub(late));
         self.confirmed = made.map(|made| (now, made));
+        if made.is_some() && now - came < CONFIRMED {
+            // Count only time supported by both sender clocks. Allow for drift.
+            let reported = parts as f64 / (f64::from(u32::MAX) + 1.0);
+            let elapsed = reported.min(f64::from(ticks) / TICKS);
+            self.span = previous + Duration::from_secs_f64(elapsed / (1.0 + DRIFT));
+        }
+    }
+
+    /// Video and reports can share the same delay. Even the quickest arrival
+    /// cannot date a frame for recovery. Start at the request and advance only
+    /// by confirmed sender time, up to a report the frame has actually reached.
+    fn through(&self, requested: Instant, timestamp: u32) -> Option<Instant> {
+        let (report, came) = self.report?;
+        if self.span.is_zero() || timestamp.wrapping_sub(report.timestamp).cast_signed() < 0 {
+            return None;
+        }
+        requested.checked_add(self.span).filter(|end| *end <= came)
     }
 
     fn made(&mut self, timestamp: u32, now: Instant) -> Option<Instant> {
@@ -917,5 +970,17 @@ mod tests {
             sets.note(&set);
         }
         assert_eq!(sets.all().unwrap(), SETS.each_ref().map(|s| &s[..]));
+    }
+
+    #[test]
+    fn a_frame_must_reach_the_report_used_to_date_it() {
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        let now = start + Duration::from_secs(1);
+        clock.compare(report(0, 24), start);
+        clock.compare(report(1000, 24), now);
+        assert!(clock.through(start, 23_999).is_none());
+        let through = clock.through(start, 24_000).unwrap();
+        assert!(through > start && through <= now);
     }
 }

@@ -669,6 +669,17 @@ type "At noon?"
 
 Tapping by name in a run was only tried with a pretend iPhone.
 
+### After an unknown step
+
+**Do not run the file again.** Check the result with `ohand screen` before sending more input.
+For an `unknown` run, `recovery.step` in JSON counts from 1. `more_uncertain` counts later taps that may also
+have arrived. `delivery` is `sent` when the whole tap went out and `uncertain` otherwise.
+
+`recovery.screen` says `changed` or `no_change_seen` only when the existing screen stream and foreground
+updates cover that tap in the same allowed app. Even on a working stream, updates can arrive too late
+to compare. Missing evidence or a withheld view gives `not_compared`. A change can be unrelated, and
+the stream can miss one. Neither result confirms what the app did. Tested only with a simulated iPhone.
+
 ### Check the steps first
 
 ```sh

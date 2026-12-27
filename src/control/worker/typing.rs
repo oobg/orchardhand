@@ -442,7 +442,7 @@ impl<C: Connect> Worker<C> {
     // receiver obtained later might belong to the very first listener.
     pub(super) fn text_start(&mut self) -> Continuity {
         let direct = Arc::new(crate::control::FrontLog::default());
-        self.text_answers = Arc::downgrade(&direct);
+        self.direct_answers = Arc::downgrade(&direct);
         self.text_source(direct)
     }
 

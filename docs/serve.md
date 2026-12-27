@@ -511,6 +511,11 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
   suddenly comes to the front**, also a protected one. When a batch stops between these taps, `done` includes
   the confirmed taps. `stopped` names the first uncertain tap (`unknown`) or, if all sent taps are confirmed,
   the next tap (`not_sent`).
+- After `unknown`, **do not replay the batch**. Check the result on the iPhone first.
+  [`recovery`](cli.md#after-an-unknown-step) separates delivery from screen changes. Without permission to
+  look or when a requested view is withheld, `screen` is `not_compared`. The comparison requests no picture.
+  In `repeat_until_name`, `recovery.step` matches `stopped.step`. Delivery refers only to the interrupted
+  round. The `repeated` list counts completed rounds.
 - If the agent leaves, no further step starts, and it has to take a new screenshot.
 - `tap` with a `name` reads the screen right before, so it also works after a `type`, when points are refused. It needs the
   permission to see the screen. It taps only when exactly one thing fits, and stops the batch at a name that may not be

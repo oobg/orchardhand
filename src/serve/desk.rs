@@ -484,6 +484,9 @@ impl Answer {
             }
             Self::Batch(batch) => {
                 batch.unchanged = None;
+                if let Some(tap) = &mut batch.stopped_tap {
+                    tap.screen = None;
+                }
                 let had_picture = batch.view.is_some() || !batch.pictures.is_empty();
                 has_picture = batch.text.take().is_none() || had_picture;
                 batch.pictures.clear();
@@ -1469,7 +1472,12 @@ fn run_state(answer: &Answer) -> runs::State {
 fn mark_taken(answer: &mut Answer, result: &mut String) {
     match answer {
         Answer::Acted(acted) => acted.taken_over = true,
-        Answer::Batch(batch) => batch.taken_over = true,
+        Answer::Batch(batch) => {
+            batch.taken_over = true;
+            if let Some(tap) = &mut batch.stopped_tap {
+                tap.screen = None;
+            }
+        }
         Answer::Checked(check) => check.taken_over = true,
         _ => {}
     }
@@ -1828,6 +1836,26 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             }
             let known = self.looks.entry(caller.connection.clone()).or_default();
             known.picture = Some(look);
+        }
+        // The whole batch may include earlier taps. It cannot say whether
+        // the interrupted step changed the screen.
+        if let Answer::Batch(batch) = &mut answer
+            && batch.outcome == Outcome::Unknown
+        {
+            batch.unchanged = None;
+        }
+        // A withheld or different final view cannot support a comparison.
+        if let Order::Batch { then, .. } = order
+            && let Answer::Batch(batch) = &mut answer
+            && let Some(tap) = &batch.stopped_tap
+            && let Some((Front::App(app), _)) = &tap.screen
+            && (stopping.get()
+                || !batch.shows_result(then, app)
+                || check_allowed(&*access, caller, Need::Look, takes).is_err()
+                || access.is_protected(app) != Ok(false))
+            && let Some(tap) = &mut batch.stopped_tap
+        {
+            tap.screen = None;
         }
         // The last look at the rules. From here on nothing takes long.
         if answer.shows_anything()
@@ -3829,6 +3857,31 @@ mod tests {
         assert_eq!(phone.looks(), 1, "it was taken");
         assert_eq!(answer.await.unwrap().0, Answer::Failed("taken".into()));
         assert!(worker.captures.is_empty());
+    }
+
+    #[test]
+    fn withholding_a_comparison_keeps_the_delivery_status() {
+        for taken in [false, true] {
+            let mut batch = Batched::failed(1, true, String::new());
+            batch.stopped_tap = Some(crate::control::StoppedTap {
+                sent: true,
+                screen: Some((
+                    Front::App("com.example.app".into()),
+                    crate::control::Change::Changed,
+                )),
+            });
+            let mut answer = Answer::Batch(Box::new(batch));
+            if taken {
+                mark_taken(&mut answer, &mut String::new());
+            } else {
+                answer.hide("no permission");
+            }
+            let Answer::Batch(batch) = answer else {
+                panic!()
+            };
+            let tap = batch.stopped_tap.unwrap();
+            assert!(tap.sent && tap.screen.is_none());
+        }
     }
 
     #[test]

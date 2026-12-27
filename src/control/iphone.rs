@@ -934,11 +934,15 @@ impl IPhone {
             // Input services have to be opened after the stream they rely on.
             self.release().await;
             self.listen();
+            // The first sender report for this session can already be queued
+            // when wait_until_live returns.
+            let requested = Instant::now();
             match Box::pin(media::start(&mut self.adapter, &self.rsd)).await {
                 Ok(mut stream) => {
                     stream.wait_until_live().await;
                     self.stream = Some(LiveStream::keep(
                         stream,
+                        requested,
                         self.film.clone(),
                         self.quiet.subscribe(),
                     ));
@@ -1138,6 +1142,10 @@ impl Device for IPhone {
         self.listener.as_ref()?.heard()
     }
 
+    fn video_span(&self) -> Option<(Instant, Instant)> {
+        self.stream.as_ref()?.video_span()
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.stream.as_ref().map(|s| s.changes.subscribe())
     }
@@ -1230,21 +1238,37 @@ async fn end(stream: Option<LiveStream>, listener: Option<Listener>) {
 /// is closed without that.
 const STREAM_ENDS: Duration = Duration::from_secs(3);
 
+#[derive(Clone, Copy)]
+struct Reception {
+    packet: Instant,
+    video: Option<(Instant, Instant)>,
+    dated: Option<(Instant, Instant)>,
+}
+
 /// Keeps the one screen stream open. It notes when its packets come, and hands the
 /// frames to whoever watches.
 struct LiveStream {
     stop: oneshot::Sender<()>,
-    last_packet: Arc<watch::Sender<Instant>>,
+    reception: Arc<watch::Sender<Reception>>,
     is_flickering: Arc<AtomicBool>,
     changes: Arc<watch::Sender<Scene>>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl LiveStream {
-    fn keep(stream: media::Stream, film: Film, quiet: watch::Receiver<Quiet>) -> Self {
+    fn keep(
+        stream: media::Stream,
+        requested: Instant,
+        film: Film,
+        quiet: watch::Receiver<Quiet>,
+    ) -> Self {
         let (stop, mut stopped) = oneshot::channel();
-        let last_packet = Arc::new(watch::Sender::new(Instant::now()));
-        let seen = last_packet.clone();
+        let reception = Arc::new(watch::Sender::new(Reception {
+            packet: Instant::now(),
+            video: None,
+            dated: None,
+        }));
+        let seen = reception.clone();
         let changes = Arc::new(watch::Sender::new(Scene::default()));
         let changed = changes.clone();
         let is_flickering = Arc::new(AtomicBool::new(false));
@@ -1252,6 +1276,7 @@ impl LiveStream {
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
             let mut reel = Reel::new(film, stream.id);
+            reel.requested = Some(requested);
             loop {
                 tokio::select! {
                     // Also ends when the phone that owns this is dropped.
@@ -1259,7 +1284,7 @@ impl LiveStream {
                     packet = stream.next() => {
                         let Some(packet) = packet else { return };
                         let now = Instant::now();
-                        seen.send_replace(now);
+                        let mut reply = None;
                         if let media::Packet::Video { data, port } = packet {
                             let scene = motion.take(&data, now);
                             // Before the scene, which counts for less then.
@@ -1272,8 +1297,16 @@ impl LiveStream {
                                 if let Some(scene) = motion.asks_for_key(now) {
                                     changed.send_replace(scene);
                                 }
-                                stream.answer(port, request).await;
+                                reply = Some((port, request));
                             }
+                        }
+                        seen.send_replace(Reception {
+                            packet: now,
+                            video: motion.video_span,
+                            dated: reel.dated,
+                        });
+                        if let Some((port, request)) = reply {
+                            stream.answer(port, request).await;
                         }
                     }
                 }
@@ -1282,7 +1315,7 @@ impl LiveStream {
         });
         Self {
             stop,
-            last_packet,
+            reception,
             changes,
             is_flickering,
             task,
@@ -1290,7 +1323,16 @@ impl LiveStream {
     }
 
     fn is_live(&self) -> bool {
-        !self.task.is_finished() && self.last_packet.borrow().elapsed() < STREAM_TIMEOUT
+        !self.task.is_finished() && self.reception.borrow().packet.elapsed() < STREAM_TIMEOUT
+    }
+
+    fn video_span(&self) -> Option<(Instant, Instant)> {
+        let seen = *self.reception.borrow();
+        let (began, received) = seen.video?;
+        let (known, made) = seen.dated?;
+        let (since, through) = (began.max(known), received.min(made));
+        (self.is_live() && received.elapsed() < motion::VIDEO_GAP && through > since)
+            .then_some((since, through))
     }
 
     async fn stop(self) {

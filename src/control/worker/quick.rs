@@ -174,6 +174,7 @@ impl<C: Connect> Worker<C> {
         report: &mut BatchReport,
     ) -> Result<(), Reason> {
         self.touched = false;
+        self.tracks.current = i;
         self.track = self.tracks.steps.get(i).cloned().flatten();
         if let Some(gate) = batch.gate.clone() {
             self.pass(gate.as_ref(), i, &mut batch.steps[i], run)
@@ -239,7 +240,7 @@ impl<C: Connect> Worker<C> {
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));
         }
-        let watched = self.watch();
+        let watched = self.watch(before.as_ref());
         if let Err(reason) = self
             .gesture(&watch.expect, &[(point, self.limits.tap_hold)])
             .await
@@ -464,7 +465,7 @@ impl<C: Connect> Worker<C> {
             if let Some(track) = &self.track {
                 track.begin(Some(&expect), Some(point));
             }
-            let watched = self.watch();
+            let watched = self.watch(before);
             self.gesture(&expect, &[(point, self.limits.tap_hold)])
                 .await?;
             self.follow(watched, None);
