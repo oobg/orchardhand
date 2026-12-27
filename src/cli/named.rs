@@ -5,6 +5,7 @@ use std::{net::IpAddr, path::Path};
 
 use super::{
     question, saved,
+    setup::{unnamed, words::Language},
     terminal::Terminal,
     way::{self, Iphone, Tailnet},
 };
@@ -36,7 +37,7 @@ async fn look_up(name: &str) -> Result<IpAddr> {
                     .into(),
             ));
         }
-        Tailnet::Unknown => {
+        Tailnet::Unknown | Tailnet::Unclear => {
             return Err(Error::Invalid(
                 "Tailscale on this computer does not answer, so the name cannot be looked up. \
                  Give the iPhone's address"
@@ -46,7 +47,7 @@ async fn look_up(name: &str) -> Result<IpAddr> {
     };
     let terminal = Terminal::new();
     match &with_name(&iphones, name)[..] {
-        [] => Err(Error::Invalid(nobody(&iphones, name))),
+        [] => Err(Error::Invalid(nobody(&iphones, name, terminal.language()))),
         [only] => Ok(only.address),
         several if terminal.is_there() => choose(&saved::folder()?, &terminal, several).await,
         several => Err(Error::Invalid(format!(
@@ -64,8 +65,15 @@ fn with_name<'a>(iphones: &'a [Iphone], name: &str) -> Vec<&'a Iphone> {
     iphones.iter().filter(has_it).collect()
 }
 
-fn nobody(iphones: &[Iphone], name: &str) -> String {
+fn nobody(iphones: &[Iphone], name: &str, language: Language) -> String {
     let own = iphones.iter().filter(|iphone| iphone.is_own);
+    // An unnamed phone has its address in the name field. Keep it out of errors.
+    if own.clone().any(unnamed) {
+        return match language {
+            Language::English => "No iPhone matches that name. Some have no name. Use the address shown in Tailscale with `ohand use`.",
+            Language::Korean => "그 이름의 아이폰을 찾지 못했습니다. 이름이 없는 아이폰이 있습니다. Tailscale에 표시된 주소를 `ohand use`에 입력하세요.",
+        }.into();
+    }
     let own: Vec<_> = own.map(|iphone| iphone.name.as_str()).collect();
     let there = match &own[..] {
         [] => "None of yours is in Tailscale".to_owned(),
@@ -150,13 +158,31 @@ mod tests {
         );
         assert_eq!(ends("phone-1"), [all[3].address]);
         assert!(ends("phon").is_empty());
-        let said = nobody(&all[2..], "x");
+        let said = nobody(&all[2..], "x", Language::English);
         assert!(said.ends_with("Yours are: phone-1"), "{said}");
+    }
+
+    #[test]
+    fn a_name_error_omits_unnamed_addresses_in_both_languages() {
+        let mut phone = iphone("", 1, true, true);
+        let address = phone.address.to_string();
+        for name in ["", &address] {
+            phone.name = name.into();
+            let all = [phone.clone(), iphone("other", 2, false, true)];
+            for language in [Language::English, Language::Korean] {
+                let message = nobody(&all, "absent", language);
+                assert!(message.contains("ohand use"));
+                assert!(message.contains(match language {
+                    Language::English => "Some have no name",
+                    Language::Korean => "이름이 없는",
+                }));
+                assert!(!message.contains(&address));
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn tells_of_the_question_while_waiting_for_a_number() {
-        use crate::cli::setup::words::Language;
         use std::{fs, time::Duration};
         use tokio::{sync::mpsc, time::timeout};
 

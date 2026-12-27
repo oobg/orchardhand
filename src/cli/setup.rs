@@ -453,6 +453,13 @@ impl<W: World> Flow<'_, W> {
         let iphones = match (tailnet, &saved) {
             (Tailnet::On(iphones), _) => iphones,
             (Tailnet::Off, _) => return todo(Line::TailscaleOff, Watch::Tailnet),
+            (Tailnet::Unclear, _) => {
+                return Err(Stop::End(if asked || saved.is_some() {
+                    Line::ChoicesChanged.into()
+                } else {
+                    Line::TailscaleMissing.into()
+                }));
+            }
             // It can still work, for example when only the command is missing.
             (Tailnet::Unknown, Some(address)) if !asked => {
                 self.unnamed()?;
@@ -982,7 +989,7 @@ fn names(online: &[&Iphone]) -> String {
 }
 
 // An absent name is represented by the address in the Tailscale list.
-fn unnamed(iphone: &Iphone) -> bool {
+pub(super) fn unnamed(iphone: &Iphone) -> bool {
     iphone.name.is_empty() || iphone.name.parse::<IpAddr>().is_ok()
 }
 

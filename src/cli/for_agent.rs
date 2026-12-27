@@ -165,6 +165,10 @@ async fn find(world: &impl World, wanted: Option<&str>) -> Option<IpAddr> {
     let mut now = None;
     loop {
         let missing = match world.tailnet().await {
+            Tailnet::Unclear => {
+                world.say(&Line::ChoicesChanged.into());
+                return None;
+            }
             Tailnet::Unknown => Line::TailscaleMissing,
             Tailnet::Off => Line::TailscaleOff,
             Tailnet::On(all) => {

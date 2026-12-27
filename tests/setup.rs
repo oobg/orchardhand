@@ -1407,6 +1407,14 @@ async fn a_missing_name_does_not_read_out_an_address() {
         assert!(!world.run(&Folder::new()).await);
         assert!(world.proofs.borrow().is_empty());
         assert!(world.heard("terminal"));
+        for language in [Language::English, Language::Korean] {
+            for words in world.said.borrow().iter() {
+                let text = words.told_in(language, "ohand");
+                for host in [FIRST, other] {
+                    assert!(!text.contains(&host.to_string()));
+                }
+            }
+        }
         assert_eq!(world.pairs.get(), 0);
     }
 }
@@ -1417,6 +1425,7 @@ async fn a_changed_choice_is_not_contacted() {
     for now in [
         Tailnet::Off,
         Tailnet::Unknown,
+        Tailnet::Unclear,
         Tailnet::On(vec![iphone(SECOND)]),
         Tailnet::On(vec![offline(FIRST)]),
         Tailnet::On(vec![Iphone {
@@ -2169,6 +2178,22 @@ async fn says_that_a_server_is_in_the_way_before_the_code() {
     };
     let (done, ()) = tokio::join!(world.run_with(&folder, true), stop);
     assert!(done && world.pairs.get() == 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unclear_reply_cannot_reconnect_a_saved_iphone() {
+    for interactive in [false, true] {
+        let folder = Folder::new();
+        save(&folder, FIRST);
+        let before = saved(&folder);
+        let world = Pretend::new(Tailnet::Unclear);
+        let world = if interactive { world.there() } else { world };
+        assert!(!world.run(&folder).await);
+        assert_eq!(world.pairs.get(), 0);
+        assert_eq!(world.looks.get(), 0);
+        assert!(world.proofs.borrow().is_empty());
+        assert!(saved(&folder) == before);
+    }
 }
 
 /// It was saved by hand, so it counts although it is someone else's.

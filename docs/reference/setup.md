@@ -63,6 +63,10 @@ When you have to do something, it says one thing, and where it is on the iPhone.
 computer: it notices when that is done, and goes on. Press Return to hear the present thing again, for example the digits.
 Press Control-C to stop.
 
+On Windows and macOS, if the Tailscale command is missing, hangs or returns empty or broken JSON, setup can try the
+installed app within the same time limit. It keeps the first valid answer, even when Tailscale is off or signed out.
+If a reply repeats a device identifier, setup stops before connecting, even with a saved iPhone.
+
 While it waits, it reads the state of Tailscale on this computer every 2 seconds. That sends nothing to the iPhone. It
 asks the iPhone itself, for example if it is still locked, after 5 seconds and then less and less often, up to every 40
 seconds.
