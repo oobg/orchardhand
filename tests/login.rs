@@ -22,7 +22,7 @@ use orchardhand::{
         setup::words::Language::{English, Korean},
     },
     control::{
-        Front, Limits,
+        Front, FrontLog, Limits,
         tree::{RawElement, RawTree},
     },
     elements::Part,
@@ -712,6 +712,32 @@ async fn it_stops_when_the_field_changes_between_keys() {
     let (answer, ()) = tokio::join!(all.ask(login(true)), change);
     assert_eq!(answer.outcome, Ending::Unknown);
     assert_eq!(all.phone.at().keys, 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_login_needs_the_same_app_throughout() {
+    let app = Front::App(APP.into());
+    for front in [app.clone(), Front::Home, Front::Unclear("waiting".into())] {
+        let mut all = Setting::new().await;
+        let phone = all.phone.clone();
+        let log = FrontLog::default();
+        log.record(&app);
+        phone.at().front_log = Some(log.clone());
+        let update = async {
+            wait_while!(phone.at().keys == 0);
+            log.record(&front);
+            phone.at().keys
+        };
+        let (answer, keys) = tokio::join!(all.ask(login(true)), update);
+        if front == app {
+            assert_eq!(answer.outcome, Ending::Sent);
+            assert_eq!(phone.at().keys, PASSWORD.len() + 1);
+        } else {
+            assert_eq!(answer.outcome, Ending::Unknown);
+            assert_eq!(answer.reason.unwrap().code, "stopped");
+            assert_eq!(phone.at().keys, keys);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

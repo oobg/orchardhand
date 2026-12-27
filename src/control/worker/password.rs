@@ -3,7 +3,10 @@
 
 use zeroize::Zeroizing;
 
-use super::{typing::check_length, *};
+use super::{
+    typing::{Continuity, check_length},
+    *,
+};
 use crate::{
     control::tree::{PasswordField, RawTree},
     vault::Secret,
@@ -19,10 +22,22 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
     ) -> Result<(PasswordField, Option<Layout>), Reason> {
+        self.prepare_password_field(expect).await?;
+        self.wait_for_password_field(expect).await
+    }
+
+    async fn prepare_password_field(&mut self, expect: &Expect) -> Result<(), Reason> {
         self.is_settled()?;
         self.may_show()?;
         self.check_front(expect).await?;
         self.release().await;
+        Ok(())
+    }
+
+    async fn wait_for_password_field(
+        &mut self,
+        expect: &Expect,
+    ) -> Result<(PasswordField, Option<Layout>), Reason> {
         let until = Instant::now() + self.limits.settle;
         loop {
             let found = self.read_password_field(false).await;
@@ -72,13 +87,19 @@ impl<C: Connect> Worker<C> {
         secret: Secret,
         submit: bool,
     ) -> Result<Report, Reason> {
-        let (wanted, keyboard) = self.find_password_field(expect).await?;
+        // Start the history after the viewer's listener closes, before reading the field.
+        self.prepare_password_field(expect).await?;
+        let initial = self.text_start();
+        let (wanted, keyboard) = self.wait_for_password_field(expect).await?;
         let strokes: Zeroizing<Vec<Stroke>> = keys::for_password(secret.chars(), keyboard)?;
         drop(secret);
         let groups = strokes.chunks(group_size(strokes.len()));
         let readings = READING * (groups.len() as u32 + 1);
         let until = self.deadline.checked_sub(readings);
         check_length(&strokes, &self.limits, until.unwrap_or_else(Instant::now))?;
+        let mut history = self.text_continuity(initial)?;
+        history.stop_on_doubt = true;
+        let mut continuity = Some(history);
         let mut known = self.arm_keys(expect).await?;
         // The keyboard may have gone to another field until now.
         let now = match self.read_password_field(true).await {
@@ -93,15 +114,37 @@ impl<C: Connect> Worker<C> {
         let mut was_filled = false;
         for group in groups {
             // This also waits until the iPhone has written them.
-            self.press_all(expect, group, Some(known)).await?;
+            self.press_password(expect, group, Some(known), &mut continuity)
+                .await?;
             known = Instant::now();
             self.check_front(expect).await?;
             was_filled = self.is_still_in(&wanted, was_filled).await?;
         }
         if submit {
-            self.press_all(expect, &[Stroke::RETURN], None).await?;
+            self.press_password(expect, &[Stroke::RETURN], None, &mut continuity)
+                .await?;
         }
         self.aftermath(expect, None, After::Front).await
+    }
+
+    /// Another app that is still there is the better reason.
+    async fn press_password(
+        &mut self,
+        expect: &Expect,
+        strokes: &[Stroke],
+        known: Option<Instant>,
+        continuity: &mut Option<Continuity>,
+    ) -> Result<(), Reason> {
+        let pressed = self
+            .press_sequence(expect, strokes, known, continuity)
+            .await;
+        if pressed == Err(Reason::Interrupted) {
+            self.still_wanted()?;
+            if let Some(heard) = self.news() {
+                self.judge(heard.front, expect)?;
+            }
+        }
+        pressed
     }
 
     /// Fails unless the cursor is still in this password field. Gives whether the field holds

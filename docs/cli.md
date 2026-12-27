@@ -536,6 +536,9 @@ at its end. `ohand vault share com.example.shop` lets them use it again. [More a
 - **There has to be exactly one password field**, empty and with the cursor, and the iPhone has to say that it is one.
   Otherwise nothing is typed (`no_password_field`). One app from Apple was seen to say so. Apps from others are not known
   yet.
+- **Keep the app in front until the login finishes.** If `ohand` detects an app change or loses track of which app
+  is in front, it stops typing. Some keys may already have gone through. If the result is `unknown`, check the
+  iPhone before allowing another try.
 - **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
   60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
   since the last reading can still land in another field. An app that leaves the page by itself after the
