@@ -173,8 +173,10 @@ pub async fn run(
         restart: Cell::new(Restart::No),
         is_paired_one_away: Cell::new(false),
         others: RefCell::default(),
+        tried: RefCell::default(),
         numbers: RefCell::default(),
         chosen: Cell::new(None),
+        confirmed: RefCell::default(),
         wanted: iphone,
         tailnet: RefCell::default(),
         pause: Cell::new(FIRST_PAUSE),
@@ -214,11 +216,15 @@ struct Flow<'a, W> {
     is_paired_one_away: Cell<bool>,
     /// Iphones that are not the paired one. They are left alone.
     others: RefCell<Vec<IpAddr>>,
+    /// Failed automatic attempts. A name cannot pass silently to another address.
+    tried: RefCell<Vec<Iphone>>,
     /// Those that the owner was asked about, the first one as number 1. A number stays
     /// with its iPhone. Once there are any, none is used without an answer.
-    numbers: RefCell<Vec<IpAddr>>,
+    numbers: RefCell<Vec<Iphone>>,
     /// Which one the owner says it is.
-    chosen: Cell<Option<IpAddr>>,
+    chosen: Cell<Option<usize>>,
+    /// Only after the numbered choice proved itself and was saved.
+    confirmed: RefCell<Option<(Iphone, Address)>>,
     /// The name of the one that the owner named before.
     wanted: Option<&'a str>,
     /// What Tailscale said a moment ago.
@@ -245,6 +251,7 @@ impl<W: World> Flow<'_, W> {
                 Err(Stop::Refused) if self.may_renew() => {
                     self.is_renewed.set(true);
                     self.again.set(true);
+                    self.confirmed.take();
                     self.once(Line::PairNew);
                     continue;
                 }
@@ -427,8 +434,13 @@ impl<W: World> Flow<'_, W> {
             None => Address::load(dir)
                 .map_err(|e| Stop::End(Words::with(Line::PairingFile, sentence(&e.to_string()))))?,
         };
+        // A saved address cannot answer an outstanding question.
+        let asked = !self.numbers.borrow().is_empty();
         // Tailscale here knows nothing of what is behind a proxy.
         if let Some(address) = saved.as_ref().filter(|address| address.proxy.is_some()) {
+            if asked {
+                return Err(Stop::End(Line::ChoicesChanged.into()));
+            }
             self.unnamed()?;
             return self.look(address).await;
         }
@@ -442,18 +454,43 @@ impl<W: World> Flow<'_, W> {
             (Tailnet::On(iphones), _) => iphones,
             (Tailnet::Off, _) => return todo(Line::TailscaleOff, Watch::Tailnet),
             // It can still work, for example when only the command is missing.
-            (Tailnet::Unknown, Some(address)) => {
+            (Tailnet::Unknown, Some(address)) if !asked => {
                 self.unnamed()?;
                 return self.look(address).await;
             }
-            (Tailnet::Unknown, None) => return todo(Line::TailscaleMissing, Watch::Tailnet),
+            (Tailnet::Unknown, _) => return todo(Line::TailscaleMissing, Watch::Tailnet),
         };
+        // A restart can change the list but cannot answer a new question.
+        let confirmed = self.confirmed.borrow().clone();
+        if let Some((phone, address)) = confirmed {
+            if saved.as_ref() != Some(&address) {
+                return Err(Stop::End(Line::ChoicesChanged.into()));
+            }
+            if !iphones.contains(&phone)
+                || iphones.iter().filter(|i| i.address == address.host).count() != 1
+            {
+                return self.offline();
+            }
+            self.came_back();
+            return self.look(&address).await;
+        }
         let at = saved.as_ref().map(|address| address.host);
         let known = iphones.iter().find(|iphone| Some(iphone.address) == at);
         if let Some(iphone) = known.filter(|iphone| !self.is_wanted(iphone)) {
+            if unnamed(iphone) {
+                return Err(Stop::End(Line::SavedUnnamed.into()));
+            }
             return Err(Stop::End(Words::with(Line::OtherSaved, &iphone.name)));
         }
-        if known.is_some_and(|iphone| iphone.online) {
+        if !asked && known.is_some_and(|iphone| iphone.online && !self.reused_name(iphone)) {
+            if self.wanted.is_some()
+                && own(&iphones)
+                    .filter(|i| i.online && self.is_wanted(i))
+                    .count()
+                    > 1
+            {
+                return Err(Stop::End(Line::SavedAmbiguous.into()));
+            }
             self.came_back();
             self.once(Line::AlreadyPaired);
             return self.look(saved.as_ref().expect("it has an address")).await;
@@ -477,6 +514,17 @@ impl<W: World> Flow<'_, W> {
         if known.is_some() && self.restart.get() == Restart::No {
             self.once(Line::NewAddress);
         }
+        if !online.iter().any(|iphone| self.is_wanted(iphone)) {
+            return Err(Stop::End(if online.iter().any(|i| unnamed(i)) {
+                Line::NoNamedMatch.into()
+            } else {
+                Words::with(Line::NoSuchIphone, names(&online))
+            }));
+        }
+        // Do not start pairing if nobody can answer the question.
+        if !self.world.is_there() && online.iter().filter(|i| self.is_wanted(i)).count() > 1 {
+            return Err(alone(&online));
+        }
         let (file, port) = match (unsaved, saved) {
             (Some(file), _) => {
                 self.once(Line::AlreadyPaired);
@@ -488,6 +536,7 @@ impl<W: World> Flow<'_, W> {
                 self.again.set(false);
                 self.is_new.set(true);
                 self.others.take();
+                self.tried.take();
                 self.numbers.take();
                 self.chosen.take();
                 (file, REMOTE_PAIRING_PORT)
@@ -496,20 +545,31 @@ impl<W: World> Flow<'_, W> {
         if known.is_some() && self.restart.get() != Restart::No && online.len() > 1 {
             return self.offline();
         }
-        let Some(host) = self.which(&online).await? else {
+        let Some(selected) = self.which(&online).await? else {
             return self.not_there(known.is_some());
         };
+        // The list may have changed while pairing or typing. Proof still follows.
+        self.recheck(selected).await?;
+        let host = selected.address;
         if known.is_none() {
             self.connecting();
         }
         let found = self.during(self.find(&file, port, host)).await?;
+        if found.is_err() && self.chosen.get().is_none() && !self.tried.borrow().contains(selected)
+        {
+            self.tried.borrow_mut().push(selected.clone());
+        }
         if let Err(None) = &found {
             self.others.borrow_mut().push(host);
         }
         let address = match found {
             Ok(address) => address,
             // What other devices answer does not matter then.
-            Err(why) if known.is_some() && !why.as_deref().is_some_and(is_ours) => {
+            Err(why)
+                if self.chosen.get().is_none()
+                    && known.is_some()
+                    && !why.as_deref().is_some_and(is_ours) =>
+            {
                 return self.offline();
             }
             Err(Some(why)) => {
@@ -542,6 +602,10 @@ impl<W: World> Flow<'_, W> {
             self.world.say(&Line::InTailscale.into());
         }
         let chosen = choose(dir, &address).await?;
+        if self.chosen.take().is_some() {
+            self.confirmed
+                .replace(Some((selected.clone(), address.clone())));
+        }
         if !chosen.left_behind.is_empty() {
             let names = chosen.left_behind.join(", ") + ".";
             self.world.say(&Words::with(Line::ZonesLeftBehind, names));
@@ -586,35 +650,24 @@ impl<W: World> Flow<'_, W> {
     /// The one to connect to. The owner says which one if there are several, so that no
     /// other one hears of this. After that question nothing is done without an answer,
     /// also when only one is left. `None` when all of them are others.
-    async fn which(&self, online: &[&Iphone]) -> Step<Option<IpAddr>> {
-        let names = || {
-            let names: Vec<_> = online.iter().map(|i| i.name.as_str()).collect();
-            names.join(", ") + "."
-        };
-        if self.wanted.is_some() {
-            let Some(iphone) = online.iter().find(|iphone| self.is_wanted(iphone)) else {
-                return Err(Stop::End(Words::with(Line::NoSuchIphone, names())));
-            };
-            return Ok(
-                Some(iphone.address).filter(|address| !self.others.borrow().contains(address))
-            );
-        }
+    async fn which<'b>(&self, online: &[&'b Iphone]) -> Step<Option<&'b Iphone>> {
         let left = self.left(online);
         if left.is_empty() {
             return Ok(None);
         }
-        if left.len() == 1 && self.numbers.borrow().is_empty() {
-            return Ok(Some(left[0].address));
+        if left.len() == 1 && self.automatic(left[0], online) {
+            return Ok(Some(left[0]));
         }
-        if let Some(chosen) = self.chosen.get()
-            && left.iter().any(|iphone| iphone.address == chosen)
-        {
-            return Ok(Some(chosen));
+        if let Some(number) = self.chosen.get() {
+            if let Some(iphone) = self.numbered(number, &left) {
+                return Ok(Some(iphone));
+            }
+            self.chosen.take();
         }
         if !self.world.is_there() {
-            return Err(Stop::End(Words::with(Line::ManyAlone, names())));
+            return Err(alone(&left));
         }
-        let question = self.question(&left);
+        let question = self.question(&left)?;
         // Only what is new to the owner is said without a Return.
         if *self.now.borrow() != question {
             self.now.replace(question.clone());
@@ -628,16 +681,15 @@ impl<W: World> Flow<'_, W> {
                     biased;
                     typed = self.world.typed() => {
                         let Some(typed) = typed else {
-                            return Err(Stop::End(Words::with(Line::ManyAlone, names())));
+                            return Err(alone(&left));
                         };
                         let number = typed.trim().parse::<usize>().ok();
-                        let numbered = |n: usize| self.numbers.borrow().get(n.checked_sub(1)?).copied();
-                        if let Some(address) = number.and_then(numbered)
-                            && left.iter().any(|iphone| iphone.address == address)
+                        if let Some(number) = number
+                            && let Some(iphone) = self.numbered(number, &left)
                         {
                             self.now.take();
-                            self.chosen.set(Some(address));
-                            return Ok(Some(address));
+                            self.chosen.set(Some(number));
+                            return Ok(Some(iphone));
                         }
                         self.repeat();
                     }
@@ -650,7 +702,7 @@ impl<W: World> Flow<'_, W> {
                         let is_same = match &now {
                             Tailnet::On(all) => {
                                 let online: Vec<_> = own(all).filter(|i| i.online).collect();
-                                self.question(&self.left(&online)) == question
+                                self.question(&self.left(&online))? == question
                             }
                             _ => false,
                         };
@@ -666,36 +718,91 @@ impl<W: World> Flow<'_, W> {
         question::waiting(self.dir, answer).await
     }
 
+    fn reused_name(&self, iphone: &Iphone) -> bool {
+        self.tried
+            .borrow()
+            .iter()
+            .any(|i| i.address != iphone.address && same_name(i, iphone))
+    }
+
+    fn automatic(&self, iphone: &Iphone, online: &[&Iphone]) -> bool {
+        self.numbers.borrow().is_empty()
+            && !self.reused_name(iphone)
+            && online.iter().filter(|i| same_name(i, iphone)).count() == 1
+    }
+
+    async fn recheck(&self, selected: &Iphone) -> Step<()> {
+        if let Tailnet::On(all) = self.world.tailnet().await {
+            let online: Vec<_> = own(&all).filter(|i| i.online).collect();
+            let left = self.left(&online);
+            if left.contains(&selected)
+                && (self.chosen.get().is_some()
+                    || left.len() == 1 && self.automatic(selected, &online))
+                && all.iter().filter(|i| i.address == selected.address).count() == 1
+            {
+                return Ok(());
+            }
+        }
+        Err(Stop::End(Line::ChoicesChanged.into()))
+    }
+
+    fn numbered<'b>(&self, number: usize, left: &[&'b Iphone]) -> Option<&'b Iphone> {
+        let numbers = self.numbers.borrow();
+        let chosen = numbers.get(number.checked_sub(1)?)?;
+        left.iter().copied().find(|i| same_choice(i, chosen))
+    }
+
     /// Those that did not prove to be others.
     fn left<'b>(&self, online: &[&'b Iphone]) -> Vec<&'b Iphone> {
         let others = self.others.borrow();
-        let left = online.iter().filter(|i| !others.contains(&i.address));
+        let left = online
+            .iter()
+            .filter(|i| self.is_wanted(i) && !others.contains(&i.address));
         left.copied().collect()
     }
 
     /// Which one of these it is, by number.
-    fn question(&self, left: &[&Iphone]) -> Vec<Words> {
+    fn question(&self, left: &[&Iphone]) -> Step<Vec<Words>> {
         let mut numbers = self.numbers.borrow_mut();
         let mut all: Vec<_> = left
             .iter()
             .map(|iphone| {
-                let known = numbers.iter().position(|known| *known == iphone.address);
+                let known = numbers.iter().position(|known| same_choice(known, iphone));
                 let at = known.unwrap_or_else(|| {
-                    numbers.push(iphone.address);
+                    numbers.push((*iphone).clone());
                     numbers.len() - 1
                 });
-                (at + 1, &iphone.name)
+                (at + 1, *iphone)
             })
             .collect();
-        all.sort_unstable();
+        all.sort_unstable_by_key(|(number, _)| *number);
         let first = match all.len() {
             1 => Line::OneLeft,
             _ => Line::ManyIphones,
         };
-        let each = all
-            .iter()
-            .map(|(n, name)| Words::with(Line::OneIphone, format!("{n}, {name}")));
-        std::iter::once(first.into()).chain(each).collect()
+        let tried = self.tried.borrow();
+        let mut question = vec![first.into()];
+        for (n, iphone) in all {
+            if left.iter().filter(|i| i.address == iphone.address).count() > 1 {
+                return Err(Stop::End(Line::ChoicesChanged.into()));
+            }
+            // Keep the hint when a namesake disappears or failed to prove itself.
+            let others: Vec<_> = numbers
+                .iter()
+                .chain(tried.iter())
+                .filter(|i| i.address != iphone.address && same_name(i, iphone))
+                .collect();
+            let words = if unnamed(iphone) || !others.is_empty() {
+                let end = ending(iphone, &others)
+                    .ok_or_else(|| Stop::End(Line::ChoicesChanged.into()))?;
+                let name = (!unnamed(iphone)).then_some(iphone.name.as_str());
+                Words::choice(n, name, &end)
+            } else {
+                Words::with(Line::OneIphone, format!("{n}, {}", iphone.name))
+            };
+            question.push(words);
+        }
+        Ok(question)
     }
 
     /// The saved iPhone, if its own pairing proves that it is there.
@@ -867,6 +974,56 @@ impl<W: World> Flow<'_, W> {
             _ => Err(explain(&why.message, Some(address))),
         }
     }
+}
+
+fn names(online: &[&Iphone]) -> String {
+    let names: Vec<_> = online.iter().map(|i| i.name.as_str()).collect();
+    names.join(", ") + "."
+}
+
+// An absent name is represented by the address in the Tailscale list.
+fn unnamed(iphone: &Iphone) -> bool {
+    iphone.name.is_empty() || iphone.name.parse::<IpAddr>().is_ok()
+}
+
+// Only the numbering ignores case. The final check compares the entire row.
+fn same_choice(a: &Iphone, b: &Iphone) -> bool {
+    a.address == b.address && a.name.eq_ignore_ascii_case(&b.name)
+}
+
+fn same_name(a: &Iphone, b: &Iphone) -> bool {
+    a.name.eq_ignore_ascii_case(&b.name) || unnamed(a) && unnamed(b)
+}
+
+fn unclear(iphone: &Iphone, all: &[&Iphone]) -> bool {
+    unnamed(iphone)
+        || all
+            .iter()
+            .filter(|i| i.name.eq_ignore_ascii_case(&iphone.name))
+            .count()
+            > 1
+}
+
+fn alone(online: &[&Iphone]) -> Stop {
+    Stop::End(if online.iter().any(|i| unclear(i, online)) {
+        Line::NeedChoice.into()
+    } else {
+        Words::with(Line::ManyAlone, names(online))
+    })
+}
+
+// Use only enough of the IPv4 address to tell these choices apart.
+fn ending(iphone: &Iphone, others: &[&Iphone]) -> Option<String> {
+    let address = iphone.address.to_string();
+    for (at, _) in address.rmatch_indices('.') {
+        if !others
+            .iter()
+            .any(|i| i.address.to_string().ends_with(&address[at..]))
+        {
+            return Some(address[at + 1..].to_owned());
+        }
+    }
+    None
 }
 
 fn own(iphones: &[Iphone]) -> impl Iterator<Item = &Iphone> {

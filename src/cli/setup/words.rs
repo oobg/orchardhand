@@ -229,6 +229,18 @@ lines! {
     ChooseAnother
         "To choose another iPhone, type 0 and press Return."
         "다른 아이폰을 고르려면 0을 넣고 Return을 누르세요.";
+    NeedChoice
+        "Some iPhones have the same name or no name. Run `{ohand} setup` in a terminal and choose by number."
+        "이름이 같거나 이름이 없는 아이폰이 있습니다. 터미널에서 `{ohand} setup` 명령을 실행하고 번호로 고르세요.";
+    SavedAmbiguous
+        "Several iPhones have that name. To use the saved iPhone, leave out --iphone."
+        "그 이름의 아이폰이 여러 대입니다. 저장한 아이폰을 쓰려면 --iphone을 빼세요.";
+    NoNamedMatch
+        "No online iPhone matches that name. Some have no name. Run `{ohand} setup` in a terminal without --iphone."
+        "그 이름으로 연결할 아이폰이 없습니다. 이름이 없는 아이폰이 있습니다. 터미널에서 --iphone을 빼고 `{ohand} setup` 명령을 실행하세요.";
+    ChoicesChanged
+        "I could not confirm that choice in Tailscale. Check the list and run setup again."
+        "Tailscale에서 선택한 아이폰을 확인할 수 없습니다. 목록을 확인하고 setup을 다시 실행하세요.";
     ManyAlone
         "Several of your iPhones are in Tailscale, and I do not try them all. To choose one, run `{ohand} setup --iphone NAME` with one of these names. {detail}"
         "Tailscale에 아이폰이 여러 대 있어서 모두 접속해 보지는 않습니다. 다음 이름 가운데 하나를 NAME 자리에 넣어 `{ohand} setup --iphone NAME` 명령을 실행하세요. {detail}";
@@ -939,6 +951,19 @@ impl From<Line> for Words {
 }
 
 impl Words {
+    pub(super) fn choice(number: usize, name: Option<&str>, end: &str) -> Self {
+        Self::of(Line::OneIphone, |language| match language {
+            Language::English => format!(
+                "{number}, {}, address ending in {end}",
+                name.unwrap_or("unnamed")
+            ),
+            Language::Korean => format!(
+                "{number}, {}, 주소 끝부분은 {end}",
+                name.unwrap_or("이름 없음")
+            ),
+        })
+    }
+
     /// For what is only known as an English text, or for digits.
     pub fn with(line: Line, detail: impl Into<String>) -> Self {
         let detail = detail.into();
