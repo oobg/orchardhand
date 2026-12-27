@@ -176,7 +176,7 @@ fn lists_and_ends_connections() {
     assert!(!list.contains("Two") && list.contains("Three"));
     owner.refused(&format!("disconnect {}", ids[1]));
     owner.refused("disconnect");
-    owner.ok("disconnect --all");
+    assert_eq!(owner.ok("disconnect --all").trim(), "Disconnected: 2");
     assert!(owner.ok("connections").contains("No agent"));
 }
 
@@ -446,7 +446,7 @@ fn can_give_one_permission_only() {
 fn disconnecting_everyone_forgets_the_numbers() {
     let owner = Owner::new();
     let number = owner.ask();
-    owner.ok("disconnect --all");
+    assert_eq!(owner.ok("disconnect --all").trim(), "Disconnected: 0");
     assert!(!owner.approve(&number, "y\n").0);
 }
 

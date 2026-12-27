@@ -128,7 +128,8 @@ ohand invite                         # let one agent in; --text only prints the 
 ohand certificate                    # show the address and the certificate's fingerprint
 ohand approve 123456                 # allow or refuse the agent whose page shows this number
 ohand connections                    # list agents with their numbers and IDs
-ohand disconnect 1                   # by the number or the ID, or --all, which also ends logins that are going on
+ohand disconnect 1                   # by number or ID
+ohand disconnect --all               # end all agent connections on this server
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default
@@ -147,8 +148,12 @@ ohand hook add control.taken -- <program>  # run a program when it happens
 ohand activity                       # what agents did, and commands while the server runs
 ```
 
-`take` and `disconnect` also stop a running action within about 0.1 seconds. The agent gets `not_sent` if nothing had
-reached the iPhone, and `unknown` if something may have.
+`ohand disconnect --all` ends every agent connection on this server, including those for other iPhones.
+The total includes only connections. Even if it shows zero, the command cancels pending logins and unused invitations.
+
+During an action, the server checks permissions about every 100 ms. After `take` or `disconnect`, stopping the action
+and releasing a finger or key can take longer. `disconnect` does not confirm release.
+The agent gets `not_sent` if nothing was sent to the iPhone and `unknown` if something may have been sent.
 
 ## Take control
 
@@ -160,7 +165,7 @@ turn off Tailscale on the iPhone.
 
 1. New requests are refused.
 2. Everything that waits is dropped. The agents get `not_sent` with the reason `taken_over`.
-3. The running input stops, and its finger or key is lifted. Part of it may have arrived.
+3. `ohand` tries to stop the running input and lift the finger or key. Part of the input may have arrived.
 4. `ohand` closes its keyboard, because the iPhone may not show its own while that is connected.
 
 The command then says whether the iPhone confirmed the lift. If it did not, restart the iPhone, or look at its screen:
