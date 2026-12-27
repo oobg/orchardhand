@@ -402,6 +402,18 @@ impl<C: Connect> Worker<C> {
                 && let Some(state) = continuity
             {
                 self.check_latest_source(state)?;
+                // A permit callback can also publish a change to the history.
+                if state.stop_on_doubt {
+                    self.check_continuity(
+                        state,
+                        &mut proof,
+                        expect,
+                        down,
+                        frame.starts == 0,
+                        known,
+                    )
+                    .await?;
+                }
             }
             // The phone may have caught up during a wait, which only makes this less.
             *behind = frame.behind;
@@ -467,6 +479,7 @@ impl<C: Connect> Worker<C> {
             revision,
             legacy,
             since,
+            stop_on_doubt: false,
             submitting: false,
             return_started: false,
             started: false,
@@ -540,7 +553,8 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Interrupted);
             }
             let answers = state.direct.revision();
-            if answers.different > 0
+            if (state.stop_on_doubt && answers.doubts > 0)
+                || answers.different > 0
                 || answers
                     .last
                     .as_deref()
@@ -549,6 +563,9 @@ impl<C: Connect> Worker<C> {
                 return Err(Reason::Interrupted);
             }
             let current = self.device.as_ref().and_then(Device::front_revision);
+            if state.stop_on_doubt && current.as_ref().is_some_and(|r| r.provisional || r.unclear) {
+                return Err(Reason::Interrupted);
+            }
             if state.submitting {
                 // With a log, require positive evidence from the same source.
                 // Devices without a log retain their normal foreground checks.
@@ -647,7 +664,8 @@ impl<C: Connect> Worker<C> {
             if !state.pending {
                 return Ok(());
             }
-            if chord {
+            // A later answer cannot restore the history of a login.
+            if state.stop_on_doubt || chord {
                 // Releasing and pressing the modifier again would repeat input.
                 return Err(Reason::Interrupted);
             }
@@ -793,6 +811,7 @@ pub(super) struct Continuity {
     revision: Option<crate::control::FrontRevision>,
     legacy: Option<crate::control::Fronts>,
     since: Option<Instant>,
+    pub(super) stop_on_doubt: bool,
     pub(super) submitting: bool,
     pub(super) return_started: bool,
     started: bool,

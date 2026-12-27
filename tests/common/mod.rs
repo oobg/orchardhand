@@ -20,8 +20,9 @@ use orchardhand::{
         saved::{Address, write_private},
     },
     control::{
-        App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, Fronts, Input, Launch,
-        Listing, Naming, Power, Powering, Reading, Say, Scene, Touch, TreeReading, Turning,
+        App, Asking, AtHome, Button, Changes, Connect, Device, Fault, Front, FrontLog,
+        FrontRevision, Fronts, Input, Launch, Listing, Naming, Power, Powering, Reading, Say,
+        Scene, Touch, TreeReading, Turning,
         keys::{Layout, Stroke, play},
         tree::{RawElement, RawTree, Unread},
     },
@@ -130,6 +131,7 @@ pub struct Phone {
     /// Something small always moves, so another small change can go unnoticed.
     pub flickers: bool,
     changes: watch::Sender<Scene>,
+    pub front_log: Option<FrontLog>,
 }
 
 pub type OnLift = Box<dyn FnMut(&mut Phone) + Send>;
@@ -229,6 +231,7 @@ impl Fake {
             covered: None,
             reacts: true,
             flickers: false,
+            front_log: None,
             changes: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -572,6 +575,10 @@ impl Device for Fake {
             *field.value.get_or_insert_default() += &play(&strokes, Layout::English);
         }
         Ok(())
+    }
+
+    fn front_revision(&self) -> Option<FrontRevision> {
+        self.at().front_log.as_ref().map(FrontLog::revision)
     }
 
     fn fronts(&mut self) -> Option<Fronts> {
