@@ -304,6 +304,20 @@ impl<C: Connect> Worker<C> {
         Err(missing)
     }
 
+    /// For a paste or a Return, start a full reading only once our keyboard is connected.
+    pub(super) async fn arm_and_recheck(
+        &mut self,
+        expect: &Expect,
+        wanted: &FocusedField,
+    ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        let known = self.arm_keys(expect).await?;
+        let tree = self
+            .read_with_identifiers(expect, None)
+            .await?
+            .ok_or(Reason::NoField)?;
+        Ok((known, Some(tree.after_arming(wanted)?)))
+    }
+
     /// [`Self::arm_for`], when the whole screen still has to say what it said in `first`. The
     /// keyboard on it is gone by then, and what it covered may show. Where anything else is different or missing, one more
     /// reading without ours tells whether only the keyboard did that.
@@ -393,11 +407,7 @@ impl<C: Connect> Worker<C> {
         mut known: Option<Instant>,
         continuity: &mut Option<typing::Continuity>,
     ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
-        if !field.value.is_empty() {
-            return Err(Reason::Invalid(
-                "choose an empty field. Return could send what is already there".into(),
-            ));
-        }
+        field.require_empty()?;
         let mut current = field.clone();
         let text = keys::compose(text);
         for part in text.split_inclusive('\n') {

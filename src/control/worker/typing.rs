@@ -513,7 +513,7 @@ impl<C: Connect> Worker<C> {
     }
 
     // A permit callback can publish news too. Do not await anything here.
-    pub(super) fn check_latest_source(&mut self, state: &Continuity) -> Result<(), Reason> {
+    fn check_latest_source(&mut self, state: &Continuity) -> Result<(), Reason> {
         if state.revision.is_some() {
             return Ok(());
         }
@@ -536,6 +536,137 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// No wait between the permit, the last history check and changing the clipboard.
+    pub(super) fn before_paste(
+        &mut self,
+        state: &mut Continuity,
+        expect: &Expect,
+    ) -> Result<(), Reason> {
+        state.stop_on_doubt = true;
+        self.check_latest_source(state)?;
+        self.check_history(state, expect)?;
+        if state.pending {
+            return Err(Reason::Interrupted);
+        }
+        state.started = true;
+        Ok(())
+    }
+
+    fn check_history(&mut self, state: &mut Continuity, expect: &Expect) -> Result<(), Reason> {
+        self.still_wanted()?;
+        if state.connection != self.connection.load(Ordering::Acquire) {
+            return Err(Reason::Interrupted);
+        }
+        let answers = state.direct.revision();
+        if (state.stop_on_doubt && answers.doubts > 0)
+            || answers.different > 0
+            || answers
+                .last
+                .as_deref()
+                .is_some_and(|front| !is_expected(front, expect))
+        {
+            return Err(Reason::Interrupted);
+        }
+        let current = self.device.as_ref().and_then(Device::front_revision);
+        if state.stop_on_doubt && current.as_ref().is_some_and(|r| r.provisional || r.unclear) {
+            return Err(Reason::Interrupted);
+        }
+        if state.submitting {
+            // With a log, require positive evidence from the same source.
+            // Devices without a log retain their normal foreground checks.
+            if let Some(now) = &current
+                && (state.revision.is_none()
+                    || now.provisional
+                    || now.unclear
+                    || !now
+                        .last
+                        .as_deref()
+                        .is_some_and(|front| is_expected(front, expect)))
+            {
+                return Err(Reason::ReturnHeldBack);
+            }
+            // No history support is different from a new channel that
+            // appeared after the body began. Do not adopt it at submit.
+            if state.revision.is_none()
+                && state.legacy.is_none()
+                && self.device.as_mut().and_then(Device::fronts).is_some()
+            {
+                return Err(Reason::ReturnHeldBack);
+            }
+            if let Some(rx) = &state.legacy
+                && (rx.has_changed().is_err()
+                    || !rx
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|h| is_expected(&h.front, expect)))
+            {
+                return Err(Reason::ReturnHeldBack);
+            }
+        }
+        match (&state.revision, &current) {
+            (Some(old), Some(now)) => {
+                if old.source != now.source
+                    || old.gaps != now.gaps
+                    || now.different > old.observed
+                    || (now.observed > old.observed
+                        && now
+                            .last
+                            .as_deref()
+                            .is_some_and(|front| !is_expected(front, expect)))
+                {
+                    return Err(Reason::Interrupted);
+                }
+                state.pending |= old.doubts != now.doubts;
+            }
+            // Arming may start the first listener. Everything in its
+            // history then belongs to this request.
+            (None, Some(now)) if !state.started && state.legacy.is_none() => {
+                if now.gaps > 0
+                    || now.different > 0
+                    || now
+                        .last
+                        .as_deref()
+                        .is_some_and(|front| !is_expected(front, expect))
+                {
+                    return Err(Reason::Interrupted);
+                }
+                state.pending |= now.doubts > 0;
+            }
+            // Losing the entire history can hide a change and return.
+            // A closed listener retaining its final revision instead
+            // takes the doubts path above.
+            (None, Some(_)) | (Some(_), None) => return Err(Reason::Interrupted),
+            (None, None) => {
+                let current = self.device.as_mut().and_then(Device::fronts);
+                if let Some(fronts) = &state.legacy {
+                    if current.as_ref().is_some_and(|rx| !rx.same_channel(fronts)) {
+                        return Err(Reason::Interrupted);
+                    }
+                    if state.submitting && current.is_none() {
+                        return Err(Reason::ReturnHeldBack);
+                    }
+                    if !state.closed && current.is_none() {
+                        state.closed = true;
+                        state.pending = true;
+                    }
+                    if let Some(h) = fronts.borrow().as_ref() {
+                        match state.since.replace(h.since) {
+                            None if is_expected(&h.front, expect) => {}
+                            None if matches!(h.front, Front::Unclear(_)) => state.pending = true,
+                            Some(since) if since == h.since => {}
+                            _ => return Err(Reason::Interrupted),
+                        }
+                    }
+                } else if current.is_some() {
+                    // A new latest-only channel cannot account for earlier changes.
+                    return Err(Reason::Interrupted);
+                }
+            }
+        }
+        state.revision = current;
+        Ok(())
+    }
+
     /// Only local state is read in the ordinary case. An unclear interval
     /// requires an answer to a request made after observing that interval.
     async fn check_continuity(
@@ -548,123 +679,11 @@ impl<C: Connect> Worker<C> {
         start: Instant,
     ) -> Result<(), Reason> {
         loop {
-            self.still_wanted()?;
-            if state.connection != self.connection.load(Ordering::Acquire) {
-                return Err(Reason::Interrupted);
-            }
-            let answers = state.direct.revision();
-            if (state.stop_on_doubt && answers.doubts > 0)
-                || answers.different > 0
-                || answers
-                    .last
-                    .as_deref()
-                    .is_some_and(|front| !is_expected(front, expect))
-            {
-                return Err(Reason::Interrupted);
-            }
-            let current = self.device.as_ref().and_then(Device::front_revision);
-            if state.stop_on_doubt && current.as_ref().is_some_and(|r| r.provisional || r.unclear) {
-                return Err(Reason::Interrupted);
-            }
-            if state.submitting {
-                // With a log, require positive evidence from the same source.
-                // Devices without a log retain their normal foreground checks.
-                if let Some(now) = &current
-                    && (state.revision.is_none()
-                        || now.provisional
-                        || now.unclear
-                        || !now
-                            .last
-                            .as_deref()
-                            .is_some_and(|front| is_expected(front, expect)))
-                {
-                    return Err(Reason::ReturnHeldBack);
-                }
-                // No history support is different from a new channel that
-                // appeared after the body began. Do not adopt it at submit.
-                if state.revision.is_none()
-                    && state.legacy.is_none()
-                    && self.device.as_mut().and_then(Device::fronts).is_some()
-                {
-                    return Err(Reason::ReturnHeldBack);
-                }
-                if let Some(rx) = &state.legacy
-                    && (rx.has_changed().is_err()
-                        || !rx
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|h| is_expected(&h.front, expect)))
-                {
-                    return Err(Reason::ReturnHeldBack);
-                }
-            }
-            match (&state.revision, &current) {
-                (Some(old), Some(now)) => {
-                    if old.source != now.source
-                        || old.gaps != now.gaps
-                        || now.different > old.observed
-                        || (now.observed > old.observed
-                            && now
-                                .last
-                                .as_deref()
-                                .is_some_and(|front| !is_expected(front, expect)))
-                    {
-                        return Err(Reason::Interrupted);
-                    }
-                    state.pending |= old.doubts != now.doubts;
-                }
-                // Arming may start the first listener. Everything in its
-                // history then belongs to this request.
-                (None, Some(now)) if !state.started && state.legacy.is_none() => {
-                    if now.gaps > 0
-                        || now.different > 0
-                        || now
-                            .last
-                            .as_deref()
-                            .is_some_and(|front| !is_expected(front, expect))
-                    {
-                        return Err(Reason::Interrupted);
-                    }
-                    state.pending |= now.doubts > 0;
-                }
-                // Losing the entire history can hide a change and return.
-                // A closed listener retaining its final revision instead
-                // takes the doubts path above.
-                (None, Some(_)) | (Some(_), None) => return Err(Reason::Interrupted),
-                (None, None) => {
-                    let current = self.device.as_mut().and_then(Device::fronts);
-                    if let Some(fronts) = &state.legacy {
-                        if current.as_ref().is_some_and(|rx| !rx.same_channel(fronts)) {
-                            return Err(Reason::Interrupted);
-                        }
-                        if state.submitting && current.is_none() {
-                            return Err(Reason::ReturnHeldBack);
-                        }
-                        if !state.closed && current.is_none() {
-                            state.closed = true;
-                            state.pending = true;
-                        }
-                        if let Some(h) = fronts.borrow().as_ref() {
-                            match state.since.replace(h.since) {
-                                None if is_expected(&h.front, expect) => {}
-                                None if matches!(h.front, Front::Unclear(_)) => {
-                                    state.pending = true
-                                }
-                                Some(since) if since == h.since => {}
-                                _ => return Err(Reason::Interrupted),
-                            }
-                        }
-                    } else if current.is_some() {
-                        // A new latest-only channel cannot account for earlier changes.
-                        return Err(Reason::Interrupted);
-                    }
-                }
-            }
-            state.revision = current;
+            self.check_history(state, expect)?;
             if !state.pending {
                 return Ok(());
             }
-            // A later answer cannot restore the history of a login.
+            // A later answer cannot restore the history of a login or paste.
             if state.stop_on_doubt || chord {
                 // Releasing and pressing the modifier again would repeat input.
                 return Err(Reason::Interrupted);
