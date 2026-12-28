@@ -252,8 +252,8 @@ pub trait Device: Send + 'static {
     /// late. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
-    /// Recheck a synchronized app monitor and the lock together. A gap, an
-    /// ambiguous transition or a missing monitor requires a direct question.
+    /// Check connectivity when idle or after lift. A heartbeat can miss an
+    /// app switch. Use `ask_front` to authorize input or release content.
     fn confirm_front(&mut self) -> Asking {
         self.ask_front()
     }
@@ -406,6 +406,8 @@ type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
 /// Local listener state for devices that retain transitions between publications.
 #[derive(Clone)]
 pub struct FrontRevision {
+    // Stays true across gaps, even when no snapshot can be reused.
+    tracks_app: bool,
     // Only monitors with a reconciled process list and AX invalidations
     // can authorize reuse. Ordinary foreground watches leave this unset.
     screen: Option<u64>,
@@ -434,6 +436,7 @@ impl Default for FrontLog {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let revision = FrontRevision {
+            tracks_app: false,
             screen: None,
             changes: 0,
             app_changes: 0,
@@ -455,6 +458,7 @@ impl FrontLog {
     /// A process list ordered after enabling notifications, with no intervening change.
     pub fn reconciled(&self) {
         let mut revision = self.0.lock().unwrap();
+        revision.tracks_app = true;
         revision.screen = Some(revision.changes);
     }
 

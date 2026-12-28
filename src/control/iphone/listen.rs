@@ -245,6 +245,7 @@ impl Listener {
         // The sender closes before the service finishes switching off.
         let ended = self.heard.has_changed().is_err();
         let mut revision = self.log.revision();
+        revision.tracks_app = true;
         if ended {
             revision.screen = None;
             revision.after_end = self.after_end.clone();
@@ -453,8 +454,8 @@ impl<A: Ask> Session<'_, A> {
                     let verified = self.log.revision().screen.is_some();
                     let front = self.heard.borrow().as_ref().map(|h| h.front.clone());
                     if verified && self.moving_since.is_none() && !self.locked {
-                        // A live sequence needs no competing background list.
-                        compare_at = Instant::now() + COMPARE;
+                        // A heartbeat cannot detect a dropped app notification.
+                        // Only a process list may advance the comparison deadline.
                         let _ = reply.send(front);
                     } else {
                         let _ = reply.send(None);
@@ -1279,7 +1280,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn active_checks_use_only_beats_and_invalidate_on_ax_or_app_events() {
+    async fn active_checks_do_not_postpone_comparisons_and_invalidate_on_events() {
         let s = setup().await;
         let first = s.listener.revision().screen.unwrap();
         for _ in 0..30 {
@@ -1288,7 +1289,8 @@ mod tests {
             assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
             assert!(start.elapsed() < BEAT);
         }
-        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        let comparisons = s.phone.0.lock().unwrap().lists_asked;
+        assert!(comparisons >= 2);
         assert_eq!(s.listener.revision().screen, Some(first));
         let layout = dtx::call(30, "hostInspectorNotificationReceived:", "layout", false);
         s.hear(Do::Say(layout)).await;
@@ -1301,8 +1303,22 @@ mod tests {
         assert!(s.listener.check().is_none());
         assert!(s.listener.revision().screen.is_none());
         sleep(AFTER_CHANGE + BEAT * 2).await;
-        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, comparisons + 1);
         assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_departure_is_found_even_during_a_stream_of_checks() {
+        let s = setup().await;
+        s.phone.0.lock().unwrap().list.remove(&3);
+        for _ in 0..24 {
+            if let Some(check) = s.listener.check() {
+                let _ = check.await;
+            }
+            sleep(BEAT).await;
+        }
+        assert_eq!(s.front(), Front::Home);
         s.listener.stop().await;
     }
 

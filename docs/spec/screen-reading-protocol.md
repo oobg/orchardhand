@@ -154,7 +154,7 @@ On the iPhone we tried, sending false closed the service connection. Opening onl
 
 The reply to the stop on channel zero must arrive within one second. Even after a complete stop reply, a screen notification can arrive late. It carries no identifier for the start that caused it. Each service socket therefore carries at most one reading, including when a caller cancels or a reading times out.
 
-After a complete requested dump, the host waits for half the dump time, at least 75 ms and at most one second, for activity after flushing the stop request. A reply or a confirmed hangup ends the wait immediately. A fragment in progress or an incomplete dump keeps the full deadline. Silence alone leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. These limits have only been exercised with a simulated phone.
+The host returns as soon as the complete stop reply arrives. Even after a fast dump the first byte of that reply can be late, so every stop gets the full one-second deadline. Silence leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. Tests with a simulated phone cover a 150 ms dump followed by a first reply at 110 ms or 990 ms and a second reading on the same tunnel.
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 

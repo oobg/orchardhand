@@ -222,8 +222,8 @@ Reading a screen or preparing an input opens one connection that listens to what
 - A `state` of 8 counts as being in front. This value was seen on two iPhones. On the first one, in 25 moves between apps, the screen settled 20 times. All 20 times the process list said the same, and the news always came first.
 - Every 0.25 seconds it asks for `deviceApiVersion` to see whether the connection is alive. The answer says only that, and does not prove that the app is still the same, because news can come late. News does not tell about locking, so that is asked at the same time.
 - If the last such check is older than 1 second, the input stops and asks again. Without an answer for 3 seconds, listening ends and the way of asking below is used. The same goes for an iPhone without this service.
-- A request can order a fresh sign of life and lock check together. This requires a settled app and a process list obtained after enabling notifications. A late beat, lost listener, lock, app transition or an ambiguous answer invalidates that baseline. A missed confirmation falls back to a direct question. After a change the listener reconciles with a new list once the app settles. It can use a list already requested by an input.
-- During a sequence of successful checks the listener defers its background process comparison. After five idle seconds it checks for missed news. It also compares the initial list after two seconds if no request has confirmed it. A list that takes over five seconds ends monitoring.
+- Idle pings and delivery checks after finger lift can use a sign of life and lock check together. An answer confirms that the connection works. The monitor can still miss a switch, even between apps with identical display names. A late beat, lost listener, lock, app transition or an ambiguous answer invalidates the cached screen.
+- The listener compares the initial process list again after two seconds and checks every five seconds thereafter. A heartbeat never postpones the comparison. A sufficiently recent list requested by an input can satisfy it. After a transition the listener waits for the app to settle before reconciling. A list that takes over five seconds ends monitoring.
 - If it is not clear what is in front, for example two apps at once, the input does not stop but asks again with the process list.
 - Releasing the connection or giving control back to the owner also stops the listener used for text-only readings.
 
@@ -244,8 +244,8 @@ So it decides like this:
 
 - News that another app came is believed at once, and the input stops. No news only proves something about the time up to 2 seconds ago, and up to 1 second ago while typing letters. For 5 seconds after the first news of a connection was used, it is 2 seconds for letters too. News that is later than this is not caught.
 - From the first news until there was no more for 1.5 seconds, the app counts as changing. Within one change, up to 0.8 seconds passed between two pieces of news. What comes during that time is not used as proof, and the iPhone is asked.
-- Before an input, nothing is asked if the screen stood still for more than 2 seconds and there was no news either. Otherwise it asks.
-- A request for the foreground and the check after a text reading can use an ordered monitor and lock check. A new or missing app name in the accessibility tree requires a direct check. Passwords, Return and protected pictures retain direct checks.
+- On a monitored iPhone, input requires a direct check of the foreground and lock. A direct answer at the end of a new reading can cover the same tap while it remains fresh, the video is still and the listener agrees.
+- Foreground requests, the end of an accessibility reading and delivery of a cached screen use the process list and lock state directly. A matching app name in the accessibility tree cannot establish identity. A lock or protected app in a direct answer stops delivery even when the monitor disagrees.
 - After an input and within a batch it asks at once, and uses what comes first: that answer, or the news once 2 seconds have passed.
 
 Even short text entry can stop if the app changes or its history is lost. Before the first app list arrives, an unrelated process leaving the foreground or a system window appearing can stop typing even if the intended app stays open. Check the app and read the field again. Enter only what is missing. Notifications may arrive late or never arrive. A separate Return has its own checks.
@@ -373,20 +373,21 @@ The following times use a paused clock and the fake phone in `tests/control.rs`.
 
 ### Repeated requests on a monitored connection
 
-The worker keeps one complete quick screen in memory for at most two seconds from the start of the reading. It must have reached the same reader under the same protection rules. It excludes fields, keyboard keys, withheld content, warnings and device handles. A new delivery gets a fresh screen ID and retains its capture time. Reuse never extends the deadline. A lock, app or accessibility event, listener gap or changed video invalidates the screen. A monitor can miss in-app changes, particularly without video.
+The worker keeps one complete quick screen in memory for text delivery for up to two seconds from the end of the final scan. It must have reached the same reader under the same protection rules. It excludes fields, keyboard keys, withheld content, warnings and device handles. A new delivery gets a fresh screen ID and retains its capture time. Reuse never extends the deadline. A lock, app or accessibility event, listener gap or changed video invalidates the screen. A monitor can miss in-app changes, particularly without video.
 
-A single `sent` tap can repeat a previously successful ordinary button tap if the selector still chooses that button. This requires uninterrupted, dated, still video through at least 300 ms after lift and a recent lock check. The worker checks again before finger down. A batch, a supplied screen ID, a risky button and an operation that needs a result reading all use the normal path.
+Each tap by name selects its target from a new tree and checks for overlap and system screens. For a repeated single tap the worker can prepare the open touch service before scanning. The CLI's foreground request can cover the start of that scan. A direct process and lock check still follows the new tree. A field replacing the last button at the same point blocks a blind repeat. The worker checks for app and layout changes again before finger down.
 
-These are simulated request times from `timed_monitored_screen_and_repeat_tap` and `timed_monitored_key_on_an_already_connected_keyboard`. The model charges 1,000 ms for a full check, 50 ms for a monitor and lock check and 150 ms for a complete tree. The baseline adds a modeled 1,000 ms cleanup delay to each scan. The new path assumes an immediate stop reply. The actual protocol has a one-second upper limit and can finish earlier in either version. No device timings are inferred from this model.
+The following paused-clock measurements use the fake phone in `tests/control.rs`. Each full foreground and lock check takes 1,000 ms, each monitor check takes 50 ms and a complete tree takes 150 ms with a prompt stop reply. A late reply adds its actual delay up to the one-second deadline. With this model, a single mandatory direct check exceeds the 500 ms target. These are simulated timings.
 
-| Request after connecting | Baseline | Monitored | Full lists on monitored path |
-| --- | ---: | ---: | ---: |
-| Same protected screen, no video | 3,150 ms | 400 ms for two new scans, 50 ms on a cache hit | 0 |
-| Repeat button tap through `sent`, including the foreground request | 4,850 ms | 100 ms | 0 |
-| Single key with an attached keyboard and a settled screen | — | 85 ms | 0 |
-| Three Korean characters with field verification | — | 760 ms for three scans and input | 0 |
+| Request after connecting | Time | Full process lists |
+| --- | ---: | ---: |
+| Protected screen without video, two new scans | 2,300 ms | 2 |
+| Same protected screen from memory | 1,000 ms | 1 |
+| Repeat button tap through `sent`, including foreground preflight | 3,200 ms | 3 |
+| Single key with an attached keyboard and a settled screen | 2,035 ms | 2 |
+| Three Korean characters with field verification | 3,300 ms | 3 |
 
-The tap starts 350 ms after the previous lift, and the key has three seconds of still video before it. Those intervals, initial synchronization, connecting a keyboard and waiting for visible tap results are outside the measurements. The separate `monitored_typing_still_reads_the_field_without_relisting_processes` test includes the field reads.
+The tap starts 350 ms after the previous lift. Its final check falls within the allowance for late news from that input, so the worker asks again. The key follows three seconds of still video. These intervals, initial synchronization, connecting a keyboard and waiting for visible tap results are outside the measurements. The typing test includes three field reads. Run `cargo test --locked --test control -- --nocapture monitor` to repeat the measurements.
 
 ### From reading a screen to checking a tap
 

@@ -60,12 +60,18 @@ impl Guard {
 }
 
 impl<C: Connect> Worker<C> {
+    /// The AX listener can veto immediately, but a beat only proves that
+    /// the socket is alive. A lost event can leave its app unchanged.
+    pub(super) fn requires_direct(&self) -> bool {
+        self.device
+            .as_ref()
+            .and_then(Device::front_revision)
+            .is_some_and(|revision| revision.tracks_app)
+    }
+
     /// Revision and layout of a continuously monitored, unlocked app. An
     /// ordinary watch cannot attest to layout events or a process baseline.
     pub(super) fn monitored(&mut self) -> Option<snapshot::View> {
-        if self.direct_only {
-            return None;
-        }
         let heard = self.news()?;
         let revision = self.device.as_ref()?.front_revision()?;
         if heard.moving_since.is_some()
@@ -306,7 +312,7 @@ impl<C: Connect> Worker<C> {
             }
             let asked = match &mut question {
                 Some(asked) => asked,
-                None => question.insert(self.observed_question().map_err(fault)?),
+                None => question.insert(self.question().map_err(fault)?),
             };
             if let Some(answer) = self.answer(asked, NOTICE).await.map_err(fault)? {
                 let front = answer?;
@@ -322,16 +328,10 @@ impl<C: Connect> Worker<C> {
     pub(super) async fn ask_now(
         &mut self,
         before: Option<(&Front, Instant)>,
-        monitor: bool,
     ) -> Result<Front, Fault> {
         let until = Instant::now() + self.limits.news;
         loop {
-            let mut question = if monitor {
-                self.observed_question()
-            } else {
-                self.question()
-            }
-            .map_err(fault)?;
+            let mut question = self.question().map_err(fault)?;
             let answer = loop {
                 if let Some((before, from)) = before
                     && let Some(heard) = self.news()
@@ -347,6 +347,11 @@ impl<C: Connect> Worker<C> {
                     break answer?;
                 }
             };
+            // A stale monitor must never overrule a direct lock or protected
+            // app answer, even if the next list would show the previous app.
+            if answer == Front::Locked || self.allowed(&answer).is_err() {
+                return Ok(answer);
+            }
             // The answer may be behind for a moment after a change, so ask again then.
             let sent = self.question_sent.get().copied();
             let is_behind = self.news().is_some_and(|heard| {
@@ -370,7 +375,7 @@ impl<C: Connect> Worker<C> {
         if self.is_proven() {
             return Ok(());
         }
-        let mut question = self.observed_question()?;
+        let mut question = self.question()?;
         let until = Instant::now() + self.limits.fresh;
         while !self.is_proven() {
             match self.answer(&mut question, NOTICE).await? {

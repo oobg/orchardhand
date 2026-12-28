@@ -44,9 +44,11 @@ fn altered(bytes: &[u8], offset: usize, word: u32) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_fast_dump_limits_silence_but_slow_or_fragmented_replies_get_more_time() {
+async fn a_fast_dump_still_allows_the_full_stop_deadline_and_returns_on_reply() {
     for (dump_ms, fragment, confirmed, expected_ms) in [
-        (150, false, false, 75),
+        (150, false, false, 1000),
+        (150, false, true, 110),
+        (150, false, true, 990),
         (150, true, true, 240),
         (900, false, true, 240),
     ] {
@@ -67,12 +69,27 @@ async fn a_fast_dump_limits_silence_but_slow_or_fragmented_replies_get_more_time
             let bytes = off.acknowledgement();
             let (prefix, rest) = bytes.split_at(if fragment { 7 } else { 0 });
             peer.write_all(prefix).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(240)).await;
+            tokio::time::sleep(Duration::from_millis(expected_ms)).await;
             peer.write_all(rest).await.unwrap();
         }
         assert_eq!(reading.await.unwrap().has_ended, confirmed);
         assert_eq!(began.elapsed(), Duration::from_millis(expected_ms));
         assert_eq!(turns.are_stuck(), !confirmed);
+        if confirmed {
+            // A second request on this tunnel must be allowed to start.
+            let (ours, mut peer) = tokio::io::duplex(1 << 16);
+            let next = begin(async { Ok(ours) }, async { true }, turns, true);
+            let mut inbox = Inbox::default();
+            for id in [1, 2] {
+                assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+            }
+            peer.write_all(&data).await.unwrap();
+            let off = inbox.next(&mut peer).await.unwrap().unwrap();
+            let now = Instant::now();
+            peer.write_all(&off.acknowledgement()).await.unwrap();
+            assert!(next.await.unwrap().has_ended);
+            assert!(now.elapsed().is_zero());
+        }
     }
 }
 
