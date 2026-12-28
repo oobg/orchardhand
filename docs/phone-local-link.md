@@ -67,7 +67,7 @@ a free team. Neither is required here.
 
 ## Testing pairing on the iPhone's Wi-Fi interface
 
-In a separate iPhone trial, the app resolved its own
+In an earlier iPhone trial, the app resolved its own
 [LocalOnly](https://developer.apple.com/documentation/dnssd/kdnsserviceinterfaceindexlocalonly)
 record but Settings showed no entry. Advertising on Wi-Fi made the entry
 appear and selecting it opened the device passcode prompt. Background time
@@ -104,8 +104,8 @@ needs a runner and closes when the app leaves the foreground.
    setup finished and verification outcome. Never log the PIN or record.
    A missing list entry precedes the device-initiated RPPairing handshake.
    After selection the app responds as the device, displays the code privately
-   after M1, and finishes SRP and encrypted M5/M6. Store the record locally
-   in the Keychain and require Pair-Verify before reporting a connection.
+   after M1, and finishes SRP and encrypted M5/M6. Keep the record
+   [pending](#keeping-a-pairing-while-verification-is-pending) until Pair-Verify succeeds.
 
 The publisher's two-minute deadline is an upper bound. UIKit can expire
 the [app's shared background time](https://developer.apple.com/forums/thread/85066)
@@ -119,6 +119,61 @@ is entering a passcode. This experiment uses only UIKit's short extension.
 The phone app and its Rust bridge are not in this tree. The Rust tests use
 a simulated phone. On a Mac, `phone-link/check.sh` checks Wi-Fi selection
 and the Swift record format. Neither test exercises Settings.
+
+### What happened after Pair-Setup
+
+In two later iOS 27 trials, the app advertised on Wi-Fi, received the
+Settings connection and sent the last Pair-Setup message (M6). The app
+then tried the phone's own port 49152. Across 18 active interfaces and
+32 addresses, none of 64 attempts returned a handshake reply. All 20
+established TCP connections reset (`ECONNRESET`, 54). The tests covered
+loopback, Wi-Fi IPv4 and link-local IPv6, and the Tailscale interface.
+On loopback and Wi-Fi IPv4 the reset came 10–20 ms after the first request.
+The same first request from a Mac received a reply over both IPv4 and
+link-local IPv6. This isolates the failure to the local paths tested.
+It does not identify which component reset the connections or prove that
+the phone accepted M6.
+
+The [first request](../src/identity.rs) carries no pairing identity.
+Only after Pair-Verify does the [host](../src/native.rs) ask for a second
+port and start TLS and CDTunnel there.
+
+### Keeping a pairing while verification is pending
+
+The [remote pairing command](../src/cli/through.rs)
+saves a new record before trying the connection. For a phone experiment,
+keep saving and verification separate in the same way.
+
+1. Once setup has sent M6 and recovered the phone's key from M5, save
+   `Pairing::to_bytes()` as a separate pending item in the
+   [device-only Keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly)
+   before opening another connection. Check that the write succeeded.
+   Leave the working record in place. Never log the record or PIN.
+2. On a reset, timeout or app restart, keep the pending item. Retry
+   verification with that record when an external path is available.
+   Do not repeat setup or enable control. Mark that record as verified
+   only after it passes Pair-Verify. Remove the pending copy only after
+   the verified record is saved or the owner discards it.
+
+### Where pairing and control run
+
+**Run `ohand` on an external host for both pairing and control.** Use a
+Mac, a home server or another trusted computer. [Pair over Wi-Fi or USB](start/connect.md)
+and keep the pairing key on that host. It verifies the iPhone and opens
+the control connection over Tailscale. A [remote agent](guides/cloud-agent.md)
+can use the host's `ohand serve` connection without receiving the key.
+
+This keeps Tailscale active on the iPhone and lets the phone app use a
+free Apple Account. The Keychain procedure above is for the experiment
+only. A free team cannot provision the [Network Extensions capability](https://developer.apple.com/help/account/reference/supported-capabilities-ios)
+that a packet tunnel provider requires.
+
+Apple's [packet tunnel guidance](https://developer.apple.com/documentation/technotes/tn3120-expected-use-cases-for-network-extension-packet-tunnel-providers)
+does not support reinjecting outgoing packets locally. A second packet
+tunnel would also conflict with [Tailscale on iOS](https://tailscale.com/docs/reference/faq/other-vpns).
+Apple allows only one [enterprise VPN configuration](https://developer.apple.com/documentation/networkextension/netunnelprovidermanager)
+to be enabled at a time. The exception for a separate Personal VPN does
+not cover two packet tunnel providers.
 
 ## What a different app would need
 
