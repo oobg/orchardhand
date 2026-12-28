@@ -118,10 +118,11 @@ where
             Ok(mut stream) => session(&mut stream, &mut caller, quick).await,
             Err(why) => (Err(why), End::Confirmed),
         };
-        let is_alive = is_alive.await;
+        // Only a hangup or a failed reading needs the tunnel to explain it.
+        let lost = (end == End::HungUp || result.is_err()) && !is_alive.await;
         state.left_running = match end {
             End::Confirmed => false,
-            End::HungUp => !is_alive,
+            End::HungUp => lost,
             End::Unknown => true,
         };
         let _ = caller.send(match result {
@@ -129,7 +130,7 @@ where
                 tree.has_ended = !state.left_running;
                 Ok(tree)
             }
-            Err(why) if !is_alive => Err(Unread::Disconnected(why.to_string())),
+            Err(why) if lost => Err(Unread::Disconnected(why.to_string())),
             Err(why) => Err(why),
         });
     });
@@ -318,8 +319,9 @@ fn tree_from(bytes: &[u8]) -> Result<Option<RawTree>, String> {
     let app = found.next().ok_or("no elements")?;
     let elements: Vec<RawElement> = found
         .map(|e| {
-            has_gaps |= e.is_odd();
-            e.element()
+            let element = e.element();
+            has_gaps |= e.has_gap(&element);
+            element
         })
         .collect();
     let size = match app.numbers::<4>(&FRAME, "NS.rectval") {
@@ -382,8 +384,7 @@ impl<'a> Found<'a> {
     }
 
     /// Something that is known came in a form that is not.
-    fn is_odd(&self) -> bool {
-        let e = self.element();
+    fn has_gap(&self, e: &RawElement) -> bool {
         [
             (self.has(&NAME), e.name.is_some()),
             (self.has(&VALUE), e.value.is_some()),
@@ -585,6 +586,20 @@ mod tests {
     ) -> Result<RawTree, Unread> {
         let stream = phone(how, log);
         begin(async { Ok(stream) }, async { true }, turns.clone(), quick).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_confirmed_reading_does_not_wait_for_a_tunnel_probe() {
+        let log = Log::default();
+        let stream = phone(Phone::Whole, &log);
+        let probe = std::future::pending();
+        let reading = begin(async { Ok(stream) }, probe, Turns::default(), false);
+        let tree = timeout(Duration::from_secs(1), reading)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tree.has_ids && tree.has_ended);
+        assert_eq!(*log.lock().unwrap(), [true, false]);
     }
 
     #[tokio::test(start_paused = true)]

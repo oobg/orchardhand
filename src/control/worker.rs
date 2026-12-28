@@ -3906,8 +3906,12 @@ impl<C: Connect> Worker<C> {
             (None, _) => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
-        let has_emoji = self.device.as_ref().is_some_and(Device::has_emoji_keyboard);
-        if has_emoji && request.method.has_keys() && layout.is_some() {
+        if request.method.has_keys()
+            && layout.is_some()
+            && let Some(device) = self.device.as_mut()
+            && device.has_emoji_keyboard()
+        {
+            device.note("typing stopped: emoji keyboard in front".into());
             self.release().await;
             return Err(Reason::KeyboardUnknown);
         }
