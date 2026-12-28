@@ -1,0 +1,56 @@
+name: Messages
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  messages:
+    # A push to the same commit must not satisfy the PR check.
+    name: ${{ github.event_name == 'pull_request' && 'PR messages' || 'Push messages' }}
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check pull request text and commit messages
+        shell: python3 -I {0}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          blocked = re.compile(r"\b(?:co-authored-by|generated\s+with)\b", re.IGNORECASE)
+
+          def check(source, text):
+              if blocked.search(text):
+                  sys.exit(f"Remove the co-author or generator credit from {source}.")
+
+          # Keep untrusted text out of shell commands and logs.
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          if "pull_request" in event:
+              pr = event["pull_request"]
+              check("the PR title", pr["title"])
+              check("the PR description", pr["body"] or "")
+              revisions = f"{pr['base']['sha']}..{pr['head']['sha']}"
+          elif event["created"] or event["forced"]:
+              # The previous tip can be absent. Check all reachable commits.
+              revisions = event["after"]
+          else:
+              revisions = f"{event['before']}..{event['after']}"
+
+          log = subprocess.check_output(["git", "log", "-z", "--format=%H %B", revisions, "--"])
+          for record in log.decode("utf-8", errors="replace").split("\0"):
+              sha, _, message = record.partition(" ")
+              check(f"commit {sha[:12]}", message)
