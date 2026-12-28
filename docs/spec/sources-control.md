@@ -359,7 +359,7 @@ Made from the [reading protocol](screen-reading-protocol.md) and the [format](sc
 
 A direct `app in front` check asks for the running processes and the lock state in parallel. The process service sends the whole list. Ordinary checks validate the whole reply but copy only foreground entries. Other questions on the same connection can queue behind a list. There is no fixed one-second pause.
 
-Without a video stream, a protected screen needs two matching readings or the part they have in common. Without a listener, between consecutive scans of one screen request, the direct answer that ended one can also start the next. It must have just arrived, within 100 ms, and still meet the age limit for starting a reading. A fresh question still follows each scan.
+Without video, a quick read with protected apps needs only one complete scan when a reconciled listener covers it from start to finish with the same foreground and layout. A changed accessibility root still triggers a direct check. Without this evidence the worker compares readings and keeps what they have in common. Without a listener, between consecutive scans of one screen request, the direct answer that ended one can also start the next. It must have just arrived, within 100 ms, and still meet the age limit for starting a reading. A fresh question still follows each scan.
 
 For the very next ordinary quick read without a stream or listener, the first comparison can be with the complete screen just delivered to the same reader. Only a keyed hash of the visible screen, app, reader and protection rules is kept for this comparison. It expires after 10 seconds. The phone still supplies a new tree between two app checks. A difference, a warning or an intervening request rules out this shortcut. Inputs never use it.
 
@@ -373,11 +373,11 @@ The following times use a paused clock and the fake phone in `tests/control.rs`.
 
 ### Repeated requests on a monitored connection
 
-The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. It excludes fields, keyboard keys, withheld content, warnings and device handles. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
+The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
 
 Home has no app bundle ID. A blank accessibility name qualifies only when the foreground says Home and there are no app cards. If the read starts monitoring, the first heartbeat must precede the data and the listener must report no intervening changes. The next request can wait up to 300 ms for the listener to adopt the closing list. A live, reconciled view is required before delivery. This cannot tell Home from every system overlay.
 
-The iOS 27 Home Screen run spent about 3.5 seconds reading elements each time. In the simulation, each scan took 1,750 ms. The first monitored read took one scan with no protected apps and two with protection. The next two requests made no scans or direct foreground calls, even with direct calls set to take 1,911 and 2,311 ms.
+The iOS 27 Home Screen run spent about 3.5 seconds reading elements each time. In the simulation with withheld names and values, each scan took 1,750 ms. The first monitored read took one scan with or without protected apps. The next two requests made no scans or direct foreground calls, even with direct calls set to take 1,911 and 2,311 ms.
 
 A single named tap can keep a separate, handle-free button selection. It requires the same reader, rules, monitor, app and layout. When video is present it must be live and unchanged. Without video, two matching scans are required to learn the button. A repeat can use the existing evidence immediately, before any new frame or delayed notification arrives. The selector and overlap checks run again. A different choice, stale video or movement requires a fresh scan. Fields and choices that need two readings cannot use this path. The worker checks orientation, permission and the view again before finger down. Delivery can use the next background heartbeat.
 
@@ -387,7 +387,7 @@ These paused-clock measurements use the fake phone in `tests/control.rs`. Each f
 
 | Request after connecting | Time | Full process lists |
 | --- | ---: | ---: |
-| Protected screen without video, two new scans | 300 ms | 0 |
+| Protected screen without video, one new scan | 150 ms | 0 |
 | Same protected screen from memory | 0 ms | 0 |
 | Repeat button tap through `sent`, including foreground preflight | 50 ms | 0 |
 | Single key with an attached keyboard and a settled screen | 2,035 ms | 2 |

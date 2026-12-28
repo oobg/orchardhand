@@ -1538,11 +1538,12 @@ impl Tree {
         self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
     }
 
-    /// An exact comparison of what this reader could see, including names,
-    /// identifiers and geometry. Ignore the new reading's ID and time. Neither
-    /// private field values nor the phone's handles participate in the comparison.
-    pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
-        let known = match &self.front {
+    /// A complete reading of the app or Home, with no cleanup warning.
+    pub(super) fn is_known_screen(&self) -> bool {
+        if !self.complete || !self.warnings.is_empty() {
+            return false;
+        }
+        match &self.front {
             Some(Front::App(_)) => self.app.bundle_id.is_some() && self.is_of_an_app(),
             // A space is the observed system surface name. A blank name
             // alone never identifies Home over an app or a switcher card.
@@ -1554,8 +1555,14 @@ impl Tree {
                     && !self.is_app_list()
             }
             _ => false,
-        };
-        if !self.complete || !self.warnings.is_empty() || !known {
+        }
+    }
+
+    /// An exact comparison of what this reader could see, including names,
+    /// identifiers and geometry. Ignore the new reading's ID and time. Neither
+    /// private field values nor the phone's handles participate in the comparison.
+    pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
+        if !self.is_known_screen() {
             return None;
         }
         let visible = (

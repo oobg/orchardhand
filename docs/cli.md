@@ -239,7 +239,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   has what two readings in a row had in common.
 - On a monitored connection, repeating a quick read can return the same complete screen with a new screen number
   and the original capture time. There is no age limit while the monitor stays healthy and the screen stays unchanged.
-  Fields, withheld values, changes reported by the phone and gaps in monitoring rule out reuse.
+  Fields, keyboard keys, changes reported by the phone and gaps in monitoring rule out reuse.
+  A repeated screen can include `withheld` markers. The hidden text stays out of memory used for repeats.
   Use `--ids` for a new reading with a direct foreground check.
 - **Quick reads and single taps by name trust the live app monitor by default.** The first connection, a reconnect,
   a gap or an app or lock change requires a new foreground check. While the monitor is healthy, commands use its

@@ -125,11 +125,9 @@ impl Inbox {
                     return Ok(Some(message));
                 }
             }
-            let read = stream.read_buf(&mut self.bytes).await;
-            if !matches!(read, Ok(n) if n > 0) && reply.is_some_and(|id| self.pending_reply(id)) {
-                return Err(broken("incomplete reply"));
-            }
-            if read? == 0 {
+            // Preserve EOF even in the middle of a reply. Only the service
+            // that sent the request knows whether a peer close is expected.
+            if stream.read_buf(&mut self.bytes).await? == 0 {
                 return Ok(None);
             }
         }

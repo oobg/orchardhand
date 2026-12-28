@@ -204,7 +204,12 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
                     return hung_up(e);
                 }
             }
+            // The phone can close the AX socket partway through its stop
+            // reply. The service checks the tunnel before allowing a new
+            // socket. A reset during a reply is still ambiguous.
             Ok(None) => return End::HungUp,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return End::HungUp,
+            Err(_) if inbox.pending_reply(LAST_CALL) => return End::Unknown,
             Err(e) => return hung_up(e),
         }
     }

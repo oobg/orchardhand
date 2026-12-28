@@ -2,8 +2,8 @@
 //! same as for a tap by name.
 
 use super::{
-    READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, SWIPE_SHIFTS, Shown, TAP_READINGS,
-    Worker, after_keys, after_tap, check_text,
+    Observation, READ_BEFORE, SWIPE, SWIPE_FRAME, SWIPE_FRAMES, SWIPE_REST, SWIPE_SHIFTS, Shown,
+    TAP_READINGS, Worker, after_keys, after_tap, check_text,
     checking::{First, Found, Planned, Ready},
     unread_to_tap,
 };
@@ -231,7 +231,7 @@ impl<C: Connect> Worker<C> {
             ..how.clone()
         };
         let read = self.read_raw(whole, known).await;
-        let (raw, front, _, said) = read.map_err(unread_to_tap)?;
+        let (raw, Observation { front, said, .. }) = read.map_err(unread_to_tap)?;
         let tree = match how.quick {
             true => Tree::new(raw.without_identifiers(), true, front.as_ref()),
             false => Tree::new(raw.clone(), false, front.as_ref()),
