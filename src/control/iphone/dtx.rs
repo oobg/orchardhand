@@ -97,11 +97,6 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    /// A stopped connection can only be used again on a message boundary.
-    pub(super) fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.pieces.is_empty()
-    }
-
     /// The next message, or `None` once the phone has closed the connection.
     /// Dropping the future keeps everything that has already come.
     pub async fn next(

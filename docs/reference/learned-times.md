@@ -88,8 +88,8 @@ a lost tap or an unknown result cannot teach a shortcut or trigger a second pres
   change time with a margin. It only starts after the actual change and a still screen. The full second for late
   changes and the retry of a stale result still apply. After repeated successful launches, the first checks for
   arrival can be closer together. The deadline stays the same.
-- A complete quick reading delivered to the same reader in the last ten seconds can count as the first of two
-  matching readings for a learned button if there was no input or observed movement. The last reading is always new.
+- Without live video, even a button from a recent list needs two fresh matching readings. The second comes
+  after preparing the input, so a notification or Control Center appearing over the button can stop the tap.
   Mandatory repeat checks for risky buttons, the app in front, orientation, overlap, notification cover and the
   owner's permission still apply. The owner still has to approve a saved routine.
 - Memory is limited to 64 button hints and 64 launch estimates. It uses per-process comparisons, indexes and times.
@@ -101,8 +101,9 @@ a lost tap or an unknown result cannot teach a shortcut or trigger a second pres
 
 Run `cargo test --locked --lib -- practice::tests tree::service::tests --nocapture` for repeatable tests with a
 pretend iPhone and a simulated clock. On Windows, a named tap through `Wait::Drawn` took 604 ms before learning
-and 464 ms afterwards with a 140 ms change and 80 ms settling time. Three readings on a reusable service paid
-one simulated 100 ms connection setup. These timings exclude a caller's subsequent read or screenshot.
+and 464 ms afterwards with a 140 ms change and 80 ms settling time. With 150 ms between commands and a simulated
+100 ms setup per socket, three reads used three distinct connections and waited 100 ms in total for setup.
+Back-to-back reads may still wait for each new connection. These timings exclude any subsequent read or screenshot.
 Real iPhone timings and comparison with VoiceOver still need measurement.
 
 ### Earlier measurements on an iPhone

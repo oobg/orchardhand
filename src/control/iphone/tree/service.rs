@@ -1,6 +1,7 @@
-//! One idle service per tunnel. Only a caller that has permission to read can
-//! send "on". Once "off" is confirmed, listen for closure or late data, and
-//! replace the socket in the background at most once. Never queue a screen.
+//! Keep one unused connection ready per tunnel. Screen notifications carry
+//! no request ID, so even a matching stop reply and an empty inbox cannot
+//! rule out a late screen. Only preconnect an unused socket. Never send a
+//! start until the next authorized request.
 
 use super::*;
 use idevice::tcp::handle::AdapterHandle;
@@ -19,40 +20,28 @@ impl<S> Default for Service<S> {
 struct Standby<S> {
     take: oneshot::Sender<()>,
     // Dropping the service also cancels a pending connect.
-    task: JoinSet<Option<(S, u32)>>,
+    task: JoinSet<Option<S>>,
 }
 
 impl<S: AsyncRead + Unpin + Send + 'static> Standby<S> {
-    fn new(
-        stopped: Option<(S, u32)>,
-        open: impl Future<Output = Result<S, Unread>> + Send + 'static,
-    ) -> Self {
-        let (take, mut wanted) = oneshot::channel();
+    fn new(open: impl Future<Output = Result<S, Unread>> + Send + 'static) -> Self {
+        let (take, wanted) = oneshot::channel();
         let mut task = JoinSet::new();
         task.spawn(async move {
             let until = Instant::now() + IDLE;
             let mut byte = [0];
-            if let Some((mut stream, last)) = stopped {
-                tokio::select! {
-                    biased;
-                    // Any byte after a stop might be part of an old tree.
-                    _ = stream.read(&mut byte) => {}
-                    _ = tokio::time::sleep_until(until) => return None,
-                    request = &mut wanted => return request.ok().map(|()| (stream, last)),
-                }
-            }
             let mut stream = timeout_at(until, open).await.ok()?.ok()?;
             tokio::select! {
                 biased;
                 _ = stream.read(&mut byte) => None,
                 _ = tokio::time::sleep_until(until) => None,
-                request = wanted => request.ok().map(|()| (stream, LAST_CALL)),
+                request = wanted => request.ok().map(|()| stream),
             }
         });
         Self { take, task }
     }
 
-    async fn claim(mut self) -> Option<(S, u32)> {
+    async fn claim(mut self) -> Option<S> {
         self.take.send(()).ok()?;
         self.task.join_next().await?.ok()?
     }
@@ -125,13 +114,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                 None => None,
             };
             loop {
-                let reused = ready.is_some();
-                let (mut stream, last) = match ready.take() {
+                let preconnected = ready.is_some();
+                let mut stream = match ready.take() {
                     Some(ready) => ready,
                     None => tokio::select! {
                         () = caller.closed() => return,
                         opened = open() => match opened {
-                            Ok(stream) => (stream, LAST_CALL),
+                            Ok(stream) => stream,
                             Err(why) => {
                                 let _ = caller.send(Err(if is_alive().await {
                                     why
@@ -143,11 +132,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                         },
                     },
                 };
-                let (result, end, clean) = session(&mut stream, &mut caller, quick, last).await;
+                let (result, end) = session(&mut stream, &mut caller, quick).await;
+                // A socket that has carried a start can never go on standby.
+                drop(stream);
                 // A complete reply already proves that the connection worked.
                 let live = end != End::HungUp && result.is_ok() || is_alive().await;
                 state.left_running = end == End::Unknown || end == End::HungUp && !live;
-                if reused && result.is_err() && live && !state.left_running && !caller.is_closed() {
+                if preconnected
+                    && result.is_err()
+                    && live
+                    && !state.left_running
+                    && !caller.is_closed()
+                {
                     // Only repeat a read, once. No input has been sent.
                     continue;
                 }
@@ -164,10 +160,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                     && !caller.is_closed()
                     && let Some(slot) = slot.upgrade()
                 {
-                    let next = last
-                        .checked_add(2)
-                        .filter(|_| clean && end == End::Confirmed);
-                    *slot.lock().await = Some(Standby::new(next.map(|id| (stream, id)), open()));
+                    *slot.lock().await = Some(Standby::new(open()));
                 }
                 let _ = caller.send(result);
                 return;

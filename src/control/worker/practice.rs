@@ -47,7 +47,7 @@ impl Samples {
 pub(super) struct Place {
     app: u64,
     name: u64,
-    pub(super) layout: u64,
+    layout: u64,
     index: usize,
     samples: Samples,
 }

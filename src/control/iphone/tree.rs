@@ -86,21 +86,18 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     caller: &mut oneshot::Sender<Result<RawTree, Unread>>,
     quick: bool,
-    last: u32,
-) -> (Result<RawTree, Unread>, End, bool) {
+) -> (Result<RawTree, Unread>, End) {
     let mut inbox = Inbox::default();
     let mut found = None;
     let result = tokio::select! {
-        result = screen(stream, &mut inbox, quick, &mut found, last) => result,
+        result = screen(stream, &mut inbox, quick, &mut found) => result,
         () = caller.closed() => Err(Unread::Disconnected("the reading was given up".into())),
     };
     let until = Instant::now() + END;
-    let end = timeout_at(until, stop(stream, &mut inbox, until, last)).await;
-    // A screen without identifiers is better than none. A protocol error
-    // after it still disqualifies the connection from reuse.
-    let clean = result.is_ok() && inbox.is_empty();
+    let end = timeout_at(until, stop(stream, &mut inbox, until)).await;
+    // A screen without identifiers is better than none.
     let result = found.map_or_else(|| result.and(Err(Unread::NoData(ANSWER))), Ok);
-    (result, end.unwrap_or(End::Unknown), clean)
+    (result, end.unwrap_or(End::Unknown))
 }
 
 /// Leaves the best answer in `found`. It comes back early only when nothing better
@@ -110,18 +107,16 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
     inbox: &mut Inbox,
     quick: bool,
     found: &mut Option<RawTree>,
-    last: u32,
 ) -> Result<(), Unread> {
     let failed = |e: io::Error| Unread::Disconnected(e.to_string());
-    let mut request = Vec::new();
-    if last == LAST_CALL {
-        let mut capabilities = Dictionary::new();
-        capabilities.insert("com.apple.private.DTXConnection".into(), 1.into());
-        request = dtx::call(1, "_notifyOfPublishedCapabilities:", capabilities, false);
-    }
-    request.extend(dtx::call(last - 1, START, true, false));
+    let mut capabilities = Dictionary::new();
+    capabilities.insert("com.apple.private.DTXConnection".into(), 1.into());
+    let hello = dtx::call(1, "_notifyOfPublishedCapabilities:", capabilities, false);
+    let start = dtx::call(2, START, true, false);
     let asked = Instant::now();
-    send(stream, &request).await.map_err(failed)?;
+    send(stream, &[hello, start].concat())
+        .await
+        .map_err(failed)?;
     loop {
         let until = asked + if found.is_some() { IDS } else { ANSWER };
         // Messages that are there already would never let the time run out.
@@ -160,7 +155,6 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     inbox: &mut Inbox,
     until: Instant,
-    last: u32,
 ) -> End {
     let hung_up = |e: io::Error| match e.kind() {
         // The network gave up, which says nothing about the phone.
@@ -169,7 +163,7 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         io::ErrorKind::InvalidData => End::Unknown,
         _ => End::HungUp,
     };
-    if let Err(e) = send(stream, &dtx::call(last, START, false, true)).await {
+    if let Err(e) = send(stream, &dtx::call(LAST_CALL, START, false, true)).await {
         if Instant::now() >= until {
             return End::Unknown;
         }
@@ -179,18 +173,18 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         if Instant::now() >= until {
             return End::Unknown;
         }
-        let next = inbox.next_checking(stream, Some(last)).await;
+        let next = inbox.next_checking(stream, Some(LAST_CALL)).await;
         // The reply and the timeout may have become ready together.
         if Instant::now() >= until {
             return End::Unknown;
         }
         match next {
-            Ok(Some(message)) if message.channel == 0 && message.answers(last) => {
+            Ok(Some(message)) if message.channel == 0 && message.answers(LAST_CALL) => {
                 return End::Confirmed;
             }
             Ok(Some(message)) => {
                 if let Err(e) = acknowledge(stream, &message).await {
-                    if inbox.pending_reply(last) || Instant::now() >= until {
+                    if inbox.pending_reply(LAST_CALL) || Instant::now() >= until {
                         return End::Unknown;
                     }
                     return hung_up(e);
@@ -589,13 +583,7 @@ mod tests {
         for (time, expected) in [(Duration::ZERO, End::Unknown), (END, End::Confirmed)] {
             let (mut ours, mut theirs) = tokio::io::duplex(1 << 20);
             theirs.write_all(&confirmed).await.unwrap();
-            let end = stop(
-                &mut ours,
-                &mut Inbox::default(),
-                Instant::now() + time,
-                LAST_CALL,
-            )
-            .await;
+            let end = stop(&mut ours, &mut Inbox::default(), Instant::now() + time).await;
             assert!(end == expected);
         }
     }

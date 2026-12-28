@@ -364,8 +364,6 @@ struct Known {
     /// All of it, and when it was begun to be read. For a swipe up or down it can be the
     /// first of two readings.
     says: Says,
-    /// Only a complete reading can stand in for the first of two checks.
-    layout: Option<u64>,
     began: Instant,
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
@@ -3011,7 +3009,6 @@ impl<C: Connect> Worker<C> {
         self.is_settled()?;
         check_press(tap.press)?;
         self.settle_screens();
-        let mut previous = None;
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
@@ -3020,9 +3017,6 @@ impl<C: Connect> Worker<C> {
                     .iter()
                     .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
-                if !kept.is_used && kept.began.elapsed() <= READ_BEFORE {
-                    previous = kept.layout.map(|layout| (layout, kept.began));
-                }
                 Some((kept.expect()?, kept.shows.clone(), kept.is_quick))
             }
         };
@@ -3105,20 +3099,11 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
             let is_last = readings == TAP_READINGS;
-            // Like a swipe, a tap from a recently delivered list already
-            // has a first reading. Only count it for a verified, learned
-            // button, never to relax a mandatory second read or a motion veto.
-            let from_list = readings == 1
-                && !is_read_twice
-                && hint.is_some()
-                && previous.is_some_and(|(layout, began)| {
-                    place.as_ref().is_some_and(|p| p.layout == layout)
-                        && self
-                            .scene()
-                            .is_none_or(|scene| scene.is_still && scene.last_moved() < Some(began))
-                });
+            // Without live video the screen can become covered while
+            // arming. Only readings in this loop count, so the second
+            // one always follows preparation, even for a learned button.
             if let Some(point) = aim
-                && self.may_go(&shown, readings + u32::from(from_list))
+                && self.may_go(&shown, readings)
                 && (readings > 1 || !is_read_twice)
             {
                 self.basis = Some(Basis::Tree);
@@ -3253,9 +3238,6 @@ impl<C: Connect> Worker<C> {
             shows: Some(tree.shows()),
             holds: tree.holds(),
             says: tree.says(),
-            layout: (how.quick && !how.is_part && tree.complete && tree.warnings.is_empty())
-                .then(|| tree.layout())
-                .flatten(),
             began,
             is_quick: tree.is_quick(),
             is_used: false,

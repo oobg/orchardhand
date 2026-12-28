@@ -201,8 +201,8 @@ fn launches_speed_up_only_after_success_and_a_miss_restores_the_default() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_a_recent_matching_list_can_count_as_the_first_reading() {
-    for (age, expected) in [(MS, 1), (READ_BEFORE + MS, 2)] {
+async fn even_a_recent_matching_list_needs_two_fresh_readings_without_video() {
+    for age in [MS, READ_BEFORE + MS] {
         let (phone, control) = trained().await;
         let how = Read {
             quick: true,
@@ -210,7 +210,7 @@ async fn only_a_recent_matching_list_can_count_as_the_first_reading() {
         };
         let seen = control.read_tree(how.clone()).await.unwrap().screen_id;
         tokio::time::advance(age).await;
-        // Without video the ordinary route needs two matching readings.
+        // A hint may speed up lookup, never the post-arming check.
         phone.hide_changes();
         let tap = TapRead {
             how,
@@ -230,7 +230,60 @@ async fn only_a_recent_matching_list_can_count_as_the_first_reading() {
             })
             .await;
         assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
-        assert_eq!(count.load(Ordering::Relaxed), expected, "{age:?}");
+        assert_eq!(count.load(Ordering::Relaxed), 2, "{age:?}");
         assert_eq!(phone.actions().len(), 6);
     }
+}
+
+async fn blocked_without_video(cover: RawTree) {
+    for learned in [false, true] {
+        let (phone, control) = if learned {
+            trained().await
+        } else {
+            start().await
+        };
+        let how = Read {
+            quick: true,
+            ..Read::default()
+        };
+        let seen = control.read_tree(how.clone()).await.unwrap().screen_id;
+        phone.hide_changes();
+        let actions = phone.actions();
+        let covered = phone.clone();
+        let cover = cover.clone();
+        // The list and the first fresh reading both show the button.
+        // Only a reading after arming can see what now covers it.
+        phone.after_reading(move || covered.shows(cover));
+        let tap = TapRead {
+            how,
+            seen: Some(seen),
+            expect: Some(Expect::App(APP.into())),
+            press: Press::Once,
+            wait: Wait::Checked,
+        };
+        let (key, lookup, _) =
+            elements::with_hint(Wanted::Named(Named::only("Oranges".into(), None)));
+        let report = control
+            .tap_with_hint(tap, key, move |tree, hint| lookup.choose(tree, hint))
+            .await;
+        assert_eq!(report.outcome, Outcome::NotSent, "learned={learned}");
+        assert_eq!(phone.actions(), actions);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_notification_cannot_cover_a_learned_tap_without_video() {
+    let mut overlay = screen();
+    let mut notification = overlay.elements[0].clone();
+    notification.name = Some("Notification".into());
+    overlay.elements.push(notification);
+    blocked_without_video(overlay).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_control_center_cannot_receive_a_learned_tap_without_video() {
+    let mut system = screen();
+    system.app_name = Some(" ".into());
+    system.elements[0].name = Some("Control Center".into());
+    blocked_without_video(system).await;
 }
