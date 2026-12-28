@@ -3311,6 +3311,10 @@ async fn a_text_that_is_refused_does_not_press_caps_lock() {
         .await;
     assert_not_sent(&report, &phone);
     assert_eq!(report.reason, Some(Reason::KeyboardUnknown));
+    assert_eq!(
+        at(&phone).notes,
+        ["typing stopped: emoji keyboard in front"]
+    );
 }
 
 #[tokio::test(start_paused = true)]

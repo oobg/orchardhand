@@ -261,7 +261,7 @@ pub struct IPhone {
     idle: Option<Arc<super::watching::Start>>,
     // A dropped wait may still be switching monitoring off on this connection.
     monitoring: Arc<Mutex<()>>,
-    has_emoji_keyboard: Arc<AtomicBool>,
+    emoji: Arc<EmojiKeyboard>,
     film: Film,
     quiet: watch::Sender<Quiet>,
 }
@@ -317,13 +317,13 @@ impl IPhone {
             system_screens: system_screens.clone(),
             processes: None,
             settings: None,
-            has_emoji_keyboard: Arc::default(),
+            emoji: Arc::default(),
             last_list: Arc::default(),
         };
         let mut phone = Self {
             film,
             quiet: watch::Sender::new(Quiet::new(Instant::now())),
-            has_emoji_keyboard: questions.has_emoji_keyboard.clone(),
+            emoji: questions.emoji.clone(),
             last_list: questions.last_list.clone(),
             adapter,
             rsd,
@@ -379,7 +379,7 @@ impl IPhone {
                     rsd: rsd.clone(),
                     system_screens: screens.clone(),
                     settings: Mutex::default(),
-                    has_emoji_keyboard: Arc::default(),
+                    emoji: Arc::default(),
                     last_list: Arc::default(),
                 },
                 true,
@@ -425,7 +425,7 @@ impl IPhone {
                 rsd: self.rsd.clone(),
                 system_screens: self.system_screens.clone(),
                 settings: Mutex::default(),
-                has_emoji_keyboard: self.has_emoji_keyboard.clone(),
+                emoji: self.emoji.clone(),
                 last_list: self.last_list.clone(),
             },
             false,
@@ -698,8 +698,28 @@ struct Questions {
     processes: Option<Processes>,
     settings: Option<LockdownClient>,
     /// As of the last answer.
-    has_emoji_keyboard: Arc<AtomicBool>,
+    emoji: Arc<EmojiKeyboard>,
     last_list: LastList,
+}
+
+/// A process list can arrive after a more recent list or keyboard notification.
+#[derive(Default)]
+struct EmojiKeyboard(std::sync::Mutex<Option<(Instant, bool)>>);
+
+impl EmojiKeyboard {
+    fn record(&self, at: Instant, open: bool) {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|(when, _)| at >= when) {
+            *last = Some((at, open));
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|(_, open)| open)
+    }
 }
 
 /// The last list that an input got.
@@ -744,7 +764,7 @@ impl Questions {
         };
         let has_emoji = processes_in_front(&list)
             .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
-        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
+        self.emoji.record(asked, has_emoji);
         if let Some(shown) = shown_in(&list) {
             *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(Got {
                 asked,
@@ -773,7 +793,7 @@ struct Sidelines {
     rsd: RsdHandshake,
     system_screens: Vec<String>,
     settings: Mutex<Option<LockdownClient>>,
-    has_emoji_keyboard: Arc<AtomicBool>,
+    emoji: Arc<EmojiKeyboard>,
     last_list: LastList,
 }
 
@@ -817,9 +837,11 @@ impl listen::Ask for Sidelines {
         retried!(try_locked, &self.adapter, &self.rsd, &mut settings).ok()?
     }
 
+    fn emoji_keyboard(&self, at: Instant, open: bool) {
+        self.emoji.record(at, open);
+    }
+
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
-        let has_emoji = shown.values().any(Shown::is_emoji_keyboard);
-        self.has_emoji_keyboard.store(has_emoji, Ordering::Relaxed);
         front_among(shown.values(), &self.system_screens)
     }
 }
@@ -1135,7 +1157,7 @@ impl Device for IPhone {
     }
 
     fn has_emoji_keyboard(&self) -> bool {
-        self.has_emoji_keyboard.load(Ordering::Relaxed)
+        self.emoji.is_open()
     }
 
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
