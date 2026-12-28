@@ -1887,8 +1887,11 @@ impl Element {
         // can still tell us to hide copies of it elsewhere on the screen.
         let mut is_password = kind == Kind::PasswordField;
         let mut is_unclear = raw.is_odd;
+        // Only fields keep a mark of an absent value. Other elements without a
+        // value still have their labels checked for copies of secrets below.
+        let needs_check = raw.value.is_some() || kind.is_field();
         for text in says() {
-            if is_password {
+            if is_password || !needs_check {
                 break;
             }
             match names_a_secret(text) {
@@ -1898,19 +1901,20 @@ impl Element {
             }
         }
         let is_named_secret = is_password || is_unclear;
-        let is_nameless = says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
+        let is_nameless =
+            || says().all(|text| comparable(text).is_some_and(|text| text.is_empty()));
         let is_private = match kind {
             Kind::Unknown | Kind::PasswordField => true,
             // In an app, no password field was seen yet that says it is one.
-            Kind::TextField => !is_web || !has_ids || is_nameless || is_named_secret,
+            Kind::TextField => !is_web || !has_ids || is_named_secret || is_nameless(),
             Kind::SearchField => is_web && !has_ids || is_named_secret,
             _ => false,
         };
         let says = sealed(kind, raw.name.as_deref(), raw.value.as_deref());
         let held = raw.value.as_deref().unwrap_or_default();
         let may_be_secret =
-            is_named_secret || has_dots(kind, held) || names_a_secret(held) == Some(true);
-        let holds = (kind.is_field() && !may_be_secret).then(|| KEY.hash_one(held));
+            || is_named_secret || has_dots(kind, held) || names_a_secret(held) == Some(true);
+        let holds = (kind.is_field() && !may_be_secret()).then(|| KEY.hash_one(held));
         let is_slider = kind == Kind::Unknown && traits & ADJUSTABLE != 0 && !is_named_secret;
         let percent = raw.value.as_deref().filter(|_| is_slider);
         let percent = percent.and_then(percent_of);
@@ -3578,6 +3582,26 @@ mod tests {
         // Not on a web page.
         assert_eq!(field(&[18, 33], "메모", None), ValueStatus::Withheld);
         assert_eq!(field(&[10, 33], "", None), ValueStatus::MaybePlaceholder);
+    }
+
+    #[test]
+    fn only_an_ordinary_field_keeps_a_mark_of_an_absent_value() {
+        let mut secret = element(&[FIELD], Some("City"), None);
+        secret.identifier = Some("password".into());
+        let mut label = element(&[6], Some("orchard"), None);
+        label.identifier = Some("copy-orchard".into());
+        let tree = tree(vec![
+            element(&[FIELD], Some("City"), None),
+            secret,
+            label,
+            element(&[24], Some("Password"), Some("orchard")),
+        ]);
+        assert!(tree.elements[0].holds.is_some());
+        assert!(tree.elements[1].holds.is_none());
+        let label = &tree.elements[2];
+        assert!(label.holds.is_none());
+        assert!(label.name.is_none() && label.identifier.is_none());
+        assert_eq!(label.withheld, ["name", "identifier"]);
     }
 
     #[test]
