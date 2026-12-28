@@ -10,6 +10,7 @@ enum Peer {
     LateData,
     Delayed,
     LosesSecond,
+    SlowSecond,
     WrongStop,
 }
 
@@ -53,7 +54,7 @@ impl Phone {
                 async { true }
             },
             self.turns.clone(),
-            false,
+            matches!(peer, Peer::SlowSecond),
         )
     }
 }
@@ -77,6 +78,13 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
         if message.wants_reply {
             let mut reply = message.acknowledgement();
             match peer {
+                Peer::SlowSecond if connection == 2 => {
+                    // A second dump is already in flight when the phone
+                    // receives OFF. Neither this nor its ACK ends the read.
+                    tokio::time::sleep(Duration::from_millis(1100)).await;
+                    stream.write_all(&data("old")).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
                 Peer::WrongStop if connection == 2 => {
                     reply[16..20].copy_from_slice(&(LAST_CALL - 1).to_le_bytes());
                 }
@@ -104,6 +112,23 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_second_stop_allows_a_third_read_on_the_same_tunnel() {
+    let phone = Phone::default();
+    for (expected, waited) in [("first", 100), ("second", 1400), ("second", 0)] {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let began = Instant::now();
+        let tree = phone.read(Peer::SlowSecond).await.unwrap();
+        assert_eq!(tree.elements[0].identifier.as_deref(), Some(expected));
+        assert_eq!(began.elapsed(), Duration::from_millis(waited));
+        assert!(tree.has_ended && !phone.turns.are_stuck());
+    }
+    let counts = phone.counts.lock().unwrap();
+    assert_eq!(counts.used, [1, 2, 3]);
+    assert_eq!(counts.calls, [1, 2, 3, 1, 2, 3, 1, 2, 3]);
+    assert_eq!(counts.probes, 0);
 }
 
 #[tokio::test(start_paused = true)]

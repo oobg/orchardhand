@@ -8059,7 +8059,7 @@ async fn timed_monitored_screen_and_repeat_tap() {
     let began = Instant::now();
     let previous = control.read_tree(how.clone()).await.unwrap();
     let fresh = began.elapsed();
-    assert_eq!(fresh, Duration::from_millis(2300));
+    assert_eq!(fresh, Duration::from_millis(300));
     assert_eq!(at(&phone).trees_read, 2);
     let began = Instant::now();
     let next = control.read_tree(how.clone()).await.unwrap();
@@ -8067,10 +8067,10 @@ async fn timed_monitored_screen_and_repeat_tap() {
     assert_ne!(previous.screen_id, next.screen_id);
     assert_eq!(previous.captured_at, next.captured_at);
     assert_eq!(at(&phone).trees_read, 2);
-    assert_eq!(at(&phone).questions, 3);
+    assert_eq!(at(&phone).questions, 0);
     assert_eq!(at(&phone).monitor_checks, 0);
-    assert_eq!(cached, Duration::from_secs(1));
-    println!("monitored screen fresh {fresh:?}, cached {cached:?}, 2 and 1 process lists");
+    assert_eq!(cached, Duration::ZERO);
+    println!("monitored screen fresh {fresh:?}, cached {cached:?}, zero process lists");
 
     for monitored in [false, true] {
         let (phone, control, how) = monitored_phone(true).await;
@@ -8099,9 +8099,10 @@ async fn timed_monitored_screen_and_repeat_tap() {
         );
         assert_eq!(p.events, [Event::Down, Event::Up, Event::Down, Event::Up]);
         if monitored {
-            assert_eq!(p.trees_read, 2);
-            assert!(p.questions - before >= 2);
-            assert!(elapsed < Duration::from_millis(4850));
+            assert_eq!(p.trees_read, 1);
+            assert_eq!(p.questions, before);
+            assert_eq!(p.monitor_checks, 0);
+            assert!(elapsed < Duration::from_millis(100));
         } else {
             assert!(elapsed > Duration::from_secs(3));
         }
@@ -8164,7 +8165,7 @@ async fn monitored_typing_checks_the_field_and_the_process_list() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_silent_switch_to_a_same_named_protected_app_cannot_release_a_screen() {
+async fn a_protected_event_blocks_even_a_same_named_app_before_another_read() {
     for repeat in [false, true] {
         let phone = watched();
         at(&phone).stream = None;
@@ -8182,6 +8183,7 @@ async fn a_silent_switch_to_a_same_named_protected_app_cannot_release_a_screen()
         {
             let mut p = at(&phone);
             p.front = Front::App(BANK.into());
+            tell(p.heard.as_ref().unwrap(), p.front.clone());
             let raw = tree_of(&mut p);
             assert_eq!(raw.app_name, first.app.name);
             raw.elements[0].name = Some("private".into());
@@ -8194,7 +8196,7 @@ async fn a_silent_switch_to_a_same_named_protected_app_cannot_release_a_screen()
             control.read_tree(request).await,
             Err(Unread::Refused(Reason::KeptOut(_)))
         ));
-        assert!(at(&phone).questions > before);
+        assert_eq!(at(&phone).questions, before);
     }
 }
 
@@ -8221,7 +8223,7 @@ async fn a_silent_switch_cannot_send_even_a_short_text_to_the_wrong_app() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_silent_change_after_preflight_cannot_replay_the_previous_button() {
+async fn an_event_after_preflight_cannot_replay_the_previous_button() {
     for case in [
         "lock",
         "cover",
@@ -8261,10 +8263,19 @@ async fn a_silent_change_after_preflight_cannot_replay_the_previous_button() {
                 "cover" => tree_of(&mut p).app_name = None,
                 "password" => tree_of(&mut p).elements[0].traits = Some(1 << 24),
                 "switch" => p.front = Front::App(BANK.into()),
-                "lock during arm" => p.at_arm.push_back(|p| p.front = Front::Locked),
-                _ => p
-                    .at_arm
-                    .push_back(|p| tree_of(p).elements[0].traits = Some(1 << 24)),
+                "lock during arm" => p.at_arm.push_back(|p| {
+                    p.front = Front::Locked;
+                    tell(p.heard.as_ref().unwrap(), p.front.clone());
+                }),
+                _ => p.at_arm.push_back(|p| {
+                    tree_of(p).elements[0].traits = Some(1 << 24);
+                    p.heard.as_ref().unwrap().log.changed(false);
+                }),
+            }
+            match case {
+                "lock" | "switch" => tell(p.heard.as_ref().unwrap(), p.front.clone()),
+                "cover" | "password" => p.heard.as_ref().unwrap().log.changed(false),
+                _ => {}
             }
         }
         let report = control.tap_read(tap, first).await;
@@ -8276,7 +8287,7 @@ async fn a_silent_change_after_preflight_cannot_replay_the_previous_button() {
         );
         let p = at(&phone);
         assert_eq!(p.events, [Event::Down, Event::Up], "{case}");
-        if matches!(case, "password" | "field during arm" | "cover") {
+        if matches!(case, "password" | "cover") {
             assert!(p.trees_read > before, "{case}");
         }
     }
@@ -8298,12 +8309,177 @@ async fn a_monitored_read_rejects_a_departure_and_return_during_the_dump() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_monitored_read_checks_events_during_the_last_video_wait() {
+    let (phone, control, how) = monitored_phone(true).await;
+    let changing = async {
+        sleep(Duration::from_millis(200)).await;
+        switch_to(&phone, Front::Locked);
+    };
+    let (read, ()) = tokio::join!(control.read_tree(how), changing);
+    assert!(matches!(read, Err(Unread::Locked)));
+    assert_eq!(at(&phone).questions, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_taps_stay_fast_until_a_change_or_takeover() {
+    for video in [false, true] {
+        let (phone, control, how) = monitored_phone(video).await;
+        let tap = TapRead { how, ..reading() };
+        assert_eq!(
+            control.tap_read(tap.clone(), first).await.outcome,
+            Outcome::Sent
+        );
+        let initial = at(&phone).trees_read;
+        for delay in [0, 25, 12_000] {
+            sleep(Duration::from_millis(delay)).await;
+            if video {
+                at(&phone).video_until = Some(Instant::now());
+            }
+            let before = at(&phone).questions;
+            let began = Instant::now();
+            assert_eq!(control.front().await.unwrap(), Front::App(APP.into()));
+            let report = control.tap_read(tap.clone(), first).await;
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            assert_eq!(began.elapsed(), Duration::from_millis(50));
+            assert_eq!(at(&phone).trees_read, initial);
+            assert_eq!(at(&phone).questions, before);
+            println!(
+                "repeat at +{delay}ms, video={video}: {:?}, zero scans or lists",
+                began.elapsed()
+            );
+        }
+        control.hand_over("taken_over").await;
+        control.hand_back();
+        control.tap_read(tap, first).await;
+        assert!(at(&phone).trees_read > initial);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_home_tap_keeps_out_of_the_top_strip() {
+    let (phone, control, how) = monitored_phone(false).await;
+    switch_to(&phone, Front::Home);
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    tree_of(&mut at(&phone)).elements[0].frame = Some([20.0, 30.0, 44.0, 36.0]);
+    let tap = TapRead {
+        expect: Some(Expect::Home),
+        how,
+        ..reading()
+    };
+    let report = control.tap_read(tap, first).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_tap_after_invalidation_keeps_out_of_the_top_strip() {
+    let (phone, control, how) = monitored_phone(false).await;
+    at(&phone).heard.as_ref().unwrap().log.changed(true);
+    tree_of(&mut at(&phone)).elements[0].frame = Some([20.0, 30.0, 44.0, 36.0]);
+    let report = control.tap_read(TapRead { how, ..reading() }, first).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_point_tap_checks_the_top_strip_when_monitoring_starts_during_arming() {
+    let phone = phone();
+    telling(&phone);
+    at(&phone)
+        .at_arm
+        .push_back(|p| p.heard.as_ref().unwrap().log.reconciled());
+    let control = start(&phone);
+    let point = Point::new(0.1, 0.06).unwrap();
+    let report = control.tap(tap_on(Target::Point(point))).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitored_batch_checks_the_top_strip_even_with_one_check_per_tap() {
+    for covered in [None, Some(false)] {
+        let (phone, control, _) = monitored_phone(false).await;
+        let mut batch = many_points(&phone, &control, 2).await;
+        at(&phone).covered = covered;
+        batch.steps[0] = Step::Tap {
+            target: Target::Point(Point::new(0.1, 0.06).unwrap()),
+            press: Press::Once,
+        };
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::OffLimits));
+        assert!(at(&phone).events.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_taps_keep_out_of_the_top_strip_but_allow_checked_navigation() {
+    for y in [0.079, 0.08] {
+        let (phone, control, how) = monitored_phone(true).await;
+        tree_of(&mut at(&phone)).elements[0].frame = Some([20.0, 800.0 * y - 18.0, 44.0, 36.0]);
+        let tap = TapRead {
+            how: how.clone(),
+            ..reading()
+        };
+        let result = control.tap_read(tap.clone(), first).await;
+        if y < 0.08 {
+            assert_eq!(result.reason, Some(Reason::OffLimits));
+            let point = Point::new(0.1, y).unwrap();
+            let raw = control.tap(tap_on(Target::Point(point))).await;
+            assert_eq!(raw.reason, Some(Reason::OffLimits));
+            assert!(at(&phone).events.is_empty());
+            // A navigation button chosen from an explicit screen uses the
+            // normal fresh comparison, including the real overlap policy.
+            let screen = control.read_tree(how).await.unwrap();
+            let chosen = TapRead {
+                seen: Some(screen.screen_id),
+                ..tap
+            };
+            let checked = control.tap_read(chosen, first).await;
+            assert_eq!(checked.outcome, Outcome::Sent, "{:?}", checked.reason);
+        } else {
+            assert_eq!(result.outcome, Outcome::Sent, "{:?}", result.reason);
+        }
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitored_repeat_checks_video_and_events_after_permission() {
+    for event in ["app", "layout", "video", "gap"] {
+        let (phone, control, how) = monitored_phone(true).await;
+        let tap = TapRead { how, ..reading() };
+        assert_eq!(
+            control.tap_read(tap.clone(), first).await.outcome,
+            Outcome::Sent
+        );
+        sleep(Duration::from_millis(350)).await;
+        at(&phone).video_until = Some(Instant::now());
+        let other = phone.clone();
+        let guarded = control.asking_first(move || {
+            let mut p = at(&other);
+            match event {
+                "app" => tell(p.heard.as_ref().unwrap(), Front::App(BANK.into())),
+                "layout" => p.heard.as_ref().unwrap().log.changed(false),
+                "video" => flicker(&mut p),
+                _ => p.heard = None,
+            }
+            Ok(())
+        });
+        let report = guarded.tap_read(tap, first).await;
+        assert_eq!(report.outcome, Outcome::NotSent, "{event}");
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+        assert_eq!(at(&phone).trees_read, 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_ax_root_requires_a_full_check_even_before_the_app_event() {
     let (phone, control, how) = monitored_phone(false).await;
     tree_of(&mut at(&phone)).app_name = Some("Other".into());
     let tree = control.read_tree(how).await.unwrap();
     assert_eq!(tree.app.name.as_deref(), Some("Other"));
-    assert_eq!(at(&phone).questions, 2);
+    // Only the changed root needs a list. Its second matching scan does not.
+    assert_eq!(at(&phone).questions, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -8332,7 +8508,10 @@ async fn a_monitored_button_is_read_again_on_an_event_or_incomplete_video() {
                 "late video" => p.video_until = None,
                 "gap" => p.video_since = Some(Instant::now()),
                 "layout" => p.heard.as_ref().unwrap().log.changed(false),
-                "lock" => p.front = Front::Locked,
+                "lock" => {
+                    p.front = Front::Locked;
+                    tell(p.heard.as_ref().unwrap(), p.front.clone());
+                }
                 "during arm" => p
                     .at_arm
                     .push_back(|p| p.heard.as_ref().unwrap().log.changed(false)),
@@ -8354,12 +8533,192 @@ async fn a_monitored_button_is_read_again_on_an_event_or_incomplete_video() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
+    for protected in [false, true] {
+        let phone = watched();
+        {
+            let mut p = at(&phone);
+            p.front = Front::Home;
+            p.stream = None;
+            p.front_delay = Duration::from_millis(2172);
+            p.read_delay = Duration::from_millis(1750);
+            let tree = tree_of(&mut p);
+            tree.app_name = Some(" ".into());
+            tree.has_ids = false;
+            tree.elements[0].identifier = None;
+        }
+        telling(&phone);
+        sleep(Duration::from_millis(1)).await;
+        at(&phone).heard.as_ref().unwrap().log.reconciled();
+        let control = start(&phone);
+        let how = Read {
+            quick: true,
+            reader: "cli".into(),
+            keep_out: if protected { vec![BANK.into()] } else { vec![] },
+            ..Read::default()
+        };
+        let scans = if protected { 2 } else { 1 };
+        let first = control.read_tree(how.clone()).await.unwrap();
+        first.told.set();
+        let mut last = first.screen_id.clone();
+        assert_eq!(at(&phone).trees_read, scans);
+        for delay in [1911, 2311] {
+            sleep(Duration::from_millis(100)).await;
+            let questions = at(&phone).questions;
+            at(&phone).front_delay = Duration::from_millis(delay);
+            let start = Instant::now();
+            let next = control.read_tree(how.clone()).await.unwrap();
+            next.told.set();
+            assert_ne!(last, next.screen_id);
+            last = next.screen_id;
+            assert_eq!(first.captured_at, next.captured_at);
+            assert_eq!(at(&phone).trees_read, scans);
+            assert_eq!(at(&phone).questions, questions);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            println!(
+                "Home protected={protected}, repeat {:?}, zero scans or process lists",
+                start.elapsed()
+            );
+        }
+        assert_eq!(at(&phone).connected_at.len(), 1);
+        // Elapsed time alone never invalidates an uninterrupted listener.
+        sleep(Duration::from_secs(12)).await;
+        let later = control.read_tree(how.clone()).await.unwrap();
+        later.told.set();
+        assert_eq!(later.captured_at, first.captured_at);
+        assert_eq!(at(&phone).trees_read, scans);
+        at(&phone).heard.as_ref().unwrap().log.changed(false);
+        control.read_tree(how).await.unwrap();
+        assert_eq!(at(&phone).trees_read, 2 * scans);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_clean_monitored_home_surface_can_be_delivered_again() {
+    for case in [
+        "layout",
+        "lock",
+        "protected",
+        "app",
+        "card",
+        "field",
+        "missing",
+        "untold",
+        "ids",
+    ] {
+        let phone = watched();
+        {
+            let mut p = at(&phone);
+            p.front = Front::Home;
+            p.stream = None;
+            let tree = tree_of(&mut p);
+            tree.app_name = Some(" ".into());
+            match case {
+                "app" => tree.app_name = Some("Example".into()),
+                "card" => tree.elements[0].traits = Some(1 << 62),
+                "field" => tree.elements[0].traits = Some(1 << 18),
+                "missing" => tree.has_gaps = true,
+                _ => {}
+            }
+        }
+        telling_as(&phone, Front::Home);
+        sleep(Duration::from_millis(1)).await;
+        at(&phone).heard.as_ref().unwrap().log.reconciled();
+        let control = start(&phone);
+        let mut how = Read {
+            quick: true,
+            reader: "cli".into(),
+            ..Read::default()
+        };
+        if case == "protected" {
+            how.keep_out.push(BANK.into());
+        }
+        let first = control.read_tree(how.clone()).await.unwrap();
+        if case != "untold" {
+            first.told.set();
+        }
+        let scans = at(&phone).trees_read;
+        match case {
+            "layout" => at(&phone).heard.as_ref().unwrap().log.changed(false),
+            "lock" => {
+                switch_to(&phone, Front::Locked);
+            }
+            "protected" => {
+                switch_to(&phone, Front::App(BANK.into()));
+            }
+            "ids" => how.quick = false,
+            _ => {}
+        }
+        tree_of(&mut at(&phone)).elements[0].name = Some("new".into());
+        let result = control.read_tree(how.clone()).await;
+        if matches!(case, "lock" | "protected") {
+            assert!(matches!(result, Err(Unread::Locked | Unread::Refused(_))));
+            assert_eq!(at(&phone).trees_read, scans);
+            switch_to(&phone, Front::Home);
+            let returned = control.read_tree(how).await.unwrap();
+            assert_eq!(returned.elements[0].name.as_deref(), Some("new"));
+            assert!(at(&phone).trees_read > scans);
+        } else {
+            assert_eq!(
+                result.unwrap().elements[0].name.as_deref(),
+                Some("new"),
+                "{case}"
+            );
+            assert!(at(&phone).trees_read > scans, "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unconfirmed_first_scan_cannot_start_a_protected_comparison() {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.stream = None;
+        p.endless = 1;
+    }
+    let control = start(&phone);
+    let how = Read {
+        quick: true,
+        ..keep_out(BANK)
+    };
+    assert_eq!(
+        control.read_tree(how.clone()).await.unwrap_err(),
+        Unread::CleanupUnconfirmed
+    );
+    assert_eq!(at(&phone).tree_requests, 1);
+    control.read_tree(how).await.unwrap();
+    let p = at(&phone);
+    assert_eq!((p.connected_at.len(), p.tree_requests), (2, 3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unmonitored_protected_home_repeat_still_needs_one_new_scan() {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.front = Front::Home;
+        p.stream = None;
+        tree_of(&mut p).app_name = Some(" ".into());
+    }
+    let control = start(&phone);
+    let how = Read {
+        quick: true,
+        ..keep_out(BANK)
+    };
+    for scans in [2, 3] {
+        control.read_tree(how.clone()).await.unwrap().told.set();
+        assert_eq!(at(&phone).trees_read, scans);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_monitored_screen_expires_on_layout_policy_or_channel_changes() {
     for case in [
         "layout",
         "other reader",
         "policy",
-        "expired",
+        "takeover",
         "closed",
         "away and back",
         "untold",
@@ -8378,7 +8737,10 @@ async fn a_monitored_screen_expires_on_layout_policy_or_channel_changes() {
             "layout" => at(&phone).heard.as_ref().unwrap().log.changed(false),
             "other reader" => how.reader = "second".into(),
             "policy" => how.keep_out.push(WEB.into()),
-            "expired" => sleep(Duration::from_secs(3)).await,
+            "takeover" => {
+                control.hand_over("taken_over").await;
+                control.hand_back();
+            }
             "closed" => at(&phone).heard = None,
             "away and back" => {
                 let p = at(&phone);
@@ -8401,8 +8763,7 @@ async fn a_monitor_cannot_replay_a_screen_after_a_lock_or_protected_transition()
     for front in [Front::Locked, Front::App(BANK.into())] {
         let (phone, control, how) = monitored_phone(false).await;
         control.read_tree(how.clone()).await.unwrap();
-        // The next lock check can be the first evidence of the change.
-        at(&phone).front = front;
+        switch_to(&phone, front);
         let result = control.read_tree(how).await;
         assert!(matches!(result, Err(Unread::Locked | Unread::Refused(_))));
         assert_eq!(at(&phone).trees_read, 2);

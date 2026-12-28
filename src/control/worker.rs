@@ -112,6 +112,21 @@ enum Act {
     Focus,
 }
 
+/// Only a freshly checked control can be tapped in the notification strip.
+#[derive(Clone, Copy)]
+enum TapPoint {
+    Direct(Point),
+    Checked(Point),
+}
+
+impl TapPoint {
+    fn point(self) -> Point {
+        match self {
+            Self::Direct(point) | Self::Checked(point) => point,
+        }
+    }
+}
+
 /// How closely to look at the screen after an input.
 #[derive(Clone, Copy, PartialEq)]
 enum After {
@@ -494,9 +509,13 @@ pub(super) struct Worker<C: Connect> {
     screens: VecDeque<Known>,
     sample: Option<Sample>,
     snapshot: Option<snapshot::Snapshot>,
-    last_dump: Option<Instant>,
-    // A warm, single tap can prepare before the new scan. A heartbeat
-    // or a previous button location can never authorize a touch.
+    earliest_dump: Option<Instant>,
+    // Only ordinary quick reads and single named taps trust a reconciled listener.
+    trust_events: bool,
+    // A new AX root can contradict an otherwise quiet listener.
+    app_label: Option<(u64, u64, Option<String>)>,
+    button: Option<snapshot::Button>,
+    // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
@@ -654,8 +673,11 @@ impl<C: Connect> Worker<C> {
             screens: VecDeque::new(),
             sample: None,
             snapshot: None,
-            last_dump: None,
+            earliest_dump: None,
             prepared_view: None,
+            trust_events: false,
+            app_label: None,
+            button: None,
             last_button: None,
             last_app: None,
             look_after: None,
@@ -979,7 +1001,9 @@ impl<C: Connect> Worker<C> {
     fn forget_screen(&mut self) {
         self.sample = None;
         self.snapshot = None;
-        self.last_dump = None;
+        self.earliest_dump = None;
+        self.app_label = None;
+        self.button = None;
         self.prepared_view = None;
         self.last_button = None;
         self.practice = practice::Practice::default();
@@ -1194,17 +1218,31 @@ impl<C: Connect> Worker<C> {
         }
         let sample = self.sample.take();
         self.prepared_view = None;
+        self.trust_events = false;
         if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
+            self.button = None;
             self.last_button = None;
         }
-        if !matches!(job.ask, Ask::Tree(_, None, _)) {
+        if !matches!(job.ask, Ask::Tree(_, None, _) | Ask::Front(_)) {
             self.snapshot = None;
         }
         match job.ask {
             Ask::Front(tx) => {
-                let asked = Instant::now();
-                let front = self.ask_now(None).await;
-                self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
+                self.told = None;
+                let front = if self.news().is_some_and(|h| h.front == Front::Locked) {
+                    self.button = None;
+                    self.snapshot = None;
+                    Ok(Front::Locked)
+                } else if let Some(view) = self.monitored_screen() {
+                    Ok(view.front)
+                } else {
+                    self.snapshot = None;
+                    self.button = None;
+                    let asked = Instant::now();
+                    let front = self.ask_now(None).await;
+                    self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
+                    front
+                };
                 let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
             }
             Ask::FrontAndPower(tx) => {
@@ -1230,6 +1268,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, check, tx) => {
+                self.trust_events = check.is_none() && snapshot::eligible(&how);
                 let read = how.clone();
                 let began = Instant::now();
                 let reading = match check {
@@ -1271,7 +1310,16 @@ impl<C: Connect> Worker<C> {
             }
             Ask::TapRead(tap, pick, track, tx) => {
                 self.track = Some(track);
+                self.trust_events = tap.press == Press::Once
+                    && matches!(tap.wait, Wait::Sent | Wait::Seen)
+                    && tap.seen.is_none()
+                    && snapshot::eligible(&tap.how);
                 let result = self.tap_read(tap, pick, Act::Press).await;
+                if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent
+                    && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
+                {
+                    self.button = None;
+                }
                 self.finish(result, tx).await;
             }
             Ask::FocusRead(tap, pick, tx) => {
@@ -1595,6 +1643,8 @@ impl<C: Connect> Worker<C> {
             {
                 // A freshly read screen can match the last one already given to
                 // this reader. Never substitute the old tree or its foreground.
+                self.snapshot = None;
+                let began = Instant::now();
                 let first = self.read_watched(&how).await?;
                 let same = sample.is_some_and(|old| {
                     old.told.is_set()
@@ -1614,6 +1664,9 @@ impl<C: Connect> Worker<C> {
                         told: tree.told.clone(),
                         at: Instant::now(),
                     });
+                } else {
+                    // The first AX request can have started the listener.
+                    self.snapshot = self.remember_view(&how, &tree, None, began);
                 }
                 return Ok((tree, front));
             }
@@ -1686,6 +1739,11 @@ impl<C: Connect> Worker<C> {
             if check.is_some() && earlier.is_some() {
                 return Err(Unread::Refused(Reason::KeptChanging));
             }
+            if index + 1 < TEXT_READINGS && !now.tree.has_ended() {
+                // A second start on this connection is forbidden. Do not
+                // submit it merely to discover that cleanup failed.
+                return Err(Unread::CleanupUnconfirmed);
+            }
             // Between adjacent scans the direct answer just received is also
             // the next scan's opening check. Do not bridge a wait or a listener
             // transition. Each scan still ends with a new direct question.
@@ -1693,7 +1751,6 @@ impl<C: Connect> Worker<C> {
                 && check.is_none()
                 && !how.is_result
                 && !how.is_part
-                && now.tree.has_ended()
                 && !how.keep_out.is_empty()
                 && self.unwatched()
                 && self.last_call.elapsed() <= told::IN_HAND
@@ -1721,7 +1778,16 @@ impl<C: Connect> Worker<C> {
             Some((scene, changes)) => {
                 // News of a change comes later than the change.
                 let left = PICTURE_AFTER.saturating_sub(ended.elapsed());
+                let before = self.trust_events.then(|| self.monitored_screen()).flatten();
                 self.hold(left).await.map_err(Unread::Refused)?;
+                self.check_news()?;
+                if let Some(old) = before
+                    && self.monitored_screen().is_none_or(|now| {
+                        (now.source, now.app_changes) != (old.source, old.app_changes)
+                    })
+                {
+                    return Err(Unread::Refused(Reason::ScreenMoved));
+                }
                 changes.has_changed().is_ok() && *changes.borrow() == scene
             }
         };
@@ -1734,7 +1800,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Also what was in front both before and after the reading, if that is known, and
-    /// when the reading ended. The last is what the phone answered after it.
+    /// when the reading ended. The last is any direct answer after it.
     async fn read_tree(
         &mut self,
         how: Read,
@@ -1754,8 +1820,20 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// `known` was said to be in front when it was asked then. The phone is asked after the
-    /// reading in any case. Whoever calls this looks for a list of apps in it.
+    /// Stop on a known veto even while the rest of a transition is unresolved.
+    fn check_news(&mut self) -> Result<(), Unread> {
+        if self.trust_events
+            && let Some(heard) = self.news()
+        {
+            if heard.front == Front::Locked {
+                return Err(Unread::Locked);
+            }
+            self.allowed(&heard.front).map_err(Unread::Refused)?;
+        }
+        Ok(())
+    }
+
+    /// `known` can supply the opening foreground for an explicit check.
     async fn read_raw(
         &mut self,
         how: Read,
@@ -1767,7 +1845,13 @@ impl<C: Connect> Worker<C> {
         // Whatever came since that question shows after the reading.
         let just_seen = self.just_seen.take();
         let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
-        let (before, began) = match known.or(just_seen) {
+        let live = if self.trust_events {
+            self.check_news()?;
+            self.monitored_screen().map(|v| (v.front, Instant::now()))
+        } else {
+            None
+        };
+        let (before, began) = match live.or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -1779,8 +1863,9 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Locked);
         }
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
-        let monitor = self.monitored();
+        let monitor = self.monitored_screen();
         let lost = || Unread::Disconnected("not connected".into());
+        let submitted = Instant::now();
         let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
         let result = tokio::select! {
             biased;
@@ -1793,24 +1878,42 @@ impl<C: Connect> Worker<C> {
         let ended = Instant::now();
         self.last_call = ended;
         let raw = result?;
-        self.last_dump = Some(ended);
+        // AX can start later than submission. This lower bound on arrival
+        // excludes time spent waiting for the stop reply and orientation.
+        self.earliest_dump = Some(submitted + raw.took.min(ended - submitted));
         // Another app may have come to the front meanwhile, and be what was read.
         self.answered = None;
         let watched = self.watched_still();
         let source = self.front_source();
-        // An AX name need not be unique. A second app with the same
-        // display name can be in front before its event arrives.
-        let after = self
-            .front_after(&before, began)
-            .await
-            .map_err(Unread::Refused)?;
+        self.check_news()?;
+        // An uninterrupted listener is the default for quick reads. A gap
+        // or a change still needs a full check and invalidates this scan.
+        let root_changed = monitor.as_ref().is_some_and(|old| {
+            self.app_label
+                .as_ref()
+                .is_some_and(|(source, changes, label)| {
+                    (*source, *changes) == (old.source, old.app_changes) && *label != raw.app_name
+                })
+        });
+        let after = if self.trust_events
+            && !root_changed
+            && monitor.is_some()
+            && let Some(view) = self.monitored_screen()
+        {
+            self.saw(view.front.clone(), Instant::now());
+            view.front
+        } else {
+            self.front_after(&before, began)
+                .await
+                .map_err(Unread::Refused)?
+        };
         let said = self.said_since(watched, source);
         if after == Front::Locked {
             return Err(Unread::Locked);
         }
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
         if let Some(old) = &monitor
-            && self.monitored().is_none_or(|new| {
+            && self.monitored_screen().is_none_or(|new| {
                 old.source != new.source
                     || old.app_changes != new.app_changes
                     || old.front != before
@@ -1821,6 +1924,9 @@ impl<C: Connect> Worker<C> {
         }
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
+        }
+        if let Some(view) = monitor {
+            self.app_label = Some((view.source, view.app_changes, raw.app_name.clone()));
         }
         let front = (after == before).then_some(after);
         Ok((raw, front, ended, said))
@@ -2051,8 +2157,7 @@ impl<C: Connect> Worker<C> {
         self.or_unclear(front, asked)
     }
 
-    /// The same after a reading that began then. With apps to keep out of, the phone has
-    /// to say it now, because one of them may be what was read.
+    /// Closing check for a reading without a trusted event baseline.
     async fn front_after(&mut self, before: &Front, began: Instant) -> Result<Front, Reason> {
         if self.keep_out.is_empty() && !self.requires_direct() {
             return self.front_or_unclear().await;
@@ -2704,12 +2809,24 @@ impl<C: Connect> Worker<C> {
         let source = self.front_source();
         let asked = Instant::now();
         // After lift we only need evidence that the transport is alive.
-        // A monitor reply must never become the next tap's authorization.
-        let delivery_only = self.monitored().is_some();
-        let question = if delivery_only {
-            let check = self.device.as_mut().unwrap().confirm_front();
+        // This delivery check is separate from the next tap's view checks.
+        let live = self
+            .monitored()
+            .and_then(|_| self.device.as_mut()?.fronts());
+        let delivery_only = live.is_some();
+        let question = if let Some(mut fronts) = live {
+            // Wait off the critical path for a beat requested after lift.
+            // Do not inject another lock RPC into a healthy stream.
             let limit = self.limits.call;
-            tokio::spawn(async move { timeout(limit, check).await.unwrap_or(Err(Fault::Slow)) })
+            tokio::spawn(async move {
+                let later = fronts.wait_for(|h| h.as_ref().is_some_and(|h| h.asked > asked));
+                timeout(limit, later)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|h| h.as_ref().map(|h| h.front.clone()))
+                    .ok_or(Fault::Slow)
+            })
         } else {
             self.question()?
         };
@@ -2914,7 +3031,18 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path).await
+        self.follow_path(expect, &path, false).await
+    }
+
+    async fn send_tap(
+        &mut self,
+        expect: &Expect,
+        aim: TapPoint,
+        hold: Duration,
+    ) -> Result<(), Reason> {
+        let top_tap = matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE);
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], top_tap)
+            .await
     }
 
     fn check_down(
@@ -2922,6 +3050,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         before: Option<&super::FrontRevision>,
         legacy: Option<&(Fronts, Option<Instant>)>,
+        top_tap: bool,
     ) -> Result<(), Reason> {
         // Permission can return after this request has expired.
         self.go_on()?;
@@ -2929,6 +3058,11 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
+        // A banner may be absent from the tree. Monitoring can start while
+        // arming or asking permission, even with no reusable app snapshot.
+        if top_tap && latest.as_ref().is_some_and(|revision| revision.tracks_app) {
+            return Err(Reason::OffLimits);
+        }
         let continuous = match (before, &latest) {
             (Some(old), Some(now)) => {
                 old.source == now.source
@@ -2976,6 +3110,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
+        top_tap: bool,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -2995,7 +3130,7 @@ impl<C: Connect> Worker<C> {
             self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
         }
         self.permitted()?;
-        self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+        self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
 
         // select! may yield before polling either branch. Renew the permit only
         // if that actually happened, never when an in-flight touch wakes up.
@@ -3008,7 +3143,7 @@ impl<C: Connect> Worker<C> {
                 self.go_on()?;
                 self.has_permit()?;
             }
-            self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+            self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
             self.goes_out()?;
             if self.device.is_none() {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));
@@ -3124,9 +3259,17 @@ impl<C: Connect> Worker<C> {
                     Some(found) => found,
                     None => self.locate(selector).await?,
                 };
-                (target_point(&screen, mark)?, Some(screen))
+                (
+                    TapPoint::Checked(target_point(&screen, mark)?),
+                    Some(screen),
+                )
             }
-            Target::Point(point) => (*point, self.read_screen().await.ok()),
+            Target::Point(point) => {
+                if self.requires_direct() && point.y() < super::TOP_EDGE {
+                    return Err(Reason::OffLimits);
+                }
+                (TapPoint::Direct(*point), self.read_screen().await.ok())
+            }
         };
         if before.as_ref().is_some_and(Screen::is_landscape) {
             return Err(Reason::Landscape);
@@ -3160,31 +3303,45 @@ impl<C: Connect> Worker<C> {
         }
         let mut expect = tap.expect;
         self.keep_out = how.keep_out.clone();
-        // Get a *new* tree after preparing an already open touch service.
-        // A missed layout event could have replaced a button by a secure
-        // field or covered the whole app since the previous tap.
-        if act == Act::Press
-            && tap.press == Press::Once
-            && seen.is_none()
-            && how.quick
-            && self.tracks.batch.is_none()
-            && self.armed_at.is_some()
-            && let Some(view) = self.monitored()
-        {
+        let previous = self.button.take();
+        let view = self.trust_events.then(|| self.monitored()).flatten();
+        if let Some(view) = &view {
             self.may_show()?;
             if let Some(expected) = &expect {
                 self.judge(view.front.clone(), expected)?;
             }
             self.still_wanted()?;
+            let repeat = self.armed_at.is_some();
             self.prepare(Input::Touch).await?;
-            // The CLI's direct foreground answer can open the scan. It
-            // never replaces the process and lock check after that scan.
-            self.just_seen = self
-                .told
-                .take()
-                .filter(|(front, asked)| *front == view.front && asked.elapsed() <= WHILE_OPENING);
-            self.prepared_view = Some(view);
+            self.prepared_view = Some(view.clone());
             self.check_prepared_view()?;
+            if repeat
+                && let Some(button) = previous
+                && let Some(point) = self.repeat_point(&button, &how, &mut pick)
+                && let Front::App(app) = &view.front
+            {
+                let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
+                self.button = Some(button);
+                if let Some(report) = self
+                    .ready_for_reading(&how, &expect, tap.press, None)
+                    .await?
+                {
+                    return Ok(report);
+                }
+                self.basis = Some(Basis::Tree);
+                let last_button = self.last_button.clone();
+                let report = self
+                    .press_at(
+                        &expect,
+                        TapPoint::Direct(point),
+                        tap.press,
+                        None,
+                        after_tap(tap.wait),
+                    )
+                    .await?;
+                self.last_button = last_button;
+                return Ok(report);
+            }
         }
         let mut shown = self.read_to_tap(&how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
@@ -3289,7 +3446,27 @@ impl<C: Connect> Worker<C> {
                 if let Some(place) = &place {
                     self.practice.prepare(place);
                 }
-                let result = self.press_at(&expect, point, tap.press, None, after).await;
+                let candidate = if let Some(view) = view
+                    && !is_read_twice
+                    && picked.kind == tree::Kind::Button
+                    && picked.name.is_some()
+                    && let Some(screen) =
+                        self.remember_view(&how, &shown.tree, Some(view), shown.began)
+                {
+                    Some(snapshot::Button {
+                        screen,
+                        id: picked.id.clone(),
+                    })
+                } else {
+                    None
+                };
+                let aim = if self.trust_events {
+                    TapPoint::Direct(point)
+                } else {
+                    TapPoint::Checked(point)
+                };
+                let result = self.press_at(&expect, aim, tap.press, None, after).await;
+                self.button = candidate;
                 if matches!(&result, Ok(report) if report.outcome == Outcome::Sent
                     && report.reason.is_none() && report.front_changed != Some(true))
                     && picked.kind == tree::Kind::Button
@@ -3546,6 +3723,12 @@ impl<C: Connect> Worker<C> {
         if self.prepared_view.is_some() && self.monitored() != self.prepared_view {
             return Err(Reason::Interrupted);
         }
+        if let Some(button) = self.button.take() {
+            if !self.can_repeat(&button) {
+                return Err(Reason::Interrupted);
+            }
+            self.button = Some(button);
+        }
         Ok(())
     }
 
@@ -3560,11 +3743,6 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         if self.prepared_view.is_some() {
             self.check_prepared_view()?;
-            // The direct question at the end of this new scan was ordered
-            // after preparation. Repeat it only if its evidence has expired.
-            if !said.is_some_and(|answer| self.is_enough(answer, expect)) {
-                self.ask_for(expect).await?;
-            }
         } else {
             let is_ready = match said {
                 Some(said) => self.arm_after(said, expect).await?,
@@ -3585,28 +3763,23 @@ impl<C: Connect> Worker<C> {
     async fn press_at(
         &mut self,
         expect: &Expect,
-        point: Point,
+        aim: TapPoint,
         press: Press,
         before: Option<&Screen>,
         after: After,
     ) -> Result<Report, Reason> {
         if let Some(track) = &self.track {
-            track.begin(Some(expect), Some(point));
+            track.begin(Some(expect), Some(aim.point()));
         }
         let watched = self.watch(before);
-        match press {
-            Press::Once => {
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?
-            }
-            Press::Long(time) => self.gesture(expect, &[(point, time)]).await?,
-            Press::Twice => {
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?;
-                self.may_tap_again(expect, &watched).await?;
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?;
-            }
+        let hold = match press {
+            Press::Long(time) => time,
+            Press::Once | Press::Twice => self.limits.tap_hold,
+        };
+        self.send_tap(expect, aim, hold).await?;
+        if press == Press::Twice {
+            self.may_tap_again(expect, &watched).await?;
+            self.send_tap(expect, aim, hold).await?;
         }
         let mut report = if matches!(after, After::Nothing | After::Change) {
             self.follow_alone(watched, after).await?
@@ -3793,7 +3966,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path).await?;
+        self.follow_path(&expect, &path, false).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

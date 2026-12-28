@@ -242,7 +242,7 @@ impl<C: Connect> Worker<C> {
         }
         let watched = self.watch(before.as_ref());
         if let Err(reason) = self
-            .gesture(&watch.expect, &[(point, self.limits.tap_hold)])
+            .send_tap(&watch.expect, TapPoint::Direct(point), self.limits.tap_hold)
             .await
         {
             // It may also have been refused before the finger went down.
@@ -466,7 +466,7 @@ impl<C: Connect> Worker<C> {
                 track.begin(Some(&expect), Some(point));
             }
             let watched = self.watch(before);
-            self.gesture(&expect, &[(point, self.limits.tap_hold)])
+            self.send_tap(&expect, TapPoint::Direct(point), self.limits.tap_hold)
                 .await?;
             self.follow(watched, None);
             self.aftermath(&expect, before, after).await

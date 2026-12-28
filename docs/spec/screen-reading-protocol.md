@@ -137,7 +137,7 @@ Results of reading six times each, about 5 seconds apart, with one tunnel kept o
 
 The first reading right after a restart took 2.0 seconds to the first data and 3.4 seconds to the identifiers. Decoding took at most 14 milliseconds.
 
-For a reading with identifiers, allow 3 seconds from the request or 2 seconds from the first screen data, whichever ends later. Cap both at 8 seconds from the request. A further screen without identifiers does not move this deadline. A quick reading still stops at the first data. The stop exchange has a separate upper limit of one second.
+For a reading with identifiers, allow 3 seconds from the request or 2 seconds from the first screen data, whichever ends later. Cap both at 8 seconds from the request. A further screen without identifiers does not move this deadline. A quick reading still stops at the first data. The stop exchange has a separate upper limit of two seconds.
 
 The tests waited up to 8 seconds for the first data. We chose this value. It is not part of the protocol.
 
@@ -152,9 +152,9 @@ The tests waited up to 8 seconds for the first data. We chose this value. It is 
 
 On the iPhone we tried, sending false closed the service connection. Opening only the service again worked. [D3]
 
-The reply to the stop on channel zero must arrive within one second. Even after a complete stop reply, a screen notification can arrive late. It carries no identifier for the start that caused it. Each service socket therefore carries at most one reading, including when a caller cancels or a reading times out.
+The host accepts a complete acknowledgment or return value on channel zero with the stop call's number and a positive conversation index. The host allows two seconds from the start of the stop exchange because another dump can still be in flight. Notifications never reset the deadline. Even after a complete stop reply, a screen notification can arrive late. It carries no identifier for the start that caused it. Each service socket therefore carries at most one reading, including when a caller cancels or a reading times out.
 
-The host returns as soon as the complete stop reply arrives. Even after a fast dump the first byte of that reply can be late, so every stop gets the full one-second deadline. Silence leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. Tests with a simulated phone cover a 150 ms dump followed by a first reply at 110 ms or 990 ms and a second reading on the same tunnel.
+The host returns as soon as the complete stop reply arrives. Silence leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. In a simulation with three readings, a late dump arrived 1,100 ms after the second stop and the matching response arrived at 1,400 ms. The third reading used the same tunnel. The timings alone from the iOS 27 Home Screen runs do not establish whether the phone replied late, closed the socket or stayed silent.
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 

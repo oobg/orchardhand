@@ -237,10 +237,18 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
-- On a monitored connection, repeating a quick read can return a complete screen captured up to two seconds ago.
-  It gets a new screen number and keeps the original capture time. The phone must confirm the foreground app and lock
-  directly, including on a cache hit.
-  Fields, withheld values, changes reported by the phone and gaps in monitoring rule out reuse. Use `--ids` for a new reading.
+- On a monitored connection, repeating a quick read can return the same complete screen with a new screen number
+  and the original capture time. There is no age limit while the monitor stays healthy and the screen stays unchanged.
+  Fields, withheld values, changes reported by the phone and gaps in monitoring rule out reuse.
+  Use `--ids` for a new reading with a direct foreground check.
+- **Quick reads and single taps by name trust the live app monitor by default.** The first connection, a reconnect,
+  a gap or an app or lock change requires a new foreground check. While the monitor is healthy, commands use its
+  current view without asking for the whole process list and lock status again. The monitor checks the lock in the
+  background. A reported lock or protected app blocks access immediately. Taking control with `ohand take` or a
+  possible local touch invalidates the previous view. iOS can report the same signal for an automated touch.
+- A late or missing event can leave the wrong app in that view. A command could show private text or tap the wrong
+  app before the monitor notices. Use Face ID to lock sensitive apps and restrict access to the controlling computer
+  through Tailscale. A protected-app list alone cannot guarantee isolation.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). Without `--ids`, it has `identifier` in
   `not_requested`. If the screen could not be read, the answer has
   a `reason` like that of any other command.
@@ -326,9 +334,15 @@ ohand tap --name Reply --number 2
 ohand tap --type search_field
 ```
 
-`ohand` reads a fresh accessibility tree for each tap by name, including a repeat with `--wait sent`.
-It finds the target again, checks what covers it and asks the phone directly about the foreground app and lock.
-No picture is required. If a field replaces the last button at the same point, read the screen and choose again.
+A tap by name needs no picture. A repeat can reuse the same button while the listener reports no change to the app
+or layout. If video is running, movement or a gap also rules out reuse. The daemon checks the selection, overlap,
+orientation and permission again before touching. Fields, numeric targets and risky choices still need new readings.
+If a field replaces the last button at the same point, read the screen and choose again.
+
+Fast taps and monitored point taps refuse the top 8% of the screen (`y < 0.08`, `off_limits`). A notification banner
+can be missing from the list. For an app navigation button in that strip, choose it by name with `--screen` from
+a new reading. This compares the screen again and still refuses a button covered by another element. Banners can
+extend below the strip. Hide private notification previews and avoid tapping while a banner is visible.
 
 - The name has to be exactly like in `ohand screen`. `--type` takes the words from there, such as `button`.
 - **For a field without a name, give only its type**: `--type search_field` or `--type text_field`. The search in Settings
@@ -452,8 +466,9 @@ measured.
 
 ## Fast taps
 
-`ohand tap` comes back once the screen changed, or after about a second without a change. It says which. When the
-screen was moving anyway, nobody can tell, and it only says `sent`. None of this proves what the tap did.
+A single `ohand tap --name` without `--screen` returns at `sent` by default. Use `--wait seen` to wait for a screen
+change or about a second without one. Other taps still default to `seen`. When the screen was moving anyway, the
+answer can only say `sent`. None of this proves what the tap did.
 
 - `--wait sent` comes back as soon as the tap left this computer.
 - `--image after.png` waits until the screen is still and saves a picture, which takes longest.

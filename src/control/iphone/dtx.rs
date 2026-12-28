@@ -65,6 +65,12 @@ pub struct Received {
 }
 
 impl Received {
+    /// Acknowledgement or a return value. An invocation or unknown payload
+    /// type cannot confirm that a screen reading stopped.
+    pub(super) fn is_return(&self) -> bool {
+        matches!(self.kind, 0 | 3)
+    }
+
     pub fn answers(&self, id: u32) -> bool {
         self.turn > 0 && self.id == id && self.kind != FAILED
     }

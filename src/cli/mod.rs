@@ -200,10 +200,16 @@ pub enum Command {
         /// Keep the finger down for this long
         #[arg(long, value_name = "SECONDS")]
         hold: Option<f64>,
-        /// When to come back
+        /// When to come back. A single --name tap without --screen defaults to sent
         #[arg(
             long,
             value_name = "STATE",
+            default_value_ifs([
+                ("screen", clap::builder::ArgPredicate::IsPresent, Some("seen")),
+                ("hold", clap::builder::ArgPredicate::IsPresent, Some("seen")),
+                ("double", clap::builder::ArgPredicate::Equals("true".into()), Some("seen")),
+                ("name", clap::builder::ArgPredicate::IsPresent, Some("sent")),
+            ]),
             default_value = "seen",
             conflicts_with = "image"
         )]
@@ -3814,6 +3820,31 @@ fn show_total(began: Instant) {
 #[cfg(test)]
 mod tests {
     use super::{setup::words::Language, *};
+
+    #[test]
+    fn only_a_single_named_tap_defaults_to_sent() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Args {
+            #[command(subcommand)]
+            command: Command,
+        }
+        for (args, expected) in [
+            ("--name Open", Wait::Sent),
+            ("--name Open --wait seen", Wait::Seen),
+            ("--name Open --screen old", Wait::Seen),
+            ("--name Open --double", Wait::Seen),
+            ("--name Open --hold 2", Wait::Seen),
+            ("0.5 0.5", Wait::Seen),
+        ] {
+            let args =
+                Args::parse_from(["ohand", "tap"].into_iter().chain(args.split_whitespace()));
+            let Command::Tap { wait, .. } = args.command else {
+                unreachable!()
+            };
+            assert_eq!(wait, expected);
+        }
+    }
 
     #[test]
     fn a_sent_tap_can_still_have_an_unknown_result() {

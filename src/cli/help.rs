@@ -424,12 +424,13 @@ pub const MORE: &[More] = &[
         command: "tap",
         group: "Touch and type",
         picture: true,
-        time: "1 s, 3 to 4 s for a second tap on the same picture or with --name, 4 to 15 s with --image",
+        time: "1 s, 3 to 4 s to check the same picture again, 4 to 15 s with --image. A repeated --name tap can be faster.",
         fields: &[
             "state", "app", "capture", "input", "choices", "screen", "reason", "next",
         ],
         notes: &[
-            "--name needs no picture. It reads the screen right before the tap, and taps only when exactly one thing there has this name, letter for letter. Take the name from `ohand screen`.",
+            "--name needs no picture. It taps only one exact match. Take the name from `ohand screen`. A repeat can reuse the button while the monitor reports no app or layout change.",
+            "Fast taps and monitored point taps avoid the top 8% where a notification can appear. For a navigation button there, use --name with --screen to check the screen again.",
             "Some search fields have no name. --type search_field alone taps the only one on the screen. Its value is no name.",
             "Several have the name? Then nothing is tapped and the answer lists them. Choose with --type or --number.",
             "Add --screen with the number of the screen you chose from. Without it, an OK of another dialog that opened since you looked is tapped. After `screen_changed` the answer has the new screen, so choose again from that.",

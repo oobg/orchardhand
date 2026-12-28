@@ -1542,11 +1542,20 @@ impl Tree {
     /// identifiers and geometry. Ignore the new reading's ID and time. Neither
     /// private field values nor the phone's handles participate in the comparison.
     pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
-        if !self.complete
-            || !self.warnings.is_empty()
-            || self.app.bundle_id.is_none()
-            || !self.is_of_an_app()
-        {
+        let known = match &self.front {
+            Some(Front::App(_)) => self.app.bundle_id.is_some() && self.is_of_an_app(),
+            // A space is the observed system surface name. A blank name
+            // alone never identifies Home over an app or a switcher card.
+            Some(Front::Home) => {
+                self.app
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty())
+                    && !self.is_app_list()
+            }
+            _ => false,
+        };
+        if !self.complete || !self.warnings.is_empty() || !known {
             return None;
         }
         let visible = (
