@@ -25,6 +25,29 @@ struct PairingAdvertisement: Decodable {
     }
 }
 
+/// NWPath lists interfaces in preference order. Stay on the Wi-Fi interface
+/// chosen for this attempt, even if the path later offers another one.
+struct PairingWiFi {
+    enum Action: Equatable {
+        case register(UInt32), keep, unavailable, lost
+    }
+
+    private var index: UInt32?
+
+    mutating func update(usable: Bool, indices: [Int]) -> Action {
+        if let index {
+            return usable && indices.contains(Int(index)) ? .keep : .lost
+        }
+        // DNS-SD uses zero for all interfaces and negative values cast to
+        // UInt32 for special scopes such as LocalOnly.
+        guard usable, let first = indices.first(where: { $0 > 0 && $0 <= Int(Int32.max) }) else {
+            return .unavailable
+        }
+        index = UInt32(first)
+        return .register(UInt32(first))
+    }
+}
+
 #if os(iOS)
 import Network
 import UIKit
@@ -34,26 +57,12 @@ import dnssd
 /// The owner cancels the Rust future (or drops the unused offer) in didStop.
 @MainActor
 final class PairingPublisher {
-    enum Scope {
-        case localOnly
-        case wifi(NWPath)
-
-        var index: UInt32? {
-            switch self {
-            case .localOnly: return kDNSServiceInterfaceIndexLocalOnly
-            case .wifi(let path):
-                let wifi = path.availableInterfaces.filter { $0.type == .wifi }
-                guard path.status == .satisfied, path.usesInterfaceType(.wifi),
-                      wifi.count == 1, let first = wifi.first, first.index > 0 else { return nil }
-                return UInt32(exactly: first.index)
-            }
-        }
-    }
-
     enum End {
-        case unavailable, registrationFailed(Int32), withdrawn, expired, stopped
+        case unavailable, wifiLost, registrationFailed(Int32), withdrawn, expired, stopped
     }
 
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var wifi = PairingWiFi()
     private var service: DNSServiceRef?
     private var background = UIBackgroundTaskIdentifier.invalid
     private var deadline: Task<Void, Never>?
@@ -61,20 +70,44 @@ final class PairingPublisher {
     private var ended: ((End) -> Void)?
     private var started = false
 
-    func start(_ ad: PairingAdvertisement, on scope: Scope,
+    func start(_ ad: PairingAdvertisement,
                ready: @escaping () -> Void, didStop: @escaping (End) -> Void) {
         guard !started else { didStop(.unavailable); return }
         started = true
         registered = ready
         ended = didStop
         guard UIApplication.shared.applicationState == .active,
-              let index = scope.index, let data = ad.record() else { finish(.unavailable); return }
+              let data = ad.record() else { finish(.unavailable); return }
+
+        // Request time in the foreground, before directing the owner to Settings.
+        // The system can expire this assertion before our own deadline.
+        background = UIApplication.shared.beginBackgroundTask(withName: "Finish pairing") { [weak self] in
+            self?.finish(.expired)
+        }
+        guard background != .invalid else { finish(.unavailable); return }
 
         // Retain the callback target until the main queue deallocates the service.
         deadline = Task { [self] in
             do { try await Task.sleep(for: .seconds(120)) } catch { return }
             finish(.expired)
         }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let usable = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            let indices = path.availableInterfaces.filter { $0.type == .wifi }.map(\.index)
+            MainActor.assumeIsolated {
+                guard let self, self.ended != nil else { return }
+                switch self.wifi.update(usable: usable, indices: indices) {
+                case .register(let index): self.register(ad, data: data, index: index)
+                case .keep: break
+                case .unavailable: self.finish(.unavailable)
+                case .lost: self.finish(.wifiLost)
+                }
+            }
+        }
+        monitor.start(queue: .main)
+    }
+
+    private func register(_ ad: PairingAdvertisement, data: Data, index: UInt32) {
         let context = Unmanaged.passUnretained(self).toOpaque()
         var ref: DNSServiceRef?
         let error = data.withUnsafeBytes { bytes in
@@ -98,10 +131,6 @@ final class PairingPublisher {
         guard flags & kDNSServiceFlagsAdd != 0 else { finish(.withdrawn); return }
         guard let ready = registered else { return }
         registered = nil
-        background = UIApplication.shared.beginBackgroundTask(withName: "Finish pairing") { [weak self] in
-            self?.finish(.expired)
-        }
-        guard background != .invalid else { finish(.unavailable); return }
         ready()
     }
 
@@ -111,6 +140,7 @@ final class PairingPublisher {
         guard let didStop = ended else { return }
         ended = nil
         registered = nil
+        monitor.cancel()
         if let service { DNSServiceRefDeallocate(service) }
         service = nil
         deadline?.cancel()
