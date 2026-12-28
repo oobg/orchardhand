@@ -1,5 +1,3 @@
-[한국어](README.ko.md)
-
 <p align="center">
   <img src="assets/logo.png" alt="orchardhand logo" width="160">
 </p>
@@ -7,6 +5,8 @@
 <h1 align="center">orchardhand</h1>
 
 <p align="center">Control your iPhone from a terminal or an AI agent over Tailscale.</p>
+
+<p align="center"><a href="README.ko.md">한국어</a></p>
 
 ## Features
 
