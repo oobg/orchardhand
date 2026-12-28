@@ -65,6 +65,49 @@ that computer leaves no host for this path. Network
 Extensions and Personal VPN require separate capabilities unavailable to
 a free team. Neither is required here.
 
+## Isolating a missing entry in Developer Mode
+
+An app can resolve its own SRV record even when its entry is missing
+from Settings. [LocalOnly](https://developer.apple.com/documentation/dnssd/kdnsserviceinterfaceindexlocalonly)
+is visible to local browsers using Any or LocalOnly. Apple does not document
+which interface or TXT filters Settings uses. The [successful test](spec/sources-control.md#pairing-without-a-cable)
+used a separate Mac. This experiment still needs a real iPhone.
+The adapters are separate from Runner Setup. Its existing screen check
+needs a runner and closes when the app leaves the foreground.
+
+1. For an owner-started attempt on trusted Wi-Fi, give the calling app
+   [local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+   entries. Set `NSLocalNetworkUsageDescription` to explain the temporary
+   advertisement and list `_remotepairing-pairable-host._tcp` in
+   `NSBonjourServices`. Request access in the foreground. Use system Bonjour.
+   Direct multicast on iOS requires a separate entitlement.
+2. Bind a dual-stack TCP listener first. Pass it to [Offer](../src/pair/on_phone.rs).
+   Bridge only `serde_json::to_vec(&offer.advertisement()?)` to
+   [PairingAdvertisement](../phone-link/PairingAdvertisement.swift) in memory.
+   The same offer supplies the TXT identifier, instance, authentication tag
+   and responder identity. The [registration](https://developer.apple.com/documentation/dnssd/dnsserviceregister(_:_:_:_:_:_:_:_:_:_:_:_:))
+   uses the actual port in network byte order. Port zero is invisible to browsers.
+3. Run `PairingPublisher.start` with `.localOnly` and the full TXT record.
+   In `ready`, start `offer.accept` off the main thread and invite the owner to
+   open Settings. If absent, repeat with `.wifi(path)` on the active Wi-Fi
+   interface. Keep TCP unrestricted by interface so local routes can work.
+   A second iPhone can check visibility without selecting the entry.
+   If only the second phone sees it, compare against a Mac advertisement
+   visible on the first phone. No evidence requires a VPN for discovery.
+4. Keep the publisher and listener alive across the switch. On cancellation,
+   path loss, completion or [expiration](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time)
+   withdraw the service and drop the offer or cancel its future in `didStop`.
+   Record only registration, list visibility, local TCP, code requested,
+   setup finished and verification outcome. Never log the PIN or record.
+   A missing list entry precedes the device-initiated RPPairing handshake.
+   After selection the app responds as the device, displays the code privately
+   after M1, and finishes SRP and encrypted M5/M6. Store the record locally
+   in the Keychain and require Pair-Verify before reporting a connection.
+
+The phone app and its Rust bridge are not in this tree. The tests cover
+the Rust responder with a simulated phone and the Swift record format
+(`phone-link/check.sh` on a Mac). Neither test exercises Settings.
+
 ## What a different app would need
 
 A target app can expose a specific [App Intent](https://developer.apple.com/documentation/appintents/creating-your-first-app-intent)

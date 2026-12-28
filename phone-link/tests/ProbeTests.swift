@@ -23,6 +23,7 @@ enum ProbeTests {
 
     @MainActor
     static func main() async throws {
+        checkPairingAdvertisement()
         compareFrames()
         await delayedCallbacks()
         // The test knows the bounds of a single glyph. A real caller
