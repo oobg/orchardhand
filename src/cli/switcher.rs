@@ -502,6 +502,28 @@ impl<C: Connect> Connect for Watched<C> {
     }
 }
 
+impl<D: Device> Watched<D> {
+    fn front_call(&mut self, confirm: bool) -> Asking {
+        let (watch, pressed) = (self.watch.clone(), *self.watch.home());
+        let asked = self.watch.shown.asks();
+        // Notes it when a change can go unnoticed.
+        self.is_flickering();
+        let asking = if confirm {
+            self.inner.confirm_front()
+        } else {
+            self.inner.ask_front()
+        };
+        Box::pin(async move {
+            let front = asking.await;
+            if let Ok(front) = &front {
+                watch.has_arrived(pressed);
+                watch.shown.is_in_front(front, asked);
+            }
+            front
+        })
+    }
+}
+
 impl<D: Device> Device for Watched<D> {
     async fn launch(&mut self, app: &Launch) -> Result<(), Fault> {
         if self.watch.is_on() {
@@ -544,19 +566,11 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn ask_front(&mut self) -> Asking {
-        let (watch, pressed) = (self.watch.clone(), *self.watch.home());
-        let asked = self.watch.shown.asks();
-        // Notes it when a change can go unnoticed.
-        self.is_flickering();
-        let asking = self.inner.ask_front();
-        Box::pin(async move {
-            let front = asking.await;
-            if let Ok(front) = &front {
-                watch.has_arrived(pressed);
-                watch.shown.is_in_front(front, asked);
-            }
-            front
-        })
+        self.front_call(false)
+    }
+
+    fn confirm_front(&mut self) -> Asking {
+        self.front_call(true)
     }
 
     fn ask_power(&mut self) -> Powering {

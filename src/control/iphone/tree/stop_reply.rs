@@ -44,6 +44,56 @@ fn altered(bytes: &[u8], offset: usize, word: u32) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fast_dump_still_allows_the_full_stop_deadline_and_returns_on_reply() {
+    for (dump_ms, fragment, confirmed, expected_ms) in [
+        (150, false, false, 1000),
+        (150, false, true, 110),
+        (150, false, true, 990),
+        (150, true, true, 240),
+        (900, false, true, 240),
+    ] {
+        let (ours, mut peer) = tokio::io::duplex(1 << 16);
+        let turns = Turns::default();
+        let reading = begin(async { Ok(ours) }, async { true }, turns.clone(), true);
+        let mut inbox = Inbox::default();
+        for id in [1, 2] {
+            assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+        }
+        tokio::time::sleep(Duration::from_millis(dump_ms)).await;
+        let data = dtx::call(2, SCREEN, Value::Data(tests::screen_of(false, None)), false);
+        peer.write_all(&data).await.unwrap();
+        let off = inbox.next(&mut peer).await.unwrap().unwrap();
+        assert_eq!(off.id, LAST_CALL);
+        let began = Instant::now();
+        if confirmed {
+            let bytes = off.acknowledgement();
+            let (prefix, rest) = bytes.split_at(if fragment { 7 } else { 0 });
+            peer.write_all(prefix).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(expected_ms)).await;
+            peer.write_all(rest).await.unwrap();
+        }
+        assert_eq!(reading.await.unwrap().has_ended, confirmed);
+        assert_eq!(began.elapsed(), Duration::from_millis(expected_ms));
+        assert_eq!(turns.are_stuck(), !confirmed);
+        if confirmed {
+            // A second request on this tunnel must be allowed to start.
+            let (ours, mut peer) = tokio::io::duplex(1 << 16);
+            let next = begin(async { Ok(ours) }, async { true }, turns, true);
+            let mut inbox = Inbox::default();
+            for id in [1, 2] {
+                assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+            }
+            peer.write_all(&data).await.unwrap();
+            let off = inbox.next(&mut peer).await.unwrap().unwrap();
+            let now = Instant::now();
+            peer.write_all(&off.acknowledgement()).await.unwrap();
+            assert!(next.await.unwrap().has_ended);
+            assert!(now.elapsed().is_zero());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_complete_replies_confirm_a_stop() {
     let whole = reply().await;
     let split = in_pieces(&whole, 2);

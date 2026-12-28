@@ -96,6 +96,15 @@ impl Film {
         self.events.lock().unwrap().start = Some(Arc::downgrade(start));
     }
 
+    pub(super) fn withdraw_idle_offer(&self) -> bool {
+        let mut events = self.events.lock().unwrap();
+        if events.active.upgrade().is_some() {
+            return false;
+        }
+        events.start = None;
+        true
+    }
+
     // No viewer, frame subscription or request to open video. The last waiter
     // drops the listener and closes its stop channel, including on cancellation.
     pub(super) fn app_events(&self) -> Option<(Lease, Fronts)> {

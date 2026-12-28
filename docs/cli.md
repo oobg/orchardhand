@@ -237,6 +237,10 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
   not.
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
+- On a monitored connection, repeating a quick read can return a complete screen captured up to two seconds ago.
+  It gets a new screen number and keeps the original capture time. The phone must confirm the foreground app and lock
+  directly, including on a cache hit.
+  Fields, withheld values, changes reported by the phone and gaps in monitoring rule out reuse. Use `--ids` for a new reading.
 - `--json` prints everything in [this format](spec/screen-tree-format.md). Without `--ids`, it has `identifier` in
   `not_requested`. If the screen could not be read, the answer has
   a `reason` like that of any other command.
@@ -322,8 +326,9 @@ ohand tap --name Reply --number 2
 ohand tap --type search_field
 ```
 
-`ohand` reads the screen right before the tap, so this needs no picture. It is for agents that cannot see pictures, and
-for people who cannot.
+`ohand` reads a fresh accessibility tree for each tap by name, including a repeat with `--wait sent`.
+It finds the target again, checks what covers it and asks the phone directly about the foreground app and lock.
+No picture is required. If a field replaces the last button at the same point, read the screen and choose again.
 
 - The name has to be exactly like in `ohand screen`. `--type` takes the words from there, such as `button`.
 - **For a field without a name, give only its type**: `--type search_field` or `--type text_field`. The search in Settings
@@ -461,6 +466,7 @@ screen was moving anyway, nobody can tell, and it only says `sent`. None of this
 - `ohand wait --name Wi-Fi --value on` waits until [one element changes](reference/events.md#one-element).
 - `ohand wait control.returned` waits until the owner gives control back. See [Events](reference/events.md).
 - `--timing` also lists every call to the iPhone, such as `app in front`, `get ready` and `touch`, and when it began.
+  `check app monitor` checks the idle connection. `app in front` asks for the process list and lock state.
   With `--json` they are in `calls`. They hold no app names, no text and no positions. When `type --screen` has to connect the
   keyboard a second time, a line `connects the keyboard twice` says what was different, such as `text +1 -0`.
 

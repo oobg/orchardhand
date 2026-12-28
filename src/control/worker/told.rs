@@ -60,6 +60,37 @@ impl Guard {
 }
 
 impl<C: Connect> Worker<C> {
+    /// The AX listener can veto immediately, but a beat only proves that
+    /// the socket is alive. A lost event can leave its app unchanged.
+    pub(super) fn requires_direct(&self) -> bool {
+        self.device
+            .as_ref()
+            .and_then(Device::front_revision)
+            .is_some_and(|revision| revision.tracks_app)
+    }
+
+    /// Revision and layout of a continuously monitored, unlocked app. An
+    /// ordinary watch cannot attest to layout events or a process baseline.
+    pub(super) fn monitored(&mut self) -> Option<snapshot::View> {
+        let heard = self.news()?;
+        let revision = self.device.as_ref()?.front_revision()?;
+        if heard.moving_since.is_some()
+            || !matches!(heard.front, Front::App(_))
+            || revision.unclear
+            || revision.provisional
+            || revision.last.as_deref() != Some(&heard.front)
+            || self.allowed(&heard.front).is_err()
+        {
+            return None;
+        }
+        Some(snapshot::View {
+            source: revision.source,
+            app_changes: revision.app_changes,
+            layout: revision.screen?,
+            front: heard.front,
+        })
+    }
+
     /// Hear about other apps while an input goes out. Only for right after the
     /// right one was in front.
     pub(super) fn stay_in(&mut self, expect: &Expect) {
@@ -316,6 +347,11 @@ impl<C: Connect> Worker<C> {
                     break answer?;
                 }
             };
+            // A stale monitor must never overrule a direct lock or protected
+            // app answer, even if the next list would show the previous app.
+            if answer == Front::Locked || self.allowed(&answer).is_err() {
+                return Ok(answer);
+            }
             // The answer may be behind for a moment after a change, so ask again then.
             let sent = self.question_sent.get().copied();
             let is_behind = self.news().is_some_and(|heard| {

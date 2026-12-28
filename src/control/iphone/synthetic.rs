@@ -468,6 +468,31 @@ pub(super) fn processes(phone: Phone) -> Socket {
     Box::new(ours)
 }
 
+#[tokio::test(start_paused = true)]
+async fn text_only_monitor_checks_the_lock_without_relisting_or_opening_video() {
+    let mut phone = Phone::new(Some(CALC));
+    let mut device = phone.connect(&|_| {}).await.unwrap();
+    // The peer advertises no tree service. The monitor is independent.
+    assert!(device.read_tree(true).await.is_err());
+    let mut rx = device.fronts().unwrap();
+    rx.wait_for(Option::is_some).await.unwrap();
+    let before = phone.counts();
+    assert_eq!(before.lists, 1);
+    for _ in 0..4 {
+        assert_eq!(device.confirm_front().await, Ok(Front::App(CALC.into())));
+    }
+    let after = phone.counts();
+    assert_eq!((after.stream, after.lists, after.on), (0, 1, 1));
+    assert!(after.locks >= before.locks + 4);
+    phone.locked();
+    assert_eq!(device.confirm_front().await, Ok(Front::Locked));
+    assert!(device.front_revision().unwrap().screen.is_none());
+    device.release().await;
+    assert!(rx.has_changed().is_err());
+    assert_eq!(phone.counts().off, 1);
+    assert!(phone.film().unwrap().idle_offered());
+}
+
 // Use the real connection's listener gate and timer, without a server or
 // wall-clock sleeps. Both services run on this one paused Tokio runtime.
 #[tokio::test(start_paused = true)]

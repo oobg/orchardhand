@@ -337,6 +337,12 @@ impl<C: Connect> Worker<C> {
             is_text,
         };
         let submitting = continuity.as_ref().is_some_and(|span| span.submitting);
+        // One ordinary key has just had a direct check and only its
+        // release follows. A speculative list cannot protect another down
+        // in this sequence, and would queue the delivery check behind it.
+        let single_key = self.requires_direct()
+            && continuity.is_none()
+            && matches!(frames, [press, release] if press.starts == 1 && release.down.is_empty());
         let mut last = Instant::now();
         for frame in frames {
             // From when the last one went out, so nothing has to catch up.
@@ -346,7 +352,7 @@ impl<C: Connect> Worker<C> {
             // News may also be missing altogether.
             let is_due = Instant::now() >= proof.next_question
                 && (!self.keeps_up(&proof) || proof.asked.elapsed() >= self.limits.recheck_news);
-            if !submitting && proof.question.is_none() && is_due {
+            if !submitting && !single_key && proof.question.is_none() && is_due {
                 self.ask_about(&mut proof)?;
             }
             if proof.is_answered() {

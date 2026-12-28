@@ -20,8 +20,8 @@ Every key is always there. If a value is not known, the key is not left out but 
 | `format` | `"ohand.tree"` | Name of the format |
 | `version` | integer | Version of the format. Now `1` |
 | `screen_id` | string | Screen number (section 3) |
-| `captured_at` | string | When the screen data used here arrived. UTC, RFC 3339 |
-| `took_ms` | integer | Milliseconds from asking for the screen until this data arrived. May be missing in trees made before it was added. |
+| `captured_at` | string | When the screen data used here arrived. UTC, RFC 3339. A repeated quick read can keep this time for up to two seconds and issue a new `screen_id`. |
+| `took_ms` | integer | Milliseconds from asking for the screen until this data arrived. Reusing a monitored screen keeps its original duration. May be missing in trees made before it was added. |
 | `complete` | true/false | Whether everything that was asked for arrived (section 5) |
 | `missing` | list of strings | What was asked for and did not arrive. Empty when complete |
 | `not_requested` | list of strings | What a quick reading leaves out: `identifier`. Empty for any other reading. May be missing in trees made before it was added. |
@@ -215,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete and processed before the one-second deadline. A new connection is needed to read again. |
+| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete before the [stop exchange](screen-reading-protocol.md#15-what-to-do-when-finishing) ends, within one second. A new connection is needed to read again. |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If `ohand` cannot confirm that a field or keyboard reading ended, it stops before the next tap or key.

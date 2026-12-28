@@ -1112,7 +1112,9 @@ impl IPhone {
             self.touches = None;
             self.buttons = None;
             self.unplug().await;
-            end(self.stream.take(), self.listener.take()).await;
+            if self.stream.is_some() {
+                end(self.stream.take(), self.listener.take()).await;
+            }
             self.listen();
             #[cfg(test)]
             if let Some(peer) = synthetic::find(&self.rsd)
@@ -1173,6 +1175,7 @@ impl Device for IPhone {
             peer.count(|c| c.asks += 1);
         }
         let questions = self.questions.clone();
+        let log = self.listener.as_ref().map(|l| l.log.clone());
         let after_end = self
             .listener
             .as_mut()
@@ -1180,10 +1183,32 @@ impl Device for IPhone {
         Box::pin(async move {
             let asked = Instant::now();
             let answer = questions.ask(|q| Box::pin(q.front())).await;
+            if let Some(log) = log
+                && log.revision().last.as_deref() != answer.as_ref().ok()
+            {
+                log.changed(true);
+            }
             if let (Some(slot), Ok(front)) = (after_end, &answer) {
                 let _ = slot.set((asked, front.clone()));
             }
             answer
+        })
+    }
+
+    fn confirm_front(&mut self) -> Asking {
+        let Some(check) = self.listener.as_ref().and_then(Listener::check) else {
+            return self.ask_front();
+        };
+        let log = self.listener.as_ref().unwrap().log.clone();
+        let questions = self.questions.clone();
+        Box::pin(async move {
+            if let Some(front) = check.await {
+                return Ok(front);
+            }
+            // Never keep a screen across a missed beat, even if a direct
+            // question later finds the same app.
+            log.changed(true);
+            questions.ask(|q| Box::pin(q.front())).await
         })
     }
 
@@ -1228,6 +1253,12 @@ impl Device for IPhone {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
+        // Text-only commands need app and layout invalidations too. Never
+        // open video for them or compete with a pending passive app wait.
+        if !self.film.is_paused() && self.film.withdraw_idle_offer() {
+            self.idle = None;
+            self.listen();
+        }
         match self.rsd.services.get(tree::SERVICE) {
             Some(service) => {
                 let reading =

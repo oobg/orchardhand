@@ -16,7 +16,7 @@ use std::{
 use plist::Dictionary;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
@@ -126,7 +126,12 @@ pub struct Listener {
     heard: Fronts,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    checks: mpsc::Sender<Check>,
 }
+
+// A request is accepted only before sending the next heartbeat. A beat
+// already in flight cannot confirm a later read or the delivery of a tap.
+type Check = oneshot::Sender<Option<Front>>;
 
 impl Listener {
     /// Starts in the background. Until it knows what is in front, and whenever it
@@ -154,6 +159,7 @@ impl Listener {
         let log = FrontLog::default();
         let writing = log.clone();
         let (stop, mut stopped) = oneshot::channel();
+        let (checks, requests) = mpsc::channel(1);
         let task = tokio::spawn(async move {
             // Keep the next ON behind the preceding OFF, even when dropping the
             // last lease detached the task and nobody can join it any more.
@@ -187,6 +193,7 @@ impl Listener {
                 changes: 0,
                 id: 0,
                 passive,
+                requests,
             };
             let _ = session.run(&mut stream, &mut inbox, &mut stopped).await;
             let id = session.id;
@@ -202,6 +209,7 @@ impl Listener {
             task,
             log,
             after_end: None,
+            checks,
         }
     }
 
@@ -209,12 +217,37 @@ impl Listener {
         !self.task.is_finished()
     }
 
+    pub(super) fn check(&self) -> Option<impl Future<Output = Option<Front>> + Send + 'static> {
+        let heard = self.heard()?;
+        let current = heard.borrow().clone()?;
+        if current.moving_since.is_some()
+            || current.asked.elapsed() > BEAT * 3
+            || !matches!(current.front, Front::App(_))
+            || self.log.revision().screen.is_none()
+        {
+            return None;
+        }
+        let checks = self.checks.clone();
+        Some(async move {
+            let (reply, answer) = oneshot::channel();
+            checks.try_send(reply).ok()?;
+            let front = timeout(BEAT * 2, answer).await.ok()?.ok()??;
+            heard.has_changed().ok()?;
+            let now = heard.borrow();
+            let now = now.as_ref()?;
+            (now.front == front && now.since == current.since && now.moving_since.is_none())
+                .then_some(front)
+        })
+    }
+
     /// Keep the last changes visible even when the stream ends before the next key.
     pub(super) fn revision(&self) -> crate::control::FrontRevision {
         // The sender closes before the service finishes switching off.
         let ended = self.heard.has_changed().is_err();
         let mut revision = self.log.revision();
+        revision.tracks_app = true;
         if ended {
+            revision.screen = None;
             revision.after_end = self.after_end.clone();
             revision.doubts += 1;
             revision.unclear = true;
@@ -267,6 +300,7 @@ impl Listener {
 }
 
 struct Session<'a, A> {
+    requests: mpsc::Receiver<Check>,
     ask: &'a A,
     heard: watch::Sender<Option<Heard>>,
     log: FrontLog,
@@ -298,6 +332,7 @@ async fn answer<T>(asked: &mut Option<Answer<'_, T>>) -> T {
 
 /// One question for a sign of life, along with one about the lock.
 struct Beat {
+    check: Option<Check>,
     id: u32,
     asked: Instant,
     answered: bool,
@@ -336,6 +371,7 @@ impl<A: Ask> Session<'_, A> {
         let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
+            let mut check = None;
             let silent_at = beat.as_ref().map_or(beat_at, |b| b.asked) + SILENT;
             let is_beating = beat.is_some();
             tokio::select! {
@@ -355,6 +391,14 @@ impl<A: Ask> Session<'_, A> {
                     let Some(locked) = locked else {
                         return Err(io::ErrorKind::InvalidData.into());
                     };
+                    // A stalled sign of life must never hold up a lock veto.
+                    if locked && !self.locked {
+                        self.locked = true;
+                        self.changes += 1;
+                        self.last_change = Instant::now();
+                        self.log.changed(true);
+                        self.tell();
+                    }
                     if let Some(beat) = &mut beat {
                         beat.locked = Some(locked);
                     }
@@ -372,7 +416,12 @@ impl<A: Ask> Session<'_, A> {
                         };
                         self.shown = Some(list);
                         self.tell();
+                        self.log.reconciled();
                     }
+                }
+                Some(reply) = self.requests.recv(), if !is_beating => {
+                    check = Some(reply);
+                    beat_at = Instant::now();
                 }
                 () = sleep_until(beat_at), if !is_beating => {}
                 () = sleep_until(silent_at), if is_beating => {
@@ -380,6 +429,20 @@ impl<A: Ask> Session<'_, A> {
                 }
             }
             if let Some(b) = beat.take_if(|b| b.answered && b.locked.is_some()) {
+                // A late beat must not make an old snapshot current again.
+                let gap = b.asked.saturating_duration_since(self.asked) > BEAT * 3
+                    || b.asked.elapsed() > BEAT * 3;
+                if self.locked != (b.locked == Some(true)) || gap {
+                    if gap {
+                        self.log.gap();
+                        self.moving_since.get_or_insert_with(Instant::now);
+                    } else {
+                        self.log.changed(true);
+                    }
+                    self.changes += 1;
+                    self.last_change = Instant::now();
+                    compare_at = self.last_change + AFTER_CHANGE;
+                }
                 self.locked = b.locked == Some(true);
                 self.asked = b.asked;
                 // Only what was asked after that long can say so.
@@ -387,6 +450,17 @@ impl<A: Ask> Session<'_, A> {
                     self.moving_since = None;
                 }
                 self.tell();
+                if let Some(reply) = b.check {
+                    let verified = self.log.revision().screen.is_some();
+                    let front = self.heard.borrow().as_ref().map(|h| h.front.clone());
+                    if verified && self.moving_since.is_none() && !self.locked {
+                        // A heartbeat cannot detect a dropped app notification.
+                        // Only a process list may advance the comparison deadline.
+                        let _ = reply.send(front);
+                    } else {
+                        let _ = reply.send(None);
+                    }
+                }
                 // The phone has switched the notifications on by now, so nothing
                 // is missed between the list and the first of them.
                 let now = Instant::now();
@@ -399,7 +473,10 @@ impl<A: Ask> Session<'_, A> {
                     0 => on_since + AFTER_CHANGE,
                     _ => self.last_change + AFTER_CHANGE,
                 };
-                let is_due = is_first || (compare_at <= now && calm_from <= now);
+                let is_due = !self.locked
+                    && (is_first
+                        || (calm_from <= now
+                            && (compare_at <= now || self.log.revision().screen.is_none())));
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
                     && is_due
@@ -411,6 +488,7 @@ impl<A: Ask> Session<'_, A> {
                     compare_at = asked + again;
                     self.shown = Some(list);
                     self.tell();
+                    self.log.reconciled();
                 } else if listing.is_none() && is_due && ask.is_resting() {
                     // Without the list nobody knows if something was missed, so inputs have
                     // to ask for themselves.
@@ -428,6 +506,7 @@ impl<A: Ask> Session<'_, A> {
                 send(stream, &dtx::question(id, SIGN)).await?;
                 locking = Some(Box::pin(ask.is_locked()));
                 beat = Some(Beat {
+                    check,
                     id,
                     asked,
                     answered: false,
@@ -512,9 +591,18 @@ impl<A: Ask> Session<'_, A> {
     fn take(&mut self, message: &Received) {
         let method = Archive::open(&message.body);
         let method = method.as_ref().and_then(Archive::root).and_then(Item::text);
-        if message.turn > 0 || method != Some(CHANGED) {
+        if message.turn > 0 {
             return;
         }
+        if method != Some(CHANGED) {
+            // Layout, focus, monitoring changes and future AX notifications
+            // all invalidate a screen, even when they carry no useful data.
+            if method != Some("_notifyOfPublishedCapabilities:") {
+                self.log.changed(false);
+            }
+            return;
+        }
+        self.log.changed(true);
         self.changes += 1;
         self.last_change = Instant::now();
         self.moving_since.get_or_insert(self.last_change);
@@ -557,7 +645,7 @@ impl<A: Ask> Session<'_, A> {
         };
         self.heard.send_if_modified(|heard| {
             // Nobody waits for this until the first list is there.
-            if heard.is_none() && self.shown.is_none() {
+            if heard.is_none() && self.shown.is_none() && !self.locked {
                 return false;
             }
             self.log.record(&front);
@@ -1189,6 +1277,84 @@ mod tests {
         let after = s.listener.revision();
         assert_eq!(before.source, after.source);
         assert_eq!(after.doubts, closed.doubts);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_checks_do_not_postpone_comparisons_and_invalidate_on_events() {
+        let s = setup().await;
+        let first = s.listener.revision().screen.unwrap();
+        for _ in 0..30 {
+            sleep(BEAT).await;
+            let start = Instant::now();
+            assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+            assert!(start.elapsed() < BEAT);
+        }
+        let comparisons = s.phone.0.lock().unwrap().lists_asked;
+        assert!(comparisons >= 2);
+        assert_eq!(s.listener.revision().screen, Some(first));
+        let layout = dtx::call(30, "hostInspectorNotificationReceived:", "layout", false);
+        s.hear(Do::Say(layout)).await;
+        assert_ne!(s.listener.revision().screen, Some(first));
+        assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        let pending = s.listener.check().unwrap();
+        s.hear(change(3, NOTES, 4)).await;
+        s.hear(change(3, NOTES, 8)).await;
+        assert_eq!(pending.await, None);
+        assert!(s.listener.check().is_none());
+        assert!(s.listener.revision().screen.is_none());
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, comparisons + 1);
+        assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_departure_is_found_even_during_a_stream_of_checks() {
+        let s = setup().await;
+        s.phone.0.lock().unwrap().list.remove(&3);
+        for _ in 0..24 {
+            if let Some(check) = s.listener.check() {
+                let _ = check.await;
+            }
+            sleep(BEAT).await;
+        }
+        assert_eq!(s.front(), Front::Home);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_heartbeat_cannot_revive_a_snapshot_across_a_gap() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        tokio::time::advance(BEAT * 4).await;
+        sleep(Duration::from_millis(1)).await;
+        assert!(s.listener.revision().screen.is_none());
+        assert_eq!(s.listener.revision().gaps, before.gaps + 1);
+        assert!(s.listener.check().is_none());
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        let current = s.listener.revision().screen.unwrap();
+        assert_ne!(before.screen.unwrap(), current);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_or_missing_beat_never_confirms_the_previous_app() {
+        for lock in [false, true] {
+            let s = setup().await;
+            let check = s.listener.check().unwrap();
+            if lock {
+                s.phone.0.lock().unwrap().is_locked = true;
+            } else {
+                s.orders.send(Do::Hush).ok().unwrap();
+                sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(check.await, None);
+            if lock {
+                assert_eq!(s.front(), Front::Locked);
+                assert!(s.listener.revision().screen.is_none());
+            }
+            s.listener.stop().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

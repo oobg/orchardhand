@@ -252,6 +252,11 @@ pub trait Device: Send + 'static {
     /// late. Like a reading, the returned future does not hold on
     /// to the device, so that touches can go out meanwhile.
     fn ask_front(&mut self) -> Asking;
+    /// Check connectivity when idle or after lift. A heartbeat can miss an
+    /// app switch. Use `ask_front` to authorize input or release content.
+    fn confirm_front(&mut self) -> Asking {
+        self.ask_front()
+    }
     /// Start asking for the battery. It never fails, because nothing depends on it,
     /// and what the phone does not say stays unknown.
     fn ask_power(&mut self) -> Powering {
@@ -401,6 +406,13 @@ type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
 /// Local listener state for devices that retain transitions between publications.
 #[derive(Clone)]
 pub struct FrontRevision {
+    // Stays true across gaps, even when no snapshot can be reused.
+    tracks_app: bool,
+    // Only monitors with a reconciled process list and AX invalidations
+    // can authorize reuse. Ordinary foreground watches leave this unset.
+    screen: Option<u64>,
+    changes: u64,
+    app_changes: u64,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -424,6 +436,10 @@ impl Default for FrontLog {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let revision = FrontRevision {
+            tracks_app: false,
+            screen: None,
+            changes: 0,
+            app_changes: 0,
             last: None,
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
@@ -439,6 +455,21 @@ impl Default for FrontLog {
 }
 
 impl FrontLog {
+    /// A process list ordered after enabling notifications, with no intervening change.
+    pub fn reconciled(&self) {
+        let mut revision = self.0.lock().unwrap();
+        revision.tracks_app = true;
+        revision.screen = Some(revision.changes);
+    }
+
+    /// Invalidate the layout even when a change leaves the same app in front.
+    pub fn changed(&self, app: bool) {
+        let mut revision = self.0.lock().unwrap();
+        revision.changes += 1;
+        revision.app_changes += u64::from(app);
+        revision.screen = revision.screen.filter(|_| !app).map(|_| revision.changes);
+    }
+
     /// Call inside the watch write, including when returning to the same app.
     pub fn record(&self, front: &Front) {
         self.observe(front, false);
@@ -449,6 +480,11 @@ impl FrontLog {
         let mut revision = self.0.lock().unwrap();
         revision.provisional = provisional;
         let unclear = matches!(front, Front::Unclear(_));
+        if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
+            revision.changes += 1;
+            revision.app_changes += 1;
+            revision.screen = None;
+        }
         if unclear && !revision.unclear {
             revision.doubts += 1;
         }
@@ -465,6 +501,7 @@ impl FrontLog {
     // A departure without a baseline cannot be attributed to a specific app.
     // It invalidates this span without publishing a fabricated foreground.
     fn gap(&self) {
+        self.changed(true);
         self.0.lock().unwrap().gaps += 1;
     }
 
