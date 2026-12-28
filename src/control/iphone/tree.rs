@@ -98,7 +98,15 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
         () = caller.closed() => Err(Unread::Disconnected("the reading was given up".into())),
     };
     let until = Instant::now() + END;
-    let end = timeout_at(until, stop(stream, &mut inbox, until)).await;
+    let idle = match &found {
+        Some(tree) if (quick || tree.has_ids) && !tree.has_gaps => {
+            // A slow dump leaves more time for the phone to stop. A
+            // fragmented reply always gets the entire cleanup budget.
+            (tree.took / 2).clamp(Duration::from_millis(75), END)
+        }
+        _ => END,
+    };
+    let end = timeout_at(until, stop_with_idle(stream, &mut inbox, until, idle)).await;
     // A screen without identifiers is better than none.
     let result = found.map_or_else(|| result.and(Err(Unread::NoData(ANSWER))), Ok);
     (result, end.unwrap_or(End::Unknown))
@@ -158,10 +166,20 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+#[cfg(test)]
 async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     inbox: &mut Inbox,
     until: Instant,
+) -> End {
+    stop_with_idle(stream, inbox, until, END).await
+}
+
+async fn stop_with_idle<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    inbox: &mut Inbox,
+    until: Instant,
+    idle: Duration,
 ) -> End {
     let hung_up = |e: io::Error| match e.kind() {
         // The network gave up, which says nothing about the phone.
@@ -180,7 +198,17 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         if Instant::now() >= until {
             return End::Unknown;
         }
-        let next = inbox.next_checking(stream, Some(LAST_CALL)).await;
+        // Start the idle clock only after flushing OFF. Silence never
+        // confirms cleanup and cannot authorize another start on this tunnel.
+        let next = if idle >= until.saturating_duration_since(Instant::now()) {
+            inbox.next_checking(stream, Some(LAST_CALL)).await
+        } else {
+            match timeout(idle, inbox.next_checking(stream, Some(LAST_CALL))).await {
+                Ok(next) => next,
+                Err(_) if inbox.is_empty() => return End::Unknown,
+                Err(_) => inbox.next_checking(stream, Some(LAST_CALL)).await,
+            }
+        };
         // The reply and the timeout may have become ready together.
         if Instant::now() >= until {
             return End::Unknown;

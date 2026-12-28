@@ -168,8 +168,42 @@ impl<C: Connect> Worker<C> {
             return Ok(asked);
         }
         self.still_wanted()?;
+        // With an already connected keyboard, the last lock beat can be
+        // newer than any user action. Require dated video through that
+        // beat and the full allowance for late app notifications.
+        if self.has_keyboard
+            && let Some(view) = self.monitored()
+            && is_expected(&view.front, expect)
+            && let Some(heard) = self.news()
+            && heard.asked.elapsed() <= told::IN_HAND
+            && let Some((from, through)) = self.device.as_ref().and_then(Device::video_span)
+            && through >= heard.asked
+            && let Some((scene, changes)) = self.watched_still()
+            && from
+                .max(scene.last_moved().unwrap_or(from))
+                .max(self.last_input.unwrap_or(from))
+                + self.limits.news
+                <= heard.asked
+            && !self.is_flickering()
+        {
+            self.plug_in().await?;
+            if self.monitored().as_ref() != Some(&view) {
+                return Err(Reason::Interrupted);
+            }
+            if heard.asked.elapsed() <= told::IN_HAND
+                && !self.is_flickering()
+                && self
+                    .watched_still()
+                    .is_some_and(|(s, rx)| s == scene && rx.same_channel(&changes))
+            {
+                return Ok(heard.asked);
+            }
+            let asked = Instant::now();
+            self.check_front(expect).await?;
+            return Ok(asked);
+        }
         // Both at once, because each waits for the phone.
-        let (asked, mut question) = (Instant::now(), self.question()?);
+        let (asked, mut question) = (Instant::now(), self.observed_question()?);
         self.plug_in().await?;
         match self.answer(&mut question, self.limits.call).await? {
             Some(Ok(front)) => {
@@ -790,7 +824,11 @@ impl<C: Connect> Worker<C> {
         proof.question = Some(Asked {
             at,
             sent: proof.sent,
-            answer: self.question()?,
+            answer: if proof.is_text && self.unclear_since().is_none() {
+                self.observed_question()?
+            } else {
+                self.question()?
+            },
         });
         Ok(())
     }

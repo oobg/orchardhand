@@ -231,14 +231,28 @@ impl<C: Connect> Connect for Timed<C> {
     }
 }
 
-impl<D: Device> Device for Timed<D> {
-    fn ask_front(&mut self) -> Asking {
-        let answer = self.inner.ask_front();
+impl<D: Device> Timed<D> {
+    fn front_call(&mut self, confirm: bool) -> Asking {
+        let answer = if confirm {
+            self.inner.confirm_front()
+        } else {
+            self.inner.ask_front()
+        };
         let running = self.clock.begin(Phase::Front);
         Box::pin(async move {
             let running = running;
             running.clock.hears(answer.await)
         })
+    }
+}
+
+impl<D: Device> Device for Timed<D> {
+    fn ask_front(&mut self) -> Asking {
+        self.front_call(false)
+    }
+
+    fn confirm_front(&mut self) -> Asking {
+        self.front_call(true)
     }
 
     /// Nobody waits for it, so it takes no time.

@@ -131,10 +131,18 @@ impl<C: Connect> Connect for Measured<C> {
     }
 }
 
-impl<D: Device> Device for Measured<D> {
-    fn ask_front(&mut self) -> Asking {
-        let running = self.calls.begin("app in front");
-        let asking = self.inner.ask_front();
+impl<D: Device> Measured<D> {
+    fn front_call(&mut self, confirm: bool) -> Asking {
+        let running = self.calls.begin(if confirm {
+            "check app monitor"
+        } else {
+            "app in front"
+        });
+        let asking = if confirm {
+            self.inner.confirm_front()
+        } else {
+            self.inner.ask_front()
+        };
         Box::pin(async move {
             let front = asking.await;
             if let Ok(front) = &front {
@@ -142,6 +150,16 @@ impl<D: Device> Device for Measured<D> {
             }
             front
         })
+    }
+}
+
+impl<D: Device> Device for Measured<D> {
+    fn ask_front(&mut self) -> Asking {
+        self.front_call(false)
+    }
+
+    fn confirm_front(&mut self) -> Asking {
+        self.front_call(true)
     }
 
     fn ask_power(&mut self) -> Powering {

@@ -1002,6 +1002,16 @@ impl RawTree {
 }
 
 impl Tree {
+    /// Keep the original capture time. Each delivery still has its own
+    /// references and acknowledgement, even for an identical screen.
+    pub(super) fn redeliver(&self) -> Self {
+        Self {
+            screen_id: next_screen(),
+            told: Told::default(),
+            ..self.clone()
+        }
+    }
+
     /// The same for what a caller got.
     pub(crate) fn surface(&self) -> Option<Surface> {
         if self.elements.is_empty() {

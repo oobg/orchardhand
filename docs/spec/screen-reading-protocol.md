@@ -137,7 +137,7 @@ Results of reading six times each, about 5 seconds apart, with one tunnel kept o
 
 The first reading right after a restart took 2.0 seconds to the first data and 3.4 seconds to the identifiers. Decoding took at most 14 milliseconds.
 
-For a reading with identifiers, allow 3 seconds from the request or 2 seconds from the first screen data, whichever ends later. Cap both at 8 seconds from the request. A further screen without identifiers does not move this deadline. A quick reading still stops at the first data. The one second for the stop reply is separate.
+For a reading with identifiers, allow 3 seconds from the request or 2 seconds from the first screen data, whichever ends later. Cap both at 8 seconds from the request. A further screen without identifiers does not move this deadline. A quick reading still stops at the first data. The stop exchange has a separate upper limit of one second.
 
 The tests waited up to 8 seconds for the first data. We chose this value. It is not part of the protocol.
 
@@ -153,6 +153,8 @@ The tests waited up to 8 seconds for the first data. We chose this value. It is 
 On the iPhone we tried, sending false closed the service connection. Opening only the service again worked. [D3]
 
 The reply to the stop on channel zero must arrive within one second. Even after a complete stop reply, a screen notification can arrive late. It carries no identifier for the start that caused it. Each service socket therefore carries at most one reading, including when a caller cancels or a reading times out.
+
+After a complete requested dump, the host waits for half the dump time, at least 75 ms and at most one second, for activity after flushing the stop request. A reply or a confirmed hangup ends the wait immediately. A fragment in progress or an incomplete dump keeps the full deadline. Silence alone leaves cleanup unconfirmed. After a hangup the local tunnel check has a 100 ms limit and must succeed. These limits have only been exercised with a simulated phone.
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 

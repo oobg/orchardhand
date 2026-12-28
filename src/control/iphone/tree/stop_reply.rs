@@ -44,6 +44,39 @@ fn altered(bytes: &[u8], offset: usize, word: u32) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fast_dump_limits_silence_but_slow_or_fragmented_replies_get_more_time() {
+    for (dump_ms, fragment, confirmed, expected_ms) in [
+        (150, false, false, 75),
+        (150, true, true, 240),
+        (900, false, true, 240),
+    ] {
+        let (ours, mut peer) = tokio::io::duplex(1 << 16);
+        let turns = Turns::default();
+        let reading = begin(async { Ok(ours) }, async { true }, turns.clone(), true);
+        let mut inbox = Inbox::default();
+        for id in [1, 2] {
+            assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+        }
+        tokio::time::sleep(Duration::from_millis(dump_ms)).await;
+        let data = dtx::call(2, SCREEN, Value::Data(tests::screen_of(false, None)), false);
+        peer.write_all(&data).await.unwrap();
+        let off = inbox.next(&mut peer).await.unwrap().unwrap();
+        assert_eq!(off.id, LAST_CALL);
+        let began = Instant::now();
+        if confirmed {
+            let bytes = off.acknowledgement();
+            let (prefix, rest) = bytes.split_at(if fragment { 7 } else { 0 });
+            peer.write_all(prefix).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(240)).await;
+            peer.write_all(rest).await.unwrap();
+        }
+        assert_eq!(reading.await.unwrap().has_ended, confirmed);
+        assert_eq!(began.elapsed(), Duration::from_millis(expected_ms));
+        assert_eq!(turns.are_stuck(), !confirmed);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_complete_replies_confirm_a_stop() {
     let whole = reply().await;
     let split = in_pieces(&whole, 2);
