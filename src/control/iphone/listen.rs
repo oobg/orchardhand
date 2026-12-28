@@ -5,7 +5,12 @@
 //! that the phone was locked. Input checks with each sign of life. An app wait
 //! checks once at the start and on a settled transition only.
 
-use std::{collections::HashMap, io, pin::Pin, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    pin::Pin,
+    time::Duration,
+};
 
 use plist::Dictionary;
 use tokio::{
@@ -58,6 +63,24 @@ pub struct Shown {
     pub is_page: bool,
 }
 
+/// A list replaces the whole set. A notification describes just one process.
+pub enum EmojiUpdate {
+    List(HashSet<Option<i64>>),
+    Opened(i64),
+    Left(i64),
+}
+
+impl EmojiUpdate {
+    pub(super) fn listed(shown: &HashMap<i64, Shown>) -> Self {
+        let pids = shown
+            .iter()
+            .filter(|(_, app)| app.is_emoji_keyboard())
+            .map(|(&pid, _)| Some(pid))
+            .collect();
+        Self::List(pids)
+    }
+}
+
 /// What the notifications leave out.
 pub trait Ask: Send + 'static {
     /// The processes in front, by their number.
@@ -79,7 +102,7 @@ pub trait Ask: Send + 'static {
     }
     /// Only a fresh list or a change to the keyboard itself can update this.
     /// A sign of life says nothing about which keyboard is up.
-    fn emoji_keyboard(&self, _at: Instant, _open: bool) {}
+    fn emoji_keyboard(&self, _at: Instant, _update: EmojiUpdate) {}
     /// What counts as in front when these are shown.
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front;
 }
@@ -327,7 +350,7 @@ impl<A: Ask> Session<'_, A> {
                     let list = list.ok_or(io::ErrorKind::InvalidData)?;
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
-                        ask.emoji_keyboard(list_asked, list.values().any(Shown::is_emoji_keyboard));
+                        ask.emoji_keyboard(list_asked, EmojiUpdate::listed(&list));
                         compare_at = match self.shown {
                             None => Instant::now() + AFTER_CHANGE,
                             Some(_) => Instant::now() + COMPARE,
@@ -482,6 +505,12 @@ impl<A: Ask> Session<'_, A> {
         self.moving_since.get_or_insert(self.last_change);
         match message.arguments.first().and_then(|a| change_from(a)) {
             Some(change) => {
+                // An input can have seen a different keyboard, even before our first list.
+                if !self.passive
+                    && let Some(update) = change.keyboard()
+                {
+                    self.ask.emoji_keyboard(self.last_change, update);
+                }
                 let Some(shown) = &mut self.shown else {
                     // An arrival can contradict the target. It cannot prove the
                     // full foreground, so leave Heard empty until the list.
@@ -491,18 +520,7 @@ impl<A: Ask> Session<'_, A> {
                     }
                     return;
                 };
-                let opens = change.shown.as_ref().is_some_and(Shown::is_emoji_keyboard);
-                let closes = change.shown.is_none()
-                    && shown
-                        .get(&change.process)
-                        .is_some_and(Shown::is_emoji_keyboard);
                 change.apply(shown);
-                if !self.passive && (opens || closes) {
-                    self.ask.emoji_keyboard(
-                        self.last_change,
-                        opens || shown.values().any(Shown::is_emoji_keyboard),
-                    );
-                }
             }
             None => {
                 if self.shown.is_none() {
@@ -551,6 +569,15 @@ struct Change {
 }
 
 impl Change {
+    fn keyboard(&self) -> Option<EmojiUpdate> {
+        match &self.shown {
+            Some(app) if app.is_emoji_keyboard() => Some(EmojiUpdate::Opened(self.process)),
+            // Only the shared set knows whether this process was a keyboard.
+            None => Some(EmojiUpdate::Left(self.process)),
+            _ => None,
+        }
+    }
+
     fn apply(self, all: &mut HashMap<i64, Shown>) {
         match self.shown {
             // The Home Screen is always there, behind any app.
@@ -684,6 +711,27 @@ mod tests {
     #[derive(Clone)]
     struct Phone(Arc<Mutex<Answers>>);
 
+    impl Phone {
+        /// A list obtained directly by an input, before the listener refreshes its own.
+        fn input_saw_keyboards(&self, pids: &[i64]) {
+            let list: Vec<_> = pids
+                .iter()
+                .map(|&pid| {
+                    Dictionary::from_iter([
+                        ("pid", Value::from(pid)),
+                        ("name", super::super::EMOJI_KEYBOARD.into()),
+                        ("foregroundRunning", true.into()),
+                    ])
+                })
+                .collect();
+            self.0
+                .lock()
+                .unwrap()
+                .emoji
+                .record_input(Instant::now(), &list);
+        }
+    }
+
     impl Ask for Phone {
         async fn list(&self) -> Option<HashMap<i64, Shown>> {
             let list = {
@@ -711,8 +759,8 @@ mod tests {
             self.0.lock().unwrap().last_list.clone()
         }
 
-        fn emoji_keyboard(&self, at: Instant, open: bool) {
-            self.0.lock().unwrap().emoji.record(at, open);
+        fn emoji_keyboard(&self, at: Instant, update: EmojiUpdate) {
+            self.0.lock().unwrap().emoji.record(at, update);
         }
 
         fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
@@ -845,25 +893,60 @@ mod tests {
         Front::App(id.into())
     }
 
+    fn picker_opens(pid: i64) -> Do {
+        let picker = Dictionary::from_iter([
+            ("pid", Value::from(pid)),
+            ("state", IN_FRONT.into()),
+            ("execName", super::super::EMOJI_KEYBOARD.into()),
+        ]);
+        Do::Say(dtx::call(70, CHANGED, picker, false))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_keyboard_pid_leaving_cannot_clear_a_new_one() {
+        let s = setup().await;
+        s.hear(picker_opens(4)).await;
+        s.phone.input_saw_keyboards(&[9]);
+        s.hear(change(4, "", 4)).await;
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_keyboard_pid_seen_only_by_an_input_can_leave() {
+        let s = setup().await;
+        s.phone.input_saw_keyboards(&[9]);
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.hear(change(9, "", 4)).await;
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_last_keyboard_pid_leaving_clears_the_guard() {
+        let s = setup().await;
+        s.phone.input_saw_keyboards(&[4, 9]);
+        s.hear(change(4, "", 4)).await;
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.hear(change(9, "", 4)).await;
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_old_list_cannot_change_the_keyboard_seen_by_an_input() {
         let s = setup().await;
         let open = || s.phone.0.lock().unwrap().emoji.is_open();
-        let picker = Dictionary::from_iter([
-            ("pid", Value::from(4)),
-            ("state", IN_FRONT.into()),
-            ("execName", super::super::EMOJI_KEYBOARD.into()),
-        ]);
-        s.hear(Do::Say(dtx::call(70, CHANGED, picker, false))).await;
+        s.hear(picker_opens(4)).await;
         assert!(open());
         // An input gets a newer list. The listener still has the picker.
-        s.phone.emoji_keyboard(Instant::now(), false);
+        s.phone.input_saw_keyboards(&[]);
         sleep(BEAT * 2).await;
         s.hear(change(5, WEB, IN_FRONT)).await;
         assert!(!open());
         s.hear(change(4, "", 4)).await;
         // The other direction matters too. No letters may go to the picker.
-        s.phone.emoji_keyboard(Instant::now(), true);
+        s.phone.input_saw_keyboards(&[9]);
         sleep(BEAT * 2).await;
         s.hear(change(5, WEB, 4)).await;
         assert!(open());
@@ -879,7 +962,7 @@ mod tests {
         let mut heard = s.listener.heard().unwrap();
         sleep(Duration::from_millis(50)).await;
         assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
-        s.phone.emoji_keyboard(Instant::now(), true);
+        s.phone.input_saw_keyboards(&[9]);
         heard.wait_for(Option::is_some).await.unwrap();
         assert!(s.phone.0.lock().unwrap().emoji.is_open());
         s.listener.stop().await;

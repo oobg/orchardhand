@@ -19,7 +19,7 @@ mod video;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
@@ -54,7 +54,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 pub(crate) use listen::Listener;
-use listen::Shown;
+use listen::{EmojiUpdate, Shown};
 use motion::Motion;
 use processes::Processes;
 use quiet::Quiet;
@@ -704,21 +704,53 @@ struct Questions {
 
 /// A process list can arrive after a more recent list or keyboard notification.
 #[derive(Default)]
-struct EmojiKeyboard(std::sync::Mutex<Option<(Instant, bool)>>);
+struct EmojiKeyboard(std::sync::Mutex<KeyboardPids>);
+
+#[derive(Default)]
+struct KeyboardPids {
+    at: Option<Instant>,
+    /// A picker without a process number still blocks keys until the next list.
+    pids: HashSet<Option<i64>>,
+}
 
 impl EmojiKeyboard {
-    fn record(&self, at: Instant, open: bool) {
+    fn record_input(&self, asked: Instant, list: &[Dictionary]) {
+        // The app list can be missing a process number. Still count that keyboard.
+        let pids = list
+            .iter()
+            .filter(|p| is_in_front(p) == Some(true) && shown_from(p).is_emoji_keyboard())
+            .map(|p| p.get("pid").and_then(Value::as_signed_integer))
+            .collect();
+        self.record(asked, EmojiUpdate::List(pids));
+    }
+
+    fn record(&self, at: Instant, update: EmojiUpdate) {
         let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_none_or(|(when, _)| at >= when) {
-            *last = Some((at, open));
+        if last.at.is_some_and(|when| at < when) {
+            return;
         }
+        match update {
+            EmojiUpdate::List(pids) => last.pids = pids,
+            EmojiUpdate::Opened(pid) => {
+                last.pids.insert(Some(pid));
+            }
+            EmojiUpdate::Left(pid) => {
+                // An unrelated departure says nothing about the age of our list.
+                if !last.pids.remove(&Some(pid)) {
+                    return;
+                }
+            }
+        }
+        last.at = Some(at);
     }
 
     fn is_open(&self) -> bool {
-        self.0
+        !self
+            .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|(_, open)| open)
+            .pids
+            .is_empty()
     }
 }
 
@@ -762,9 +794,7 @@ impl Questions {
         let Some(list) = list else {
             return Ok(front_without_list(locked));
         };
-        let has_emoji = processes_in_front(&list)
-            .is_some_and(|shown| shown.iter().any(Shown::is_emoji_keyboard));
-        self.emoji.record(asked, has_emoji);
+        self.emoji.record_input(asked, &list);
         if let Some(shown) = shown_in(&list) {
             *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(Got {
                 asked,
@@ -837,8 +867,8 @@ impl listen::Ask for Sidelines {
         retried!(try_locked, &self.adapter, &self.rsd, &mut settings).ok()?
     }
 
-    fn emoji_keyboard(&self, at: Instant, open: bool) {
-        self.emoji.record(at, open);
+    fn emoji_keyboard(&self, at: Instant, update: EmojiUpdate) {
+        self.emoji.record(at, update);
     }
 
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front {
@@ -1785,6 +1815,22 @@ mod tests {
             p.insert("foregroundRunning".into(), front.into());
         }
         p
+    }
+
+    #[test]
+    fn a_keyboard_without_a_pid_stays_until_a_new_list() {
+        let keyboard = EmojiKeyboard::default();
+        let picker = process(EMOJI_KEYBOARD, "", Some(true));
+        let mut numbered = picker.clone();
+        numbered.insert("pid".into(), 9.into());
+        keyboard.record_input(Instant::now(), &[picker, numbered]);
+        keyboard.record(Instant::now(), EmojiUpdate::Left(9));
+        assert!(keyboard.is_open());
+        keyboard.record_input(
+            Instant::now(),
+            &[process(EMOJI_KEYBOARD, "com.example.app", Some(true))],
+        );
+        assert!(!keyboard.is_open());
     }
 
     #[test]
