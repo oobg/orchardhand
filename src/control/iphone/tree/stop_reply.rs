@@ -46,9 +46,11 @@ fn altered(bytes: &[u8], offset: usize, word: u32) -> Vec<u8> {
 #[tokio::test(start_paused = true)]
 async fn a_fast_dump_still_allows_the_full_stop_deadline_and_returns_on_reply() {
     for (dump_ms, fragment, confirmed, expected_ms) in [
-        (150, false, false, 1000),
+        (150, false, false, 2000),
         (150, false, true, 110),
         (150, false, true, 990),
+        (150, false, true, 1400),
+        (150, true, true, 1999),
         (150, true, true, 240),
         (900, false, true, 240),
     ] {
@@ -96,12 +98,15 @@ async fn a_fast_dump_still_allows_the_full_stop_deadline_and_returns_on_reply() 
 #[tokio::test(start_paused = true)]
 async fn only_complete_replies_confirm_a_stop() {
     let whole = reply().await;
+    assert_eq!(exchange(&altered(&whole, 32, 3)).await, End::Confirmed);
     let split = in_pieces(&whole, 2);
     // A 32-byte announcement and two pieces of 32 + 8 bytes each.
     let (start, rest) = split.split_at(32);
     let (one, two) = rest.split_at(40);
     let mut unexpected = vec![];
     for (name, bytes) in [
+        ("invocation", altered(&whole, 32, 2)),
+        ("unknown kind", altered(&whole, 32, 99)),
         ("last only", two.to_vec()),
         ("gap", [start, two].concat()),
         ("no announcement", rest.to_vec()),

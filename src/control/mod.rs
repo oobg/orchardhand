@@ -408,6 +408,9 @@ type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
 pub struct FrontRevision {
     // Stays true across gaps, even when no snapshot can be reused.
     tracks_app: bool,
+    // Time and layout generation at the first completed monitor heartbeat.
+    // The initial process list can still be in flight at this point.
+    first_beat: Option<(Instant, u64)>,
     // Only monitors with a reconciled process list and AX invalidations
     // can authorize reuse. Ordinary foreground watches leave this unset.
     screen: Option<u64>,
@@ -437,6 +440,7 @@ impl Default for FrontLog {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let revision = FrontRevision {
             tracks_app: false,
+            first_beat: None,
             screen: None,
             changes: 0,
             app_changes: 0,
@@ -455,6 +459,11 @@ impl Default for FrontLog {
 }
 
 impl FrontLog {
+    fn listening(&self, at: Instant) {
+        let mut revision = self.0.lock().unwrap();
+        revision.first_beat = Some((at, revision.changes));
+    }
+
     /// A process list ordered after enabling notifications, with no intervening change.
     pub fn reconciled(&self) {
         let mut revision = self.0.lock().unwrap();
@@ -2555,7 +2564,9 @@ impl Control {
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
     /// be tapped or another one may be on top of it, or when nobody knows that the
-    /// screen is upright. `pick` runs on the worker, up to three times, so it
+    /// screen is upright. An immediate repeat may first try the previous button
+    /// on a continuously monitored, unchanged screen. `pick` runs on the worker,
+    /// up to four times including that attempt, so it
     /// has to be quick.
     /// After an unknown input, this is refused too until someone has looked, with
     /// [`Control::read_tree`] or [`Control::capture`].

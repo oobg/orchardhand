@@ -44,7 +44,7 @@ const END: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_millis(250);
 /// Without a sign of life for this long, nobody listens any more.
 const SILENT: Duration = Duration::from_secs(3);
-/// How often to compare with the list, in case the phone kept something to itself.
+/// Maximum age of a direct list used to reconcile an event.
 const COMPARE: Duration = Duration::from_secs(5);
 /// Without news for this long, a change is over. On a phone, there were up to 0.8
 /// seconds between two of the messages about one change.
@@ -366,7 +366,6 @@ impl<A: Ask> Session<'_, A> {
         let mut locking: Option<Answer<Option<bool>>> = None;
         let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
         let mut changes_before = 0;
-        let mut compare_at = Instant::now();
         let mut list_asked = KeyboardOrder::default();
         let mut on_since = None;
         let mut beat_at = Instant::now();
@@ -410,10 +409,6 @@ impl<A: Ask> Session<'_, A> {
                     ask.emoji_keyboard(list_asked, EmojiUpdate::listed(&list));
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
-                        compare_at = match self.shown {
-                            None => Instant::now() + AFTER_CHANGE,
-                            Some(_) => Instant::now() + COMPARE,
-                        };
                         self.shown = Some(list);
                         self.tell();
                         self.log.reconciled();
@@ -441,7 +436,6 @@ impl<A: Ask> Session<'_, A> {
                     }
                     self.changes += 1;
                     self.last_change = Instant::now();
-                    compare_at = self.last_change + AFTER_CHANGE;
                 }
                 self.locked = b.locked == Some(true);
                 self.asked = b.asked;
@@ -454,8 +448,7 @@ impl<A: Ask> Session<'_, A> {
                     let verified = self.log.revision().screen.is_some();
                     let front = self.heard.borrow().as_ref().map(|h| h.front.clone());
                     if verified && self.moving_since.is_none() && !self.locked {
-                        // A heartbeat cannot detect a dropped app notification.
-                        // Only a process list may advance the comparison deadline.
+                        // A heartbeat alone cannot detect a dropped app notification.
                         let _ = reply.send(front);
                     } else {
                         let _ = reply.send(None);
@@ -464,19 +457,21 @@ impl<A: Ask> Session<'_, A> {
                 // The phone has switched the notifications on by now, so nothing
                 // is missed between the list and the first of them.
                 let now = Instant::now();
-                let on_since = *on_since.get_or_insert(now);
+                let on_since = *on_since.get_or_insert_with(|| {
+                    self.log.listening(now);
+                    now
+                });
                 let is_first = self.shown.is_none();
                 // The list may be behind after a change, also after one from just before
                 // the first list.
                 let calm_from = match self.changes {
-                    0 if is_first => on_since,
-                    0 => on_since + AFTER_CHANGE,
+                    0 => on_since,
                     _ => self.last_change + AFTER_CHANGE,
                 };
+                // Trust an uninterrupted baseline until an event or gap.
+                // A silent switch can therefore outlive a healthy heartbeat.
                 let is_due = !self.locked
-                    && (is_first
-                        || (calm_from <= now
-                            && (compare_at <= now || self.log.revision().screen.is_none())));
+                    && (is_first || (calm_from <= now && self.log.revision().screen.is_none()));
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
                     && is_due
@@ -484,8 +479,6 @@ impl<A: Ask> Session<'_, A> {
                     && asked >= calm_from
                     && asked + COMPARE > now
                 {
-                    let again = if is_first { AFTER_CHANGE } else { COMPARE };
-                    compare_at = asked + again;
                     self.shown = Some(list);
                     self.tell();
                     self.log.reconciled();
@@ -592,6 +585,18 @@ impl<A: Ask> Session<'_, A> {
         let method = Archive::open(&message.body);
         let method = method.as_ref().and_then(Archive::root).and_then(Item::text);
         if message.turn > 0 {
+            return;
+        }
+        if method == Some("hostInspectorMonitoredEventTypeChanged:") {
+            // A physical touch and an automation touch can look alike.
+            // Invalidate before publishing, even if the app did not change.
+            self.log.changed(true);
+            self.changes += 1;
+            self.last_change = Instant::now();
+            self.moving_since.get_or_insert(self.last_change);
+            if !self.passive {
+                self.tell();
+            }
             return;
         }
         if method != Some(CHANGED) {
@@ -1280,7 +1285,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn active_checks_do_not_postpone_comparisons_and_invalidate_on_events() {
+    async fn active_checks_reuse_the_baseline_until_an_app_event() {
         let s = setup().await;
         let first = s.listener.revision().screen.unwrap();
         for _ in 0..30 {
@@ -1290,7 +1295,7 @@ mod tests {
             assert!(start.elapsed() < BEAT);
         }
         let comparisons = s.phone.0.lock().unwrap().lists_asked;
-        assert!(comparisons >= 2);
+        assert_eq!(comparisons, 1);
         assert_eq!(s.listener.revision().screen, Some(first));
         let layout = dtx::call(30, "hostInspectorNotificationReceived:", "layout", false);
         s.hear(Do::Say(layout)).await;
@@ -1309,7 +1314,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_silent_departure_is_found_even_during_a_stream_of_checks() {
+    async fn a_possible_owner_touch_requires_a_new_baseline() {
+        let s = setup().await;
+        let first = s.listener.revision().screen.unwrap();
+        let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
+        s.hear(Do::Say(touch)).await;
+        assert!(s.listener.revision().screen.is_none());
+        assert!(s.listener.check().is_none());
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_ne!(s.listener.revision().screen.unwrap(), first);
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_departure_is_invisible_until_a_new_baseline() {
         let s = setup().await;
         s.phone.0.lock().unwrap().list.remove(&3);
         for _ in 0..24 {
@@ -1318,7 +1337,12 @@ mod tests {
             }
             sleep(BEAT).await;
         }
+        assert_eq!(s.front(), app(NOTES));
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
         assert_eq!(s.front(), Front::Home);
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
         s.listener.stop().await;
     }
 
@@ -1358,7 +1382,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_lock_and_what_nobody_told_are_found_soon() {
+    async fn unlock_requires_a_new_list_even_without_an_app_event() {
         let s = setup().await;
         s.phone.0.lock().unwrap().is_locked = true;
         assert_eq!(s.listener.front().await, Some(Front::Locked));
@@ -1377,15 +1401,18 @@ mod tests {
         let asked = || s.phone.0.lock().unwrap().lists_asked;
         sleep(AFTER_CHANGE + BEAT * 2).await;
         let before = asked();
-        // It has the change that no message told.
-        sleep(COMPARE - BEAT * 2).await;
+        // An event requires a list. A recent direct answer suffices.
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(AFTER_CHANGE - BEAT).await;
+        s.phone.0.lock().unwrap().is_busy = true;
+        sleep(BEAT * 2).await;
         let mut list = s.phone.0.lock().unwrap().list.clone();
         list.remove(&3);
         s.phone.0.lock().unwrap().last_list = Some((Instant::now(), list));
         sleep(BEAT * 5).await;
         assert_eq!((s.front(), asked()), (Front::Home, before));
-        // It is old by then, and somebody else is getting one.
-        s.phone.0.lock().unwrap().is_busy = true;
+        // An old list cannot satisfy a second change while an input is asking.
+        s.hear(change(3, NOTES, 8)).await;
         sleep(COMPARE * 2).await;
         assert_eq!(asked(), before);
         s.phone.0.lock().unwrap().is_busy = false;
@@ -1425,15 +1452,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_first_list_is_compared_again_soon() {
+    async fn a_healthy_listener_never_polls_for_another_list() {
         let s = setup().await;
-        // It was behind.
-        s.phone.0.lock().unwrap().list.remove(&3);
-        sleep(AFTER_CHANGE + BEAT * 3).await;
-        assert_eq!(s.front(), Front::Home);
-        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
-        sleep(COMPARE - BEAT * 4).await;
-        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+        sleep(COMPARE * 3).await;
+        assert_eq!(s.front(), app(NOTES));
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1478,10 +1501,10 @@ mod tests {
         let asked = || s.phone.0.lock().unwrap().lists_asked;
         let before = asked();
         s.phone.0.lock().unwrap().is_resting = true;
-        // The last list is still good for a while.
-        sleep(COMPARE - BEAT * 4).await;
+        sleep(COMPARE).await;
         assert_eq!(s.front(), app(NOTES));
-        sleep(BEAT * 6).await;
+        s.hear(change(3, NOTES, 4)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
         assert!(s.listener.heard().is_none());
         assert_eq!(asked(), before);
         assert_eq!(s.switched.recv().await, Some(true));
@@ -1499,7 +1522,7 @@ mod tests {
         sleep(AFTER_CHANGE - BEAT * 2).await;
         assert_eq!(
             (s.front(), s.phone.0.lock().unwrap().lists_asked),
-            (app(WEB), 2)
+            (app(WEB), 1)
         );
     }
 

@@ -40,7 +40,10 @@ const IDS: Duration = Duration::from_secs(3);
 /// Allow the second notification to finish after a slow first one. Never
 /// restart this allowance for another incomplete tree.
 const AFTER_FIRST: Duration = Duration::from_secs(2);
-const END: Duration = Duration::from_secs(1);
+// A quick read stops after the first dump. The phone can still be sending
+// the larger second one ahead of the stop reply. Give that exchange the
+// same allowance as the second dump, once, from the start of the stop.
+const END: Duration = AFTER_FIRST;
 const LAST_CALL: u32 = 3;
 
 // What a phone was seen to use as keys. The others are said to mean the same, and
@@ -187,7 +190,11 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
         }
         match next {
             Ok(Some(message)) if message.channel == 0 && message.answers(LAST_CALL) => {
-                return End::Confirmed;
+                return if message.is_return() {
+                    End::Confirmed
+                } else {
+                    End::Unknown
+                };
             }
             Ok(Some(message)) => {
                 if let Err(e) = acknowledge(stream, &message).await {

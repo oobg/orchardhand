@@ -72,10 +72,16 @@ impl<C: Connect> Worker<C> {
     /// Revision and layout of a continuously monitored, unlocked app. An
     /// ordinary watch cannot attest to layout events or a process baseline.
     pub(super) fn monitored(&mut self) -> Option<snapshot::View> {
+        self.monitored_screen()
+            .filter(|view| matches!(view.front, Front::App(_)))
+    }
+
+    /// Home can supply text, but never an app baseline for input.
+    pub(super) fn monitored_screen(&mut self) -> Option<snapshot::View> {
         let heard = self.news()?;
         let revision = self.device.as_ref()?.front_revision()?;
         if heard.moving_since.is_some()
-            || !matches!(heard.front, Front::App(_))
+            || !matches!(heard.front, Front::App(_) | Front::Home)
             || revision.unclear
             || revision.provisional
             || revision.last.as_deref() != Some(&heard.front)

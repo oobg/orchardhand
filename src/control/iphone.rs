@@ -1183,8 +1183,13 @@ impl Device for IPhone {
         Box::pin(async move {
             let asked = Instant::now();
             let answer = questions.ask(|q| Box::pin(q.front())).await;
+            // The first direct Home answer can itself supply the listener's
+            // initial process list on its next beat. No prior publication is
+            // different from a contradictory one.
             if let Some(log) = log
-                && log.revision().last.as_deref() != answer.as_ref().ok()
+                && let previous = log.revision().last
+                && (previous.is_some() || !matches!(answer, Ok(Front::Home)))
+                && previous.as_deref() != answer.as_ref().ok()
             {
                 log.changed(true);
             }
