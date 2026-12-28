@@ -1597,6 +1597,8 @@ impl Session {
                 text,
                 keyboard,
                 keep_words,
+                multiline,
+                paste,
                 ..
             } => {
                 let text = control::Type {
@@ -1604,10 +1606,12 @@ impl Session {
                     seen: shot,
                     text: text.clone(),
                     field: field(*keyboard),
-                    method: if *keep_words {
-                        Method::KeepWords
-                    } else {
-                        Method::Keys
+                    method: match (keep_words, multiline, paste) {
+                        (false, false, false) => Method::Keys,
+                        (true, false, false) => Method::KeepWords,
+                        (false, true, false) => Method::Multiline,
+                        (false, false, true) => Method::Paste,
+                        _ => return Err(Why::new(Code::Invalid, "choose one way to type")),
                     },
                     clear: false,
                     submit: false,

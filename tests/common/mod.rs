@@ -97,6 +97,8 @@ pub struct Phone {
     /// What the app does whenever a finger was lifted.
     pub on_lift: Option<OnLift>,
     pub keys: usize,
+    /// Only a test that chooses --paste may replace the clipboard, once.
+    pub expected_paste: Option<&'static str>,
     /// Those that were pressed and those that were let go.
     pub buttons: Vec<(Button, bool)>,
     pub launched: Vec<String>,
@@ -214,6 +216,7 @@ impl Fake {
             focused: Vec::new(),
             on_lift: None,
             keys: 0,
+            expected_paste: None,
             buttons: Vec::new(),
             launched: Vec::new(),
             others: Vec::new(),
@@ -610,8 +613,10 @@ impl Device for Fake {
         Ok(())
     }
 
-    async fn set_clipboard(&mut self, _: &str) -> Result<(), Fault> {
-        panic!("the commands must leave the clipboard alone");
+    async fn set_clipboard(&mut self, text: &str) -> Result<(), Fault> {
+        let expected = self.at().expected_paste.take();
+        assert!(expected == Some(text), "unexpected clipboard write");
+        Ok(())
     }
 }
 

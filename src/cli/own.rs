@@ -1118,6 +1118,8 @@ impl Running<'_> {
                 text: text.into(),
                 keyboard: Some(*keyboard),
                 keep_words: false,
+                multiline: false,
+                paste: false,
                 capture: picture.capture,
                 show,
             };

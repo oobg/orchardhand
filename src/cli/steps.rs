@@ -466,6 +466,12 @@ impl Trail {
             Request::TapNamed { press, .. }
             | Request::Pick { press, .. }
             | Request::TapSpot { press, .. } => self.tapped(*press),
+            Request::Type {
+                multiline: true, ..
+            }
+            | Request::Type { paste: true, .. } => {
+                self.other("a preset cannot press Return or replace the clipboard")
+            }
             Request::Type { keyboard, .. } => self.typed(*keyboard),
             Request::TypeRead { .. } => self.typed(None),
             Request::Tap { .. } | Request::TapBeside { .. } => {

@@ -1266,7 +1266,7 @@ impl<C: Connect> Worker<C> {
                 self.finish(result, tx).await;
             }
             Ask::Type(text, wait, tx) => {
-                let submit = text.submit;
+                let submit = text.submit || text.method == Method::Multiline;
                 self.name(text.seen);
                 let result = Box::pin(self.type_text(text, after_keys(wait), None, None)).await;
                 let result = self.explain(result).await;
@@ -3822,6 +3822,9 @@ impl<C: Connect> Worker<C> {
             // Whoever looked cannot tell what the field is for.
             request.field = Field::Focused;
         }
+        if request.method == Method::Multiline {
+            request.text = request.text.replace("\r\n", "\n");
+        }
         let expect = self.expected(request.expect.clone())?;
         check_text(&request)?;
         // Preserve notifications received while reading the field and arming.
@@ -3838,7 +3841,9 @@ impl<C: Connect> Worker<C> {
                         found.ready
                     }
                     None => {
-                        let found = self.find_field(&expect, &request.text, None, None).await;
+                        let found = self
+                            .find_field(&expect, &request.text, request.method, None, None)
+                            .await;
                         found.map_err(|why| match why {
                             Reason::FieldUnclear | Reason::KeyboardUnknown if keeps => {
                                 Reason::NoWordsKept { suggests: false }
@@ -3857,12 +3862,25 @@ impl<C: Connect> Worker<C> {
                         }
                     }
                 }
+                if request.method == Method::Multiline && field.may_suggest() != Some(false) {
+                    return Err(Reason::Invalid(
+                        "Return may start a search or accept a suggestion here. Choose an empty multiline text field".into(),
+                    ));
+                }
                 focused = Some(field);
                 (None, layout)
             }
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
                 self.uncovered(screen.as_ref())?;
+                if request.method == Method::Paste {
+                    // Check for a password or a code before replacing the owner's clipboard.
+                    // A paste does not need keys for the characters in the text.
+                    let (field, _) = self
+                        .find_field(&expect, "", Method::Keys, None, None)
+                        .await?;
+                    focused = Some(field);
+                }
                 (None, Some(layout))
             }
             Field::Read => {
@@ -3990,16 +4008,30 @@ impl<C: Connect> Worker<C> {
                     self.press_all(&expect, &[Stroke::PASTE], known.take())
                         .await?;
                 }
+            } else if request.method == Method::Multiline {
+                let field = field.as_ref().ok_or(Reason::NoField)?;
+                (seen, layout) = self
+                    .type_lines(
+                        &expect,
+                        &request.text,
+                        planned.start,
+                        field,
+                        known,
+                        &mut continuity,
+                    )
+                    .await?;
+                cleanup_unconfirmed = seen.is_none();
             } else if let (Some(field), Some(known)) = (&field, known) {
-                let checked = self.type_checked(
-                    &expect,
-                    &request.text,
-                    planned,
-                    field,
-                    known,
-                    &mut continuity,
-                );
-                (seen, layout) = checked.await?;
+                (seen, layout) = self
+                    .type_checked(
+                        &expect,
+                        &request.text,
+                        planned,
+                        field,
+                        Some(known),
+                        &mut continuity,
+                    )
+                    .await?;
                 cleanup_unconfirmed = seen.is_none();
             } else {
                 self.press_text(&expect, &planned.strokes, known, &mut continuity)
@@ -4056,7 +4088,7 @@ impl<C: Connect> Worker<C> {
             after,
             verdict,
             layout,
-            returned: false,
+            returned: request.method == Method::Multiline && request.text.contains('\n'),
         };
         if request.submit {
             if report.outcome == Outcome::Unknown {
@@ -4623,8 +4655,14 @@ fn check_text(request: &Type) -> Result<(), Reason> {
             "only keys go into a field that nobody has seen".into(),
         ));
     }
+    if request.method == Method::Multiline && request.field != Field::Focused {
+        return Err(Reason::Invalid(
+            "multiline typing needs a field that can be checked before and after Return".into(),
+        ));
+    }
     if request.method.has_keys() {
-        keys::plan(&request.text, Some(Layout::English)).map_err(Reason::CannotType)?;
+        keys::plan_words(&request.text, Some(Layout::English), request.method)
+            .map_err(Reason::CannotType)?;
     }
     Ok(())
 }

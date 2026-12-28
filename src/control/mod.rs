@@ -1448,6 +1448,9 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Keys,
+    /// Each line break presses Return. Only for a field the caller knows takes
+    /// several lines, since Return can send a message in other fields.
+    Multiline,
     /// Keys too, and Left and Right after each word that something follows, so that
     /// auto-correction leaves the word alone. In a field that suggests how the text goes
     /// on, such as the address of a web page, these keys take the suggestion. So the field

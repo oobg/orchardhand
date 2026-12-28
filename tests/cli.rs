@@ -53,6 +53,8 @@ fn typing(text: &str) -> Request {
         text: text.into(),
         keyboard: Some(Keyboard::English),
         keep_words: false,
+        multiline: false,
+        paste: false,
         capture: None,
         show: false,
     }
@@ -3739,6 +3741,67 @@ fn type_on(screen: &str) -> Request {
 }
 
 #[tokio::test(start_paused = true)]
+async fn line_breaks_and_symbols_never_opt_in_to_return_or_paste() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    phone.at().tree = Some(message_field("Message"));
+    let mut session = start(&phone, &folder);
+    ask(&mut session, Request::Screen).await;
+    for text in ["private\ntext", "private → text"] {
+        // Older clients do not send either option.
+        let request = serde_json::from_value(serde_json::json!({
+            "do": "type", "text": text, "keyboard": "english",
+            "keep_words": false, "show": false
+        }))
+        .unwrap();
+        let reply = ask(&mut session, request).await;
+        assert_refused(&reply, "cannot_type");
+        let said = serde_json::to_string(&reply).unwrap();
+        assert!(!said.contains("private") && !said.contains('→'));
+        assert_eq!(phone.at().keys, 0);
+    }
+    let request = Request::Type {
+        text: "one\r\ntwo".into(),
+        keyboard: None,
+        keep_words: false,
+        multiline: true,
+        paste: false,
+        capture: None,
+        show: false,
+    };
+    let reply = ask(&mut session, request).await;
+    assert_eq!((reply.outcome, reply.reason), (Ending::Sent, None));
+    assert_eq!(phone.at().keys, 7);
+    let entered = phone.at().tree.as_ref().unwrap().elements[0].value.clone();
+    assert_eq!(entered.as_deref(), Some("one\ntwo"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_paste_still_needs_a_picture_and_a_safe_field() {
+    const TEXT: &str = "private → text";
+    let (phone, folder) = (Fake::new(), Folder::new());
+    let mut session = start(&phone, &folder);
+    let mut request = typing(TEXT);
+    if let Request::Type { paste, .. } = &mut request {
+        *paste = true;
+    }
+    assert_refused(&ask(&mut session, request.clone()).await, "no_capture");
+    phone.at().tree = Some(message_field("Password"));
+    ask(&mut session, Request::Screen).await;
+    assert_refused(&ask(&mut session, request.clone()).await, "secret_field");
+    assert_eq!(phone.at().keys, 0);
+
+    phone.at().tree = Some(message_field("Message"));
+    phone.at().expected_paste = Some(TEXT);
+    ask(&mut session, Request::Screen).await;
+    let answer = ask(&mut session, request).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+    assert_eq!(answer.reason.as_ref().unwrap().code, "not_confirmed");
+    assert!(phone.at().expected_paste.is_none());
+    assert_eq!(phone.at().keys, 1);
+    assert!(!serde_json::to_string(&answer).unwrap().contains("private"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_text_needs_no_picture_of_a_screen_that_was_read() {
     let (phone, folder) = (Fake::new(), Folder::new());
     phone.at().tree = Some(two_fields(false));
@@ -3871,6 +3934,8 @@ async fn a_text_needs_no_keyboard_when_the_iphone_shows_its_field() {
         text: "hi".into(),
         keyboard: None,
         keep_words: false,
+        multiline: false,
+        paste: false,
         capture: None,
         show: false,
     };

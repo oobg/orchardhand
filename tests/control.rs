@@ -2843,6 +2843,141 @@ fn keeping(text: &str, seen: ShotId) -> Type {
     }
 }
 
+fn multiline(text: &str, seen: ShotId) -> Type {
+    Type {
+        seen: Some(seen),
+        field: Field::Focused,
+        method: Method::Multiline,
+        ..typing(text)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_checks_each_return_and_never_replays_it_on_a_lost_switch() {
+    for (text, lost) in [("one\r\n가\n\ntwo", 1), ("\na\n", 0), ("1\n2", 0)] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+        at(&phone).caps_lost = lost;
+        let report = control.type_text(multiline(text, seen)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(written(&phone), text.replace("\r\n", "\n"));
+        assert_eq!(
+            presses(&phone, keys::Stroke::RETURN),
+            text.matches('\n').count()
+        );
+        assert!(!at(&phone).events.contains(&Event::Paste));
+        let typed = report.typed.unwrap();
+        assert!(typed.returned);
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((typed.before, typed.after), (None, None));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_refuses_the_whole_request_before_the_first_key() {
+    for (page, text) in [
+        (message(""), "one\n→"),
+        (message(""), "one\nㄱㅏ"),
+        (message(""), "one\rtwo"),
+        (message("already here"), "one\ntwo"),
+        (
+            Page {
+                is_search: true,
+                ..message("")
+            },
+            "one\ntwo",
+        ),
+        (
+            Page {
+                is_password: true,
+                ..message("")
+            },
+            "one\ntwo",
+        ),
+    ] {
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control.type_text(multiline(text, seen)).await;
+        assert_not_sent(&report, &phone);
+        assert!(!format!("{report:?}").contains(['→', 'ㄱ']));
+    }
+    for method in [Method::Keys, Method::KeepWords] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+        let report = control
+            .type_text(Type {
+                method,
+                ..multiline("one\ntwo", seen)
+            })
+            .await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(
+            report.reason,
+            Some(Reason::CannotType(keys::Refused::LineBreak))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_more_keys_when_the_app_changes_a_line_or_uses_return_for_something_else() {
+    for (replace, returns, reason) in [
+        (("one", "One"), 0, Reason::ReturnHeldBack),
+        (("\n", ""), 1, Reason::NotConfirmed),
+    ] {
+        let page = Page {
+            replaces: Some(replace),
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control.type_text(multiline("one\ntwo", seen)).await;
+        assert_eq!(
+            (report.outcome, report.reason),
+            (Outcome::Unknown, Some(reason))
+        );
+        assert_eq!(presses(&phone, keys::Stroke::RETURN), returns);
+        assert!(!written(&phone).contains("two"));
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_checks_the_app_again_before_return() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    at(&phone).front_after_keys = Some(Front::Home);
+    let report = control.type_text(multiline("1\n2", seen)).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(written(&phone), "1");
+    assert_eq!(presses(&phone, keys::Stroke::RETURN), 0);
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_symbol_needs_an_explicit_paste_and_a_non_secret_field() {
+    for (paste, secret) in [(false, false), (true, true), (true, false)] {
+        let page = Page {
+            is_password: secret,
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let mut request = vouched("private → text", Layout::English, seen);
+        if paste {
+            request.method = Method::Paste;
+        }
+        let report = control.type_text(request).await;
+        if paste && !secret {
+            assert_eq!(at(&phone).events[0], Event::Paste);
+            assert_eq!(presses(&phone, keys::Stroke::PASTE), 1);
+            assert_eq!(report.reason, Some(Reason::NotConfirmed));
+        } else {
+            assert_not_sent(&report, &phone);
+            let why = if secret {
+                Reason::SecureField
+            } else {
+                Reason::CannotType(keys::Refused::Characters(vec![9]))
+            };
+            assert_eq!(report.reason, Some(why));
+        }
+        assert!(!format!("{report:?}").contains("private"));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn words_are_only_kept_where_nothing_is_suggested() {
     let named = |name: &str| Page {
@@ -10857,6 +10992,7 @@ async fn what_can_never_be_typed_or_tapped_is_refused_before_the_first_step() {
         (vec![home(), text()], 1),
         (vec![point(), text(), text()], 2),
         (vec![point(), enter("🙂", Field::Focused)], 1),
+        (vec![point(), enter("one\ntwo", Field::Focused)], 1),
         (vec![point(), enter(&"가".repeat(5000), Field::Focused)], 1),
         (
             vec![point(), enter("가", Field::Vouched(Layout::Korean))],

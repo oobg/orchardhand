@@ -124,14 +124,51 @@ apps, such as 메모, always means that app. The bundle ID decides whether an ap
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
 
-`type` presses keys and never uses the clipboard. It looks for the field that has the cursor and for the keyboard on the
-screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
+`type` presses keys by default and leaves the clipboard alone. It looks for the field that has the cursor and for the
+keyboard on the screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
 the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
 then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
 keeps it in its history. For anything private, use `type -`, which reads the text from standard input.
+
+### Line breaks and symbols
+
+By default `type` never presses Return. **Return can send a message or start a search.** Use `--multiline` only when
+you have looked at the field and know that Return inserts a new line there. This example uses `printf` to type two lines
+into an empty note.
+
+```sh
+printf 'First line\nSecond line\n' | ohand type - --multiline --image now.png
+```
+
+Each actual LF or CRLF presses Return once. A literal backslash and `n` stay two characters. With `type -`, one final
+line ending from standard input is dropped as usual. Include two at the end for a final blank line.
+The field must be empty and readable. Searches and addresses are refused. Before each Return, `ohand` checks that the
+same field holds exactly the text so far. It waits to see the line break before typing more. If the app sends the text
+instead, `ohand` cannot undo that. After a stop, check the field and enter only what is missing.
+
+The key check covers the **whole text** before the first key. A symbol such as `→` has no key on the supported keyboards.
+The Right arrow key moves the cursor. It does not write that symbol. For these characters, emoji and unsupported controls,
+`not_sent` with `cannot_type` gives character positions without quoting the text. Use `->` if that means what you want,
+or ask the owner to enter the symbol. Nothing is silently replaced or pasted.
+
+To keep the exact symbol, you can paste the entire text **only if the owner agrees to replace the iPhone clipboard**.
+
+```sh
+ohand type "left → right" --paste --keyboard english
+```
+
+Name the keyboard you see, as above. The field must also pass the password and code checks. `--paste` writes the whole
+text to the iPhone clipboard and presses Command-V. It never reads or restores the old clipboard. Even if the paste
+fails, the new text may remain there. Never use this for secrets. iOS may ask the owner to allow the paste.
+`sent` means the keys went out. Look at the field after the prompt, even if the command has already finished.
+
+Both options need a recent picture. Use them separately, without `--screen` or `--keep-words`. They are unavailable
+in runs, presets, the MCP text tool and the runner. The new options were tested with a pretend iPhone.
+
+### How typing with keys works
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
