@@ -34,8 +34,12 @@ const SCREEN: &str = "processDataFromRemoteDevice:";
 const OPEN: Duration = Duration::from_secs(5);
 /// On a phone, the screen came within 2 seconds.
 const ANSWER: Duration = Duration::from_secs(8);
-/// The identifiers came within 3 seconds of asking, or not at all.
+/// The usual wait from asking. On a cold service the first tree took two
+/// seconds and the one with identifiers took 3.4 seconds in all.
 const IDS: Duration = Duration::from_secs(3);
+/// Allow the second notification to finish after a slow first one. Never
+/// restart this allowance for another incomplete tree.
+const AFTER_FIRST: Duration = Duration::from_secs(2);
 const END: Duration = Duration::from_secs(1);
 const LAST_CALL: u32 = 3;
 
@@ -114,11 +118,11 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
     let hello = dtx::call(1, "_notifyOfPublishedCapabilities:", capabilities, false);
     let start = dtx::call(2, START, true, false);
     let asked = Instant::now();
+    let mut until = asked + ANSWER;
     send(stream, &[hello, start].concat())
         .await
         .map_err(failed)?;
     loop {
-        let until = asked + if found.is_some() { IDS } else { ANSWER };
         // Messages that are there already would never let the time run out.
         if Instant::now() >= until {
             return Ok(());
@@ -142,6 +146,9 @@ async fn screen<S: AsyncRead + AsyncWrite + Unpin>(
         {
             tree.arrived = Some(OffsetDateTime::now_utc());
             tree.took = asked.elapsed();
+            if found.is_none() {
+                until = until.min((asked + IDS).max(Instant::now() + AFTER_FIRST));
+            }
             let is_enough = quick || tree.has_ids;
             *found = Some(tree);
             if is_enough {
@@ -607,6 +614,34 @@ mod tests {
         assert!(!tree.has_ids && tree.has_ended);
         assert!(began.elapsed() <= IDS + Duration::from_millis(100));
         assert_eq!(*log.lock().unwrap(), [true, false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_first_tree_leaves_time_for_identifiers_but_only_once() {
+        for ids in [true, false] {
+            let (ours, mut peer) = tokio::io::duplex(1 << 16);
+            let turns = Turns::default();
+            let reading = begin(async { Ok(ours) }, async { true }, turns.clone(), false);
+            let mut inbox = Inbox::default();
+            for id in [1, 2] {
+                assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+            }
+            let began = Instant::now();
+            let data =
+                |id, later| dtx::call(id, SCREEN, Value::Data(screen_of(later, None)), false);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            peer.write_all(&data(7, false)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+            peer.write_all(&data(8, ids)).await.unwrap();
+            let stop = inbox.next(&mut peer).await.unwrap().unwrap();
+            assert_eq!(stop.id, LAST_CALL);
+            let expected = if ids { 3400 } else { 4000 };
+            assert_eq!(began.elapsed(), Duration::from_millis(expected));
+            peer.write_all(&stop.acknowledgement()).await.unwrap();
+            let tree = reading.await.unwrap();
+            assert_eq!(tree.has_ids, ids);
+            assert!(tree.has_ended && !turns.are_stuck());
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -106,8 +106,8 @@ impl Inbox {
         self.next_checking(stream, None).await
     }
 
-    /// Only a reply to this call on the default channel must be intact.
-    /// Other messages keep their usual tolerance for unfamiliar payloads.
+    /// With a stop pending, validate the complete reply on the default
+    /// channel. For other messages the caller needs only the header to ACK.
     pub(super) async fn next_checking(
         &mut self,
         stream: &mut (impl AsyncRead + Unpin),
@@ -204,7 +204,13 @@ impl Inbox {
                 .data;
         }
         // The next message starts in the right place even if this one is odd.
-        let parsed = parts(&data, checked);
+        // A late screen can be large. During cleanup do not parse and copy
+        // its arguments again while the stop reply is waiting behind it.
+        let parsed = if reply.is_some() && !checked {
+            None
+        } else {
+            parts(&data, checked)
+        };
         if checked && parsed.is_none() {
             return Err(broken("invalid reply payload"));
         }

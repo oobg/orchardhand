@@ -387,6 +387,14 @@ struct Glance {
     tree: Tree,
     front: Option<Front>,
     is_sure: bool,
+    ended: Option<Instant>,
+}
+
+/// One comparison for the very next screen request. No screen text is retained.
+struct Sample {
+    visible: u64,
+    told: Told,
+    at: Instant,
 }
 
 /// A reading to tap on.
@@ -481,6 +489,7 @@ pub(super) struct Worker<C: Connect> {
     /// The names of the last screens that callers got, what was in front and what they
     /// said.
     screens: VecDeque<Known>,
+    sample: Option<Sample>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
     captures: u64,
@@ -632,6 +641,7 @@ impl<C: Connect> Worker<C> {
             latest: None,
             pending: None,
             screens: VecDeque::new(),
+            sample: None,
             last_app: None,
             look_after: None,
             turn: None,
@@ -952,6 +962,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn forget_screen(&mut self) {
+        self.sample = None;
         self.practice = practice::Practice::default();
         self.latest = None;
         self.shot = None;
@@ -1162,6 +1173,7 @@ impl<C: Connect> Worker<C> {
             // Refused later if this does not work.
             self.lift_held().await;
         }
+        let sample = self.sample.take();
         match job.ask {
             Ask::Front(tx) => {
                 let asked = Instant::now();
@@ -1196,7 +1208,7 @@ impl<C: Connect> Worker<C> {
                 let began = Instant::now();
                 let reading = match check {
                     Some(check) => self.read_shown(how, None, Some(check)).await,
-                    None => self.read(how).await,
+                    None => self.read(how, sample).await,
                 };
                 let tree = reading.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
@@ -1540,8 +1552,43 @@ impl<C: Connect> Worker<C> {
 
     /// Like [`Self::read_tree`]. What an input did may still change on its way, so this
     /// watches as long as [`Self::picture_of_result`], and also reads again only once.
-    async fn read(&mut self, how: Read) -> Result<(Tree, Option<Front>), Unread> {
+    async fn read(
+        &mut self,
+        how: Read,
+        sample: Option<Sample>,
+    ) -> Result<(Tree, Option<Front>), Unread> {
         if !how.is_result {
+            if how.quick
+                && !how.is_part
+                && !how.keep_out.is_empty()
+                && how.gone.is_empty()
+                && self.look_after.is_none()
+                && self.unwatched()
+            {
+                // A freshly read screen can match the last one already given to
+                // this reader. Never substitute the old tree or its foreground.
+                let first = self.read_watched(&how).await?;
+                let same = sample.is_some_and(|old| {
+                    old.told.is_set()
+                        && old.at.elapsed() <= READ_BEFORE
+                        && first.tree.public_sample(&how) == Some(old.visible)
+                });
+                let (tree, front) = if same && self.unwatched() {
+                    (first.tree, first.front)
+                } else {
+                    self.read_shown(how.clone(), Some(first), None).await?
+                };
+                if self.unwatched()
+                    && let Some(visible) = tree.public_sample(&how)
+                {
+                    self.sample = Some(Sample {
+                        visible,
+                        told: tree.told.clone(),
+                        at: Instant::now(),
+                    });
+                }
+                return Ok((tree, front));
+            }
             return self.read_shown(how, None, None).await;
         }
         let begun = Instant::now();
@@ -1558,6 +1605,14 @@ impl<C: Connect> Worker<C> {
         self.read_shown(how, None, None).await
     }
 
+    fn unwatched(&mut self) -> bool {
+        self.device.as_mut().is_some_and(|device| {
+            device.changes().is_none()
+                && device.fronts().is_none()
+                && device.front_revision().is_none()
+        })
+    }
+
     /// What a caller may get. The answers about the app in front are from moments before
     /// and after the reading. With apps to keep out of, only a screen that never moved in
     /// between shows that no other app was there meanwhile. Some never rest, such as a
@@ -1571,7 +1626,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Tree, Option<Front>), Unread> {
         let mut earlier: Option<Glance> = None;
         let mut shared = None;
-        for _ in 0..TEXT_READINGS {
+        for index in 0..TEXT_READINGS {
             let now = match first.take() {
                 Some(first) => first,
                 None => self.read_watched(&how).await?,
@@ -1602,6 +1657,23 @@ impl<C: Connect> Worker<C> {
             if check.is_some() && earlier.is_some() {
                 return Err(Unread::Refused(Reason::KeptChanging));
             }
+            // Between adjacent scans the direct answer just received is also
+            // the next scan's opening check. Do not bridge a wait or a listener
+            // transition. Each scan still ends with a new direct question.
+            if index + 1 < TEXT_READINGS
+                && check.is_none()
+                && !how.is_result
+                && !how.is_part
+                && now.tree.has_ended()
+                && !how.keep_out.is_empty()
+                && self.unwatched()
+                && self.last_call.elapsed() <= told::IN_HAND
+                && let Some((front, asked)) = &self.front
+                && Some(front) == now.front.as_ref()
+                && now.ended.is_some_and(|ended| *asked >= ended)
+            {
+                self.just_seen = Some((front.clone(), *asked));
+            }
             earlier = Some(now);
         }
         shared.ok_or(Unread::Refused(Reason::KeptChanging))
@@ -1628,6 +1700,7 @@ impl<C: Connect> Worker<C> {
             tree,
             front,
             is_sure,
+            ended: Some(ended),
         })
     }
 
@@ -3192,6 +3265,7 @@ impl<C: Connect> Worker<C> {
             tree: shown.tree,
             front: Some(shown.front),
             is_sure: self.keep_out.is_empty(),
+            ended: None,
         };
         let shown = self.read_shown(how.clone(), Some(first), None).await;
         let (tree, front) = shown.map_err(unread_to_tap)?;

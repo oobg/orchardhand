@@ -7979,6 +7979,140 @@ fn keep_out(app: &str) -> Read {
 }
 
 #[tokio::test(start_paused = true)]
+async fn timed_protected_screen_without_video() {
+    let phone = phone();
+    at(&phone).stream = None;
+    at(&phone).front_delay = Duration::from_secs(1);
+    at(&phone).read_delay = Duration::from_millis(1700);
+    let control = start(&phone);
+    let how = Read {
+        quick: true,
+        reader: "reader".into(),
+        ..keep_out(WEB)
+    };
+    let mut previous = None;
+    for (questions, scans, ms) in [(3, 2, 6400), (2, 1, 3700)] {
+        let before = at(&phone).questions;
+        let reads = at(&phone).trees_read;
+        let began = Instant::now();
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        tree.told.set();
+        assert_ne!(
+            previous.replace(tree.screen_id.clone()),
+            Some(tree.screen_id)
+        );
+        let p = at(&phone);
+        println!(
+            "screen: {:?}, {} questions, {} readings",
+            began.elapsed(),
+            p.questions - before,
+            p.trees_read - reads
+        );
+        assert_eq!(p.times_armed, 0);
+        assert_eq!(
+            (p.questions - before, p.trees_read - reads),
+            (questions, scans)
+        );
+        assert_eq!(began.elapsed(), Duration::from_millis(ms));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_previous_screen_only_counts_for_an_immediate_exact_repeat() {
+    for case in [
+        "untold",
+        "different reader",
+        "policy",
+        "part",
+        "changed",
+        "expired",
+        "intervening",
+    ] {
+        let phone = phone();
+        at(&phone).stream = None;
+        let control = start(&phone);
+        let mut how = Read {
+            quick: true,
+            reader: "first".into(),
+            ..keep_out(WEB)
+        };
+        let tree = control.read_tree(how.clone()).await.unwrap();
+        assert_eq!(at(&phone).trees_read, 2);
+        if case != "untold" {
+            tree.told.set();
+        }
+        match case {
+            "different reader" => how.reader = "second".into(),
+            "policy" => how.keep_out.push(BANK.into()),
+            "part" => how.is_part = true,
+            "changed" => tree_of(&mut at(&phone)).elements[0].name = Some("new".into()),
+            "expired" => sleep(Duration::from_secs(11)).await,
+            "intervening" => {
+                control.front().await.unwrap();
+            }
+            _ => {}
+        }
+        control.read_tree(how).await.unwrap();
+        assert_eq!(at(&phone).trees_read, 4, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_scan_including_a_repeat_still_checks_the_app_afterwards() {
+    for during in [1, 2, 3] {
+        let phone = phone();
+        at(&phone).stream = None;
+        let control = start(&phone);
+        let how = Read {
+            quick: true,
+            ..keep_out(BANK)
+        };
+        at(&phone).during_later_tree = Some((during, |p| p.front = Front::App(BANK.into())));
+        if during == 3 {
+            control.read_tree(how.clone()).await.unwrap();
+        }
+        let result = control.read_tree(how).await;
+        assert!(matches!(result, Err(Unread::Refused(Reason::KeptOut(_)))));
+        assert_eq!(at(&phone).trees_read, during);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_typing_with_a_late_first_notification() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    at(&phone).front_delay = Duration::from_secs(1);
+    at(&phone).arm_delay = Duration::from_millis(2400);
+    at(&phone).read_delay = Duration::from_millis(1550);
+    at(&phone).slow_read = Some(SlowRead {
+        number: 1,
+        quick: false,
+        elapsed: Duration::from_millis(3070),
+        no_data: false,
+    });
+    telling_after(&phone, Duration::from_millis(9300));
+    let text = "가나다라마바사아자차카타파하".repeat(5);
+    let request = Type {
+        field: Field::Focused,
+        seen: Some(seen),
+        ..typing(&text)
+    };
+    let began = Instant::now();
+    let report = control.type_text_and(request, Wait::Checked).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(written(&phone), text);
+    let p = at(&phone);
+    println!(
+        "type: {:?}, {} questions, {} readings",
+        began.elapsed(),
+        p.questions,
+        p.trees_read
+    );
+    assert_eq!(p.trees_read, 3);
+    assert!(p.questions <= 9);
+    assert!(began.elapsed() < Duration::from_secs(19));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_screen_is_read_as_text_without_any_input() {
     let phone = phone();
     let control = start(&phone);

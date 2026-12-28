@@ -137,6 +137,8 @@ Results of reading six times each, about 5 seconds apart, with one tunnel kept o
 
 The first reading right after a restart took 2.0 seconds to the first data and 3.4 seconds to the identifiers. Decoding took at most 14 milliseconds.
 
+For a reading with identifiers, allow 3 seconds from the request or 2 seconds from the first screen data, whichever ends later. Cap both at 8 seconds from the request. A further screen without identifiers does not move this deadline. A quick reading still stops at the first data. The one second for the stop reply is separate.
+
 The tests waited up to 8 seconds for the first data. We chose this value. It is not part of the protocol.
 
 ### 1.5 What to do when finishing

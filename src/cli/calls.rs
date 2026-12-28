@@ -170,8 +170,23 @@ impl<D: Device> Device for Measured<D> {
         let running = self.calls.begin("read elements");
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
-            let _running = running;
-            reading.await
+            let result = reading.await;
+            // Durations include preparation and cleanup. Only a fixed status
+            // may appear here, never a field, an app or a device error string.
+            let note = match &result {
+                Ok(tree) if !tree.has_ended => Some("element stop unconfirmed"),
+                Ok(tree) if !quick && !tree.has_ids => Some("element identifiers missing"),
+                Err(crate::control::tree::Unread::CleanupUnconfirmed) => {
+                    Some("element stop unconfirmed")
+                }
+                Err(crate::control::tree::Unread::NoData(_)) => Some("no element data"),
+                Err(_) => Some("element read failed"),
+                _ => None,
+            };
+            if let Some(note) = note {
+                drop(running.calls.begin(note));
+            }
+            result
         })
     }
 

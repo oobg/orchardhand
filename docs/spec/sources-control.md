@@ -253,6 +253,8 @@ With Rust `Type::submit` or `Step::Type` and `Field::Read`, the field can match 
 
 While typing, at most 30 keys are sent after the last moment at which the right app was proven to be in front. After that it waits with no key pressed. While news can be expected within 1 second, it asks only once every 3 seconds. Otherwise the app in front is asked for every 0.1 seconds too. An answer that took more than 3 seconds does not count, and after two of them in a row the input stops.
 
+The first usable news can come after typing starts. The five seconds of warm-up start when the worker sees a live, settled report for the expected app, even in the middle of typing. A different listener starts over. Stale, missing or unclear news still requires direct checks.
+
 These are medians of times measured on the same iPhone, taking turns between the two ways, in Calculator and Notes. Each text went in over a new connection, and the load of the Mac was 13 to 24. Only in two of the three runs with mixed text and without the news was it 27 and 31. The mixed text has 221 characters in Korean, English and signs, and changes the keyboard 8 times.
 
 | Task | Times measured | Without the news | With the news |
@@ -347,10 +349,26 @@ If only the process that draws web pages is in front and no app, the answer is u
 Made from the [reading protocol](screen-reading-protocol.md) and the [format](screen-tree-format.md) only. The connection is opened with the public API of idevice. DTX messages and the archive format (NSKeyedArchiver) are read by our own code, following the protocol.
 
 - Only one reading runs at a time on one iPhone. If the caller stops waiting, the message to end the reading is still sent. If the end is not confirmed, a warning is left and nothing more is read.
-- It waits at most 8 seconds for the first data, and for identifiers at most 3 seconds from the request.
+- It waits at most 8 seconds for data. For identifiers it normally waits 3 seconds from the request. A slow first screen gets up to 2 more seconds from its arrival, within those 8 seconds.
 - If there are apps to keep out (`keep_out`), it asks for the app in front before and after the reading, and gives nothing out when that changed or is not certain. An app that changed and came back during the reading cannot be noticed.
 - The value of a password field (trait bit 24) and of elements of an unknown type is hidden. Bit 24 was only confirmed on web pages.
 - Calculator, Settings and Safari were read on an iPhone 13 Pro Max (iOS 27.2.1). It took 1.0 to 1.5 seconds until the identifiers were there, and the end was confirmed every time.
+
+### How often it asks the phone
+
+A direct `app in front` check asks for the running processes and the lock state in parallel. The process service sends the whole list. Ordinary checks validate the whole reply but copy only foreground entries. Other questions on the same connection can queue behind a list. There is no fixed one-second pause.
+
+Without a video stream, a protected screen needs two matching readings or the part they have in common. Between consecutive scans of one screen request, the direct answer that ended one can also start the next. It must have just arrived, within 100 ms, and still meet the age limit for starting a reading. A fresh question still follows each scan.
+
+For the very next ordinary quick read without a stream or listener, the first comparison can be with the complete screen just delivered to the same reader. Only a keyed hash of the visible screen, app, reader and protection rules is kept for this comparison. It expires after 10 seconds. The phone still supplies a new tree between two app checks. A difference, a warning or an intervening request rules out this shortcut. Inputs never use it.
+
+The following times use a paused clock and the fake phone in `tests/control.rs`. Each app check took 1 second. Each screen scan took 1.7 seconds. Typing 70 Korean characters used 2.4 seconds of preparation, a 3.07 second first scan, two 1.55 second scans and first news after 9.3 seconds. Times overlap.
+
+| Request | App checks before / after | Scans before / after | Seconds before / after |
+| --- | ---: | ---: | ---: |
+| First protected screen | 4 / 3 | 2 / 2 | 7.4 / 6.4 |
+| Same screen again | 4 / 2 | 2 / 1 | 7.4 / 3.7 |
+| Typing with late news | 12 / 9 | 3 / 3 | 19.91 / 18.11 |
 
 ### From reading a screen to checking a tap
 
