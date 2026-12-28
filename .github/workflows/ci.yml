@@ -2,10 +2,31 @@ name: CI
 
 on:
   pull_request:
-    # Also when a draft becomes ready, because a draft gets fewer checks.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Going back to draft cancels the previous run without starting a build.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths: &rust
+      - .github/workflows/ci.yml
+      - .cargo/**
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - rust-toolchain*
+      - '*clippy.toml'
+      - '*rustfmt.toml'
+      - src/**
+      - examples/**
+      - tests/**
+      # Both installers are embedded in ohand.
+      - scripts/install.sh
+      - scripts/install.ps1
+      - '!**/*.md'
+      # Rust tests compile these pages with include_str!.
+      - docs/reference/commands.md
+      - docs/reference/status.md
+      - docs/spec/screen-tree-format.md
   push:
     branches: [main]
+    paths: *rust
 
 permissions:
   contents: read
@@ -17,22 +38,27 @@ concurrency:
 
 jobs:
   ohand:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
-        # The others are missing on a draft, not skipped, so nobody takes them for passed.
-        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Without a cache, Windows builds OpenSSL for about 10 minutes, and that twice.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           # Pull requests only read it. Together they would push the caches of main out.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --check
+      - if: runner.os == 'Linux'
+        run: |
+          shellcheck scripts/install.sh tests/*.sh
+          cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Goes on after a failure, so that one run shows all of them.
       - run: cargo test --locked --no-fail-fast
@@ -42,16 +68,19 @@ jobs:
           # cache for the whole job.
           RUST_TEST_THREADS: 8
 
-  # The program that people get, beside the tests, because neither needs the other.
+  # Build and exercise the release binaries once on main, after merge.
   release:
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -82,9 +111,7 @@ jobs:
         run: tests/install.sh target/release/ohand --autostart
       - name: Serve on a stand-in tailnet (Linux)
         if: runner.os == 'Linux'
-        run: |
-          shellcheck scripts/install.sh tests/*.sh
-          tests/tailnet-linux.sh target/release/ohand
+        run: tests/tailnet-linux.sh target/release/ohand
       - name: Install, autostart, update and remove (Linux)
         if: runner.os == 'Linux'
         run: |
