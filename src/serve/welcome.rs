@@ -159,7 +159,11 @@ async fn page(
     {
         page = page.replace(&format!("{{{name}}}"), value);
     }
-    let hash = |text: &str| BASE64_STANDARD.encode(Sha256::digest(text));
+    // HTML normalizes line endings before the browser checks inline content.
+    let hash = |text: &str| {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        BASE64_STANDARD.encode(Sha256::digest(text))
+    };
     let policy = format!(
         "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; connect-src 'self'; \
          form-action 'none'; frame-ancestors 'none'; base-uri 'none'",

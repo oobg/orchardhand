@@ -491,6 +491,33 @@ async fn a_take_during_an_invitation_stays() {
 }
 
 #[tokio::test]
+async fn the_browser_can_use_the_inline_script_and_style() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use sha2::{Digest, Sha256};
+
+    let home = home().await;
+    let page = http().get(&home.page).send().await.unwrap();
+    let policy = page.headers()["Content-Security-Policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let html = page
+        .text()
+        .await
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    for tag in ["script", "style"] {
+        let start = format!("<{tag}>");
+        let end = format!("</{tag}>");
+        let (_, rest) = html.split_once(&start).unwrap();
+        let (text, _) = rest.split_once(&end).unwrap();
+        let hash = BASE64_STANDARD.encode(Sha256::digest(text));
+        assert!(policy.contains(&format!("{tag}-src 'sha256-{hash}'")));
+    }
+}
+
+#[tokio::test]
 async fn the_page_speaks_korean_and_english() {
     let home = home().await;
     let page = async |languages: &str| {
