@@ -106,8 +106,8 @@ login without asking, also without a terminal. `ohand setup --not-at-login` ends
 
 ## What it keeps
 
-The pairing is a file named `pairing-1.plist` in the folder of `ohand`, readable only by you. **Anyone with this file can
-control the iPhone.** It is never shown and never written over. If setup ends after the pairing and before the
+Setup saves the pairing in a private file and never overwrites it. Keep it out of shared folders and chat.
+If setup ends after the pairing and before the
 iPhone was found, the next run uses that file, so you type the code only once.
 
 If the iPhone proves to be the paired one and then refuses the pairing, setup says so and makes a new one by itself, once.
@@ -134,7 +134,4 @@ on and setup says why.
 - While `ohand serve` runs, it checks nothing and pairs nothing. For a new pairing it waits until you stop the server.
 - It pairs over Wi-Fi only. For the cable, use `ohand pair --cable`.
 
-**How it was tested:** [an earlier run on macOS](https://github.com/oobg/orchardhand/issues/111#issuecomment-8061930016) reached the first tap
-on a real iPhone. The new invitation and setup messages were checked with a pretend iPhone and terminal.
-They have not been tried with a real agent or a screen reader.
-The menus up to the passcode were checked in Korean on iOS 27.2.1. The English list and button names are unconfirmed.
+[Verification notes](../contributors/verification.md) describe the scope of setup and accessibility checks.

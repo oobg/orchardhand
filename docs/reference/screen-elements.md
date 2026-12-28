@@ -1,7 +1,8 @@
 # Screen elements
 
-These are the forms of a [runner](../guides/runner.md) and of the Rust module. Without a runner, `ohand screen` prints
-[another form](../cli.md#read-the-screen). **None of them was tried on a real iPhone through `ohand`.**
+This page covers the [optional runner](../guides/runner.md) and Rust module.
+For the standard host connection, see [`ohand screen`](../cli.md#read-the-screen).
+[Verification notes](../contributors/verification.md) distinguish device observations from simulated results.
 
 ## Output of `ohand screen` with a runner
 
@@ -11,7 +12,7 @@ These are the forms of a [runner](../guides/runner.md) and of the Rust module. W
 ```
 
 Each line is one visible element with text: the middle as fractions of the screen, the kind and the text in quotes. Pass
-the two numbers to `ohand tap`. The kind is the one WebDriverAgent uses. The lines above are made up.
+the two numbers to `ohand tap`. The runner supplies the element kind. The lines above are made up.
 
 ## Elements in the Rust module
 

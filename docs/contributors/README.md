@@ -1,5 +1,24 @@
 # How to contribute
 
+Read the [clean-room rules](../clean-room.md) before starting work.
+
+## Verification and design notes
+
+- [Verification notes](verification.md) cover simulated checks, device coverage and the host-based setup.
+- [Device observations](../observations.md), [connection measurements](../feasibility.md) and
+  [developer image behavior](../without-ddi.md) record findings from hardware.
+- [Control module measurements](../spec/sources-control.md) and [MCP server sources](../spec/sources-server.md)
+  document implementation evidence.
+- [Phone-local experiments](../phone-local-link.md) describe the limits of the prototypes.
+
+Specifications describe design decisions and open questions. For current behavior, consult the
+[command reference](../reference/commands.md).
+
+- [Device control](../spec/device-control.md) and [source history](../clean-room.md#prior-exposure)
+- [Screen reading protocol](../spec/screen-reading-protocol.md), [screen tree format](../spec/screen-tree-format.md)
+  and [JSON Schema](../spec/screen-tree.schema.json)
+- [Web Inspector protocol](../spec/web-inspector-protocol.md)
+
 ## Build and test
 
 ```sh
@@ -9,7 +28,7 @@ cargo test --locked
 python3 scripts/check-docs.py
 ```
 
-No test needs an iPhone. They use a pretend one. Every pull request gets a link check, including drafts.
+The automated tests use a simulated iPhone. Every pull request gets a link check, including drafts.
 When a pull request is ready for review, changes to ohand run the Rust checks on Linux. On `main`, those changes
 run tests and release builds on Linux, Windows and macOS. Documentation and artwork changes skip builds unless the files are embedded in the code or tests.
 The Runner Setup app and the test host each build only when their own files change.
@@ -21,21 +40,16 @@ builds in turns, each change connects to the iPhone again.
 To try the control module on your own iPhone, use the [example](../guides/open-connection.md#try-it). Read
 [Safety](../safety.md) first.
 
-## Clean-room rules
-
-Do not read the source, tests, commits or diffs of similar tools. If you already have, say which files. The
-[clean-room rules](../clean-room.md) list what you may use instead.
-
 ## Change the documentation
 
 - Write in English, in plain Markdown, with relative links. The exceptions are `README.ko.md` and
   `docs/guides/ask-by-voice.ko.md`, which change together with the English page when a fact there changes.
-- Use `페어링` for pairing in Korean messages, documentation, comments and tests. The word ends in a consonant, so
-  write `페어링을`, `페어링이`, `페어링은`, `페어링과` or `페어링으로`, as the sentence requires.
+- Use `페어링` for pairing and `아이폰을 되찾다` for taking the iPhone back.
 - Describe only what is in `main`. Link planned work to its issue.
-- Say what was tried on a real iPhone and what only on a pretend one.
+- Keep device coverage, simulated tests and verification procedures in [verification notes](verification.md)
+  or the relevant technical reference. Keep both main READMEs focused on getting started.
 - A pull request that adds a feature changes the page for it. Change the main README only when the first steps change.
-- Add each new page to the [index](../README.md), in reading order.
+- Link each new guide from the [documentation index](../README.md). Link design and research notes from here.
 - Leave out addresses, device identifiers and personal information.
 
 `scripts/check-docs.py` finds broken relative links and headings, and pages that the index does not lead to. It does not

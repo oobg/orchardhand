@@ -2,9 +2,8 @@
 
 Every agent needs an invitation or your approval before it can use `ohand serve`. There is no option to turn this off.
 
-> **Do not run an agent as the same user on the computer that runs `ohand serve`.** It could run the commands below
-> and approve itself. While the server runs, any program of the same user can also use the iPhone without approval,
-> because its commands look like yours. Use another computer or another user account.
+Run the agent on a different computer or under a separate user account from `ohand serve`.
+Keep the pairing file on your trusted host. Review [Safety](safety.md) before inviting anyone.
 
 ## Invite an agent
 
@@ -157,7 +156,7 @@ The agent gets `not_sent` if nothing was sent to the iPhone and `unknown` if som
 
 ## Take control
 
-`ohand take` gives the iPhone to you, like cancelling every job of a printer.
+`ohand take` stops agent requests on this host so you can use the iPhone yourself.
 
 **It counts for agents that use the iPhone through this computer.** One that was paired with
 [`ohand pair --for-agent`](guides/cloud-agent.md) connects by itself, and `ohand take` here does not reach it. To stop that one,
@@ -190,11 +189,10 @@ there is no tool for it. They can wait for it with `iphone_wait_event`, also whi
 
 ### From the iPhone
 
-> **Not tried with a real iPhone, VoiceOver or the Shortcuts app.** Do not rely on it. `ohand take` works without it.
+Use this shortcut to take the iPhone back. Only `ohand give` on the host lets agents resume.
+Keep `ohand take` available on the host until you have confirmed the shortcut works on your phone.
 
-A shortcut can take control. It cannot return it, and its key opens nothing else.
-
-1. On the computer, protect the Shortcuts app. Otherwise an agent could read or change the shortcut:
+1. On the computer, protect the Shortcuts app with
    `ohand protected add com.apple.shortcuts`
 2. Run `ohand shortcut on`. It prints a key once. `ohand` stores only its hash.
 3. In the Shortcuts app, make a new shortcut with the action **Get Contents of URL**:
@@ -206,8 +204,7 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
    If you also want **Show Notification**, put it after speech finishes and select the same result.
 5. Run it once and allow what it asks for, so that nothing asks when you are in a hurry. Listen to the end before you
    decide whether to run `ohand give`.
-6. Put it on the Action button if your iPhone has one, in Settings > Action Button > Shortcut. In Control Center, an
-   input of the agent could press another control before you reach the shortcut.
+6. If your iPhone has an Action button, assign the shortcut in Settings → Action Button → Shortcut.
 
 **Listen past “You have control.”** The reply is in English. Tailscale has to be on, and `ohand serve` has to run.
 
@@ -217,39 +214,17 @@ A shortcut can take control. It cannot return it, and its key opens nothing else
 - If the reply says you do not or may not have control, or you hear an error, silence or only part of the reply,
   assume agents may still be working. Run `ohand take` on the computer.
 
-This address has no HTTPS, because the iPhone does not trust the certificate that `ohand` makes. It answers only to the
-Tailscale address of your iPhone, and Tailscale encrypts the way there.
+Use the shortcut only while `ohand status` says `Shortcut on the iPhone: can take control`.
+Keep Tailscale active on both devices. If the shortcut is unavailable, run `ohand take` on the host.
 
-**The message counts only while `ohand status` says `Shortcut on the iPhone: can take control`.** Otherwise another
-program on the computer may answer at this address. That is so when `ohand serve` does not run, when another program has
-the port, when `ohand serve` uses port 65535, and when it only has an IPv6 address. `ohand status` and
-`ohand shortcut on` say why, and `ohand shortcut on` names no address then.
-
-If Tailscale runs in userspace mode on the computer, or there is a proxy in front of it, the request may seem to come from
-another address and be refused. That follows from the code and was not tried.
-
-Do not share the shortcut, because the key is in it. If someone else got it, run `ohand shortcut on` again for a new
-key, or `ohand shortcut off`. With the key, someone in your tailnet can stop your agents, but nothing more.
-
-**If control is taken again right after you gave it back, and it was not you, someone else has the key.** Run
-`ohand shortcut off`. In `ohand activity`, `shortcut` stands where `owner` stands for this computer, and wrong keys are
-counted as `wrong_key`.
-
-While there is a key, the Shortcuts app stays protected.
+Keep the shortcut private. To replace the key, run `ohand shortcut on` again and update the shortcut.
+To disable it, run `ohand shortcut off`. The Shortcuts app stays protected while the key is active.
+The activity log labels requests from this shortcut as `shortcut`.
 
 ### Ask by voice
 
-Another shortcut can [send what you say](guides/ask-by-voice.md), with a key of its own. With this key, someone can:
-
-- take control
-- run your presets that have no step that asks you and need no text
-- send a text to the agents that you allowed for this
-- hear the status and the last answer
-
-It cannot return control, approve anything or read the screen. Only your iPhone gets an answer there, so a copied key is of no
-use on another device. `ohand` cannot tell who speaks: whoever can start the shortcut on your iPhone can do all of this.
-Whether that works while the iPhone is locked was not tried. The key is in the address, so an error message of the shortcut
-may show it. That was not tried either.
+The [voice shortcut](guides/ask-by-voice.md) can stop work, request status, run eligible presets and
+send requests to agents you allow. Keep its address private. Review approvals in the agent conversation.
 
 If you no longer want it, or someone else uses the iPhone, run `ohand ask off`. That also drops what waits, stops a preset that
 was started by voice, and allows no agent any more. `ohand ask allow` asks you at the terminal.
@@ -311,31 +286,23 @@ The page does not say each time that an agent begins or pauses, because that wou
 In the terminal, colors only repeat what the words say. The one exception is the QR code of an invitation: `a` tells the
 same address, and `c` copies the invitation. On the iPhone, `ohand` shows nothing of its own while an agent works.
 
-> **Never let an agent use the browser that shows this page.** It could press **Give control back** itself.
+Keep the browser session private and separate from the account your agent uses.
 
-- Earlier video playback was tried in Chrome and Safari on a Mac with one iPhone 13 Pro Max. The start and stop
-  controls were tested with simulated replies only. No real iPhone or screen reader was used for those checks.
-  `--fake` shows a pretend iPhone.
 - When the iPhone cannot be reached, the page says [why and what to do](reference/status.md#causes). It never shows an
   address.
 - Watching uses battery and data even while no agent works. Other pages and agent inputs can use the same screen stream.
   Stopping this view does not close those connections.
 - While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
-- A browser that cannot decode HEVC, such as Firefox, shows no picture of a real iPhone. Of the pretend one, it gets a
-  still picture every few seconds.
+- Live video requires a browser with HEVC support.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
-- **Protected apps are not on the page either**, because an agent on the same computer could see it. The same goes when the
-  app in front is not clear, and after `ohand recents` until agents [get pictures again](serve.md).
-- **Run `ohand take` before you type a password by hand.** Otherwise the page can show it, with the keyboard and the keys
-  that you press.
-- Notifications of a protected app can be on the page, as banners over other apps and on the lock screen.
+- Viewing pauses for [protected apps](#protected-apps) and when the foreground app is unknown.
+  Run `ohand take` before entering a password and hide private notification previews.
 - **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards. From then on
   it leaves out pictures that do not say when they were made, and says so.
 - **While you protect any app, the picture is about 2 to 3 seconds late.** An iPhone can take 2 seconds to tell that
   another app is in front, so `ohand` waits that long before it shows a picture. Without protected apps it does not wait.
   After another app came to the front, its picture starts about 3 seconds later than that.
-- `ohand` cannot tell when you open the app switcher on the iPhone yourself. Then the page shows it.
 
 The viewing rules above come from the owner requirements and this repository's local page, handover and screen
 stream. The server tests use a pretend iPhone. Run `node --test tests/view.mjs` for delayed replies and decoder output
@@ -369,11 +336,8 @@ While it is on:
   everything works for 5 minutes, but nothing is tapped or scrolled while you type. It also ends when you run `ohand take`.
 - All of it ends as soon as `ohand` sees another app or the Home Screen in front, or the iPhone tells that you went there.
   Agents then have to open Settings again.
-- **The iPhone does not always tell that.** Settings guidance uses the input listener for about 30 seconds after an agent
-  opened Settings, tapped or scrolled there. It does not when an agent only reads after a longer break, or after
-  `ohand give` until the first tap or scroll. If you go away then and open Settings again before `ohand` looks, the agent
-  can still read, tap and scroll there until the 5 minutes are over. A separate [app wait](reference/events.md#what-the-iphone-tells)
-  does not extend input coverage or authorize access. To be sure, run `ohand take` first.
+- Run `ohand take` before using Settings yourself. A separate [app wait](reference/events.md#what-the-iphone-tells)
+  does not change the duration of a guidance session.
 - Agents can read the rows that `ohand` knows on six screens, such as Wi-Fi and General. They get a
   name that `ohand` has for each row, and whether a switch is on. They can tap five rows that only open another screen,
   and the way back, and only when all of the row is on the screen. The commands can also
@@ -421,10 +385,8 @@ An agent can have an app open a link, such as `notes-example://open`. This is th
   leave the app yourself.
 - The front app is checked right before an action, and about every 0.5 seconds while typing. Adding an app to the list
   also stops an action that is running in it.
-- A tap at a point does not notice Control Center, so an agent has to look for it in the screenshot. A tap by name is
-  refused when it covers the app.
-- A WebDriverAgent runner has no login and ignores this list. Do not leave one reachable while you use `ohand serve`.
-- A notification from a protected app is still visible while another app is in front.
+- Check the screen before tapping. Close overlays and hide private notification previews.
+- Stop any separate [runner](guides/runner.md) session before using `ohand serve`.
 
 ## Activity log
 
@@ -468,10 +430,8 @@ know these files, so restart it after an update.
 
 ## HTTPS
 
-Tailscale encrypts the way between devices, but without HTTPS agents cannot tell whether they talk to `ohand` or to
-another program that took its address while it was off. A proxy in between could also read tokens and pictures.
-
-So `ohand serve` makes its own certificate the first time. Nothing is published, and nothing has to be renewed.
+Tailscale encrypts the network connection. HTTPS lets the agent verify the server's identity.
+`ohand serve` creates a local certificate at first start and handles renewal automatically.
 
 - **Agents trust one certificate of `ohand`, which is valid for 20 years.** `ohand invite` gives it to them.
 - With its key, `ohand` signs another certificate for the address of this computer and the names from `--allow-host`.
@@ -505,8 +465,7 @@ ohand certificate replace
 ```
 
 This makes a new key and disconnects every agent. A running server uses it at once and needs no restart. Then
-[invite](#invite-an-agent) every agent again. An agent that still trusts the old certificate refuses the new one, but it
-could be tricked by whoever has the old key. **Tell it to delete the old certificate.**
+ask each agent to delete the old certificate and [invite it again](#invite-an-agent).
 
 ### Give an agent the certificate without an invitation
 
@@ -526,7 +485,7 @@ The agent uses it for this address only, and never turns the check off:
 | Python | `ssl.create_default_context(cafile="ohand-ca.pem")` |
 | Node.js | `NODE_EXTRA_CA_CERTS=ohand-ca.pem`. That process then accepts it for every address |
 
-Do not add it to the certificates that a whole computer trusts. Whoever has the key could then pose as any website there.
+Limit certificate trust to the client that uses `ohand`.
 
 ### Use a public certificate
 

@@ -7,19 +7,17 @@
 
 ## Start
 
+[Guided setup](start/first-start.md) pairs your iPhone and starts the server on your host.
+For a [manually paired iPhone](start/connect.md#3-pair-for-tailscale), start the server on the host
+and leave the terminal open.
+
 ```sh
-ohand serve --fake                               # try it with a pretend iPhone
-ohand pair ~/iphone.plist                        # once, on the same Wi-Fi
-ohand use <iPhone Tailscale IP> --pairing-file ~/iphone.plist   # once
 ohand serve
-ohand invite                                     # in another terminal: a text for your agent
 ```
 
-[`ohand setup`](reference/setup.md) does all of this step by step, also for a real iPhone.
-
-The server says what you can do next, and last its address, such as `https://100.64.0.1:7717/mcp`. In a terminal it speaks
-English or Korean, like the computer. [`ohand certificate`](access.md#https) shows the fingerprint of the certificate. Give the text from `ohand invite` to your agent.
-It has the address, the certificate and an [invitation](access.md#invite-an-agent) that works once.
+In another terminal on the host, run `ohand invite`. Share the single-use
+[invitation](access.md#invite-an-agent) privately with the agent. It includes the server address and certificate.
+Use [`ohand certificate`](access.md#https) to display the fingerprint.
 
 - The server makes its own [certificate](access.md#https) and renews it by itself. Apps that cannot be given one need
   `--tls-cert`.
@@ -41,58 +39,20 @@ It has the address, the certificate and an [invitation](access.md#invite-an-agen
   not lost: the server speaks only if you have to do something, such as unlock it. [`control.lost`](reference/events.md#wait-and-hooks) can run a program then.
 - On Windows the firewall can block incoming connections. Allowing them needs administrator rights.
 
-## Check the connection from a home computer in a test
-
-Can an agent find out just whether the iPhone is connected? Run this [test](../src/serve/tests/fixed_check.rs)
-with a pretend iPhone and a server on loopback. It needs no pairing, invitation or external service.
-
-```sh
-cargo test --locked --lib serve::tests::fixed_check
-```
-
-The test models one command from [#166](https://github.com/oobg/orchardhand/issues/166). The caller sends
-`{}`. The home computer calls `iphone_status` once with its own read permission. It returns only
-`{"connected":true}` or `{"connected":false}`. A locked iPhone can still be connected. Extra arguments
-give `{"error":"invalid_request"}` before a call. If the owner takes control, access ends or the check
-times out after 15 seconds, the answer is `{"error":"unavailable"}`. The caller gets no screen details
-or diagnostic text.
-
-**This command exists only in the test.** Read permission also allows screenshots. Keep that credential
-and the pairing file out of the caller's account. Before any real use, the owner would need to verify
-that the caller can run only this command, with no shell or file access, and that the server and iPhone
-communicate only over the tailnet. The test does not establish those conditions on a real computer.
-
 ## Who can connect
 
-A request from an agent is checked in this order. The [owner's page](access.md#watch-in-a-browser) is separate: it
-listens on `127.0.0.1`, and has no tools for agents.
+The server listens on the host's Tailscale interface. It checks incoming addresses, host names, origins
+and [agent permissions](access.md). Keep access limited to approved devices in your Tailscale network.
+[The owner's page](access.md#watch-in-a-browser) is local to the host.
 
-1. **The address it arrives on.** The MCP server listens on one Tailscale address of this computer. It refuses `0.0.0.0`,
-   `::`, LAN addresses and `127.0.0.1`, does not start without Tailscale, and stops about 15 seconds after the address
-   is gone.
-2. **The address it comes from.** Connections from outside the Tailscale ranges are closed before any HTTP is read. Only
-   the range is checked, so another network that also uses 100.64.0.0/10 is not filtered here.
-3. **Host and Origin.** Only the listening address and the names from `--allow-host` are accepted, with the right port.
-   This stops malicious web pages.
-4. **Login and permission.** See [Login and access control](access.md). `/take` accepts only the key of the shortcut, and
-   that key works nowhere else. `/ask` has [its own key](access.md#ask-by-voice), and only the iPhone reaches it.
+The server stops if its Tailscale address disappears for about 15 seconds. On Linux and Windows,
+keep the default Tailscale interface name. On macOS, keep Tailscale IPv6 enabled.
+The server requires a network interface. See the [cloud guide](guides/cloud-agent.md)
+for agents using a proxy.
 
-The server keeps at most 48 connections from one device and 96 in total. At the limit, it closes the oldest connection
-that never had an accepted request, then the oldest idle one. Beyond these limits, up to 8 closing connections may take
-at most a second to finish sending an answer. A connection that sends no complete request header within 30 seconds, or
-no complete body within 15, is closed too.
-
-When all of these are busy, up to 8 more connections are let in, at most 2 from one device. They do not work for agents.
-So the [shortcut](access.md#from-the-iphone) can take control even then.
-
-One agent can use 8 connections at a time, so that others on the same device get through. Further requests get
-`503` until one is free. The answer says whether the agent has too many requests or its connection was closed to make
-room for others.
-
-Carriers and other VPNs use 100.64.0.0/10 too, so the network interface is checked as well. On Linux and Windows its
-name must start with `tailscale`. On macOS it must also have a Tailscale IPv6 address. The server does not start if you
-renamed the interface or turned off Tailscale's IPv6 on macOS. Userspace networking, which is common in containers, is
-not supported.
+The server limits concurrent connections and can return `503` while busy. Check the result of a previous
+input before retrying. The [take shortcut](access.md#from-the-iphone) and [voice requests](access.md#ask-by-voice)
+each have their own setup.
 
 ## Tools
 
@@ -106,7 +66,7 @@ not supported.
 | `iphone_scroll` | scrolls up or down by about a third of the screen, [with or without a picture](#scroll-without-a-picture) |
 | `iphone_open_app` | opens an app by its bundle ID, exact name (also the one on the Home Screen, unless you protect the app) or short name, and with [a link](access.md#links) if you like |
 | `iphone_enter_text` | types Korean, English, digits and symbols with a keyboard |
-| `iphone_login` | types a [password from 1Password](#logins). Only agents that you allowed an entry have this tool |
+| `iphone_login` | types a [saved password](#logins). Only agents that you allowed an entry have this tool |
 | `iphone_draft_skill` | makes a [draft of a preset](cli.md#drafts-of-an-agent) from what the agent just did |
 | `iphone_propose_note` | proposes a [note about an app](cli.md#notes-of-an-agent) that you have to accept |
 | `iphone_batch` | does [several steps](#several-steps-at-once) in one request |
@@ -343,64 +303,27 @@ An agent gets [your notes](cli.md#notes-about-an-app) about an app with the firs
 
 ## Logins
 
-An agent can have a password typed that you keep in 1Password. You allow one entry for one app and one agent, in a
-terminal:
+To allow one agent to use a saved login, follow the [vault setup](cli.md#passwords).
+Run these commands yourself on the host, replacing `ID` with the agent's connection number.
 
 ```sh
-ohand connections                                        # shows the IDs of your agents
+ohand connections
 ohand vault allow Shop --app com.example.shop --agent ID
 ```
 
-Then the agent opens the app, taps the password field and calls `iphone_login` with `"entry": "Shop"`. With
-`"submit": true` it also presses Return. The rules are those of [`ohand login`](cli.md#passwords): one try, only that app,
-one empty password field, and never for Apple, money, browsers and password apps. It was only tried with a stand-in for
-`op` and a pretend iPhone.
+The agent needs permission to see and control the iPhone. Tell it the entry name.
+It opens the approved app, selects the empty password field and calls `iphone_login` with
+`"entry": "Shop"`. The optional `"submit": true` presses Return.
 
-With `"check": true` nothing is typed, and 1Password is not asked. The agent hears what would stop the login now, in the
-words of a real one, or what only a real one can tell:
-
-- It is no promise and no permission. The login checks everything again. A check does not use up the one try, and no app
-  is closed to other agents after it.
-- One agent has 5 of these checks in 10 minutes, and all that have an entry together 15. Those of the
-  commands are counted apart.
-- When you take control meanwhile, the answer only says that, whatever the check found.
-- The activity log has it as `iphone_login` with `checked` or `failed`, without the entry.
-
-About the login itself:
-
-- **After the login, only the agent that asked for it can use that app.** It can see how long the password is, or the
-  password itself when the app shows it. For every other agent the app is like a [protected](access.md#protected-apps) one: no
-  picture, no text, no input, and no way to open or leave it. They hear why, and that they can ask you.
-  - It begins with the first key, and also counts when the login ended halfway. If no key went out, nothing changes.
-  - With another app in front, all agents see that one. When the first app is in front again, it is closed again.
-  - **It ends only when you run `ohand vault share com.example.shop`** in a terminal. Logging out, `ohand give`, `ohand vault
-    remove`, a new start of the server and disconnecting the agent do not end it. `ohand vault list` shows these apps.
-  - If somebody logs in again while `ohand vault share` asks, nothing changes, and you run it again.
-  - The rule is in `logged_in.json`, in the folder of `ohand`. Without that file, every app that a password went into is
-    closed to all agents until you share it. Whoever can change the files in that folder can also undo the rule.
-  - **After a login by a command, no agent can use the app**, because none of them asked for it.
-  - An agent that may not use the app cannot log in to it either, also with an entry of its own.
-  - `ohand view` and the commands on this computer show the app as before. An agent that can run `ohand` here sees it too.
-  - `ohand` goes by the app that is in front. What the app shows elsewhere, such as in a notification, is not held back.
-- **Allow it only for an app that always logs in to the same service.** `ohand` checks the app and the field, but not
-  where the app sends the password. If the server can be chosen in the app, an agent can choose another one.
-- **The entry belongs to one connection.** It ends when the agent is disconnected, and a new connection needs a new
-  permission, also when it has the same name. The agent has to be allowed to see and to control the iPhone.
-- **An entry has one holder.** An entry without `--agent` is for commands and for no agent. To allow the same login for
-  both, allow it once by its title and once by its ID in 1Password.
-- **Tell the agent the name of the entry.** It cannot list entries. An entry that does not exist, one of somebody else and
-  a damaged list all get the same answer. Agents see the new tool once they list their tools again.
-- **All names of one login share the one try.** So an agent can use it up for the others for 10 minutes, or until you
-  allow it again, and it can notice that somebody else used it. It does not hear who, or how that went.
-- **`ohand vault allow` is the permission, and not the window of 1Password.** 1Password may not ask you each time. With
-  `OP_SERVICE_ACCOUNT_TOKEN` in the environment of the server, expect that it asks nobody.
-- Other agents wait during a login. So they can notice that there was one, and roughly how long the password is. They are
-  not told who logged in or where.
-- The [activity log](access.md#activity-log) says which agent called `iphone_login` and whether it was sent. It has neither
-  the entry nor a length. When 1Password gives nothing or the list is damaged, the terminal of the server says why.
-- Taking control, `ohand disconnect`, `ohand vault remove`, `ohand stop` and `ohand key lock` end a login. An agent that
-  leaves ends it too, but only before the first key. One key that has already passed the last check can still go out
-  after `ohand vault remove`, and nothing takes back what the iPhone has already got.
+- `"check": true` checks readiness without requesting a password, typing or using an attempt.
+  Each agent gets five checks per ten minutes, with a combined limit of fifteen. CLI checks count separately.
+- Each entry belongs to one connection. A new connection needs a new permission.
+  Names for the same login share one attempt. See [login rules](cli.md#passwords) for the waiting period.
+- Once typing starts, only the requesting agent can use that app. After a CLI login, the app is closed to all
+  agents. This also applies to interrupted logins. Run `ohand vault list` to review restrictions and
+  `ohand vault share com.example.shop` to share the app again.
+- To stop an active login, run `ohand take` or disconnect that agent. Check the phone before resuming.
+  The [activity log](access.md#activity-log) records the agent and outcome without the entry name.
 
 ## Several steps at once
 
@@ -524,8 +447,7 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
   `stopped.outcome` is `sent`. If the next step is `wait_for_app` for the app that appeared, it still has to
   confirm that app before continuing. A batch can also leave a protected app through an explicit `home`
   or `open_app` for an allowed app.
-- Coordinate taps that follow each other go out before the iPhone confirms the app in front. **Up to 3 can still reach an app that
-  suddenly comes to the front**, also a protected one. When a batch stops between these taps, `done` includes
+- When a batch stops between coordinate taps, `done` includes
   the confirmed taps. `stopped` names the first uncertain tap (`unknown`) or, if all sent taps are confirmed,
   the next tap (`not_sent`).
 - After `unknown`, **do not replay the batch**. Check the result on the iPhone first.
@@ -538,8 +460,7 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
   permission to see the screen. It taps only when exactly one thing fits, and stops the batch at a name that may not be
   undone, such as `Send`, at `Cancel` while the screen asks about cancelling something or warns that this cannot be undone,
   at `No` beside a question about keeping or saving something, and at keys that send a text, such as `return`. `Search` is allowed.
-  No list knows every name, and a button can have only the name of a picture, such as `arrow.up`. Those are tapped. For a button that opens a field, give `type` the `name` of that field.
-  This was only tried with a pretend iPhone.
+  Confirm consequential actions separately. For a button that opens a field, give `type` the `name` of that field.
 - `wait_for_name` reads the screen again and again, by the rules of a tap by name: the same permissions, only in the app
   that is expected, and never in a protected one. It also counts a button that is turned off, and does not mind if several have the name. This was only tried
   with a pretend iPhone.
@@ -547,44 +468,14 @@ The answer has a picture of the end, or what `answer` says. Only that picture co
 
 ## Install
 
-There is no release yet. Build from the repository, which needs Rust, or pass a built file with `--from`. CI uploads
-files for the three systems as `ohand-*`.
+Follow [the installation guide](start/install.md) for the host build, installer options and removal.
+For automatic startup, first save your iPhone with `ohand setup` or `ohand use`.
 
-```sh
-scripts/install.sh                          # build and install, or update
-scripts/install.sh --from ./ohand
-scripts/install.sh --autostart               # needs an iPhone saved with ohand use
-scripts/install.sh --remove-autostart
-scripts/install.sh --uninstall
-```
-
-On Windows, write `powershell -ExecutionPolicy Bypass -File` before each of these when it refuses to run scripts:
-
-```powershell
-scripts\install.ps1
-scripts\install.ps1 -From .\ohand.exe -Autostart
-scripts\install.ps1 -RemoveAutostart
-scripts\install.ps1 -Uninstall
-```
-
-- It installs for your user only: in `.local/bin`, `bin` or `.cargo/bin` of your home folder if that is in PATH already,
-  and otherwise in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights
-  and does not change PATH. A folder that other users can change is left out.
-- `--autostart` (`-Autostart`) refuses such a folder, also when you chose it. It looks at the folders above it and where
-  links point, up to your home folder. An update of an autostart that is there goes on, with a warning.
-- The scripts record what they installed, in `~/.config/orchardhand/installed` or
-  `%LOCALAPPDATA%\Programs\orchardhand.install.json`. They never run, replace or remove a program, service or task with
-  the same name that they did not install, or that was changed since.
-- `OHAND_INSTALL_DIR` and `-InstallDir` must be full paths.
-- `--from` only checks that the file runs, so use a file you built or got from this repository's CI.
-  [Installing a release](start/install.md#install-without-building) compares its checksum.
-- `scripts/install-runner-macos.sh` fetches WebDriverAgent by tag, not by commit, and a tag can be moved.
-- Autostart runs `ohand serve` with the given arguments when you log in. It does not see environment variables such as
-  `OHAND_HOST`, so give every value as an argument.
-- Running it again updates `ohand` and keeps the autostart. If that fails, the old version stays.
-- `--remove-autostart` (`-RemoveAutostart`) installs nothing and only ends the autostart. `--no-autostart` (`-NoAutostart`)
-  updates `ohand` too.
-- `--check` (`-Check`) with the other options changes nothing. It fails with the reason why the rest would not work.
+- `--autostart` (`-Autostart`) runs `ohand serve` at login. Supply server options as arguments.
+- Use `--remove-autostart` (`-RemoveAutostart`) to remove only the login task.
+  Use `--no-autostart` (`-NoAutostart`) to update the program at the same time.
+- Set `OHAND_INSTALL_DIR` or `-InstallDir` to an absolute path for a custom install location.
+  Use a folder controlled by your user. The installer tracks the files and tasks it created.
 - `--autostart` keeps the arguments of an autostart that is there. `--autostart -- ARGS` replaces them.
 - Without Tailscale, macOS and Linux try again every 30 seconds, Windows every 5 minutes.
 - On a Linux server, `loginctl enable-linger` keeps it running after you log out. The script does not do this for you.

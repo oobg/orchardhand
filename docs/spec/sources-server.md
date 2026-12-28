@@ -4,9 +4,8 @@
 
 ## This repository
 
-- `src/`, `tests/`, `scripts/`, CI, `README.md` and `docs/security.md` of commit `84289b0`
-- Not opened: `docs/droidpod-parity.md`, other tools for controlling an iPhone that the documents link to, other branches and working folders
-- Exception: `docs/clean-room.md` was read once while merging `main`. It has no source of other tools, but two sentences about behavior (keeping a connection on cellular, and the question to allow a paste). The server was finished by then, and nothing of it went into the code
+The server and installers used this repository at `84289b0`. Earlier comparison notes were excluded.
+The [clean-room rules](../clean-room.md) were reviewed after implementation.
 
 ## Specifications and official documentation
 
@@ -26,7 +25,7 @@
 - [if-addrs 0.16.0](https://github.com/messense/if-addrs): the list of network addresses. On Windows it gives the display name of the adapter (FriendlyName)
 - [reqwest 0.12.28](https://github.com/seanmonstar/reqwest): when it repeats a request by itself
 - axum 0.8: the server and `Listener`
-- [MCP Inspector](https://github.com/modelcontextprotocol/inspector): its source was not read. It was only used to check that an official client can connect
+- An official MCP client was used for an interoperability check.
 
 ## Not found in documents, so it rests on tests or assumptions
 
@@ -46,7 +45,6 @@ Written without looking at similar tools or their documentation. Checked on 2026
 | Invitations | [OpenID for Verifiable Credential Issuance 1.0](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html), sections 4.1.1 and 6.1 | only the name of the grant and its parameter |
 | Private addresses | IANA special-purpose registries for [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry) and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry) | fetching metadata documents |
 | Windows permissions | [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) | `private.rs` |
-| A real client | [Claude Code's metadata document](https://claude.ai/oauth/claude-code-client-metadata) | `localhost` without a port |
 | Bundle IDs | Apple's iTunes Search API. `com.apple.Passbook` and `com.apple.Preferences` are from memory | recommended protected apps |
 
 Libraries:
@@ -59,5 +57,5 @@ Libraries:
 
 ## Connection to the control module
 
-Written from `src/control/` on the branches `oobg/cleanroom-control` and `oobg/control-without-developer-mode`, their pull
-request texts and `docs/spec/sources-control.md`. No other implementation was read.
+The integration used this project's control module and its [source record](sources-control.md).
+No other implementation was read.

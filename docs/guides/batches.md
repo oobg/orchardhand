@@ -94,8 +94,7 @@ refused. So look for the field by its name, or end the batch there, look at the 
 The first failed step ends the batch, and so does another app, the lock screen or an unknown result. Nothing is repeated.
 
 - `done` lists the finished steps. `stopped` says which step ended it and why.
-- Quick taps go out before the check of the app in front comes back. **Up to three can reach another app** that has just
-  come to the front. `more_sent` counts those after the step that stopped.
+- For quick taps, check `more_sent` for inputs sent after the step that stopped. Inspect the screen before continuing.
 - `change` tells whether the screen changed. Set `show` to also get the screen at the end. When there is none, `not_shown` says why.
 - `Halt::stop` ends the batch between steps. `Control::stop` also cuts a press short.
 

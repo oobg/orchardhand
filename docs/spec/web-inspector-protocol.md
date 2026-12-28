@@ -309,7 +309,7 @@ What issue #59 asks for, and where it comes from:
 - By default WebKit forgets stored bodies when the main page navigates, so ask soon. `Network.setClearResourceDataOnNavigate` with `clearResourceDataOnNavigate: false` keeps them, and exists only since iOS 27.0. [webkit W3, W5] Leave it out at first. [proposed]
 - WebKit's main branch keeps up to 50 MB for one body and 200 MB in total, and drops the oldest first. [webkit W5] The values on a phone: [unknown].
 - Failures come as error text: no such request, body dropped, or body missing. Say "body not available" and go on. [proposed]
-- **The sources disagree.** The command is in every protocol file we compared, from iOS 13.0 to 27.3. The README of another tool says that Safari does not hand out bodies. [reported R12] **Whether it works on iOS 27: [unknown].**
+- **The sources disagree.** The command is in every protocol file we compared, from iOS 13.0 to 27.3. One historical report says Safari does not return bodies. [reported R12] **Whether it works on iOS 27: [unknown].**
 
 ### 5.4 Cookies
 
@@ -442,32 +442,19 @@ WebKit source, main branch at `d0e8a3a41a4b`. The phone's version can differ:
 - W4: `Source/WebKit/UIProcess/Inspector/`: `WebPageInspectorController.cpp`, `WebPageDebuggable.cpp`, `PageInspectorTargetProxy.cpp`; `Source/WebKit/UIProcess/WebPageProxy.h`; `Source/JavaScriptCore/inspector/agents/InspectorTargetAgent.cpp`; `Source/WebCore/inspector/`: `PageInspectorController.cpp`, `InspectorInstrumentation.cpp`
 - W5: `Source/WebCore/inspector/agents/`: `InspectorNetworkAgent.cpp`, `InspectorNetworkAgent.h`, `page/PageNetworkAgent.cpp`, `InspectorPageAgent.cpp`; `Source/WebCore/inspector/`: `NetworkResourcesData.cpp`, `NetworkResourcesData.h`, `InspectorResourceUtilities.cpp`; `Source/JavaScriptCore/inspector/agents/InspectorConsoleAgent.cpp`; `UnifiedWebPreferences.yaml`
 
-Public descriptions and logs by others. Only text and recorded messages were used:
+Historical reports are labeled by the material used in the original research.
+They remain unverified under the [clean-room rules](../clean-room.md). Implementers should
+use independent observations and the Apple and WebKit sources above.
 
-- R1: [Taobao FED article on Safari remote debugging](https://web.archive.org/web/20240721104152/https://fed.taobao.org/blog/taofed/do71ct/webkit-remote-debug-action/), with message examples
-- R2: [shyden.co.uk issue #811](https://github.com/shyden-labs/shyden.co.uk/issues/811), measurements on iOS 27.0.1 over a cable
-- R3: [ios-webkit-debug-proxy issue #408](https://github.com/google/ios-webkit-debug-proxy/issues/408), a dump of received data
-- R4: [ios-webkit-debug-proxy issue #208](https://github.com/google/ios-webkit-debug-proxy/issues/208), iOS 11 beta
-- R5: Appium forum logs, [one](https://groups.google.com/g/appium-discuss/c/u1ropm4OEbY) and [two](https://groups.google.com/g/appium-discuss/c/NlpCuPsLq0M)
-- R6: [ios-webkit-debug-proxy issue #176](https://github.com/google/ios-webkit-debug-proxy/issues/176), an application list
-- R7: appium-remote-debugger [issue #497](https://github.com/appium/appium-remote-debugger/issues/497) and the description of [pull request #498](https://github.com/appium/appium-remote-debugger/pull/498), iOS 26.4.2 over the same service as ours
-- R8: the description of [quern pull request #724](https://github.com/quern-dev/quern/pull/724), simulator
-- R9: the description of [iphone-control pull request #36](https://github.com/Derrors/iphone-control/pull/36), iOS 27.2
-- R10: the description of [quern pull request #717](https://github.com/quern-dev/quern/pull/717), simulator
-- R11: the log in the description of [appium-xcuitest-driver pull request #1455](https://github.com/appium/appium-xcuitest-driver/pull/1455)
-- R12: the [inspect-webkit README](https://github.com/EvanBacon/inspect-webkit)
+| Label | Historical material |
+| --- | --- |
+| R1 | Message examples in a public article |
+| R2 | Cable measurements on iOS 27.0.1 |
+| R3, R4, R6 | Received messages, an iOS 11 beta report and an application list |
+| R5, R8, R10 | Forum logs and simulator behavior |
+| R7, R9 | Connection reports on iOS 26.4.2 and 27.2 |
+| R11, R12 | Message log and public user documentation |
 
-Library: `idevice` (MIT) at the commit pinned in `Cargo.toml`, `idevice/src/lib.rs`, for the check-in and the length field.
-
-### What was seen and not used
-
-No source file, test, commit or diff of a similar tool was opened. Some of their content still came into view:
-
-- **Search summaries** described parts of `webinspector.c` from libimobiledevice and from ios-webkit-debug-proxy: the wrapped form, a second key for split messages, and a workaround for large messages. The wrapped form is described above from R1 and R4, and the key for split messages from R9. The workaround is left out.
-- **[A design document](https://github.com/shyden-labs/shyden.co.uk/blob/develop/docs/superpowers/specs/2026-10-16-ios-web-inspector-design.md)** from the project in R2 has a line marked as read from the source of two Appium packages. It covers the route, the frames, the wrapped form and an extra message after each one. That line is not used as a source. The extra message is left out.
-- **The R2 measurements** were planned from that document. What the phone answered is their own observation.
-- **`design.md` of ios-webkit-debug-proxy** shows short C examples about listening for devices. Nothing from it is used.
-- **Descriptions of the go-ios pull request #878 and the appium-remote-debugger pull request #444** were read or skimmed and are not needed as sources.
-- Logs in public issues contain identifiers and addresses of other people. None were copied.
-
-Whoever implements this works from this document and does not open the links R1 to R12.
+The licensed device library pinned in `Cargo.toml` provided the check-in and length-field reference.
+The [prior exposure record](../clean-room.md#prior-exposure) describes the separation of research
+and implementation.

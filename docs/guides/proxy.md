@@ -27,9 +27,8 @@ To save it for the [commands](../cli.md), add `--proxy` to `ohand use`. `ohand d
 
 If it fails, `ohand status --verbose` shows how far it got.
 
-**Behind some HTTP proxies the second connection ends when its encryption starts.** In one cloud computer, the proxy opened it, and then nothing that `ohand` sent arrived. Usual HTTPS to the same port did. Why is not known. `ohand` then says that the second connection was closed, and does not try to get around it.
-
-In that case, run [`ohand serve`](../access.md) on a computer in your tailnet that is always on, and connect the agent to that.
+If the proxy closes the second connection, use [a host running `ohand serve`](cloud-agent.md#rules-for-way-1)
+and connect the agent to that host over Tailscale.
 
 ## A proxy on another computer
 
@@ -37,21 +36,16 @@ Some cloud computers reach Tailscale only through a proxy next to them. If you t
 
 ```sh
 ohand --host <iphone Tailscale IP> --pairing-file iphone.plist \
-  --proxy http://192.168.0.1:3128 --proxy-trusted status
+  --proxy http://<private-proxy-ip>:3128 --proxy-trusted status
 ```
 
-This accepts private IPv4 addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `198.18.0.0/15`. Public addresses and names stay refused. It only counts for a `--proxy` on the command line, not for `OHAND_PROXY`. `ohand use` saves it together with that proxy.
+Replace the placeholder with a private IPv4 address. Public addresses and names are refused.
+`--proxy-trusted` applies to a command-line `--proxy`. `ohand use` saves that choice with the proxy.
 
-| Whoever runs the proxy | |
-| --- | --- |
-| Sees | The iPhone's Tailscale address, the ports, and when and how much is sent. Also the first messages of a connection, which are not encrypted and can describe the iPhone |
-| Does not see | Screens, taps, typed text and the pairing file, while you are connected to your iPhone. These are encrypted between `ohand` and the iPhone |
-| Could do | End connections. They cannot pretend to be the iPhone, because `ohand` [checks its key](../safety.md) |
-
-This comes from reading the code, not from a test.
+Use only a proxy you trust with connection metadata such as the destination, ports and timing.
+Keep the host and iPhone on your private Tailscale network.
 
 ## The pairing file
 
-The pairing file is a key to the iPhone. Whoever runs the cloud computer could copy it.
-
-Not tried yet up to the end with a real iPhone. Through one cloud proxy, the first connection reached it and the second one ended before anything arrived.
+Keep the pairing file on a trusted host and review [cloud access](cloud-agent.md) before pairing a VM.
+Check both connections before relying on a proxy for remote use.

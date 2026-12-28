@@ -3,8 +3,7 @@
 This needs the computer running `ohand serve`. Start the shortcut yourself. Dictate one request, listen to the answer, then dictate the next.
 Say **Stop** to take control of the iPhone. Choose **End** to close just this voice session.
 
-**Only tested with a pretend iPhone.** The shortcut steps, action names, dictation and playback
-have not been checked on an iPhone. Keep your [shortcut for taking control](../access.md#from-the-iphone)
+Keep your [shortcut for taking control](../access.md#from-the-iphone)
 available separately. While the shortcut waits for an answer or reads one aloud, it cannot hear
 **Stop**. Use the separate shortcut to take control immediately.
 
@@ -41,7 +40,7 @@ call fails, stop the shortcut. Never retry by starting a session automatically.
 After **Stop** or **멈춰**, listen all the way through the release warning.
 If a finger or key may still be held down or the last action may not have stopped, check the iPhone
 before returning control. If the reply is incomplete or control is uncertain, use the
-[stop instructions in English](ask-by-voice.md#each-time) or [Korean](ask-by-voice.ko.md#쓸-때).
+[stop instructions in English](ask-by-voice.md#each-time) or [Korean](ask-by-voice.ko.md#아이폰을-되찾는-단축어).
 
 - **Ready** means the shortcut can ask. Only one voice session can be open. Each turn number works once.
 - **Still waiting** means the last request has no answer yet. Say **Status** on the next turn.

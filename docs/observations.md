@@ -2,7 +2,7 @@
 
 Tested on 2026-12-24 with an iPhone Air, iOS 27.2.1, a Korean keyboard and a Mac. The cable was unplugged, and the connection went through a Tailscale relay server.
 
-This document is the evidence behind the specification for whoever implements this again. It holds **only what we saw directly**, not how it was implemented. What we saw in other tools is kept apart in [clean-room.md](clean-room.md).
+These are direct observations. See [the clean-room rules](clean-room.md) for how they may be used.
 
 > "Committed code" here means the code at the time of the test. The image restore was fixed later. See [the control module record](spec/sources-control.md).
 

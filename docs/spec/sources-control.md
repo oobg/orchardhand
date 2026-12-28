@@ -6,7 +6,7 @@
 
 | Source | What was taken from it |
 |---|---|
-| `docs/spec/device-control.md` on the branch `oobg/cleanroom-spec` | Features and acceptance criteria |
+| [Device control specification](device-control.md) | Features and acceptance criteria |
 | [Observations on a real iPhone](../observations.md) | How the app in front is reported, the key order of the 2-set Korean keyboard, Control-space, the lost space, how long a connection stalls before it goes on |
 | The section on [restarts](../observations.md#restart) in the observations | Only one connection to the image service at a time, the signature that stays, the refusal while locked, 71 seconds |
 | `src/`, `tests/` and `runner/` of commit 84289b0 | Connecting over Tailscale, the screen stream, the clipboard, and that carriers use `100.64.0.0/10` too |
@@ -391,10 +391,8 @@ It listens and announces over IPv4 only. The Tailscale address is not announced.
 - Every reading asks for the orientation of the screen, with `SpringBoardServicesClient::get_interface_orientation` of idevice. Only `1` for upright was seen. Sideways was not checked yet.
 - The name of the first element tells whether the screen belongs to an app. On a real iPhone, that name was a single space for the Home Screen, Control Center, Notification Center and the app switcher.
 
-## Not made, because there was no source
+## Current setup and batch support
 
-- Batches that choose elements, and scrolling until an element is found: only tested with a pretend iPhone so far. A single tap from a screen that was read is done by `Control::tap_read`.
-
-## Later
-
-- The guide for the first setup (a command like `ohand doctor`) should show the Developer Mode menu. Without the menu in Settings, the user cannot turn on Developer Mode. It only shows the menu, and the user turns it on and restarts.
+See [the setup reference](../reference/setup.md) for Developer Mode guidance and
+[batch commands](../cli.md#several-steps) for named elements. Scrolling to an element and
+batch selection were checked with a simulated iPhone.
