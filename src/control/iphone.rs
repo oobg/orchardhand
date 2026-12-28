@@ -19,7 +19,7 @@ mod video;
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
@@ -54,7 +54,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 pub(crate) use listen::Listener;
-use listen::{EmojiUpdate, Shown};
+use listen::{EmojiUpdate, KeyboardOrder, Shown};
 use motion::Motion;
 use processes::Processes;
 use quiet::Quiet;
@@ -708,13 +708,19 @@ struct EmojiKeyboard(std::sync::Mutex<KeyboardPids>);
 
 #[derive(Default)]
 struct KeyboardPids {
-    at: Option<Instant>,
+    /// When the newest list we have received was requested.
+    listed: KeyboardOrder,
     /// A picker without a process number still blocks keys until the next list.
-    pids: HashSet<Option<i64>>,
+    by_pid: HashMap<Option<i64>, PickerState>,
+}
+
+struct PickerState {
+    at: KeyboardOrder,
+    open: bool,
 }
 
 impl EmojiKeyboard {
-    fn record_input(&self, asked: Instant, list: &[Dictionary]) {
+    fn record_input(&self, asked: KeyboardOrder, list: &[Dictionary]) {
         // The app list can be missing a process number. Still count that keyboard.
         let pids = list
             .iter()
@@ -724,33 +730,42 @@ impl EmojiKeyboard {
         self.record(asked, EmojiUpdate::List(pids));
     }
 
-    fn record(&self, at: Instant, update: EmojiUpdate) {
+    fn record(&self, at: KeyboardOrder, update: EmojiUpdate) {
         let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if last.at.is_some_and(|when| at < when) {
+        if at < last.listed {
             return;
         }
         match update {
-            EmojiUpdate::List(pids) => last.pids = pids,
-            EmojiUpdate::Opened(pid) => {
-                last.pids.insert(Some(pid));
+            EmojiUpdate::List(pids) => {
+                // The list supersedes earlier observations. A process that changed
+                // while we waited already has a newer answer, but only for itself.
+                last.by_pid.retain(|_, state| state.at > at);
+                for pid in pids {
+                    last.by_pid
+                        .entry(pid)
+                        .or_insert(PickerState { at, open: true });
+                }
+                last.listed = at;
             }
-            EmojiUpdate::Left(pid) => {
-                // An unrelated departure says nothing about the age of our list.
-                if !last.pids.remove(&Some(pid)) {
-                    return;
+            EmojiUpdate::Opened(pid) | EmojiUpdate::Left(pid) => {
+                // Even an unseen process can be in a list still on the way. Remember
+                // its departure until a list requested after it arrives.
+                let pid = Some(pid);
+                if last.by_pid.get(&pid).is_none_or(|state| state.at <= at) {
+                    let open = matches!(update, EmojiUpdate::Opened(_));
+                    last.by_pid.insert(pid, PickerState { at, open });
                 }
             }
         }
-        last.at = Some(at);
     }
 
     fn is_open(&self) -> bool {
-        !self
-            .0
+        self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .pids
-            .is_empty()
+            .by_pid
+            .values()
+            .any(|state| state.open)
     }
 }
 
@@ -770,6 +785,7 @@ const NEXT_QUESTION: Duration = Duration::from_secs(2);
 impl Questions {
     async fn front(&mut self) -> Result<Front, Fault> {
         let asked = Instant::now();
+        let keyboard_asked = KeyboardOrder::next();
         let service = Processes::rsd_service_name();
         let has_list = self.rsd.services.contains_key(&*service);
         #[cfg(test)]
@@ -794,7 +810,7 @@ impl Questions {
         let Some(list) = list else {
             return Ok(front_without_list(locked));
         };
-        self.emoji.record_input(asked, &list);
+        self.emoji.record_input(keyboard_asked, &list);
         if let Some(shown) = shown_in(&list) {
             *self.last_list.lock().unwrap_or_else(|e| e.into_inner()) = Some(Got {
                 asked,
@@ -867,7 +883,7 @@ impl listen::Ask for Sidelines {
         retried!(try_locked, &self.adapter, &self.rsd, &mut settings).ok()?
     }
 
-    fn emoji_keyboard(&self, at: Instant, update: EmojiUpdate) {
+    fn emoji_keyboard(&self, at: KeyboardOrder, update: EmojiUpdate) {
         self.emoji.record(at, update);
     }
 
@@ -1823,11 +1839,11 @@ mod tests {
         let picker = process(EMOJI_KEYBOARD, "", Some(true));
         let mut numbered = picker.clone();
         numbered.insert("pid".into(), 9.into());
-        keyboard.record_input(Instant::now(), &[picker, numbered]);
-        keyboard.record(Instant::now(), EmojiUpdate::Left(9));
+        keyboard.record_input(KeyboardOrder::next(), &[picker, numbered]);
+        keyboard.record(KeyboardOrder::next(), EmojiUpdate::Left(9));
         assert!(keyboard.is_open());
         keyboard.record_input(
-            Instant::now(),
+            KeyboardOrder::next(),
             &[process(EMOJI_KEYBOARD, "com.example.app", Some(true))],
         );
         assert!(!keyboard.is_open());

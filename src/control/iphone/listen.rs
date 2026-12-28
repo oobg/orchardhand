@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -63,6 +64,18 @@ pub struct Shown {
     pub is_page: bool,
 }
 
+/// Take a number when asking for a list or hearing a change. They can happen
+/// in the same clock tick, and the answer can come well after the change.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+pub struct KeyboardOrder(u64);
+
+impl KeyboardOrder {
+    pub(super) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A list replaces the whole set. A notification describes just one process.
 pub enum EmojiUpdate {
     List(HashSet<Option<i64>>),
@@ -102,7 +115,7 @@ pub trait Ask: Send + 'static {
     }
     /// Only a fresh list or a change to the keyboard itself can update this.
     /// A sign of life says nothing about which keyboard is up.
-    fn emoji_keyboard(&self, _at: Instant, _update: EmojiUpdate) {}
+    fn emoji_keyboard(&self, _at: KeyboardOrder, _update: EmojiUpdate) {}
     /// What counts as in front when these are shown.
     fn front(&self, shown: &HashMap<i64, Shown>) -> Front;
 }
@@ -319,7 +332,7 @@ impl<A: Ask> Session<'_, A> {
         let mut listing: Option<Answer<Option<HashMap<i64, Shown>>>> = None;
         let mut changes_before = 0;
         let mut compare_at = Instant::now();
-        let mut list_asked = compare_at;
+        let mut list_asked = KeyboardOrder::default();
         let mut on_since = None;
         let mut beat_at = Instant::now();
         loop {
@@ -348,9 +361,11 @@ impl<A: Ask> Session<'_, A> {
                 }
                 list = answer(&mut listing) => {
                     let list = list.ok_or(io::ErrorKind::InvalidData)?;
+                    // Keyboard changes can be reconciled by process number, even
+                    // when the foreground as a whole is no longer certain.
+                    ask.emoji_keyboard(list_asked, EmojiUpdate::listed(&list));
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
-                        ask.emoji_keyboard(list_asked, EmojiUpdate::listed(&list));
                         compare_at = match self.shown {
                             None => Instant::now() + AFTER_CHANGE,
                             Some(_) => Instant::now() + COMPARE,
@@ -402,7 +417,7 @@ impl<A: Ask> Session<'_, A> {
                     return Err(io::ErrorKind::TimedOut.into());
                 } else if listing.is_none() && is_due && !ask.is_busy() {
                     changes_before = self.changes;
-                    list_asked = now;
+                    list_asked = KeyboardOrder::next();
                     let list = timeout(LIST, ask.list());
                     listing = Some(Box::pin(async { list.await.ok().flatten() }));
                 }
@@ -509,7 +524,7 @@ impl<A: Ask> Session<'_, A> {
                 if !self.passive
                     && let Some(update) = change.keyboard()
                 {
-                    self.ask.emoji_keyboard(self.last_change, update);
+                    self.ask.emoji_keyboard(KeyboardOrder::next(), update);
                 }
                 let Some(shown) = &mut self.shown else {
                     // An arrival can contradict the target. It cannot prove the
@@ -714,6 +729,16 @@ mod tests {
     impl Phone {
         /// A list obtained directly by an input, before the listener refreshes its own.
         fn input_saw_keyboards(&self, pids: &[i64]) {
+            self.answer_keyboards(KeyboardOrder::next(), pids);
+        }
+
+        async fn delayed_keyboards(&self, pids: &[i64]) {
+            let asked = KeyboardOrder::next();
+            sleep(Duration::from_millis(65)).await;
+            self.answer_keyboards(asked, pids);
+        }
+
+        fn answer_keyboards(&self, asked: KeyboardOrder, pids: &[i64]) {
             let list: Vec<_> = pids
                 .iter()
                 .map(|&pid| {
@@ -724,11 +749,7 @@ mod tests {
                     ])
                 })
                 .collect();
-            self.0
-                .lock()
-                .unwrap()
-                .emoji
-                .record_input(Instant::now(), &list);
+            self.0.lock().unwrap().emoji.record_input(asked, &list);
         }
     }
 
@@ -759,7 +780,7 @@ mod tests {
             self.0.lock().unwrap().last_list.clone()
         }
 
-        fn emoji_keyboard(&self, at: Instant, update: EmojiUpdate) {
+        fn emoji_keyboard(&self, at: KeyboardOrder, update: EmojiUpdate) {
             self.0.lock().unwrap().emoji.record(at, update);
         }
 
@@ -900,6 +921,87 @@ mod tests {
             ("execName", super::super::EMOJI_KEYBOARD.into()),
         ]);
         Do::Say(dtx::call(70, CHANGED, picker, false))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_picker_leaving_does_not_discard_a_pending_keyboard_list() {
+        let s = setup().await;
+        s.hear(picker_opens(4)).await;
+        tokio::join!(s.phone.delayed_keyboards(&[9]), async {
+            sleep(Duration::from_millis(10)).await;
+            s.hear(change(4, "", 4)).await;
+        });
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.hear(change(9, "", 4)).await;
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_keyboard_list_cannot_reopen_a_picker_that_left() {
+        let s = setup().await;
+        tokio::join!(s.phone.delayed_keyboards(&[9]), async {
+            sleep(Duration::from_millis(10)).await;
+            s.hear(change(9, "", 4)).await;
+        });
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_keyboard_list_respects_changes_in_the_same_clock_tick() {
+        let s = setup().await;
+        tokio::join!(biased; s.phone.delayed_keyboards(&[9]), async {
+            // No clock advance between the request and the first notification.
+            s.hear(change(9, "", 4)).await;
+            s.hear(picker_opens(11)).await;
+        });
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.hear(change(11, "", 4)).await;
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_keyboard_list_keeps_the_last_change_for_each_picker() {
+        let s = setup().await;
+        tokio::join!(s.phone.delayed_keyboards(&[9, 10]), async {
+            sleep(Duration::from_millis(10)).await;
+            s.hear(change(9, "", 4)).await;
+            s.hear(picker_opens(9)).await;
+            s.hear(picker_opens(10)).await;
+            s.hear(change(10, "", 4)).await;
+            s.hear(picker_opens(11)).await;
+        });
+        s.hear(change(11, "", 4)).await;
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.hear(change(9, "", 4)).await;
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        // A subsequent list can show the same process back in front.
+        s.phone.input_saw_keyboards(&[10]);
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_listener_reconciles_a_pending_keyboard_list_before_its_first_foreground() {
+        let picker = Shown {
+            name: super::super::EMOJI_KEYBOARD.into(),
+            bundle_id: None,
+            is_page: false,
+        };
+        let s = start(Answers {
+            list: HashMap::from([(9, picker)]),
+            ..Answers::default()
+        });
+        s.phone.input_saw_keyboards(&[4]);
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        s.orders.send(change(4, "", 4)).ok().unwrap();
+        sleep(Duration::from_millis(100)).await;
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        assert!(s.listener.heard().unwrap().borrow().is_none());
+        s.listener.stop().await;
     }
 
     #[tokio::test(start_paused = true)]
