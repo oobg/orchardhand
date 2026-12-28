@@ -3444,13 +3444,13 @@ fn no_command_goes_around_tailscale() {
 #[test]
 fn open_checks_only_the_rules_without_a_saved_iphone() {
     let folder = Folder::new();
-    let check = |args: &[&str], ok| {
+    let check_with_stderr = |args: &[&str], ok, stderr: &[u8]| {
         let out = run(
             &folder,
             &[&["open", "--check", "--json"][..], args].concat(),
         );
         assert_eq!(out.status.success(), ok, "{out:?}");
-        assert!(out.stderr.is_empty(), "{out:?}");
+        assert_eq!(out.stderr, stderr, "{out:?}");
         assert!(!text(&out.stdout).contains("private-word"));
         let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(answer["outcome"], if ok { "ok" } else { "failed" });
@@ -3463,6 +3463,7 @@ fn open_checks_only_the_rules_without_a_saved_iphone() {
         }
         answer["check"].clone()
     };
+    let check = |args: &[&str], ok| check_with_stderr(args, ok, b"");
     let link = "notes-example://open?name=private-word";
     let refused = check(&[APP, "--link", link], false);
     assert!(refused.to_string().contains("Only the owner"));
@@ -3497,14 +3498,26 @@ fn open_checks_only_the_rules_without_a_saved_iphone() {
     assert_eq!(blocked["problems"][0]["code"], "protected");
     assert_eq!(check(&[APP], false)["problems"][0]["code"], "invalid");
     folder.rules(true);
-    assert_eq!(
-        check(&[APP, "--link", link], false)["problems"][0]["code"],
-        "taken_over"
-    );
+    let args = [APP, "--link", link];
+    // A takeover returns before the checks file is locked. On Windows the history
+    // writer may then be the first to secure the folder, within its own time limit.
+    let lock = std::fs::File::create(folder.0.join("history.jsonl.lock")).unwrap();
+    lock.lock().unwrap();
+    let warning =
+        b"warning: this command may be missing in `ohand history`: the disk took too long\n";
+    let history = folder.0.join("history.jsonl");
+    let before = std::fs::read(&history).unwrap();
+    let delayed = check_with_stderr(&args, false, warning);
+    assert_eq!(std::fs::read(history).unwrap(), before);
+    assert_eq!(delayed["problems"][0]["code"], "taken_over");
+    drop(lock);
+    // Check the saved history before turning it off deletes it.
     for file in std::fs::read_dir(&folder.0).unwrap().flatten() {
         let data = std::fs::read(file.path()).unwrap_or_default();
         assert!(!String::from_utf8_lossy(&data).contains("private-word"));
     }
+    assert!(run(&folder, &["history", "off"]).status.success());
+    assert_eq!(check(&args, false), delayed);
     let out = run(
         &folder,
         &["open", "settings", "--check", "--image", "x.png"],
