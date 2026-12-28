@@ -120,6 +120,16 @@ async fn only_complete_replies_confirm_a_stop() {
         ("changed channel", altered(&split, 32 + 24, 1)),
         ("zero count", altered(&whole, 8, 0)),
         ("out of range", altered(&whole, 8, (1 << 16) | 1)),
+        (
+            "out of range before EOF",
+            altered(&whole[..32], 8, (1 << 16) | 1),
+        ),
+        ("short payload before EOF", altered(&whole[..32], 12, 15)),
+        ("no announcement before EOF", one[..32].to_vec()),
+        (
+            "wrong length before EOF",
+            [start, one, &altered(&two[..32], 12, 9)].concat(),
+        ),
         ("replaced", [start, &whole].concat()),
         ("payload too long", altered(&whole, 40, 1)),
         ("arguments too long", altered(&whole, 36, 1)),
@@ -135,8 +145,6 @@ async fn only_complete_replies_confirm_a_stop() {
                 1,
             ),
         ),
-        ("short body", whole[..47].to_vec()),
-        ("unfinished", [start, one].concat()),
     ] {
         let end = exchange(&bytes).await;
         if end != End::Unknown {
@@ -175,6 +183,8 @@ async fn a_close_alone_is_not_a_reply() {
     let answer = reply().await;
     for bytes in [
         vec![],
+        answer[..47].to_vec(),
+        in_pieces(&answer, 2)[..72].to_vec(),
         altered(&answer, 16, 9),
         altered(&answer, 20, 0),
         altered(&answer, 32, 4),
@@ -188,10 +198,36 @@ async fn a_close_alone_is_not_a_reply() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn incomplete_stop_blocks_the_next_reading_even_on_a_live_tunnel() {
+async fn a_malformed_stop_header_blocks_the_next_read_even_if_the_peer_closes() {
+    let header = altered(&reply().await[..32], 8, 0);
+    let (ours, mut peer) = tokio::io::duplex(4096);
+    let turns = Turns::default();
+    let reading = begin(async { Ok(ours) }, async { true }, turns.clone(), true);
+    let mut inbox = Inbox::default();
+    for id in [1, 2] {
+        assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+    }
+    let screen = dtx::call(2, SCREEN, Value::Data(tests::screen_of(false, None)), false);
+    peer.write_all(&screen).await.unwrap();
+    assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, LAST_CALL);
+    peer.write_all(&header).await.unwrap();
+    peer.shutdown().await.unwrap();
+    assert!(!reading.await.unwrap().has_ended);
+    assert!(turns.are_stuck());
+    let never = async { panic!("unexpected open") };
+    let next = begin::<tokio::io::DuplexStream>(never, async { true }, turns, true);
+    assert!(matches!(next.await, Err(Unread::CleanupUnconfirmed)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_live_tunnel_distinguishes_a_service_close_from_a_lost_connection() {
     let reply = reply().await;
     for live in [true, false] {
         for (response, ended) in [
+            (vec![], live),
+            (reply[..47].to_vec(), live),
+            (in_pieces(&reply, 2)[..72].to_vec(), live),
+            // Missing the announcement is malformed, even followed by EOF.
             (in_pieces(&reply, 2)[32..].to_vec(), false),
             (
                 [
@@ -229,28 +265,34 @@ async fn a_reply_on_another_channel_cannot_confirm_this_call() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn losing_the_connection_during_a_reply_leaves_it_unconfirmed() {
-    struct Reset;
-    impl tokio::io::AsyncRead for Reset {
+async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
+    struct Failure(io::ErrorKind);
+    impl tokio::io::AsyncRead for Failure {
         fn poll_read(
             self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
             _: &mut tokio::io::ReadBuf<'_>,
         ) -> std::task::Poll<io::Result<()>> {
-            std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            std::task::Poll::Ready(Err(self.0.into()))
         }
     }
     let whole = reply().await;
     let split = in_pieces(&whole, 2);
-    for (bytes, expected) in [
-        (&[][..], End::HungUp),
-        (&whole[..47], End::Unknown),
-        (&split[..72], End::Unknown),
-        (&split[..], End::Confirmed),
+    for (kind, on_empty, on_partial) in [
+        (io::ErrorKind::UnexpectedEof, End::HungUp, End::HungUp),
+        (io::ErrorKind::ConnectionReset, End::HungUp, End::Unknown),
+        (io::ErrorKind::TimedOut, End::Unknown, End::Unknown),
     ] {
-        let mut stream = tokio::io::join(bytes.chain(Reset), tokio::io::sink());
-        let end = stop(&mut stream, &mut Inbox::default(), Instant::now() + END).await;
-        assert_eq!(end, expected);
+        for (bytes, expected) in [
+            (&[][..], on_empty),
+            (&whole[..47], on_partial),
+            (&split[..72], on_partial),
+            (&split[..], End::Confirmed),
+        ] {
+            let mut stream = tokio::io::join(bytes.chain(Failure(kind)), tokio::io::sink());
+            let end = stop(&mut stream, &mut Inbox::default(), Instant::now() + END).await;
+            assert_eq!(end, expected, "{kind:?}");
+        }
     }
 }
 

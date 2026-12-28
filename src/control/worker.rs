@@ -400,6 +400,15 @@ impl Known {
     }
 }
 
+/// Foreground checks around one AX dump.
+struct Observation {
+    front: Option<Front>,
+    ended: Instant,
+    said: Option<told::Said>,
+    /// The same reconciled app and layout covered the whole read.
+    unchanged: bool,
+}
+
 /// A reading that a caller may get if `is_sure`.
 struct Glance {
     tree: Tree,
@@ -513,7 +522,7 @@ pub(super) struct Worker<C: Connect> {
     // Only ordinary quick reads and single named taps trust a reconciled listener.
     trust_events: bool,
     // A new AX root can contradict an otherwise quiet listener.
-    app_label: Option<(u64, u64, Option<String>)>,
+    app_label: Option<(u64, u64, u64)>,
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
@@ -1695,10 +1704,9 @@ impl<C: Connect> Worker<C> {
         })
     }
 
-    /// What a caller may get. The answers about the app in front are from moments before
-    /// and after the reading. With apps to keep out of, only a screen that never moved in
-    /// between shows that no other app was there meanwhile. Some never rest, such as a
-    /// video. Of those it gives what two readings in a row have in common.
+    /// With apps to keep out of, use a still video or an uninterrupted
+    /// listener for quick reads. Otherwise give what consecutive readings
+    /// have in common.
     /// `first` is the first reading, if there was one.
     async fn read_shown(
         &mut self,
@@ -1765,16 +1773,23 @@ impl<C: Connect> Worker<C> {
         shared.ok_or(Unread::Refused(Reason::KeptChanging))
     }
 
-    /// Also whether the screen surely showed the same all the time. Without a stream that
-    /// is not known. This starts none, because that shows on the phone.
+    /// Use video when available. This starts none, because that shows on the phone.
     async fn read_watched(&mut self, how: &Read) -> Result<Glance, Unread> {
         let is_open = how.keep_out.is_empty();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
-        let watched = watched.filter(|(scene, _)| scene.is_still && !is_open);
-        let (tree, front, ended, _) = self.read_tree(how.clone()).await?;
+        let (tree, observation) = self.read_tree(how.clone()).await?;
+        let ended = observation.ended;
         let is_sure = match watched {
-            None => is_open,
+            _ if is_open => true,
+            None => {
+                observation.unchanged
+                    && tree.is_known_screen()
+                    && self.look_after.is_none()
+                    && self.device.as_mut().and_then(Device::changes).is_none()
+                    && !self.is_flickering()
+            }
+            Some((scene, _)) if !scene.is_still => false,
             Some((scene, changes)) => {
                 // News of a change comes later than the change.
                 let left = PICTURE_AFTER.saturating_sub(ended.elapsed());
@@ -1793,23 +1808,19 @@ impl<C: Connect> Worker<C> {
         };
         Ok(Glance {
             tree,
-            front,
+            front: observation.front,
             is_sure,
             ended: Some(ended),
         })
     }
 
-    /// Also what was in front both before and after the reading, if that is known, and
-    /// when the reading ended. The last is any direct answer after it.
-    async fn read_tree(
-        &mut self,
-        how: Read,
-    ) -> Result<(Tree, Option<Front>, Instant, Option<told::Said>), Unread> {
+    /// Pair the public tree with the foreground checks for this dump.
+    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Observation), Unread> {
         let quick = how.quick;
-        let (raw, front, ended, said) = self.read_raw(how, None).await?;
-        let tree = Tree::new(raw, quick, front.as_ref());
+        let (raw, observation) = self.read_raw(how, None).await?;
+        let tree = Tree::new(raw, quick, observation.front.as_ref());
         self.refuse_app_list(&tree)?;
-        Ok((tree, front, ended, said))
+        Ok((tree, observation))
     }
 
     /// Opened by a finger, where nobody told us. It shows other apps.
@@ -1838,7 +1849,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
         known: Option<(Front, Instant)>,
-    ) -> Result<(RawTree, Option<Front>, Instant, Option<told::Said>), Unread> {
+    ) -> Result<(RawTree, Observation), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
         self.may_show().map_err(Unread::Refused)?;
@@ -1847,11 +1858,12 @@ impl<C: Connect> Worker<C> {
         let just_seen = just_seen.filter(|(_, asked)| asked.elapsed() <= WHILE_OPENING);
         let live = if self.trust_events {
             self.check_news()?;
-            self.monitored_screen().map(|v| (v.front, Instant::now()))
+            self.monitored_screen()
         } else {
             None
         };
-        let (before, began) = match live.or(known).or(just_seen) {
+        let current = live.as_ref().map(|v| (v.front.clone(), Instant::now()));
+        let (before, began) = match current.or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -1888,18 +1900,21 @@ impl<C: Connect> Worker<C> {
         self.check_news()?;
         // An uninterrupted listener is the default for quick reads. A gap
         // or a change still needs a full check and invalidates this scan.
+        let label = raw.app_mark();
         let root_changed = monitor.as_ref().is_some_and(|old| {
             self.app_label
                 .as_ref()
-                .is_some_and(|(source, changes, label)| {
-                    (*source, *changes) == (old.source, old.app_changes) && *label != raw.app_name
+                .is_some_and(|(source, changes, previous)| {
+                    (*source, *changes) == (old.source, old.app_changes) && *previous != label
                 })
         });
+        let mut unchanged = false;
         let after = if self.trust_events
             && !root_changed
             && monitor.is_some()
             && let Some(view) = self.monitored_screen()
         {
+            unchanged = live.as_ref() == Some(&view) && monitor.as_ref() == Some(&view);
             self.saw(view.front.clone(), Instant::now());
             view.front
         } else {
@@ -1912,24 +1927,33 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Locked);
         }
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
-        if let Some(old) = &monitor
-            && self.monitored_screen().is_none_or(|new| {
-                old.source != new.source
-                    || old.app_changes != new.app_changes
-                    || old.front != before
-                    || new.front != after
-            })
-        {
-            return Err(Unread::Refused(Reason::ScreenMoved));
-        }
         if !is_open && after != before {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
-        if let Some(view) = monitor {
-            self.app_label = Some((view.source, view.app_changes, raw.app_name.clone()));
+        if let Some(old) = monitor {
+            let new = self
+                .monitored_screen()
+                .ok_or(Unread::Refused(Reason::ScreenMoved))?;
+            if old.source != new.source
+                || old.app_changes != new.app_changes
+                || old.front != before
+                || new.front != after
+            {
+                return Err(Unread::Refused(Reason::ScreenMoved));
+            }
+            unchanged &= old.layout == new.layout;
+            self.app_label = Some((old.source, old.app_changes, label));
         }
         let front = (after == before).then_some(after);
-        Ok((raw, front, ended, said))
+        Ok((
+            raw,
+            Observation {
+                front,
+                ended,
+                said,
+                unchanged,
+            },
+        ))
     }
 
     /// With apps to keep out of, only what is certainly none of them is read.
@@ -3450,6 +3474,11 @@ impl<C: Connect> Worker<C> {
                     && !is_read_twice
                     && picked.kind == tree::Kind::Button
                     && picked.name.is_some()
+                    // Masked screens can be delivered as text. Keep the
+                    // stricter rule for authorizing another tap.
+                    && !shown.tree.elements.iter().any(|e| {
+                        !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld
+                    })
                     && let Some(screen) =
                         self.remember_view(&how, &shown.tree, Some(view), shown.began)
                 {
@@ -3617,8 +3646,12 @@ impl<C: Connect> Worker<C> {
         let changes = changes.filter(|changes| changes.borrow().is_still);
         let began = Instant::now();
         let read = self.read_tree(how.clone()).await;
-        let (tree, front, _, said) = read.map_err(unread_to_tap)?;
-        self.fit_to_tap((tree, front, said), (began, changes), expect)
+        let (tree, observation) = read.map_err(unread_to_tap)?;
+        self.fit_to_tap(
+            (tree, observation.front, observation.said),
+            (began, changes),
+            expect,
+        )
     }
 
     fn fit_to_tap(

@@ -11,6 +11,7 @@ enum Peer {
     Delayed,
     LosesSecond,
     SlowSecond,
+    PartialStop,
     WrongStop,
 }
 
@@ -54,7 +55,7 @@ impl Phone {
                 async { true }
             },
             self.turns.clone(),
-            matches!(peer, Peer::SlowSecond),
+            matches!(peer, Peer::SlowSecond | Peer::PartialStop),
         )
     }
 }
@@ -78,6 +79,11 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
         if message.wants_reply {
             let mut reply = message.acknowledgement();
             match peer {
+                Peer::PartialStop if connection == 1 => {
+                    tokio::time::sleep(Duration::from_millis(101)).await;
+                    stream.write_all(&reply[..40]).await.unwrap();
+                    return;
+                }
                 Peer::SlowSecond if connection == 2 => {
                     // A second dump is already in flight when the phone
                     // receives OFF. Neither this nor its ACK ends the read.
@@ -112,6 +118,24 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn eof_during_stop_replaces_only_the_ax_socket() {
+    let phone = Phone::default();
+    let began = Instant::now();
+    let first = phone.read(Peer::PartialStop).await.unwrap();
+    assert!(first.has_ended && !phone.turns.are_stuck());
+    assert_eq!(began.elapsed(), Duration::from_millis(100 + 101));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let began = Instant::now();
+    let next = phone.read(Peer::PartialStop).await.unwrap();
+    assert!(next.has_ended && began.elapsed().is_zero());
+    assert_eq!(next.elements[0].identifier.as_deref(), Some("second"));
+    let counts = phone.counts.lock().unwrap();
+    assert_eq!(counts.used, [1, 2]);
+    assert_eq!(counts.calls, [1, 2, 3, 1, 2, 3]);
+    assert_eq!(counts.probes, 1);
 }
 
 #[tokio::test(start_paused = true)]

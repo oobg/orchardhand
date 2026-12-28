@@ -89,8 +89,8 @@ than half as much to send, which helps on a slow connection. Small text may be h
 With protected apps, a picture only counts if nothing moved while it was taken, and is tried up to 3 times. So there is
 none of a screen that keeps moving, such as a film. The answer then says why, and that the agent can try again. Text from the screen follows the same rule.
 Of a screen that keeps moving it has what two readings in a row had in common, and says `changing_parts_left_out` when
-something is missing. While nothing watches the screen, text is read twice and only what is the same is given, which is no
-sure proof that nothing else was there.
+something is missing. Without video, one quick reading is enough when the live app monitor reports the same app and
+layout throughout. Without either, the server compares readings. A late or missing event can hide an app change.
 
 Pictures have half the width and height of the screen, so that they arrive sooner. Positions are parts of the screen and
 do not depend on that.

@@ -8059,14 +8059,14 @@ async fn timed_monitored_screen_and_repeat_tap() {
     let began = Instant::now();
     let previous = control.read_tree(how.clone()).await.unwrap();
     let fresh = began.elapsed();
-    assert_eq!(fresh, Duration::from_millis(300));
-    assert_eq!(at(&phone).trees_read, 2);
+    assert_eq!(fresh, Duration::from_millis(150));
+    assert_eq!(at(&phone).trees_read, 1);
     let began = Instant::now();
     let next = control.read_tree(how.clone()).await.unwrap();
     let cached = began.elapsed();
     assert_ne!(previous.screen_id, next.screen_id);
     assert_eq!(previous.captured_at, next.captured_at);
-    assert_eq!(at(&phone).trees_read, 2);
+    assert_eq!(at(&phone).trees_read, 1);
     assert_eq!(at(&phone).questions, 0);
     assert_eq!(at(&phone).monitor_checks, 0);
     assert_eq!(cached, Duration::ZERO);
@@ -8289,6 +8289,34 @@ async fn an_event_after_preflight_cannot_replay_the_previous_button() {
         assert_eq!(p.events, [Event::Down, Event::Up], "{case}");
         if matches!(case, "password" | "cover") {
             assert!(p.trees_read > before, "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quick_scan_without_video_needs_an_uninterrupted_layout_and_app() {
+    for case in ["layout", "touch", "root", "unreconciled", "moving video"] {
+        let (phone, control, how) = monitored_phone(false).await;
+        {
+            let mut p = at(&phone);
+            match case {
+                "layout" => p.during_tree = Some(|p| p.heard.as_ref().unwrap().log.changed(false)),
+                "touch" => p.during_tree = Some(|p| p.heard.as_ref().unwrap().log.changed(true)),
+                "root" => tree_of(&mut p).app_name = Some("Different".into()),
+                "unreconciled" => p.heard.as_ref().unwrap().log.changed(true),
+                _ => p.stream = Some(Arc::new(watch::Sender::new(Scene::default()))),
+            }
+        }
+        let read = control.read_tree(how).await;
+        let p = at(&phone);
+        if case == "touch" {
+            assert!(matches!(read, Err(Unread::Refused(Reason::ScreenMoved))));
+        } else {
+            read.unwrap();
+            assert_eq!(p.trees_read, 2, "{case}");
+        }
+        if matches!(case, "touch" | "root" | "unreconciled") {
+            assert!(p.questions > 0, "{case}");
         }
     }
 }
@@ -8533,7 +8561,32 @@ async fn a_monitored_button_is_read_again_on_an_event_or_incomplete_video() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
+async fn a_monitored_read_never_replays_a_pin_in_the_app_name() {
+    let (phone, control, how) = monitored_phone(false).await;
+    {
+        let mut p = at(&phone);
+        let tree = tree_of(&mut p);
+        tree.app_name = Some("Example 4702".into());
+        tree.elements.push(RawElement {
+            name: Some("PIN".into()),
+            value: Some("4702".into()),
+            ..Default::default()
+        });
+    }
+    let first = control.read_tree(how.clone()).await.unwrap();
+    assert!(first.app.name.is_none());
+    assert_eq!(first.elements[1].value_status, tree::ValueStatus::Withheld);
+    first.told.set();
+    let scans = at(&phone).trees_read;
+    // No listener event. The first screen must not be eligible for reuse.
+    tree_of(&mut at(&phone)).app_name = Some("Example".into());
+    let next = control.read_tree(how).await.unwrap();
+    assert_eq!(next.app.name.as_deref(), Some("Example"));
+    assert!(at(&phone).trees_read > scans);
+}
+
+#[tokio::test(start_paused = true)]
+async fn three_quick_home_reads_keep_one_redacted_capture_across_slow_direct_checks() {
     for protected in [false, true] {
         let phone = watched();
         {
@@ -8546,6 +8599,18 @@ async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
             tree.app_name = Some(" ".into());
             tree.has_ids = false;
             tree.elements[0].identifier = None;
+            tree.elements.push(RawElement {
+                name: Some("sample-4702".into()),
+                value: Some("sample-4702".into()),
+                traits: Some(0),
+                ..Default::default()
+            });
+            tree.elements.push(RawElement {
+                name: Some("Widget".into()),
+                value: Some("sample-5803".into()),
+                traits: Some(0),
+                ..Default::default()
+            });
         }
         telling(&phone);
         sleep(Duration::from_millis(1)).await;
@@ -8557,11 +8622,16 @@ async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
             keep_out: if protected { vec![BANK.into()] } else { vec![] },
             ..Read::default()
         };
-        let scans = if protected { 2 } else { 1 };
         let first = control.read_tree(how.clone()).await.unwrap();
         first.told.set();
         let mut last = first.screen_id.clone();
-        assert_eq!(at(&phone).trees_read, scans);
+        assert_eq!(at(&phone).trees_read, 1);
+        assert_eq!(first.elements[1].withheld, ["name"]);
+        assert!(first.elements[2].withheld.is_empty());
+        for e in &first.elements[1..] {
+            assert_eq!(e.value_status, tree::ValueStatus::Withheld);
+            assert!(e.value.is_none());
+        }
         for delay in [1911, 2311] {
             sleep(Duration::from_millis(100)).await;
             let questions = at(&phone).questions;
@@ -8572,7 +8642,13 @@ async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
             assert_ne!(last, next.screen_id);
             last = next.screen_id;
             assert_eq!(first.captured_at, next.captured_at);
-            assert_eq!(at(&phone).trees_read, scans);
+            assert!(first.elements == next.elements);
+            assert!(
+                !serde_json::to_string(&next.elements)
+                    .unwrap()
+                    .contains("sample-")
+            );
+            assert_eq!(at(&phone).trees_read, 1);
             assert_eq!(at(&phone).questions, questions);
             assert_eq!(start.elapsed(), Duration::ZERO);
             println!(
@@ -8586,10 +8662,10 @@ async fn three_quick_home_reads_keep_one_capture_across_slow_direct_checks() {
         let later = control.read_tree(how.clone()).await.unwrap();
         later.told.set();
         assert_eq!(later.captured_at, first.captured_at);
-        assert_eq!(at(&phone).trees_read, scans);
+        assert_eq!(at(&phone).trees_read, 1);
         at(&phone).heard.as_ref().unwrap().log.changed(false);
         control.read_tree(how).await.unwrap();
-        assert_eq!(at(&phone).trees_read, 2 * scans);
+        assert_eq!(at(&phone).trees_read, 2);
     }
 }
 
@@ -8730,6 +8806,7 @@ async fn a_monitored_screen_expires_on_layout_policy_or_channel_changes() {
             tree_of(&mut at(&phone)).elements[0].traits = Some(1 << 18);
         }
         let seen = control.read_tree(how.clone()).await.unwrap();
+        let scans = at(&phone).trees_read;
         if case != "untold" {
             seen.told.set();
         }
@@ -8754,7 +8831,7 @@ async fn a_monitored_screen_expires_on_layout_policy_or_channel_changes() {
         tree_of(&mut at(&phone)).elements[0].name = Some("changed".into());
         let next = control.read_tree(how).await.unwrap();
         assert_eq!(next.elements[0].name.as_deref(), Some("changed"), "{case}");
-        assert!(at(&phone).trees_read > 2, "{case}");
+        assert!(at(&phone).trees_read > scans, "{case}");
     }
 }
 
@@ -8763,10 +8840,11 @@ async fn a_monitor_cannot_replay_a_screen_after_a_lock_or_protected_transition()
     for front in [Front::Locked, Front::App(BANK.into())] {
         let (phone, control, how) = monitored_phone(false).await;
         control.read_tree(how.clone()).await.unwrap();
+        assert_eq!(at(&phone).trees_read, 1);
         switch_to(&phone, front);
         let result = control.read_tree(how).await;
         assert!(matches!(result, Err(Unread::Locked | Unread::Refused(_))));
-        assert_eq!(at(&phone).trees_read, 2);
+        assert_eq!(at(&phone).trees_read, 1);
     }
 }
 

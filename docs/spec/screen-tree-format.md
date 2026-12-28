@@ -215,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete before the [stop exchange](screen-reading-protocol.md#15-what-to-do-when-finishing) ends, within two seconds. A new connection is needed to read again. |
+| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. Within the two-second [stop exchange](screen-reading-protocol.md#15-what-to-do-when-finishing), the phone can send a complete reply or close the service socket while the tunnel stays alive. If neither happens, reading again needs a new connection. |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If `ohand` cannot confirm that a field or keyboard reading ended, it stops before the next tap or key.

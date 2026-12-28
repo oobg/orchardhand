@@ -562,6 +562,11 @@ impl Rest {
 }
 
 impl RawTree {
+    /// Compare AX roots without keeping a label that may repeat a secret.
+    pub(super) fn app_mark(&self) -> u64 {
+        KEY.hash_one(&self.app_name)
+    }
+
     /// The same without what only a complete reading has.
     pub(super) fn without_identifiers(&self) -> Self {
         let mut tree = self.clone();
@@ -1088,6 +1093,9 @@ pub struct Tree {
     pub app: App,
     pub screen: Size,
     pub elements: Vec<Element>,
+    /// Decided while withheld values are still available for comparison.
+    #[serde(skip)]
+    pub(super) repeats_withheld: bool,
     /// What was in front all the time while this was read, as the phone said right before
     /// and after. `None` when that changed.
     #[serde(skip)]
@@ -1480,13 +1488,29 @@ impl Tree {
         }
         let mut elements = Vec::with_capacity(raw.elements.len());
         let mut secrets = Vec::new();
+        let mut withheld = Vec::new();
         for (i, element) in raw.elements.into_iter().enumerate() {
-            let (element, password) = Element::new(i + 1, element, raw.size, raw.has_ids);
+            let (element, hidden) = Element::new(i + 1, element, raw.size, raw.has_ids);
+            match hidden {
+                Some((value, true)) => secrets.push(value),
+                Some((value, false)) if quick => withheld.push(value),
+                _ => {}
+            }
             elements.push(element);
-            secrets.extend(password);
         }
         elements.truncate(MOST_ELEMENTS);
+        let mut app = App {
+            name: raw.app_name,
+            bundle_id: match front {
+                Some(Front::App(id)) => Some(id.clone()),
+                _ => None,
+            },
+        };
+        let mut repeats_withheld = false;
         if let Some(secrets) = Secrets::of(&secrets) {
+            app.name.take_if(|text| secrets.are_in(text));
+            // The original bundle ID also occurs in the monitored foreground.
+            repeats_withheld = app.bundle_id.take_if(|id| secrets.are_in(id)).is_some();
             for element in &mut elements {
                 let is_key = element.kind == Kind::Key;
                 element.leave_out(|what, text| {
@@ -1495,6 +1519,18 @@ impl Tree {
                     !is_known && secrets.are_in(text)
                 });
             }
+        }
+        // A value on an unlabelled control can be a PIN too. Preserve the
+        // ordinary display rules, but never retain a second copy for replay.
+        if let Some(hidden) = Secrets::of(&withheld) {
+            let labels = elements
+                .iter()
+                .flat_map(|e| [&e.name, &e.identifier, &e.value]);
+            repeats_withheld |= [&app.name, &app.bundle_id]
+                .into_iter()
+                .chain(labels)
+                .flatten()
+                .any(|text| hidden.are_in(text));
         }
         let arrived = raw.arrived.unwrap_or_else(OffsetDateTime::now_utc);
         Self {
@@ -1513,13 +1549,8 @@ impl Tree {
             } else {
                 vec![UNCONFIRMED]
             },
-            app: App {
-                name: raw.app_name,
-                bundle_id: match front {
-                    Some(Front::App(id)) => Some(id.clone()),
-                    _ => None,
-                },
-            },
+            app,
+            repeats_withheld,
             screen: Size {
                 width: raw.size.map(|(width, _)| width),
                 height: raw.size.map(|(_, height)| height),
@@ -1538,11 +1569,12 @@ impl Tree {
         self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
     }
 
-    /// An exact comparison of what this reader could see, including names,
-    /// identifiers and geometry. Ignore the new reading's ID and time. Neither
-    /// private field values nor the phone's handles participate in the comparison.
-    pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
-        let known = match &self.front {
+    /// A complete reading of the app or Home, with no cleanup warning.
+    pub(super) fn is_known_screen(&self) -> bool {
+        if !self.complete || !self.warnings.is_empty() {
+            return false;
+        }
+        match &self.front {
             Some(Front::App(_)) => self.app.bundle_id.is_some() && self.is_of_an_app(),
             // A space is the observed system surface name. A blank name
             // alone never identifies Home over an app or a switcher card.
@@ -1554,8 +1586,14 @@ impl Tree {
                     && !self.is_app_list()
             }
             _ => false,
-        };
-        if !self.complete || !self.warnings.is_empty() || !known {
+        }
+    }
+
+    /// An exact comparison of what this reader could see, including names,
+    /// identifiers and geometry. Ignore the new reading's ID and time. Neither
+    /// private field values nor the phone's handles participate in the comparison.
+    pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
+        if !self.is_known_screen() {
             return None;
         }
         let visible = (
@@ -1964,14 +2002,14 @@ impl Element {
             == (old.kind, old.frame, old.tap, old.enabled)
     }
 
-    /// Also gives the value if it is surely a password or a code. It must not leave
-    /// this module.
+    /// Also give the withheld value and whether it names a password or code.
+    /// The value must not leave this module.
     fn new(
         number: usize,
         raw: RawElement,
         size: Option<(f64, f64)>,
         has_ids: bool,
-    ) -> (Self, Option<String>) {
+    ) -> (Self, Option<(String, bool)>) {
         let traits = raw.traits.unwrap_or_default();
         let kind = Kind::of(traits);
         let is_web = traits & WEB != 0;
@@ -2062,7 +2100,7 @@ impl Element {
             element.leave_out(|_, text| repeats(text, secret));
             element.name = name.or(element.name);
         }
-        (element, secret.filter(|_| is_password))
+        (element, secret.map(|value| (value, is_password)))
     }
 
     /// Leaves out the texts that contain something secret. `is_secret` hears which

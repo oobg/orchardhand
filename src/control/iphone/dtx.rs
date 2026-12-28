@@ -125,11 +125,9 @@ impl Inbox {
                     return Ok(Some(message));
                 }
             }
-            let read = stream.read_buf(&mut self.bytes).await;
-            if !matches!(read, Ok(n) if n > 0) && reply.is_some_and(|id| self.pending_reply(id)) {
-                return Err(broken("incomplete reply"));
-            }
-            if read? == 0 {
+            // Preserve EOF even in the middle of a reply. Only the service
+            // that sent the request knows whether a peer close is expected.
+            if stream.read_buf(&mut self.bytes).await? == 0 {
                 return Ok(None);
             }
         }
@@ -162,16 +160,30 @@ impl Inbox {
         if length > LARGEST {
             return Err(broken("too large"));
         }
+        // A service close may interrupt a valid stop reply. Reject a bad
+        // header before waiting for a body the peer may never send.
+        let key = (id, turn, channel);
+        let checked = reply == Some(id) && turn > 0 && channel == 0;
+        if checked {
+            if piece >= pieces {
+                return Err(broken("invalid reply fragment"));
+            }
+            match (piece, self.pieces.get(&key)) {
+                (0, None) if length >= 16 => {}
+                (_, Some(prior)) if prior.next == Some(piece) && prior.count == pieces => {
+                    let total = prior.data.len() + length;
+                    if total > prior.length || (piece + 1 == pieces && total != prior.length) {
+                        return Err(broken("wrong reply length"));
+                    }
+                }
+                _ => return Err(broken("unexpected reply fragment")),
+            }
+        }
         // The first of several pieces is only a header, for the length of all.
         let is_announcement = pieces > 1 && piece == 0;
         let end = HEADER + if is_announcement { 0 } else { length };
         if self.bytes.len() < end {
             return Ok(None);
-        }
-        let key = (id, turn, channel);
-        let checked = reply == Some(id) && turn > 0 && channel == 0;
-        if checked && (piece >= pieces || (pieces == 1 && self.pieces.contains_key(&key))) {
-            return Err(broken("invalid reply fragment"));
         }
         let mut data = self.bytes[HEADER..end].to_vec();
         self.bytes.drain(..end);
@@ -186,16 +198,7 @@ impl Inbox {
             // cannot repair the sequence.
             so_far.next =
                 (so_far.next == Some(piece) && pieces == so_far.count).then_some(piece + 1);
-            if checked && so_far.next.is_none() {
-                return Err(broken("unexpected reply fragment"));
-            }
             so_far.data.append(&mut data);
-            if checked
-                && (so_far.data.len() > so_far.length
-                    || (piece + 1 == pieces && so_far.data.len() != so_far.length))
-            {
-                return Err(broken("wrong reply length"));
-            }
             let all: usize = self.pieces.values().map(|part| part.data.len()).sum();
             if all > LARGEST || self.pieces.len() > MOST_IN_PIECES {
                 return Err(broken("too large"));

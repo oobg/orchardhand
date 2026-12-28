@@ -29,6 +29,34 @@ pub(super) fn eligible(how: &Read) -> bool {
     how.quick && !how.is_part && !how.is_result && how.gone.is_empty()
 }
 
+/// Tree::new has already removed private text. Only retain its markers
+/// when the corresponding text is indeed absent.
+fn public_copy(tree: &Tree) -> Option<Tree> {
+    if tree.repeats_withheld {
+        return None;
+    }
+    for e in &tree.elements {
+        if e.kind.is_field()
+            || e.kind == tree::Kind::Key
+            || e.value_status == tree::ValueStatus::Withheld && e.value.is_some()
+            || e.withheld.iter().any(|what| match *what {
+                "name" => e.name.is_some(),
+                "identifier" => e.identifier.is_some(),
+                _ => true,
+            })
+        {
+            return None;
+        }
+    }
+    let mut copy = tree.clone();
+    for e in &mut copy.elements {
+        e.handle = None;
+        // A slider can carry a number parsed from its withheld value.
+        e.percent = None;
+    }
+    Some(copy)
+}
+
 impl Snapshot {
     fn matches(&self, how: &Read) -> bool {
         eligible(how) && self.reader == how.reader && self.keep_out == how.keep_out
@@ -76,13 +104,7 @@ impl<C: Connect> Worker<C> {
         };
         if !eligible(how)
             || tree.front.as_ref() != Some(&view.front)
-            || tree.public_sample(how).is_none()
-            || tree.elements.iter().any(|e| {
-                e.kind.is_field()
-                    || e.kind == tree::Kind::Key
-                    || !e.withheld.is_empty()
-                    || e.value_status == tree::ValueStatus::Withheld
-            })
+            || !tree.is_known_screen()
             || self.is_flickering()
         {
             return None;
@@ -97,17 +119,13 @@ impl<C: Connect> Worker<C> {
                 Some((scene, changes))
             }
         };
-        let mut tree = tree.clone();
-        for element in &mut tree.elements {
-            element.handle = None;
-        }
         Some(Snapshot {
             view,
             reader: how.reader.clone(),
             keep_out: how.keep_out.clone(),
             began,
             video,
-            tree,
+            tree: public_copy(tree)?,
         })
     }
 
@@ -192,6 +210,94 @@ impl<C: Connect> Worker<C> {
         let (tree, front) = self.read_shown(how.clone(), None, None).await?;
         self.snapshot = self.remember_view(how, &tree, view, began);
         Ok((tree, front))
+    }
+}
+
+#[test]
+fn a_withheld_pin_cannot_be_cached_under_another_label() {
+    for label in [Some("PIN"), None] {
+        let raw = RawTree {
+            app_name: Some("Example".into()),
+            has_ended: true,
+            elements: vec![
+                tree::RawElement {
+                    name: label.map(str::to_owned),
+                    value: Some("4702".into()),
+                    ..Default::default()
+                },
+                tree::RawElement {
+                    traits: Some(1),
+                    name: Some("Done".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let app = Front::App("org.example.app".into());
+        let clean = Tree::new(raw.clone(), true, Some(&app));
+        assert_eq!(clean.elements[0].value_status, tree::ValueStatus::Withheld);
+        assert!(public_copy(&clean).is_some());
+        for field in ["app", "bundle", "name", "identifier", "value"] {
+            let mut raw = raw.clone();
+            let mut front = app.clone();
+            match field {
+                "app" => raw.app_name = Some("Example 4-7-0-2".into()),
+                "bundle" => front = Front::App("org.example.pin4702".into()),
+                "name" => raw.elements[1].name = Some("Code 4702".into()),
+                "identifier" => raw.elements[1].identifier = Some("label-4702".into()),
+                _ => raw.elements[1].value = Some("Result 4702".into()),
+            }
+            let tree = Tree::new(raw, true, Some(&front));
+            if let Some(copy) = public_copy(&tree) {
+                let json = serde_json::to_string(&(&copy.app, &copy.elements)).unwrap();
+                assert!(
+                    !json.contains("4702") && !json.contains("4-7-0-2"),
+                    "{field}"
+                );
+                assert!(!matches!(copy.front, Some(Front::App(id)) if id.contains("4702")));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_marker_cannot_hide_private_text_or_a_device_handle_in_the_cache() {
+    let raw = RawTree {
+        elements: vec![
+            tree::RawElement {
+                name: Some("sample-4702".into()),
+                identifier: Some("sample-4702".into()),
+                value: Some("sample-4702".into()),
+                handle: Some(vec![1, 2, 3]),
+                ..Default::default()
+            },
+            tree::RawElement {
+                traits: Some(1 << 12),
+                value: Some("34%".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tree = Tree::new(raw, true, Some(&Front::Home));
+    assert_eq!(tree.elements[0].withheld, ["name", "identifier"]);
+    assert_eq!(tree.elements[1].percent, Some(34.0));
+    let copy = public_copy(&tree).unwrap();
+    assert!(
+        copy.elements
+            .iter()
+            .all(|e| e.handle.is_none() && e.percent.is_none())
+    );
+    for field in ["name", "identifier", "value"] {
+        let mut unsafe_tree = tree.clone();
+        let e = &mut unsafe_tree.elements[0];
+        let text = match field {
+            "name" => &mut e.name,
+            "identifier" => &mut e.identifier,
+            _ => &mut e.value,
+        };
+        *text = Some("unexpected".into());
+        assert!(public_copy(&unsafe_tree).is_none(), "{field}");
     }
 }
 
