@@ -54,6 +54,15 @@ ohand tap --name 7                 # 숫자 7 누르기
 ohand screen --image result.png    # 결과를 이미지로 저장
 ```
 
+## AI 에이전트를 위한 가이드
+
+- 사용자에게 호스트에서 [`ohand invite`](docs/access.md#invite-an-agent)를 실행해 달라고 요청하세요.
+  받은 일회용 초대로 [MCP 서버](docs/serve.md)에 연결하세요.
+- MCP에서는 `iphone_read_screen`으로, [CLI](docs/reference/commands.md)에서는 `ohand screen --json`으로 화면을 읽으세요.
+  한 번 조작할 때마다 화면을 다시 읽어 결과를 확인하세요.
+- [보호 앱](docs/access.md#protected-apps)은 사용자에게 맡기세요. 사용자가 `ohand take`로 아이폰을 되찾으면
+  조작을 멈추고 사용자가 `ohand give`를 실행할 때까지 기다리세요.
+
 ## 문서
 
 [전체 문서](docs/README.md) · [첫 명령어](docs/start/first-commands.md) · [에이전트 관리](docs/access.md) ·
