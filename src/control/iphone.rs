@@ -455,7 +455,10 @@ impl IPhone {
 
     /// Show the field names and the processes in front, and nothing else.
     pub async fn describe_processes(&mut self) -> Result<ProcessReport, Fault> {
-        let list = self.questions.ask(|q| Box::pin(q.process_list())).await?;
+        let list = self
+            .questions
+            .ask(|q| Box::pin(q.process_list::<false>()))
+            .await?;
         let other = match self.try_app_service_list().await {
             Ok(other) => other,
             Err(e) => return Err(fault(&self.adapter, e).await),
@@ -677,7 +680,7 @@ impl IPhone {
 
 /// Asking changes nothing, so a service that went stale is replaced once.
 macro_rules! retried {
-    ($ask:ident, $adapter:expr, $rsd:expr, $service:expr) => {{
+    ($ask:path, $adapter:expr, $rsd:expr, $service:expr) => {{
         let mut opener = $adapter.clone();
         let reused = $service.is_some();
         let mut answer = $ask(&mut opener, $rsd, $service).await;
@@ -798,7 +801,13 @@ impl Questions {
                 if !has_list {
                     return Ok(None);
                 }
-                retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes).map(Some)
+                retried!(
+                    try_processes::<true>,
+                    &self.adapter,
+                    &self.rsd,
+                    &mut self.processes
+                )
+                .map(Some)
             },
             async { retried!(try_locked, &self.adapter, &self.rsd, &mut self.settings) },
         );
@@ -823,8 +832,13 @@ impl Questions {
         Ok(front_of(&list, locked, &self.system_screens))
     }
 
-    async fn process_list(&mut self) -> Result<Vec<Dictionary>, Fault> {
-        retried!(try_processes, &self.adapter, &self.rsd, &mut self.processes)
+    async fn process_list<const ONLY_FRONT: bool>(&mut self) -> Result<Vec<Dictionary>, Fault> {
+        retried!(
+            try_processes::<ONLY_FRONT>,
+            &self.adapter,
+            &self.rsd,
+            &mut self.processes
+        )
     }
 }
 
@@ -858,7 +872,10 @@ fn shown_in(list: &[Dictionary]) -> Option<HashMap<i64, Shown>> {
 
 impl listen::Ask for Sidelines {
     async fn list(&self) -> Option<HashMap<i64, Shown>> {
-        let list = self.questions.ask(|q| Box::pin(q.process_list())).await;
+        let list = self
+            .questions
+            .ask(|q| Box::pin(q.process_list::<true>()))
+            .await;
         let list = list.ok()?;
         shown_in(&list)
     }
@@ -894,7 +911,7 @@ impl listen::Ask for Sidelines {
     }
 }
 
-async fn try_processes(
+async fn try_processes<const ONLY_FRONT: bool>(
     adapter: &mut AdapterHandle,
     rsd: &RsdHandshake,
     service: &mut Option<Processes>,
@@ -909,7 +926,7 @@ async fn try_processes(
         Some(client) => client,
         None => media::open_service(adapter, rsd).await?,
     };
-    let list = client.list().await?;
+    let list = client.list(ONLY_FRONT).await?;
     *service = Some(client);
     Ok(list)
 }
@@ -1006,7 +1023,7 @@ async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
 async fn orientation(
     mut adapter: AdapterHandle,
     rsd: RsdHandshake,
-    ready: Option<oneshot::Receiver<()>>,
+    ready: oneshot::Receiver<()>,
 ) -> Option<Orientation> {
     let began = Instant::now();
     let mut client: SpringBoardServicesClient =
@@ -1016,9 +1033,7 @@ async fn orientation(
             .ok()?;
     // Only the time spent opening and asking counts against the service timeout.
     let left = TURNED.saturating_sub(began.elapsed());
-    if let Some(ready) = ready {
-        ready.await.ok()?;
-    }
+    ready.await.ok()?;
     match timeout(left, client.get_interface_orientation())
         .await
         .ok()?
@@ -1209,11 +1224,7 @@ impl Device for IPhone {
     }
 
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
-        Box::pin(orientation(
-            self.adapter.clone(),
-            self.rsd.clone(),
-            Some(ready),
-        ))
+        Box::pin(orientation(self.adapter.clone(), self.rsd.clone(), ready))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
@@ -1222,9 +1233,17 @@ impl Device for IPhone {
                 let reading =
                     self.accessibility
                         .read(&self.adapter, service.port, &self.turns, quick);
-                let turned = orientation(self.adapter.clone(), self.rsd.clone(), None);
+                // AX starts immediately, but the caller can be getting the
+                // keyboard ready before polling the returned future. Open the
+                // orientation service during that wait. The question itself
+                // still has to follow preparation.
+                let (ready, prepared) = oneshot::channel();
+                let mut turning = tokio::task::JoinSet::new();
+                turning.spawn(self.ask_orientation(prepared));
                 Box::pin(async move {
-                    let (tree, orientation) = tokio::join!(reading, turned);
+                    let _ = ready.send(());
+                    let (tree, turned) = tokio::join!(reading, turning.join_next());
+                    let orientation = turned.and_then(Result::ok).flatten();
                     tree.map(|tree| RawTree {
                         orientation,
                         ..tree

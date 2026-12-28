@@ -1528,6 +1528,27 @@ impl Tree {
         self.has_all_elements() && !self.warnings.contains(&LEFT_OUT)
     }
 
+    /// An exact comparison of what this reader could see, including names,
+    /// identifiers and geometry. Ignore the new reading's ID and time. Neither
+    /// private field values nor the phone's handles participate in the comparison.
+    pub(super) fn public_sample(&self, how: &Read) -> Option<u64> {
+        if !self.complete
+            || !self.warnings.is_empty()
+            || self.app.bundle_id.is_none()
+            || !self.is_of_an_app()
+        {
+            return None;
+        }
+        let visible = (
+            &how.reader,
+            &how.keep_out,
+            &self.app,
+            &self.screen,
+            &self.elements,
+        );
+        Some(KEY.hash_one(serde_json::to_vec(&visible).ok()?))
+    }
+
     /// Keeps only what an earlier reading also had, and says whether that was all.
     pub(super) fn keep_shared(&mut self, earlier: &Self) -> bool {
         let all = self.elements.len();

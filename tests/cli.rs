@@ -1684,6 +1684,54 @@ const READ: Request = Request::Read {
 };
 
 #[tokio::test(start_paused = true)]
+async fn consecutive_screen_commands_still_check_both_sides_of_the_reading() {
+    let (phone, folder) = with_keypad();
+    phone.at().no_changes = true;
+    let mut session = start(&phone, &folder);
+    for (questions, readings) in [(3, 2), (2, 1)] {
+        let answer = ask(&mut session, READ).await;
+        assert_eq!(answer.outcome, Ending::Ok);
+        let count = |name| answer.calls.iter().filter(|call| call.call == name).count();
+        assert_eq!(count("app in front"), questions);
+        assert_eq!(count("read elements"), readings);
+    }
+    phone.at().front_after_tree = Some(Front::App(BANK.into()));
+    let answer = ask(&mut session, READ).await;
+    assert!(answer.text.is_none());
+    assert_eq!(answer.outcome, Ending::Failed);
+    assert_eq!(answer.reason.unwrap().code, "protected");
+}
+
+#[tokio::test(start_paused = true)]
+async fn element_timings_distinguish_a_missing_reply_without_logging_its_contents() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for (error, label) in [
+        (Unread::CleanupUnconfirmed, "element stop unconfirmed"),
+        (Unread::NoData(Duration::from_secs(8)), "no element data"),
+        (
+            Unread::BadData("private content".into()),
+            "element read failed",
+        ),
+    ] {
+        phone.at().no_tree = Some(error);
+        let answer = ask(&mut session, READ).await;
+        assert!(answer.calls.iter().any(|call| call.call == label));
+        let calls = serde_json::to_string(&answer.calls).unwrap();
+        assert!(!calls.contains("private content") && !calls.contains(APP));
+    }
+    phone.at().no_tree = None;
+    phone.at().tree.as_mut().unwrap().has_ended = false;
+    let answer = ask(&mut session, READ).await;
+    assert!(
+        answer
+            .calls
+            .iter()
+            .any(|call| call.call == "element stop unconfirmed")
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn while_apps_are_protected_the_list_of_open_apps_is_not_read_out() {
     let (phone, folder) = with_keypad();
     let mut session = start(&phone, &folder);

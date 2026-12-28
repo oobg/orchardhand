@@ -54,7 +54,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Processes<S> {
         }
     }
 
-    pub async fn list(&mut self) -> Result<Vec<Dictionary>, IdeviceError> {
+    pub async fn list(&mut self, only_front: bool) -> Result<Vec<Dictionary>, IdeviceError> {
         if !self.is_open {
             let name = AuxValue::archived_value(DEVICE_INFO);
             let arguments = vec![AuxValue::U32(CHANNEL), name];
@@ -63,7 +63,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Processes<S> {
             self.is_open = true;
         }
         let answer = self.ask(CHANNEL, "runningProcesses", None).await?;
-        let list = Archive::open(&answer.body).and_then(|list| processes(list.root()?));
+        let list = Archive::open(&answer.body).and_then(|list| processes(list.root()?, only_front));
         list.ok_or_else(|| odd("no process list, or one that is too large"))
     }
 
@@ -103,10 +103,11 @@ fn odd(why: &str) -> IdeviceError {
 }
 
 /// `None` when this is no list, when it leads back to itself, or when it is too much.
-fn processes(list: Item<'_>) -> Option<Vec<Dictionary>> {
+fn processes(list: Item<'_>, only_front: bool) -> Option<Vec<Dictionary>> {
     let members = list.members_up_to(MOST_PROCESSES)?;
     let mut left = LARGEST;
     let mut found = Vec::new();
+    let mut marked = false;
     for member in members {
         if member.is_list() {
             return None;
@@ -114,6 +115,21 @@ fn processes(list: Item<'_>) -> Option<Vec<Dictionary>> {
         // Something else in the list is no process.
         let Some(fields) = member.entries_up_to(MOST_FIELDS)? else {
             continue;
+        };
+        // The ordinary check needs only the foreground processes. Validate and
+        // charge every field as before, but do not copy the rest of the phone's
+        // process list. As in Dictionary::insert, the last present value wins.
+        let include = !only_front || {
+            let flag = fields.iter().rev().find_map(|(key, value)| {
+                (key.text() == Some("foregroundRunning"))
+                    .then_some(*value)
+                    .flatten()
+            });
+            let flag = flag
+                .and_then(Item::number_or_flag)
+                .and_then(|v| v.as_boolean());
+            marked |= flag.is_some();
+            flag == Some(true)
         };
         let mut process = Dictionary::new();
         for (key, value) in fields {
@@ -124,13 +140,22 @@ fn processes(list: Item<'_>) -> Option<Vec<Dictionary>> {
             let text = value.text();
             let length = key.len() + text.map_or(0, str::len);
             left = left.checked_sub(FIELD + length)?;
+            if !include {
+                continue;
+            }
             let value = match text {
                 Some(text) => text.into(),
                 None => value.number_or_flag().unwrap_or(Value::Data(Vec::new())),
             };
             process.insert(key.into(), value);
         }
-        found.push(process);
+        if include {
+            found.push(process);
+        }
+    }
+    // Distinguish an all-background list from one without foreground flags.
+    if found.is_empty() && marked {
+        found.push(Dictionary::from_iter([("foregroundRunning", false)]));
     }
     Some(found)
 }
@@ -166,7 +191,7 @@ mod tests {
     }
 
     fn read(objects: Vec<Value>) -> Option<Vec<Dictionary>> {
-        processes(Archive::open(&archive(objects))?.root()?)
+        processes(Archive::open(&archive(objects))?.root()?, false)
     }
 
     /// One process, named so often in the list.
@@ -191,6 +216,41 @@ mod tests {
         assert_eq!(list[1]["foregroundRunning"].as_boolean(), Some(true));
         assert!(list[0].contains_key("startDate"));
         assert_eq!(read(vec![object(&[("NS.objects", vec![])])]), Some(vec![]));
+    }
+
+    #[test]
+    fn background_processes_still_count_toward_the_limits() {
+        let foreground = |objects| processes(Archive::open(&archive(objects))?.root()?, true);
+        let mut list = repeated(500, "background");
+        list[6] = false.into();
+        let selected = foreground(list.clone()).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["foregroundRunning"].as_boolean(), Some(false));
+        assert!(!selected[0].contains_key("name"));
+        list[5] = "x".repeat(LARGEST / 100).into();
+        assert!(foreground(list).is_none());
+    }
+
+    #[test]
+    fn a_duplicate_foreground_flag_uses_the_last_present_value() {
+        for (first, last) in [(true, false), (false, true)] {
+            let mut list = repeated(1, "app");
+            list[1] = object(&[
+                ("NS.keys", vec![3, 4, 4, 4]),
+                ("NS.objects", vec![6, 7, 8, 0]),
+            ]);
+            list[6] = first.into();
+            list[7] = last.into();
+            let data = Archive::open(&archive(list)).unwrap();
+            let root = data.root().unwrap();
+            let all = processes(root, false).unwrap();
+            let selected = processes(root, true).unwrap();
+            assert_eq!(
+                super::super::shown_in(&all),
+                super::super::shown_in(&selected)
+            );
+            assert_eq!(selected[0].contains_key("name"), last);
+        }
     }
 
     #[test]
@@ -249,7 +309,7 @@ mod tests {
         tokio::spawn(phone(theirs, archive(repeated(3, "Clock"))));
         let mut processes = Processes::over(ours);
         for _ in 0..2 {
-            assert_eq!(processes.list().await.unwrap().len(), 3);
+            assert_eq!(processes.list(false).await.unwrap().len(), 3);
         }
     }
 
@@ -257,11 +317,11 @@ mod tests {
     async fn an_answer_that_cannot_be_read_is_an_error() {
         let (ours, theirs) = duplex(4096);
         tokio::spawn(phone(theirs, b"no list".to_vec()));
-        let failed = Processes::over(ours).list().await.unwrap_err();
+        let failed = Processes::over(ours).list(true).await.unwrap_err();
         assert!(matches!(failed, IdeviceError::UnexpectedResponse(_)));
         let (ours, theirs) = duplex(4096);
         drop(theirs);
-        let failed = Processes::over(ours).list().await.unwrap_err();
+        let failed = Processes::over(ours).list(true).await.unwrap_err();
         assert!(matches!(failed, IdeviceError::Socket(_)));
     }
 }

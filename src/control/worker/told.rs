@@ -8,7 +8,7 @@ use crate::control::Heard;
 
 /// How long after the answer at the end of a reading a tap may still go by it. A new
 /// question would hardly go out sooner.
-const IN_HAND: Duration = Duration::from_millis(100);
+pub(super) const IN_HAND: Duration = Duration::from_millis(100);
 
 /// What the phone answered when it was asked, not what it told by itself.
 pub(super) struct Answer {
@@ -64,20 +64,31 @@ impl<C: Connect> Worker<C> {
     /// right one was in front.
     pub(super) fn stay_in(&mut self, expect: &Expect) {
         let fronts = self.device.as_mut().and_then(Device::fronts);
-        let is_known = |now: &Fronts| {
-            let known = self.told_from.as_ref();
-            known.is_some_and(|(known, _)| known.same_channel(now))
-        };
-        if let Some(now) = fronts.as_ref().filter(|now| !is_known(now)) {
-            let has_told = now.borrow().is_some();
-            self.told_from = has_told.then(|| (now.clone(), Instant::now()));
-        }
         // Right after getting ready, the phone may not have told anything yet.
         self.guard = fronts.map(|fronts| Guard {
             fronts,
             expect: expect.clone(),
             tripped: AtomicBool::new(false),
         });
+        self.notice_first_news();
+    }
+
+    /// The initial process list can arrive after the first key. Start the warm-up
+    /// clock only on a live publication from this guard's own channel.
+    pub(super) fn notice_first_news(&mut self) {
+        let Some(guard) = &self.guard else {
+            self.told_from = None;
+            return;
+        };
+        let fronts = &guard.fronts;
+        if self
+            .told_from
+            .as_ref()
+            .is_some_and(|(old, _)| old.same_channel(fronts))
+        {
+            return;
+        }
+        self.told_from = self.is_guarded().then(|| (fronts.clone(), Instant::now()));
     }
 
     /// Whether the phone would tell of another app during this input. While anything

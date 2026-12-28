@@ -120,7 +120,7 @@ A Korean name for a built-in app, such as 메모, selects that app. Protection a
 `type` presses keys by default and leaves the clipboard alone. It looks for the field that has the cursor and for the
 keyboard on the screen, and types nothing unless both are there. A field for a password or a code is refused (`secret_field`), and so is
 one whose name does not say what it is for, such as "Text field" (`field_unclear`). A search field needs no name. It also waits for the identifier that
-the app gave the field, which can take 3 seconds, and types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
+the app gave the field. It usually waits up to 3 seconds, longer if the first screen arrives late. It types nothing when none come (`field_unclear`). **An app can have a password field that does not say so, and an empty one
 then looks like any other.** Never type passwords with it: see [passwords](#passwords). If `ohand` cannot be sure, look at the picture and add
 `--keyboard korean` or `--keyboard english`, the one that is on the screen now. By naming it you also say that the field
 is not a password. Typing without `--keyboard` was only tried with a pretend iPhone. While it runs, other users of this computer can see `type "text"` in the list of processes, and your shell
@@ -230,7 +230,8 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - `value=withheld` may be a password, so `ohand` never prints what is in there. That is so for every text field in an
   app, because the iPhone does not say which of them takes a password. `name=withheld` is a name with such a value in it. Without `--ids`, this also hides what is in the fields of web pages.
 - `INCOMPLETE missing=elements` in the second line means that something on the screen is missing in the list.
-- `--ids` also waits for the names that developers gave the elements. That takes up to about 3 seconds longer, and some
+- `--ids` also waits for the names that developers gave the elements. It usually waits up to 3 seconds from the request,
+  or up to 2 seconds after a late first screen, within an overall 8 seconds for the data. Some
   apps never send them. **The number on Calculator's display is only there**, like `id="StandardInputView;value:56"`.
 - It is no picture, so a tap at a point still needs one from `--image`. So does a swipe, unless you give it the number with `--screen`. [A tap by name](#tap-by-name) does
   not.
@@ -1220,7 +1221,10 @@ This was only tried with a pretend iPhone.
 
 `--json` prints one JSON object. Use `reason.code` in programs, because the text of `reason.message` may change.
 After `ohand take` the code is `taken_over`. It was `paused` before.
-`--timing` shows how long each part took, on standard error. With `--image -` the picture is the only thing on standard
+`--timing` shows how long each part took, on standard error. Calls can overlap. For example, `read elements` can
+include time spent getting the keyboard ready. An extra line can say `element identifiers missing`, `no element data`,
+`element stop unconfirmed` or `element read failed`. These lines describe the reading and add no request to the phone.
+With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
 
 ## Output for screen readers

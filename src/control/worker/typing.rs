@@ -766,7 +766,8 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Takes in what the phone told by itself.
-    fn learn(&self, proof: &mut Proof) {
+    fn learn(&mut self, proof: &mut Proof) {
+        self.notice_first_news();
         let late = match proof.is_text {
             true => self.news_for_letters(),
             false => self.limits.news,

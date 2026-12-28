@@ -205,7 +205,7 @@ Everything else in `name` and `identifier` is passed on as the app set it. An ap
 | --- | --- | --- | --- |
 | Everything arrived, including the later data with identifiers | `true` | `[]` | Nothing. The app may have set no identifiers. |
 | A quick reading, which does not ask for identifiers | `true` | `[]` | Nothing. `not_requested` is `["identifier"]`. |
-| Identifiers were asked for and only the first data arrived | `false` | `["identifier"]` | Pass it on like this. The identifiers are waited for until 3 seconds after asking. The caller decides whether to read again. |
+| Identifiers were asked for and only the first data arrived | `false` | `["identifier"]` | Pass it on like this. Wait until the later of 3 seconds after asking and 2 seconds after the first data, at most 8 seconds after asking. The caller decides whether to read again. |
 | An element could not be decoded | `false` | `["elements"]` | As above. |
 | Only the app came and no elements | `false` | `["elements"]` | As above. Do not take it for an empty screen. |
 
