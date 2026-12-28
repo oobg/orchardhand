@@ -65,6 +65,61 @@ that computer leaves no host for this path. Network
 Extensions and Personal VPN require separate capabilities unavailable to
 a free team. Neither is required here.
 
+## Testing pairing on the iPhone's Wi-Fi interface
+
+In a separate iPhone trial, the app resolved its own
+[LocalOnly](https://developer.apple.com/documentation/dnssd/kdnsserviceinterfaceindexlocalonly)
+record but Settings showed no entry. Advertising on Wi-Fi made the entry
+appear and selecting it opened the device passcode prompt. Background time
+expired before the app saved a pairing. The [completed pairing](spec/sources-control.md#pairing-without-a-cable)
+used a separate Mac. We have not confirmed which TXT fields Settings requires.
+The adapters are separate from Runner Setup. Its existing screen check
+needs a runner and closes when the app leaves the foreground.
+
+1. For an owner-started attempt on trusted Wi-Fi, give the calling app
+   [local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+   entries. Set `NSLocalNetworkUsageDescription` to explain the temporary
+   advertisement and list `_remotepairing-pairable-host._tcp` in
+   `NSBonjourServices`. Request access in the foreground. Use system Bonjour.
+   Direct multicast on iOS requires a separate entitlement.
+2. Explain the steps and have the owner open Settings → Privacy & Security →
+   Developer Mode, then switch back to the app. Only then bind a dual-stack
+   TCP listener and pass it to [Offer](../src/pair/on_phone.rs).
+   Bridge only `serde_json::to_vec(&offer.advertisement()?)` to
+   [PairingAdvertisement](../phone-link/PairingAdvertisement.swift) in memory.
+   The same offer supplies the TXT identifier, instance, authentication tag
+   and responder identity. The [registration](https://developer.apple.com/documentation/dnssd/dnsserviceregister(_:_:_:_:_:_:_:_:_:_:_:_:))
+   uses the actual port in network byte order. Port zero is invisible to browsers.
+3. `PairingPublisher.start` picks the first usable Wi-Fi index
+   in [system preference order](https://developer.apple.com/documentation/network/nwpath/availableinterfaces).
+   The interface was `en0` in the trial. Its name can vary. There is no
+   fallback to LocalOnly or all interfaces. Keep TCP unrestricted by interface
+   so local routes can work. In `ready`, start `offer.accept` off the main
+   thread and have the owner switch straight back to Settings. Enter the
+   device passcode only in the system prompt.
+4. Keep the publisher and listener alive across the switch. On cancellation,
+   path loss, completion or [expiration](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time)
+   withdraw the service and drop the offer or cancel its future in `didStop`.
+   Record only registration, list visibility, local TCP, code requested,
+   setup finished and verification outcome. Never log the PIN or record.
+   A missing list entry precedes the device-initiated RPPairing handshake.
+   After selection the app responds as the device, displays the code privately
+   after M1, and finishes SRP and encrypted M5/M6. Store the record locally
+   in the Keychain and require Pair-Verify before reporting a connection.
+
+The publisher's two-minute deadline is an upper bound. UIKit can expire
+the [app's shared background time](https://developer.apple.com/forums/thread/85066)
+much earlier. Starting more assertions cannot extend it. On expiration,
+require a new owner action. For a longer user-started network operation,
+[continued processing](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados)
+is a separate option to evaluate. Require immediate admission, show actual
+progress and handle cancellation. It cannot guarantee time while the owner
+is entering a passcode. This experiment uses only UIKit's short extension.
+
+The phone app and its Rust bridge are not in this tree. The Rust tests use
+a simulated phone. On a Mac, `phone-link/check.sh` checks Wi-Fi selection
+and the Swift record format. Neither test exercises Settings.
+
 ## What a different app would need
 
 A target app can expose a specific [App Intent](https://developer.apple.com/documentation/appintents/creating-your-first-app-intent)
