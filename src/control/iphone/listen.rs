@@ -461,17 +461,16 @@ impl<A: Ask> Session<'_, A> {
                     self.log.listening(now);
                     now
                 });
-                let is_first = self.shown.is_none();
-                // The list may be behind after a change, also after one from just before
-                // the first list.
+                // Even the first list can still name the departing app. Only
+                // a request started after the last change settles can be trusted.
                 let calm_from = match self.changes {
                     0 => on_since,
                     _ => self.last_change + AFTER_CHANGE,
                 };
                 // Trust an uninterrupted baseline until an event or gap.
                 // A silent switch can therefore outlive a healthy heartbeat.
-                let is_due = !self.locked
-                    && (is_first || (calm_from <= now && self.log.revision().screen.is_none()));
+                let is_due =
+                    !self.locked && calm_from <= now && self.log.revision().screen.is_none();
                 // A list from an input is as good, and saves the next input a wait.
                 if listing.is_none()
                     && is_due
@@ -1164,6 +1163,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_first_list_waits_for_an_app_switch_to_settle() {
+        let mut s = start(Answers {
+            is_busy: true,
+            list: HashMap::from([
+                (1, shown("SpringBoard", HOME_SCREEN)),
+                (3, shown("Notes", NOTES)),
+            ]),
+            ..Answers::default()
+        });
+        assert_eq!(s.switched.recv().await, Some(true));
+        s.orders.send(change(4, WEB, 8)).ok().unwrap();
+        sleep(Duration::from_millis(2)).await;
+        assert!(s.listener.log.revision().provisional);
+        s.phone.0.lock().unwrap().is_busy = false;
+        // The process list still names the departing app for a second.
+        sleep(AFTER_CHANGE / 2).await;
+        s.phone.0.lock().unwrap().list = HashMap::from([
+            (1, shown("SpringBoard", HOME_SCREEN)),
+            (4, shown("Web", WEB)),
+        ]);
+        let during = s.listener.log.revision();
+        sleep(AFTER_CHANGE).await;
+        let after = s.listener.front().await;
+        sleep(Duration::from_secs(12)).await;
+        assert_eq!(s.listener.front().await, Some(app(WEB)));
+        assert_eq!(after, Some(app(WEB)));
+        assert!(during.screen.is_none());
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn before_the_first_list_even_an_unrelated_departure_can_pause_typing() {
         let mut s = start(Answers {
             is_busy: true,
@@ -1532,7 +1563,9 @@ mod tests {
         let odd = dtx::call(70, CHANGED, "something else", false);
         assert!(matches!(s.hear(Do::Say(odd)).await, Front::Unclear(_)));
         assert_eq!(s.listener.front().await, None);
-        sleep(BEAT * 2).await;
+        sleep(AFTER_CHANGE / 2).await;
+        assert!(matches!(s.front(), Front::Unclear(_)));
+        sleep(AFTER_CHANGE).await;
         assert_eq!(s.front(), app(NOTES));
     }
 

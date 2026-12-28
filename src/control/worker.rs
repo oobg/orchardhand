@@ -112,6 +112,21 @@ enum Act {
     Focus,
 }
 
+/// Only a freshly checked control can be tapped in the notification strip.
+#[derive(Clone, Copy)]
+enum TapPoint {
+    Direct(Point),
+    Checked(Point),
+}
+
+impl TapPoint {
+    fn point(self) -> Point {
+        match self {
+            Self::Direct(point) | Self::Checked(point) => point,
+        }
+    }
+}
+
 /// How closely to look at the screen after an input.
 #[derive(Clone, Copy, PartialEq)]
 enum After {
@@ -3016,7 +3031,18 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path).await
+        self.follow_path(expect, &path, false).await
+    }
+
+    async fn send_tap(
+        &mut self,
+        expect: &Expect,
+        aim: TapPoint,
+        hold: Duration,
+    ) -> Result<(), Reason> {
+        let top_tap = matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE);
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], top_tap)
+            .await
     }
 
     fn check_down(
@@ -3024,6 +3050,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         before: Option<&super::FrontRevision>,
         legacy: Option<&(Fronts, Option<Instant>)>,
+        top_tap: bool,
     ) -> Result<(), Reason> {
         // Permission can return after this request has expired.
         self.go_on()?;
@@ -3031,6 +3058,11 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
+        // A banner may be absent from the tree. Monitoring can start while
+        // arming or asking permission, even with no reusable app snapshot.
+        if top_tap && latest.as_ref().is_some_and(|revision| revision.tracks_app) {
+            return Err(Reason::OffLimits);
+        }
         let continuous = match (before, &latest) {
             (Some(old), Some(now)) => {
                 old.source == now.source
@@ -3078,6 +3110,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
+        top_tap: bool,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -3097,7 +3130,7 @@ impl<C: Connect> Worker<C> {
             self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
         }
         self.permitted()?;
-        self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+        self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
 
         // select! may yield before polling either branch. Renew the permit only
         // if that actually happened, never when an in-flight touch wakes up.
@@ -3110,7 +3143,7 @@ impl<C: Connect> Worker<C> {
                 self.go_on()?;
                 self.has_permit()?;
             }
-            self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+            self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
             self.goes_out()?;
             if self.device.is_none() {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));
@@ -3226,13 +3259,16 @@ impl<C: Connect> Worker<C> {
                     Some(found) => found,
                     None => self.locate(selector).await?,
                 };
-                (target_point(&screen, mark)?, Some(screen))
+                (
+                    TapPoint::Checked(target_point(&screen, mark)?),
+                    Some(screen),
+                )
             }
             Target::Point(point) => {
                 if self.requires_direct() && point.y() < super::TOP_EDGE {
                     return Err(Reason::OffLimits);
                 }
-                (*point, self.read_screen().await.ok())
+                (TapPoint::Direct(*point), self.read_screen().await.ok())
             }
         };
         if before.as_ref().is_some_and(Screen::is_landscape) {
@@ -3295,7 +3331,13 @@ impl<C: Connect> Worker<C> {
                 self.basis = Some(Basis::Tree);
                 let last_button = self.last_button.clone();
                 let report = self
-                    .press_at(&expect, point, tap.press, None, after_tap(tap.wait))
+                    .press_at(
+                        &expect,
+                        TapPoint::Direct(point),
+                        tap.press,
+                        None,
+                        after_tap(tap.wait),
+                    )
                     .await?;
                 self.last_button = last_button;
                 return Ok(report);
@@ -3418,7 +3460,12 @@ impl<C: Connect> Worker<C> {
                 } else {
                     None
                 };
-                let result = self.press_at(&expect, point, tap.press, None, after).await;
+                let aim = if self.trust_events {
+                    TapPoint::Direct(point)
+                } else {
+                    TapPoint::Checked(point)
+                };
+                let result = self.press_at(&expect, aim, tap.press, None, after).await;
                 self.button = candidate;
                 if matches!(&result, Ok(report) if report.outcome == Outcome::Sent
                     && report.reason.is_none() && report.front_changed != Some(true))
@@ -3716,34 +3763,23 @@ impl<C: Connect> Worker<C> {
     async fn press_at(
         &mut self,
         expect: &Expect,
-        point: Point,
+        aim: TapPoint,
         press: Press,
         before: Option<&Screen>,
         after: After,
     ) -> Result<Report, Reason> {
-        // A banner can be absent from the AX tree. Never send a fast tap
-        // into the system strip, including a learned coordinate. An explicit
-        // screen comparison still checks real app navigation controls.
-        if self.prepared_view.is_some() && point.y() < super::TOP_EDGE {
-            return Err(Reason::OffLimits);
-        }
         if let Some(track) = &self.track {
-            track.begin(Some(expect), Some(point));
+            track.begin(Some(expect), Some(aim.point()));
         }
         let watched = self.watch(before);
-        match press {
-            Press::Once => {
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?
-            }
-            Press::Long(time) => self.gesture(expect, &[(point, time)]).await?,
-            Press::Twice => {
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?;
-                self.may_tap_again(expect, &watched).await?;
-                self.gesture(expect, &[(point, self.limits.tap_hold)])
-                    .await?;
-            }
+        let hold = match press {
+            Press::Long(time) => time,
+            Press::Once | Press::Twice => self.limits.tap_hold,
+        };
+        self.send_tap(expect, aim, hold).await?;
+        if press == Press::Twice {
+            self.may_tap_again(expect, &watched).await?;
+            self.send_tap(expect, aim, hold).await?;
         }
         let mut report = if matches!(after, After::Nothing | After::Change) {
             self.follow_alone(watched, after).await?
@@ -3930,7 +3966,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path).await?;
+        self.follow_path(&expect, &path, false).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

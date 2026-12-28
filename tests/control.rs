@@ -8356,6 +8356,62 @@ async fn monitored_taps_stay_fast_until_a_change_or_takeover() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fast_home_tap_keeps_out_of_the_top_strip() {
+    let (phone, control, how) = monitored_phone(false).await;
+    switch_to(&phone, Front::Home);
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    tree_of(&mut at(&phone)).elements[0].frame = Some([20.0, 30.0, 44.0, 36.0]);
+    let tap = TapRead {
+        expect: Some(Expect::Home),
+        how,
+        ..reading()
+    };
+    let report = control.tap_read(tap, first).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_tap_after_invalidation_keeps_out_of_the_top_strip() {
+    let (phone, control, how) = monitored_phone(false).await;
+    at(&phone).heard.as_ref().unwrap().log.changed(true);
+    tree_of(&mut at(&phone)).elements[0].frame = Some([20.0, 30.0, 44.0, 36.0]);
+    let report = control.tap_read(TapRead { how, ..reading() }, first).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_point_tap_checks_the_top_strip_when_monitoring_starts_during_arming() {
+    let phone = phone();
+    telling(&phone);
+    at(&phone)
+        .at_arm
+        .push_back(|p| p.heard.as_ref().unwrap().log.reconciled());
+    let control = start(&phone);
+    let point = Point::new(0.1, 0.06).unwrap();
+    let report = control.tap(tap_on(Target::Point(point))).await;
+    assert_eq!(report.reason, Some(Reason::OffLimits));
+    assert!(at(&phone).events.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitored_batch_checks_the_top_strip_even_with_one_check_per_tap() {
+    for covered in [None, Some(false)] {
+        let (phone, control, _) = monitored_phone(false).await;
+        let mut batch = many_points(&phone, &control, 2).await;
+        at(&phone).covered = covered;
+        batch.steps[0] = Step::Tap {
+            target: Target::Point(Point::new(0.1, 0.06).unwrap()),
+            press: Press::Once,
+        };
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::OffLimits));
+        assert!(at(&phone).events.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn monitored_taps_keep_out_of_the_top_strip_but_allow_checked_navigation() {
     for y in [0.079, 0.08] {
         let (phone, control, how) = monitored_phone(true).await;
