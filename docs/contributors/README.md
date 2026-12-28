@@ -9,7 +9,10 @@ cargo test --locked
 python3 scripts/check-docs.py
 ```
 
-No test needs an iPhone. They use a pretend one. CI runs the same commands on Linux, Windows and macOS. For a draft pull request it only uses Linux, and does the rest once the draft is marked as ready.
+No test needs an iPhone. They use a pretend one. Every pull request gets a link check, including drafts.
+When a pull request is ready for review, changes to ohand run the Rust checks on Linux. On `main`, those changes
+run tests and release builds on Linux, Windows and macOS. Documentation and artwork changes skip builds unless the files are embedded in the code or tests.
+The Runner Setup app and the test host each build only when their own files change.
 
 `build.rs` gives every build a version from the content of `src` and `Cargo.lock`, so there is no number to raise. A
 command from another build waits until the background process has done its request, and then replaces it. If you use two

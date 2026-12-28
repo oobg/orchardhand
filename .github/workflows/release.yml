@@ -1,19 +1,19 @@
-# Builds ohand for every system. A tag such as v0.1.0 also makes a DRAFT release
-# with the files. A person looks at it and publishes it.
+# Only a tag such as v0.1.0 builds the packages and makes a DRAFT release.
+# A person looks at it and publishes it.
 name: Release
 
 on:
   push:
     tags: ["v*"]
-  # Only builds, to see that a release would work. Not for a draft.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/release.yml
-      # A new dependency needs its license text.
       - Cargo.toml
-      - scripts/install.*
+      - Cargo.lock
+      - LICENSES/**
       - scripts/licenses.py
+      - '!**/*.md'
 
 permissions:
   contents: read
@@ -23,8 +23,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # cargo tree and cargo metadata read sources without building any packages.
+  licenses:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the licenses for every release target
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin \
+              x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            echo "$target"
+            python3 scripts/licenses.py "$target" > /dev/null
+          done
+
   build:
-    if: ${{ !github.event.pull_request.draft }}
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +65,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare the tag with the version
-        if: github.event_name == 'push'
         run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Nothing from a cache, because other runs can write to it.

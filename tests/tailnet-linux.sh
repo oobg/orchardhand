@@ -52,7 +52,8 @@ call() {
 }
 code() { call -o /dev/null -w '%{http_code}' "$@" || true; }
 
-call | grep -q '"outcome":"sent"' || fail "a tailnet request did not work"
+# Read the whole response so pipefail cannot mistake an early grep exit for a failed call.
+call | grep '"outcome":"sent"' > /dev/null || fail "a tailnet request did not work"
 [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$url")" = 401 ] || fail "let someone in without a login"
 [ "$(code -H 'Host: evil.example')" = 403 ] || fail "accepted a wrong Host"
 [ "$(code -H 'Origin: http://evil.example')" = 403 ] || fail "accepted a wrong Origin"
@@ -60,12 +61,12 @@ for other in 127.0.0.1 10.77.0.1; do
   if curl -sk -m 5 -o /dev/null "https://$other:$port/mcp"; then fail "answers on $other"; fi
 done
 
-"$ohand" take | grep -q "nothing is held down" || fail "taking control was not confirmed"
-call | grep -q '"outcome":"not_sent","reason":"taken_over"' || fail "worked while the owner had control"
+"$ohand" take | grep "nothing is held down" > /dev/null || fail "taking control was not confirmed"
+call | grep '"outcome":"not_sent","reason":"taken_over"' > /dev/null || fail "worked while the owner had control"
 "$ohand" give
 "$ohand" disconnect --all
 [ "$(code)" = 401 ] || fail "worked after disconnecting"
-"$ohand" activity | grep -q 'iphone_open_app  sent' || fail "the activity log is wrong"
+"$ohand" activity | grep 'iphone_open_app  sent' > /dev/null || fail "the activity log is wrong"
 if grep -qF "$token" "$log" "$OHAND_STATE_DIR"/*; then fail "a token was written down"; fi
 
 # 35: connected, but the server hung up before it showed a certificate. Any other

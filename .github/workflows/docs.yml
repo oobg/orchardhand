@@ -1,6 +1,7 @@
 name: Docs
 
 on:
+  # Even a code-only change can remove a file linked from the docs.
   pull_request:
   push:
     branches: [main]
@@ -8,10 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   links:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - run: python3 scripts/check-docs.py
