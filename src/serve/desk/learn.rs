@@ -68,6 +68,10 @@ impl Tasks {
         ))
     }
 
+    pub(super) fn scope(&self, caller: &Caller, takes: u64) -> Option<u64> {
+        crate::cli::times::scope(self.folder.as_deref(), &caller.connection, takes)
+    }
+
     fn since(&self) -> Option<Since> {
         match &self.folder {
             Some(dir) => history::since(dir),

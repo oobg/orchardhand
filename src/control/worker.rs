@@ -214,6 +214,7 @@ mod batch;
 mod by_reading;
 mod checking;
 mod password;
+mod practice;
 mod quick;
 mod row;
 mod slide;
@@ -268,6 +269,7 @@ const HEARS_CANCEL: Duration = Duration::from_millis(100);
 /// phone nothing about apps was answered any more after a connection ended in the
 /// middle of it.
 struct ListingApps {
+    for_places: bool,
     began: Instant,
     task: JoinHandle<Result<Vec<App>, Fault>>,
 }
@@ -280,7 +282,11 @@ impl ListingApps {
             apps
         });
         let began = Instant::now();
-        Self { began, task }
+        Self {
+            began,
+            task,
+            for_places: false,
+        }
     }
 
     /// Waits this long for its end, and then cancels it. Nothing of it runs after this.
@@ -358,6 +364,8 @@ struct Known {
     /// All of it, and when it was begun to be read. For a swipe up or down it can be the
     /// first of two readings.
     says: Says,
+    /// Only a complete reading can stand in for the first of two checks.
+    layout: Option<u64>,
     began: Instant,
     is_quick: bool,
     /// Something was sent since. Nobody has to see that a list did not move.
@@ -463,6 +471,9 @@ pub(super) struct Worker<C: Connect> {
     /// When the apps may be asked for again.
     apps_pace: Pace,
     known_apps: KnownApps,
+    versions_at: Option<Instant>,
+    versions_tried: Option<Instant>,
+    practice: practice::Practice,
 
     /// Counts readings. A mark or ticket from another reading is never accepted.
     readings: u64,
@@ -610,6 +621,9 @@ impl<C: Connect> Worker<C> {
             apps_silent: Arc::default(),
             apps_pace: Pace::new(APPS_AGAIN, APPS_AGAIN_MOST),
             known_apps: Arc::default(),
+            versions_at: None,
+            versions_tried: None,
+            practice: practice::Practice::default(),
             readings: 0,
             captures: 0,
             shot: None,
@@ -916,6 +930,8 @@ impl<C: Connect> Worker<C> {
                     self.connection.fetch_add(1, Ordering::AcqRel);
                 }
                 self.device = Some(device);
+                self.versions_at = None;
+                self.versions_tried = None;
                 self.apps_silent.store(false, Ordering::Release);
                 self.unreadable = false;
                 self.caps_switches = None;
@@ -938,6 +954,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn forget_screen(&mut self) {
+        self.practice = practice::Practice::default();
         self.latest = None;
         self.shot = None;
         self.pending = None;
@@ -1135,6 +1152,9 @@ impl<C: Connect> Worker<C> {
         self.unread.retain(|t| !t.is_read() && !t.has_left());
         if self.doubt.swap(false, Ordering::AcqRel) || nobody_knows {
             self.distrust();
+        }
+        if job.ask.is_input() {
+            self.practice.begin(job.learning);
         }
         let was_unsure = self.look_after.is_some();
         if job.ask.is_input() && !matches!(job.ask, Ask::Key(..)) {
@@ -1406,6 +1426,9 @@ impl<C: Connect> Worker<C> {
         report.text_deleted = std::mem::take(&mut self.text_deleted);
         if report.outcome == Outcome::Unknown {
             self.distrust();
+        } else if report.outcome != Outcome::Sent || report.reason.is_some() || self.protected_seen
+        {
+            self.practice.reset_samples();
         }
         // The tap track may publish immediately, before the gate sees the step.
         self.protect_record(&mut report);
@@ -1417,6 +1440,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn distrust(&mut self) {
+        self.practice = practice::Practice::default();
         self.look_after = Some(self.readings);
         self.shot = None;
         self.outdate_screens();
@@ -2088,6 +2112,7 @@ impl<C: Connect> Worker<C> {
             matches!(s.front, Front::App(_)) && s.covered == Some(false) && !s.is_empty()
         };
         let until = Instant::now() + self.limits.settle;
+        let mut next_poll = Instant::now() + POLL;
         let mut screen = match self.read_screen().await {
             Ok(screen) => screen,
             Err(why) => {
@@ -2104,7 +2129,13 @@ impl<C: Connect> Worker<C> {
             return Some((screen, None));
         }
         while Instant::now() < until && self.still_wanted().is_ok() {
-            sleep(POLL).await;
+            // The check after a slow screen can already have taken the
+            // polling interval. Keep both samples and every coverage veto.
+            let wait = next_poll.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                self.hold(wait).await.ok()?;
+            }
+            next_poll = Instant::now() + POLL;
             let Ok(next) = self.read_screen().await else {
                 break;
             };
@@ -2621,6 +2652,7 @@ impl<C: Connect> Worker<C> {
     /// still. Not every input changes it, so not longer than `latest`.
     async fn until_drawn(&mut self, latest: Instant) -> Result<(), Reason> {
         let first = self.input_at.map(|at| at + self.soonest());
+        let calm = self.practice.calm.unwrap_or(DRAWN);
         let mut still: Option<(Scene, Instant)> = None;
         loop {
             let now = Instant::now();
@@ -2629,10 +2661,18 @@ impl<C: Connect> Worker<C> {
             });
             still = drawn.map(|scene| match still {
                 Some((before, since)) if before == scene => (scene, since),
-                _ => (scene, now),
+                // Time already spent checking the foreground counts when the
+                // live stream can date the end of this very change.
+                _ => (
+                    scene,
+                    scene
+                        .settled
+                        .filter(|at| Some(*at) >= scene.changed && *at <= now)
+                        .unwrap_or(now),
+                ),
             });
             let left = latest.saturating_duration_since(now);
-            if left.is_zero() || still.is_some_and(|(_, since)| now - since >= DRAWN) {
+            if left.is_zero() || still.is_some_and(|(_, since)| now - since >= calm) {
                 return Ok(());
             }
             self.hold(left.min(NOTICE)).await?;
@@ -2971,6 +3011,7 @@ impl<C: Connect> Worker<C> {
         self.is_settled()?;
         check_press(tap.press)?;
         self.settle_screens();
+        let mut previous = None;
         let seen = match &tap.seen {
             None => None,
             Some(id) => {
@@ -2979,6 +3020,9 @@ impl<C: Connect> Worker<C> {
                     .iter()
                     .find(|kept| kept.id == *id && kept.reader == tap.how.reader);
                 let kept = kept.ok_or(Reason::OldMark)?;
+                if !kept.is_used && kept.began.elapsed() <= READ_BEFORE {
+                    previous = kept.layout.map(|layout| (layout, kept.began));
+                }
                 Some((kept.expect()?, kept.shows.clone(), kept.is_quick))
             }
         };
@@ -2998,14 +3042,26 @@ impl<C: Connect> Worker<C> {
             }
         }
         let says = shown.tree.says();
-        let mut picked = match choose(&mut pick, &shown.tree) {
+        let mut place = if let Some(key) = pick.key
+            && act == Act::Press
+            && tap.press == Press::Once
+            && how.quick
+            && self.practice.enabled()
+            && self.versions_ready().await
+        {
+            self.practice.take(&shown.tree, key, &self.known_apps)
+        } else {
+            None
+        };
+        let hint = place.as_ref().and_then(practice::Place::hint);
+        let mut picked = match choose(&mut pick, &shown.tree, hint) {
             Ok(picked) => picked,
             Err(reason) if self.keep_out.is_empty() => return Err(reason),
             // What it says about the choice comes from the reading.
             Err(_) => {
                 let moved = self.moved(&how, shown).await?;
                 let tree = moved.tree.as_ref();
-                tree.map_or(Ok(()), |tree| choose(&mut pick, tree).map(drop))?;
+                tree.map_or(Ok(()), |tree| choose(&mut pick, tree, None).map(drop))?;
                 return Ok(moved);
             }
         };
@@ -3015,6 +3071,13 @@ impl<C: Connect> Worker<C> {
             Act::Slide(_) => false,
             Act::Focus => true,
         };
+        if is_read_twice
+            || !place
+                .as_mut()
+                .is_some_and(|p| p.target(&shown.tree, &picked))
+        {
+            place = None;
+        }
         let mut readings = 1;
         loop {
             if act == Act::Focus {
@@ -3042,8 +3105,20 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
             let is_last = readings == TAP_READINGS;
+            // Like a swipe, a tap from a recently delivered list already
+            // has a first reading. Only count it for a verified, learned
+            // button, never to relax a mandatory second read or a motion veto.
+            let from_list = readings == 1
+                && !is_read_twice
+                && hint.is_some()
+                && previous.is_some_and(|(layout, began)| {
+                    place.as_ref().is_some_and(|p| p.layout == layout)
+                        && self
+                            .scene()
+                            .is_none_or(|scene| scene.is_still && scene.last_moved() < Some(began))
+                });
             if let Some(point) = aim
-                && self.may_go(&shown, readings)
+                && self.may_go(&shown, readings + u32::from(from_list))
                 && (readings > 1 || !is_read_twice)
             {
                 self.basis = Some(Basis::Tree);
@@ -3052,7 +3127,27 @@ impl<C: Connect> Worker<C> {
                     self.gesture(&expect, &path).await?;
                     return self.aftermath(&expect, None, after).await;
                 }
-                return self.press_at(&expect, point, tap.press, None, after).await;
+                if let Some(place) = &place {
+                    self.practice.prepare(place);
+                }
+                let result = self.press_at(&expect, point, tap.press, None, after).await;
+                self.practice.calm = None;
+                if let (Some(place), Ok(report)) = (place, &result)
+                    && report.outcome == Outcome::Sent
+                    && report.reason.is_none()
+                    && report.front_changed != Some(true)
+                    && report.change != Change::Same
+                    && !self.protected_seen
+                    && self.still_wanted().is_ok()
+                    && let (Some(track), Some(lifted), Some(changes)) = (
+                        self.track.clone(),
+                        self.last_up,
+                        self.device.as_mut().and_then(Device::changes),
+                    )
+                {
+                    self.practice.finish(place, track, lifted, changes);
+                }
+                return result;
             }
             if is_last {
                 return self.moved(&how, shown).await;
@@ -3066,7 +3161,11 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
             // The same name in the same place may be a button of another dialog.
-            let now = choose(&mut pick, &shown.tree).ok();
+            // Compare again using the ordinary selector.
+            if place.as_ref().is_some_and(|p| !p.matches(&shown.tree)) {
+                place = None;
+            }
+            let now = choose(&mut pick, &shown.tree, None).ok();
             let now = now.filter(|now| shown.tree.says() == says && now.is_still(&picked));
             let Some(now) = now else {
                 return self.moved(&how, shown).await;
@@ -3154,6 +3253,9 @@ impl<C: Connect> Worker<C> {
             shows: Some(tree.shows()),
             holds: tree.holds(),
             says: tree.says(),
+            layout: (how.quick && !how.is_part && tree.complete && tree.warnings.is_empty())
+                .then(|| tree.layout())
+                .flatten(),
             began,
             is_quick: tree.is_quick(),
             is_used: false,
@@ -4190,6 +4292,52 @@ impl<C: Connect> Worker<C> {
 
     // --- Apps ---
 
+    fn remember_apps(&mut self, apps: &[App]) {
+        let mut known = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
+        if known.as_slice() != apps {
+            self.practice.reset_samples();
+            *known = Arc::new(apps.to_vec());
+        }
+        self.versions_at = Some(Instant::now());
+    }
+
+    /// Never make a tap wait for versions. Reuse the one listing task and
+    /// its backoff, even when a normal request joins it. An expired or
+    /// missing answer only costs the shortcut.
+    async fn versions_ready(&mut self) -> bool {
+        if self
+            .versions_at
+            .is_some_and(|at| at.elapsed() < APPS_AGAIN_MOST)
+        {
+            return true;
+        }
+        let finished = |listing: &mut ListingApps| listing.for_places && listing.task.is_finished();
+        if let Some(mut listing) = self.listing.take_if(finished) {
+            if let Ok(Ok(apps)) = (&mut listing.task).await
+                && listing.began.elapsed() < APPS_AGAIN_MOST
+            {
+                self.apps_pace.answered(listing.began.elapsed());
+                self.remember_apps(&apps);
+                return true;
+            }
+            self.practice.reset_samples();
+        }
+        if self.listing.is_none()
+            && (self.versions_at.is_some() || self.practice.another_button())
+            && !self.apps_pace.is_resting()
+            && self
+                .versions_tried
+                .is_none_or(|at| at.elapsed() >= APPS_AGAIN)
+            && let Some(device) = self.device.as_mut()
+        {
+            self.versions_tried = Some(Instant::now());
+            let mut listing = ListingApps::begin(device.apps(), self.apps_silent.clone());
+            listing.for_places = true;
+            self.listing = Some(listing);
+        }
+        false
+    }
+
     /// Joins a reading that is still running, so that there is never a second one.
     async fn apps(&mut self) -> Result<Vec<App>, Reason> {
         let limit = self.limits.quiet;
@@ -4235,8 +4383,9 @@ impl<C: Connect> Worker<C> {
             self.apps_pace.answered(took);
         }
         if let Ok(apps) = &apps {
-            let mut known = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
-            *known = Arc::new(apps.clone());
+            self.remember_apps(apps);
+        } else {
+            self.versions_at = None;
         }
         self.note(&apps);
         apps.map_err(Reason::Phone)
@@ -4329,6 +4478,15 @@ impl<C: Connect> Worker<C> {
             self.wait_until_still().await?;
         }
         let watched = is_under.then(|| self.watch(None));
+        let learn = !app.ready
+            && !app.restarts()
+            && app.link.is_none()
+            && !is_expected(&front, &expect)
+            && matches!(front, Front::App(_) | Front::Home)
+            && self.reached.is_none();
+        let timing = learn
+            .then(|| self.practice.opening(&app.app, &self.known_apps))
+            .flatten();
         self.has_permit()?;
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.goes_out()?;
@@ -4395,6 +4553,11 @@ impl<C: Connect> Worker<C> {
                         None => true,
                     };
                     if is_gone {
+                        if let Some(time) = timing
+                            && !self.protected_seen
+                        {
+                            self.practice.opened(time, began.elapsed());
+                        }
                         self.switcher = None;
                     }
                     Report::new(Outcome::Sent, None)
@@ -4406,7 +4569,9 @@ impl<C: Connect> Worker<C> {
                 report.opened = Some(app.app);
                 return Ok(report);
             }
-            self.hold(POLL).await?;
+            let poll = timing.map_or(POLL, practice::LaunchTime::poll);
+            self.hold(poll.min(until.saturating_duration_since(Instant::now())))
+                .await?;
         }
     }
 }
@@ -4472,8 +4637,8 @@ fn unread_to_tap(unread: Unread) -> Reason {
 }
 
 /// The element that the caller wants. An error in its code only ends this request.
-fn choose(pick: &mut Pick, tree: &Tree) -> Result<tree::Element, Reason> {
-    let id = catch_unwind(AssertUnwindSafe(|| pick(tree)))
+fn choose(pick: &mut Pick, tree: &Tree, hint: Option<usize>) -> Result<tree::Element, Reason> {
+    let id = catch_unwind(AssertUnwindSafe(|| (pick.select)(tree, hint)))
         .unwrap_or_else(|_| Err("choosing an element failed".into()))
         .map_err(Reason::NotPicked)?;
     let element = tree.elements.iter().find(|e| e.id == id).cloned();

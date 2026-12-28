@@ -8,7 +8,8 @@ com.apple.calculator  changes after a tap: 180 ms, slow 230 ms, measured 40 time
 com.apple.calculator  is still after a tap: 450 ms, slow 700 ms, measured 38 times
 ```
 
-The numbers above are made up. **No wait uses these times** ([why](#why-no-wait-uses-them)), and this was only tried with a pretend iPhone.
+The numbers above are made up. A running connection [learns from repeated inputs](#what-gets-faster) separately.
+The saved summaries describe past runs. They cannot authorize an input or shorten a safety check.
 
 After the apps come your tasks, which are [your presets](../cli.md#your-own-presets) and the runs with a name, from `ohand run --name` and `iphone_batch`:
 
@@ -53,7 +54,7 @@ kind of time, three numbers: how many were measured, the middle one and a slow o
 - At most 100 apps. The one that was not used for the longest time goes first.
 - The numbers are estimates that move with each new time, so no single time is kept. The slow one rises at once and falls slowly.
 - The file is for one iPhone. Saving another one, or another address, with `ohand use` or `ohand setup` deletes it.
-- The version of the app is not stored, because `ohand` does not read it yet. After an update the numbers follow slowly.
+- The file has no app versions. After an update the numbers follow slowly. The live connection checks versions separately.
 
 A second file, `task-times.json`, has the times of the tasks:
 
@@ -72,10 +73,41 @@ while the server runs. Agents have no tool to read the times.
 If a file cannot be deleted, neither of the two saves another iPhone, and they say why. Otherwise the times of one iPhone
 would count for the other.
 
-## Why no wait uses them
+## What gets faster
 
-The plan was to end the waits after a tap sooner. **It was measured and not built.** With an iPhone 13 Pro Max, ten taps on a
-button in Calculator with a picture of the result, in a debug build:
+On one connection, ordinary taps by name and picks from a list can get faster without saving a preset. After two
+successful single taps with a change seen in the screen stream, the next matching request tries the button's index
+in a **new quick reading**. The button must still have the requested name, be unique, enabled and in the same
+layout on the same size screen. A mismatch discards the hint and runs the usual lookup on that reading. A refusal,
+a lost tap or an unknown result cannot teach a shortcut or trigger a second press.
+
+- After the first named tap, a later tap can start a background check for app versions if needed. A successful
+  lookup lasts five minutes. Until it has a current list, it uses the ordinary route. A changed list clears the hints.
+  Some system apps have no version in the list. Their hints last only on this connection and still require the same screen.
+- For a learned button the wait for a still screen can fall from 300 ms to 150 ms. It follows the slower observed
+  change time with a margin. It only starts after the actual change and a still screen. The full second for late
+  changes and the retry of a stale result still apply. After repeated successful launches, the first checks for
+  arrival can be closer together. The deadline stays the same.
+- A complete quick reading delivered to the same reader in the last ten seconds can count as the first of two
+  matching readings for a learned button if there was no input or observed movement. The last reading is always new.
+  Mandatory repeat checks for risky buttons, the app in front, orientation, overlap, notification cover and the
+  owner's permission still apply. The owner still has to approve a saved routine.
+- Memory is limited to 64 button hints and 64 launch estimates. It uses per-process comparisons, indexes and times.
+  It saves no new file, screen, message, label or typed text. A different caller, handover or reconnect starts over.
+  `ohand forget` and clearing history invalidate earlier hints on the next input. Turning off statistics or history
+  also disables learning.
+
+### How to measure it
+
+Run `cargo test --locked --lib -- practice::tests tree::service::tests --nocapture` for repeatable tests with a
+pretend iPhone and a simulated clock. On Windows, a named tap through `Wait::Drawn` took 604 ms before learning
+and 464 ms afterwards with a 140 ms change and 80 ms settling time. Three readings on a reusable service paid
+one simulated 100 ms connection setup. These timings exclude a caller's subsequent read or screenshot.
+Real iPhone timings and comparison with VoiceOver still need measurement.
+
+### Earlier measurements on an iPhone
+
+On an iPhone 13 Pro Max, ten taps on a button in Calculator with a picture of the result, in a debug build:
 
 - The fixed second before the picture counts cost nothing in any of them. The picture alone took 2.6 to 2.9 seconds, so the second
   had passed.

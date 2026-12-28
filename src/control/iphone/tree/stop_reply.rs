@@ -26,7 +26,13 @@ async fn exchange(bytes: &[u8]) -> End {
         let reader = async move {
             let mut sent = Vec::new();
             let mut stream = tokio::io::join(input, &mut sent);
-            let end = stop(&mut stream, &mut Inbox::default(), Instant::now() + END).await;
+            let end = stop(
+                &mut stream,
+                &mut Inbox::default(),
+                Instant::now() + END,
+                LAST_CALL,
+            )
+            .await;
             drop(stream);
             assert!(sent == dtx::call(LAST_CALL, START, false, true));
             end
@@ -128,7 +134,11 @@ async fn a_close_alone_is_not_a_reply() {
     }
     let (mut ours, _peer) = tokio::io::duplex(4096);
     let until = Instant::now() + END;
-    let end = timeout_at(until, stop(&mut ours, &mut Inbox::default(), until)).await;
+    let end = timeout_at(
+        until,
+        stop(&mut ours, &mut Inbox::default(), until, LAST_CALL),
+    )
+    .await;
     assert!(end.is_err());
 }
 
@@ -194,7 +204,13 @@ async fn losing_the_connection_during_a_reply_leaves_it_unconfirmed() {
         (&split[..], End::Confirmed),
     ] {
         let mut stream = tokio::io::join(bytes.chain(Reset), tokio::io::sink());
-        let end = stop(&mut stream, &mut Inbox::default(), Instant::now() + END).await;
+        let end = stop(
+            &mut stream,
+            &mut Inbox::default(),
+            Instant::now() + END,
+            LAST_CALL,
+        )
+        .await;
         assert_eq!(end, expected);
     }
 }
@@ -250,7 +266,7 @@ async fn the_stop_reply_must_be_observed_before_the_deadline() {
             let (mut stream, mut peer) = tokio::io::duplex(8192);
             peer.write_all(&screen).await.unwrap();
             let (mut caller, _answer) = oneshot::channel();
-            let mut reading = Box::pin(session(&mut stream, &mut caller, true));
+            let mut reading = Box::pin(session(&mut stream, &mut caller, true, LAST_CALL));
             let start = Instant::now();
             assert!(futures_util::poll!(reading.as_mut()).is_pending());
             let mut inbox = Inbox::default();
@@ -264,7 +280,7 @@ async fn the_stop_reply_must_be_observed_before_the_deadline() {
             tokio::time::advance(pause).await;
             peer.write_all(rest).await.unwrap();
             assert_eq!(start.elapsed(), pause);
-            let (tree, end) = reading.await;
+            let (tree, end, _) = reading.await;
             assert!(tree.is_ok());
             outcomes.push(end);
             drop(stream);
@@ -284,7 +300,12 @@ async fn no_notification_write_after_the_stop_deadline() {
     let mut sent = Vec::new();
     let mut stream = tokio::io::join(input, &mut sent);
     let mut inbox = Inbox::default();
-    let mut waiting = Box::pin(stop(&mut stream, &mut inbox, Instant::now() + END));
+    let mut waiting = Box::pin(stop(
+        &mut stream,
+        &mut inbox,
+        Instant::now() + END,
+        LAST_CALL,
+    ));
     assert!(futures_util::poll!(waiting.as_mut()).is_pending());
     tokio::time::advance(END).await;
     peer.write_all(&dtx::call(5, SCREEN, true, true))
@@ -310,11 +331,11 @@ async fn a_blocked_stop_write_can_only_report_a_hangup_before_the_deadline() {
         let (out, peer) = tokio::io::duplex(hello.len() + start.len());
         let mut stream = tokio::io::join(&screen[..], out);
         let (mut caller, _answer) = oneshot::channel();
-        let mut reading = Box::pin(session(&mut stream, &mut caller, true));
+        let mut reading = Box::pin(session(&mut stream, &mut caller, true, LAST_CALL));
         assert!(futures_util::poll!(reading.as_mut()).is_pending());
         tokio::time::advance(pause).await;
         drop(peer);
-        let (tree, end) = reading.await;
+        let (tree, end, _) = reading.await;
         assert!(tree.is_ok());
         outcomes.push(end);
     }

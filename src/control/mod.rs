@@ -1238,7 +1238,21 @@ pub enum Unpicked {
 
 /// Reject inconsistent samples before ordinary stabilization can discard one.
 pub(crate) type CheckPair = Box<dyn Fn(&Tree, &Tree) -> bool + Send + Sync>;
-type Pick = Box<dyn FnMut(&Tree) -> Result<String, String> + Send>;
+type Select = dyn FnMut(&Tree, Option<usize>) -> Result<String, String> + Send;
+
+struct Pick {
+    key: Option<u64>,
+    select: Box<Select>,
+}
+
+impl Pick {
+    fn new(mut pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static) -> Self {
+        Self {
+            key: None,
+            select: Box::new(move |tree, _| pick(tree)),
+        }
+    }
+}
 type MayStart = Box<dyn FnMut(&Tree, Point) -> bool + Send>;
 
 /// For [`Control::tap_row`].
@@ -1995,6 +2009,7 @@ type Avoid = Box<dyn Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send 
 
 struct Job {
     ask: Ask,
+    learning: Option<u64>,
     /// Counted before enqueueing, while the worker may still be on another call.
     connection: u64,
     /// From [`Control::asking_first`].
@@ -2116,6 +2131,7 @@ const AT_HOME: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct Control {
+    learning: Option<u64>,
     jobs: mpsc::Sender<Job>,
     connection: Arc<AtomicU64>,
     link: watch::Receiver<Link>,
@@ -2152,6 +2168,7 @@ impl Control {
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
+            learning: None,
             jobs,
             connection,
             link,
@@ -2437,6 +2454,13 @@ impl Control {
         }
     }
 
+    /// Only inputs from the same caller and the same period of recording can
+    /// benefit from each other. No learning on unrestricted library handles.
+    pub(crate) fn learning(mut self, scope: Option<u64>) -> Self {
+        self.learning = scope;
+        self
+    }
+
     pub async fn open(&self, app: Launch) -> Report {
         self.input(|tx| Ask::Open(app, tx)).await
     }
@@ -2500,8 +2524,27 @@ impl Control {
         tap: TapRead,
         pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     ) -> Report {
+        self.tap_chosen(tap, Pick::new(pick)).await
+    }
+
+    pub(crate) async fn tap_with_hint(
+        &self,
+        tap: TapRead,
+        key: Option<u64>,
+        select: impl FnMut(&Tree, Option<usize>) -> Result<String, String> + Send + 'static,
+    ) -> Report {
+        self.tap_chosen(
+            tap,
+            Pick {
+                key,
+                select: Box::new(select),
+            },
+        )
+        .await
+    }
+
+    async fn tap_chosen(&self, tap: TapRead, pick: Pick) -> Report {
         let track = Track::queue(&self.hub, EventKind::Tap, tap.expect.as_ref(), None);
-        let pick = Box::new(pick);
         let mut report = self
             .input(|tx| Ask::TapRead(tap, pick, track.clone(), tx))
             .await;
@@ -2518,7 +2561,7 @@ impl Control {
         tap: TapRead,
         pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     ) -> Report {
-        let pick = Box::new(pick);
+        let pick = Pick::new(pick);
         self.input(|tx| Ask::FocusRead(tap, pick, tx)).await
     }
 
@@ -2529,7 +2572,7 @@ impl Control {
         slide: SlideRead,
         pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     ) -> Report {
-        let pick = Box::new(pick);
+        let pick = Pick::new(pick);
         self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
     }
 
@@ -2727,6 +2770,7 @@ impl Control {
         let _leave = Leave(turn.clone());
         let (tx, mut rx) = oneshot::channel();
         let job = Job {
+            learning: self.learning,
             connection: self.connection.load(Ordering::Acquire),
             ask: make(tx),
             keep_out: self.keep_out.clone(),

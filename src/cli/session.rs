@@ -356,7 +356,13 @@ impl Session {
             let still = still_permitted(&rules, before.as_ref(), &uses);
             still.map(|_| ()).map_err(|why| why.message)
         };
-        self.control.asking_first(may_begin)
+        self.control
+            .asking_first(may_begin)
+            .learning(super::times::scope(
+                Some(self.rules.folder()),
+                READER,
+                self.pauses.unwrap_or_default(),
+            ))
     }
 
     pub(super) fn screen_memory(&self) -> Memory {
@@ -1841,10 +1847,10 @@ impl Session {
             press,
             wait: wait_of(wait, show),
         };
-        let (mut pick, unclear) = elements::picker(wanted);
+        let (key, pick, unclear) = elements::with_hint(wanted);
         let (steps, app) = (self.steps.clone(), name_of(&front));
-        let pick = move |tree: &Tree| {
-            let picked = pick(tree)?;
+        let pick = move |tree: &Tree, hint| {
+            let picked = pick.choose(tree, hint)?;
             let named = elements::named(tree, &picked);
             steps.note(|trail| trail.aims(app.clone(), named));
             Ok(picked)
@@ -1852,12 +1858,12 @@ impl Session {
         let seen = self.seen.take();
         let control = self.asking();
         let mut done = timer
-            .time("input", self.watched(control.tap_read(tap, pick)))
+            .time("input", self.watched(control.tap_with_hint(tap, key, pick)))
             .await;
         self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.
         let is_unclear = matches!(done.0.reason, Some(Reason::NotPicked(_)));
-        let why = unclear().filter(|_| is_unclear && done.1.is_none());
+        let why = unclear.take().filter(|_| is_unclear && done.1.is_none());
         let changed = self.changed(&mut done).await?;
         if let Some(why) = &why {
             self.still_permitted()?;

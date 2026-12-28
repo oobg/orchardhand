@@ -1563,6 +1563,26 @@ impl Tree {
         Says(self.elements.iter().map(|e| e.says).collect())
     }
 
+    /// A process-local comparison of the screen, including its geometry.
+    /// No elements, identifiers, field values or labels leave the reading.
+    pub(super) fn layout(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        if self.screen.orientation != Some(Orientation::Portrait) {
+            return None;
+        }
+        let mut state = KEY.build_hasher();
+        self.screen.width?.to_bits().hash(&mut state);
+        self.screen.height?.to_bits().hash(&mut state);
+        for e in &self.elements {
+            let frame = e
+                .frame
+                .map(|f| [f.x, f.y, f.width, f.height].map(f64::to_bits));
+            let tap = e.tap.map(|p| [p.x, p.y].map(f64::to_bits));
+            (e.says, e.enabled, e.focused, frame, tap).hash(&mut state);
+        }
+        Some(state.finish())
+    }
+
     /// The same for what callers get, so that no answer depends on the rest.
     pub(super) fn shows(&self) -> Says {
         let shows = |e: &Element| {

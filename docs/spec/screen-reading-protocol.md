@@ -39,7 +39,7 @@ The service is named `com.apple.accessibility.axAuditDaemon.remoteAXService`. It
 | 4 | Send `clientNeedsAccessibility:` with true. |
 | 5 | Decode the data every time `processDataFromRemoteDevice:` arrives (section 1.2). Stop at the first screen data if identifiers are not needed, or at the data with identifiers if they are. If the data with identifiers does not arrive in time, clean up with step 6 and **only read again** (section 1.6). |
 | 6 | Send `clientNeedsAccessibility:` with false and wait (section 1.5). |
-| 7 | To read again, repeat from step 2 in the same tunnel. |
+| 7 | For another reading on a new connection, repeat from step 2 in the same tunnel. For a confirmed idle connection, see section 1.5. |
 
 Reading worked in this order. [D3] Steps 3 and 4 were sent with "reply needed" 0, step 6 with 1. All use channel 0, and the arguments are made as archived objects only, without the wrapping of section 4.3.
 
@@ -145,10 +145,14 @@ The tests waited up to 8 seconds for the first data. We chose this value. It is 
 
 1. Send false however it ends: success, failure, timeout or interruption.
 2. Wait until a reply comes or the device closes the connection. A one-second timeout was reported. [P1]
-3. Then close the service connection. The tunnel can stay in use.
+3. Discard the connection unless the exact stop reply arrived and there is no pending data. The tunnel can stay in use.
 4. If this could not be confirmed, do not read again and tell the user.
 
-After false is sent, the device closes the service connection. The same service connection could not be used to read again, but opening only the service again worked. [D3]
+On the iPhone we tried, sending false closed the service connection. Opening only the service again worked. [D3]
+
+**Connection reuse has only been tested with a pretend iPhone.** Each tunnel can keep one idle connection for 30 seconds. An intact reply to the current stop on channel zero must arrive within one second. If the socket stays open and empty, the next authorized reading sends a new start with a new call number. A late byte or an unfinished message disqualifies that socket. If the phone closes it, the host can open a replacement during the idle period. Opening the socket does not ask for any screen data.
+
+A hangup only counts as a stop when the tunnel is still alive and no partial stop reply is pending. A failed warm reading can try once on a fresh connection after a confirmed stop or such a hangup. No input is repeated. An unconfirmed stop still blocks later readings on that tunnel. Cancellation still runs the stop exchange.
 
 ### 1.6 Errors and limits
 

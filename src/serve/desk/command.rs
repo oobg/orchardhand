@@ -98,7 +98,7 @@ pub(super) enum Reply {
     Done(Box<Told>),
     /// Waiting for the iPhone must not hold up anyone else, so that happens outside
     /// the queue.
-    NotConnected(Control),
+    NotConnected(Box<Control>),
 }
 
 pub(super) struct Ask {
@@ -348,7 +348,7 @@ impl Desk {
             };
             let control = match answer {
                 Ok(Reply::Done(answer)) => return *answer,
-                Ok(Reply::NotConnected(control)) => control,
+                Ok(Reply::NotConnected(control)) => *control,
                 Err(_) => {
                     let why = "the server stopped while working on this";
                     let answer = interrupted(request, Why::new(Code::Stopped, why));
@@ -544,7 +544,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         }
         let control = self.control();
         if !is_connected(&control) {
-            let _ = ask.reply.send(Reply::NotConnected(control));
+            let _ = ask.reply.send(Reply::NotConnected(Box::new(control)));
             return;
         }
         let Some(session) = self.session.as_mut() else {

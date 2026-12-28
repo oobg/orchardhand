@@ -250,6 +250,7 @@ pub struct IPhone {
     /// Apart from the rest, because reading the list of apps is not cut off.
     apps: Arc<Mutex<Option<AppServiceClient<Socket>>>>,
     turns: tree::Turns,
+    accessibility: tree::Service,
     // Services stay open between calls. Each is taken out while in use, so one
     // that was interrupted halfway is never used again.
     images: Option<ScreenCaptureServiceClient<Socket>>,
@@ -331,6 +332,7 @@ impl IPhone {
             questions: OneByOne::new(questions, Pace::new(LIST_AGAIN, LIST_AGAIN_MOST)),
             power: Arc::default(),
             turns,
+            accessibility: tree::Service::default(),
             apps: Arc::default(),
             images: None,
             touches: None,
@@ -1217,7 +1219,9 @@ impl Device for IPhone {
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         match self.rsd.services.get(tree::SERVICE) {
             Some(service) => {
-                let reading = tree::read(&self.adapter, service.port, &self.turns, quick);
+                let reading =
+                    self.accessibility
+                        .read(&self.adapter, service.port, &self.turns, quick);
                 let turned = orientation(self.adapter.clone(), self.rsd.clone(), None);
                 Box::pin(async move {
                     let (tree, orientation) = tokio::join!(reading, turned);
@@ -1233,6 +1237,7 @@ impl Device for IPhone {
     }
 
     async fn clear(&mut self) {
+        self.accessibility = tree::Service::default();
         self.end_events().await;
         (self.touches, self.buttons, self.images) = (None, None, None);
         let (stream, listener) = (self.stream.take(), self.listener.take());

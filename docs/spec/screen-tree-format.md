@@ -215,7 +215,7 @@ The first data also has names and positions, so elements of an incomplete screen
 
 | Value | Meaning |
 | --- | --- |
-| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete and processed before the three-second deadline. A new connection is needed to read again. |
+| `cleanup_unconfirmed` | The reader could not confirm that the reading ended. A stop reply must be complete and processed before the one-second deadline. A new connection is needed to read again. |
 | `changing_parts_left_out` | Only with apps to keep out of. The screen kept changing, so only what two readings in a row had in common is there |
 
 If `ohand` cannot confirm that a field or keyboard reading ended, it stops before the next tap or key.
