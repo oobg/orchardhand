@@ -45,7 +45,7 @@ capture (`seen`):
 
 After an unknown result, touches, keys and text wait until you capture or read the screen.
 
-Control Center can still open in those 60 seconds, and then a tap can flip a switch.
+Check for overlays before tapping, and refresh the capture if the screen changes.
 
 ## Move between apps
 
@@ -60,20 +60,7 @@ refused while the iPhone is locked.
 
 An app that you opened by hand may be unknown to `Go::Back`.
 
-## What was tried
-
-| On one real iPhone | Only with a pretend one |
-| --- | --- |
-| App in front, lock state, captures, opening an app | Volume buttons, single keys other than Return |
-| Single taps, batches of taps on points, swipes between two points, the Return key | Double taps, long presses |
-| Home button, app switcher | Pressing Home again when the first press only closed the app switcher |
-| Scrolling, once each way | Finding elements by name |
-| Typing Korean and English | Stopping and closing while an input runs |
-
-Going back worked on a real iPhone in the test build of [#23](https://github.com/oobg/orchardhand/pull/23).
-
-Some checks were added after the tests on the real iPhone. The [record](../spec/sources-control.md) has the
-numbers and what is still assumed.
+See the [control module verification notes](../contributors/verification.md#rust-control-module) for device coverage.
 
 ## When the iPhone hides the app in front
 

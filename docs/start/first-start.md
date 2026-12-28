@@ -1,104 +1,58 @@
 # First start
 
-From nothing to an AI agent that uses your iPhone. This page has only the steps. It has no pictures and no tables, so you
-can also listen to it.
+Run `ohand` on a computer with macOS, Windows or Linux. This host stays on while you use the iPhone remotely.
+A free Apple ID is enough. The standard setup uses Tailscale and the iPhone's built-in developer services.
 
-Before you begin, you need:
+## 1. Prepare the host and iPhone
 
-- An iPhone with iOS 27 or later, but not of the iPhone 18 family yet, and a computer with macOS, Windows or Linux.
-- [Tailscale](https://tailscale.com) on both, with the same account.
-- The same Wi-Fi for both, once.
-- Only for step 3 and later, an AI agent that can run commands. Let it run on another computer, or as another user of this one.
-  [Why](../safety.md)
-- If the agent runs on another computer, that computer in the same Tailscale network. For one in the cloud, follow way 1 of [Use a
-  cloud agent](../guides/cloud-agent.md) first.
+- Use an iPhone running iOS 27 or later. The iPhone 18 family is not supported yet.
+- Sign in to [Tailscale](https://tailscale.com) on both devices and join the same trusted Wi-Fi for pairing.
+- [Install `ohand`](install.md#install) on the host. The first interactive installation starts setup automatically.
 
-You can [check the iPhone from this computer](../reference/status.md#before-inviting-an-agent) before signing in to
-an AI service or sharing anything with an agent. Connecting can [download developer files and ask Apple for a
-signature](../reference/status.md#what-the-computer-requests) before you agree to a tap.
+For spoken instructions, see [Set up with VoiceOver](without-looking.md).
 
-## 1. Install `ohand`
+## 2. Pair your iPhone
 
-There are no downloads yet, so this builds it. [What the build needs](install.md#what-you-need)
-
-```sh
-git clone https://github.com/oobg/orchardhand
-cd orchardhand
-scripts/install.sh
-```
-
-On Windows, the last line is this one. It lets only this script run, and changes no setting:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-```
-
-## 2. Do what the setup says
-
-It begins by itself after the installation, in English or Korean. You can also start it yourself, at any time:
+To start or resume setup, run this on the host.
 
 ```sh
 ohand setup
 ```
 
-The first time, it asks whether you listen to the screen, for example with a screen reader. If not, only press Return.
-It says one thing at a time, and notices when you have done it. Press Return to hear it again. For a new iPhone, it asks for
-these:
+The first prompt asks if you use a screen reader. Type `y` for yes or press Return for no.
+Setup displays instructions in English or Korean. Press Return to repeat the current instruction.
 
-1. On the iPhone, open Settings > Privacy & Security > Developer Mode, and turn it on if it is off. The iPhone restarts.
-2. On the same page, choose **Pair with orchardhand**, and confirm.
-3. If the iPhone asks for its passcode, type it on the iPhone. `ohand` never asks for it.
-4. Type the six digits from the computer on the iPhone.
+1. Open **Settings → Privacy & Security → Developer Mode** on the iPhone. Turn it on if needed,
+   restart and confirm. If the switch is missing, [connect a cable once](connect.md#1-turn-on-developer-mode).
+2. On the Developer Mode page, choose **Pair with orchardhand** and confirm.
+3. Enter your passcode if asked, then the six digits shown on the host. Enter both **only on the iPhone**.
+4. Keep the phone unlocked while setup connects. The host may [download developer files and request a signature](../reference/status.md#what-the-computer-requests).
 
-If you stop halfway, run `ohand setup` again. It goes on from there.
+**To use the terminal on your own**, press Control-C when setup offers to invite an agent.
+Try the [first commands](first-commands.md). Run `ohand setup` again to use the saved pairing.
 
-**Optional, before you invite anyone.** To [check screen reading or one tap](../reference/status.md#before-inviting-an-agent),
-press Control-C when setup offers to invite your agent. The invitation pauses these checks, even in another terminal.
-After the check, run `ohand setup` again. It uses the saved pairing.
+## 3. Invite an agent (optional)
 
-## 3. Invite your agent
+Read [Safety](../safety.md) first. Run the agent on a separate computer or user account.
+A [cloud agent](../guides/cloud-agent.md) needs a route to the host over Tailscale.
 
-Keep the iPhone unlocked. The first invitation asks your agent to open Calculator and read the display.
-It asks for one tap on 7 only at zero with no calculation in progress. If you left 7 on the display, the agent
-should tell you that and leave it alone.
+- **On the host**, type `c` and press Return to copy an invitation.
+- **On the iPhone**, unlock it and press Return on the host. Choose **Invite an agent** and **Copy** on the page that opens.
 
-**If you talk to your agent on this computer:** type `c` and press Return. The invitation is copied here. Paste it to your
-agent.
+Paste the invitation privately into the agent conversation. It works once and expires after 10 minutes.
+If the page does not open, use `c` on the host.
 
-**If you talk to it on the iPhone or elsewhere:** unlock the iPhone and press Return on the computer. A page opens on the
-iPhone.
+The first invitation asks the agent to open Calculator and tap 7 only if the display is zero with no calculation
+in progress. Ask what changed. If the agent skipped the tap, type `k` when prompted to stop waiting.
+This keeps the agent connected. Leave any unfinished calculation alone.
 
-1. On that page, choose **Invite an agent**, then **Copy**.
-2. Paste the text to your agent.
+Choose `y` to start the server at login. Otherwise, keep the terminal open while the agent works.
 
-Until it is used, the text is a secret. It works once, for 10 minutes. If the page does not open, type `c`.
+## After setup
 
-## 4. See that it works
+- Run [`ohand take`](../access.md#take-control) to take your iPhone back. Use `ohand give` when you are ready to share it again.
+- After restarting the iPhone, unlock it once. Use Wi-Fi to open a new connection.
+- After restarting the host, sign in and run `ohand setup` if the server did not start automatically.
+- Run [`ohand status`](../reference/status.md) for connection help or [`ohand invite`](../access.md#invite-an-agent) to add an agent.
 
-Ask your agent what Calculator showed before and after. Opening the app or finding a 7 already there
-does not confirm a tap. If the result is uncertain, leave the calculation alone.
-
-If your agent left 7 alone, setup can wait up to 90 seconds after the app opens.
-When you hear that setup is waiting for input, type `k` and press Return to skip just the wait.
-Input stays unconfirmed. Your agent can still use the iPhone.
-
-The setup then asks whether `ohand` should start by itself when you log in to the computer. Type `y` for yes. Otherwise
-your agent can use the iPhone as long as the window is open.
-
-## From then on
-
-- **Take the iPhone back at any time:** `ohand take`. Your agent can go on after `ohand give`.
-- **After the iPhone restarts:** unlock it once.
-- **After the computer restarts:** log in. If `ohand` does not start by itself, run `ohand setup` again. Your agent needs no
-  new invitation, unless it was away for 30 days.
-- **For another agent:** `ohand invite`.
-- **When something does not work:** `ohand status` says why, and what to do.
-
-Read [Safety](../safety.md) before you let an agent do more.
-
-**How it was tested:** [an earlier setup on a Mac](https://github.com/oobg/orchardhand/issues/111#issuecomment-8061930016)
-reached the first tap on a real iPhone. The new instructions were checked with a pretend iPhone only.
-We have not tried them with a screen reader.
-
-More: [everything the setup does](../reference/setup.md), [every way to invite an agent](../access.md#invite-an-agent),
-[a cloud agent](../guides/cloud-agent.md), [connecting by hand](connect.md).
+See the [setup reference](../reference/setup.md) for device selection, saved pairings and unattended use.

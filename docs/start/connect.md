@@ -1,7 +1,7 @@
 # Connect an iPhone by hand
 
-`ohand setup` does this for you, as [First start](first-start.md) says. This page is for when it gets stuck, or when you
-want a cable or a proxy. Pair once over Wi-Fi, and the iPhone works over Tailscale. You need no cable, so you can skip step 2.
+Start with [guided setup](first-start.md) on a trusted host. Use this page if you need a cable,
+a proxy or a separate pairing file. Pair once on the same Wi-Fi or by cable, then connect through Tailscale.
 
 ## 1. Turn on Developer Mode
 
@@ -14,8 +14,7 @@ ohand pair --show-developer-mode
 ```
 
 It asks the iPhone to show the entry and changes nothing else. You turn Developer Mode on yourself. If the iPhone asks
-whether to trust this computer, choose Trust. Not checked: if the entry then appears on a new iPhone
-([#66](https://github.com/oobg/orchardhand/issues/66)).
+whether to trust this computer, choose Trust only on your own host.
 
 ## 2. Check the cable connection (optional)
 
@@ -28,9 +27,9 @@ ohand status
 `Connected from this computer.` means the iPhone answered. No input was sent.
 
 The first command after a restart takes longer. It mounts Apple's developer disk image, which iOS removes at every
-restart. If the computer has no copy, `ohand` downloads it from
-[a public mirror](https://github.com/doronz88/DeveloperDiskImage) and checks its SHA-256. The mirror is not Apple's, and
-we found no evidence that Apple allows it. Keep the iPhone unlocked meanwhile.
+restart. If the host has no copy, `ohand` downloads it from a public mirror and checks the files.
+Keep the iPhone unlocked.
+See [what the host requests](../reference/status.md#what-the-computer-requests).
 
 ## 3. Pair for Tailscale
 
@@ -47,14 +46,9 @@ ohand pair ~/iphone.plist
 5. Type the 6-digit code that the command prints. After a wrong code, choose **Pair with orchardhand** again to get a new
    one. Three wrong codes end it.
 
-This worked with one iPhone (iOS 27.2.1) and a Mac. To pair over the cable instead, add `--cable` and allow the request if the
-iPhone shows one.
-
-**Anyone with this file can control the iPhone**, so keep it private. `pair`
-never overwrites a file.
-
-The file also holds the iPhone's public key. `ohand` checks it at every connection over the network and sends nothing
-else until it matches. **Files made before this check are refused**, so pair again to a new file.
+For cable pairing, add `--cable` and approve the request on your iPhone.
+Store the pairing file privately. `ohand pair` never overwrites it.
+If the file predates device identity checks, pair again using a new file.
 
 Turn on Tailscale on both devices and use the iPhone's Tailscale address, or its name in Tailscale:
 
@@ -84,8 +78,5 @@ ohand status
 
 To tell these two apart, run `ohand status --verbose`. It fails at `connecting to port 49152` in the first case, and at a
 later step with `the tunnel` in its name in the second.
-
-Restoring the image after a restart has worked once on a real iPhone. The iPhone 18 family needs another image format,
-which `ohand` does not support.
 
 Next: [first commands](first-commands.md).

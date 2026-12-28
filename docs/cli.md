@@ -1,32 +1,27 @@
 # Command line
 
-`ohand` controls one iPhone from a terminal, with one line per action. If you know adb, start with this table.
+`ohand` controls one paired iPhone from a terminal. Start with [guided setup](start/first-start.md)
+and the [first commands](start/first-commands.md). The [command reference](reference/commands.md)
+lists options and supported connections.
 
-| adb | ohand |
+| Task | Command |
 | --- | --- |
-| `adb devices` | `ohand devices` |
-| `adb connect` | `ohand use <Tailscale IP or name> --pairing-file <FILE>`, once |
-| `input tap` | `ohand tap 0.5 0.25`, or `ohand tap --name Save` |
-| `input swipe` | `ohand swipe up`, or `ohand swipe 0.9 0.5 0.1 0.5` |
-| `input text` | `ohand type "hello" --keyboard english` |
-| `input keyevent HOME`, `BACK`, `APP_SWITCH` | `ohand home`, `ohand back`, `ohand recents` |
-| `input keyevent` | `ohand key return` |
-| `exec-out screencap -p` | `ohand screen --image -` |
-| `shell uiautomator dump` | `ohand screen --json` |
-| `am start` | `ohand open com.apple.calculator` |
-| `pm list packages` | `ohand apps` |
-| `adb shell` | `ohand shell`, for the commands here only |
-| `adb kill-server` | `ohand stop` |
+| Check the connection | `ohand status` |
+| List and open apps | `ohand apps` · `ohand open com.apple.calculator` |
+| Read the screen | `ohand screen` · `ohand screen --json` · `ohand screen --image now.png` |
+| Tap or swipe | [`ohand tap --name Save`](#tap-by-name) · [`ohand swipe up`](#look-then-act) |
+| Type in the selected field | `ohand type "hello" --keyboard english` |
+| Navigate | `ohand home` · `ohand back` · `ohand recents` |
+| End the background connection | `ohand stop` |
 
 `ohand help` has first steps and examples, also without this page. Agents start with `ohand help agent`.
 `ohand help agent --all` holds everything on one page, and `ohand help --json` the same for programs. After a refusal, the
 line `Next:`, or `next` in JSON, says what to do.
 
-> **Tried on one real iPhone**, over Tailscale: `devices`, `apps`, `open`, `home`, `back`, `recents`, `screen`, `tap`,
-> `swipe`, `key return`, `type`, `run`, `events` and `stop`. The other keys were only tried with a pretend one.
-> Web pages in Safari and Naver were tried too, and are slow when they show many photos.
-
 ## Set up
+
+Run `ohand setup` on the host. If you already paired during installation, continue with
+[Look, then act](#look-then-act). For [manual pairing](start/connect.md), use these commands instead.
 
 ```sh
 ohand pair ~/iphone.plist                                  # once, on the same Wi-Fi
@@ -114,12 +109,10 @@ process may have pressed it right before. Whether one second is enough was not c
 the new app is in front. If another app stays in front, `ohand` goes home and opens it once more. None of these needs a
 picture, and none unlocks the iPhone.
 
-Some iPhones list app names in English. Case, spaces and marks in a name do not matter, and a name can be written as it
-sounds in Korean: `ohand open 노션` opens Notion. The answer then says `found by sound: Notion`, because it can be the
-wrong app. Before it goes by the sound, `ohand` looks for an app with exactly this name on the Home Screen, such as 당근
-for Karrot. It waits at most 2 seconds for that and keeps none of these names. If several apps fit, or it is not sure
-enough, none is opened and the answer lists them. `run` never opens an app by its sound. A Korean name of one of Apple's
-apps, such as 메모, always means that app. The bundle ID decides whether an app is protected, whatever name was used.
+App names ignore case, spaces and punctuation. For Korean names, `ohand` first checks the Home Screen
+for an exact match. If it chooses by pronunciation, the result says `found by sound`. Check that the intended
+app opened. Ambiguous requests list the alternatives. `run` never chooses by sound.
+A Korean name for a built-in app, such as 메모, selects that app. Protection always uses the bundle ID.
 
 `key` presses one key: `return`, `backspace`, `tab`, `up`, `down`, `left` or `right`. It also presses the buttons `home`,
 `lock`, `volume-up` and `volume-down`, which need no picture. `key lock` turns the screen off, and only you can unlock it.
@@ -247,7 +240,7 @@ The whole screen has 6 elements. Its number is 1f0c22ab-3.
 - **Everybody near the computer hears it.** Withheld values are never in it.
 - When there is Korean in it, it uses a Korean voice. Without one it says that Korean words are left out. On Linux it
   does not notice that. Other languages are not looked after.
-- With `spd-say`, other users of the same computer can see the words while they are said.
+- Use speech output only where you can keep screen contents private.
 
 It was only tried with a pretend iPhone, and not with a screen reader. The voices of Linux and Windows were not tried.
 
@@ -503,8 +496,8 @@ ohand zone remove feed
 
 ## Passwords
 
-`ohand login` types a password from 1Password into the app in front. It was only tried with a stand-in for `op` and a
-pretend iPhone.
+`ohand login` uses the `op` CLI to type a saved password into an approved app.
+Set up the vault on your trusted host first. Keep the agent in a separate user account.
 
 1. You allow one entry for one app, in a terminal. This asks a question, and an agent must not do it:
 
@@ -525,10 +518,7 @@ pretend iPhone.
 In a terminal on a computer that is set to Korean, the `vault` commands speak Korean. The answer is still `yes`. Most
 reasons for a failure are in English.
 
-**An agent may see the password.** `ohand` does not print it, and gives out no screen while it types. After that, the
-commands go on as usual: pictures, readings and inputs. So they can show how long the password is, or the password
-itself when the app shows it. The time that the command takes also says roughly how long it is, and so does the time that
-others wait for their turn.
+Review the app and the selected field on the iPhone before signing in. Keep the screen private during and after login.
 
 **Agents of `ohand serve` cannot use the app after `ohand login`**, because none of them asked for it. The command says so
 at its end. `ohand vault share com.example.shop` lets them use it again. [More about that](serve.md#logins).
@@ -539,60 +529,30 @@ at its end. `ohand vault share com.example.shop` lets them use it again. [More a
 - **Keep the app in front until the login finishes.** If `ohand` detects an app change or loses track of which app
   is in front, it stops typing. Some keys may already have gone through. If the result is `unknown`, check the
   iPhone before allowing another try.
-- **The field is read again after every few keys**, and before Return: 5 keys, or a twelfth of a password with more than
-  60. If it is another field, or has lost the cursor, `ohand` stops, does not press Return and says `unknown`. The keys
-  since the last reading can still land in another field. An app that leaves the page by itself after the
-  last character ends as `unknown` too. Each reading takes the iPhone one to two seconds.
+- If the field changes or loses focus, `ohand` stops and reports `unknown`. Inspect the phone before trying again.
 - **One try.** `ohand` never repeats it. The same item works again after 10 minutes, and after a try that was cut off or
   ended as `unknown` only when you allow it again (`tried_already`). Another name for the same item gives no other try.
-- **If 1Password gives no password**, for example because you refused or did not answer, `ohand` does not ask it for that
+- **If the vault returns no password**, for example because you refused or did not answer, `ohand` does not ask it for that
   item for 10 minutes, unless you allow the entry again.
 - **Allowing an entry again** also ends the wait for the other names of the same item. The question names them.
-- **Never** for apps from Apple, such as Settings, for browsers and web pages, or for apps for banks, payments, money transfer,
-  exchanges, wallets, passwords and sign-in codes, whatever you allowed (`never_here`). `ohand` knows these by a list and by words in their
-  names, so it can miss one.
-- A screen with words like "Apple Account" is refused. It is not known whether a reading can tell every window of iOS from
-  the app below it.
-- Only characters of an English keyboard, up to 256 of them, and with letters only while that keyboard is on the screen.
-  `ohand` compares the places of its letters. It cannot tell a keyboard that has the same letters and other signs, such as
-  English (UK), so use English (US).
-- `ohand vault allow` saves the whole path of `op`, and `ohand login` starts only that one. Folders in `PATH` without a
-  whole path are left out. If `op` moves, allow the entry again.
+- Apple apps, browsers, banking, payments, password managers and sign-in codes are excluded (`never_here`).
+  Use only a trusted app with a fixed sign-in destination.
+- Use the English (US) keyboard. Passwords must fit that layout and contain at most 256 characters.
+- If the `op` executable moves, allow the entry again.
 - What you allow like this is for commands on this computer. An agent on the MCP server needs
   [an entry of its own](serve.md#logins), with `--agent`.
-- **Allow it only for an app that always logs in to the same service.** `ohand` does not know where the app sends the
-  password. If the server can be chosen in the app, it can go to another one.
-- **A login ends about 2 seconds after the last key**, because the iPhone may show the last letter for a moment. Until
-  then nobody gets a picture, and programs that follow the screen on this computer hear nothing.
-- **While `ohand serve` runs**, the login waits for its turn like every command, and agents wait until it has ended. So
-  you have 30 seconds to agree in 1Password there, and 60 otherwise. The page of `ohand view` shows no picture until about
-  2 seconds after the login. `ohand stop` ends a login that waits or runs, and the server goes on.
-- **Taking control, `ohand key lock`, Ctrl-C and `ohand vault remove` end a login too**, also while 1Password asks you.
-  If you agree there afterwards, nothing is typed. `ohand` asks for permission right before each key, and an entry that
-  you allow again is for new logins only. One key that has already passed this check can still go out after
-  `ohand vault remove`, and nothing takes back what the iPhone has already got. The command does not wait for the login
-  to stop.
-- **1Password may not ask you each time.** What you agree to there can count for some time, so what allows a login is
-  `ohand vault allow`, and not the window of 1Password. With `OP_SERVICE_ACCOUNT_TOKEN`, expect that it asks nobody.
-- `ohand` starts `op` in the background process, or in the server while it runs, so 1Password may ask you once more than
-  in your terminal. If you sign in with a variable such as `OP_SERVICE_ACCOUNT_TOKEN`, that process has to have it: run
-  `ohand stop` first, or start the server with it.
-- The password is never in arguments, variables, files, records or messages of `ohand`, which overwrites its own copies
-  after use. It cannot overwrite those in the buffers of the connection to the iPhone.
-- Before it asks for a password, `ohand` asks the system not to save its memory when it crashes. On macOS and Linux that
-  means no core dump, and on Windows no heap in a crash report. An administrator can still have it saved.
-- **A program that runs as your user can get around this**, as with [the other rules](#the-owners-rules): it can change
-  the list, or ask `op` itself.
+- Approve the vault request within 30 seconds when the server is running, or 60 seconds otherwise.
+  The host runs `op` in the server or background process. Make sure the vault is available there.
+- To cancel, use `ohand take`, `ohand stop`, `ohand key lock`, Control-C or `ohand vault remove`.
+  Check the phone for any input already sent. The viewer pauses during sign-in and for about two seconds afterward.
 
 ### Check a login first
 
-`ohand login Shop --check` does the checks of a login up to where 1Password would be asked, and stops there:
+`ohand login Shop --check` checks the app, field and permission without requesting a password,
+typing or consuming an attempt. It reports what prevents login. An `ok` result applies to the current
+screen only. The actual login checks again.
 
-- It never asks 1Password, types nothing, and uses up no try.
-- It says which rule or field is in the way. An entry that you did not allow gets the same answer as one that does not
-  exist.
-- Without a problem the result is `ok`, and `check.not_checked` says that 1Password was not asked. That is no promise and
-  no permission. The login checks everything again from the start.
+- `check.not_checked` lists what remains unverified, including vault access.
 - At most 5 checks fit in 10 minutes (`too_many_checks`).
 
 ## Several steps
@@ -627,10 +587,8 @@ swipe up
   undone. So does `No` beside a question about keeping, saving or renewing something, and `Don't Save` always does. Of the
   keyboard, `return`, `Go` and others that send a text stop it too, but not `Search`. Press them after the run.
 - **Outside of Calculator, a run does not tap a key with one digit** (`digit_key`), because it may belong to a passcode or a
-  payment. Ask the person who has the iPhone to tap it. Only a name that is just the digit counts:
-  a longer one, such as `3 items` or `2 ABC`, is tapped as usual.
-- **No list knows every name.** A run also taps a risky button when its name is not in the list, or is only that of a
-  picture, such as `arrow.up`. Look at such a button yourself.
+  payment. Ask the person who has the iPhone to tap it.
+- Confirm sensitive actions yourself. Inspect any button with an unclear label before using it in a routine.
 - `type` can be the first step, or come right after the `tap` on its field, then without `--keyboard`. It waits up to 5
   seconds until that field has the cursor and the keyboard is there. If not, or if another field has the cursor, the run
   stops there and nothing is typed. It also stops when the field ends up with another text. In a run, `type` deletes nothing: to find out whether Caps

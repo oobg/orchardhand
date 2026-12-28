@@ -1,16 +1,15 @@
 # Use a cloud agent with its own Linux computer
 
-Some agents have a Linux computer (VM) of their own in the cloud. There are two ways for them to use your iPhone. Nothing
-is open to the internet in either.
+A cloud agent needs an external host running `ohand` and a Tailscale connection to the iPhone.
+A free Apple ID is enough for either arrangement.
 
-- **Way 1, for most people: a computer at home runs `ohand serve`,** and the agent connects to it over Tailscale. The key
-  to your iPhone stays at home, and `ohand take` there stops the agent. That computer has to stay on. Set
-  the [access rules](#rules-for-way-1), run `ohand setup` there, and paste the invitation that it makes to the agent. You
-  need nothing after the access rules on this page.
-- **Way 2: `ohand` runs in the VM** and reaches the iPhone itself. No computer has to stay on at home, but the VM gets a key
-  to your iPhone. The steps below are for this way.
+- **Way 1 (recommended).** Run [guided setup](../start/first-start.md) on a trusted computer and keep it on.
+  The agent connects to `ohand serve` over Tailscale. Set the [access rules](#rules-for-way-1), then share
+  the invitation privately. The pairing stays on the host. You can stop the agent there with `ohand take`.
+- **Way 2.** A trusted Linux VM serves as the host and keeps its own pairing. The VM must stay online
+  while the agent uses your iPhone. The remaining steps on this page cover this arrangement.
 
-In both, the VM has to be in your Tailscale network, or have a proxy into it.
+In both cases, connect the VM to your Tailscale network directly or through a [proxy](proxy.md).
 
 ## Access rules in Tailscale
 
@@ -76,15 +75,11 @@ The words in these rules are from Tailscale's pages on [grants](https://tailscal
 [policy file](https://tailscale.com/docs/reference/syntax/policy-file), read in December 2026. **The rules as a whole were not
 tried in a real network yet.**
 
-## How well way 2 works
+## Before using the VM as the host
 
-**No agent has controlled an iPhone this way yet.** In one such VM, an agent built `ohand` and reached the iPhone by
-itself. The second connection, which `ohand` also needs, was opened by the VM's HTTP proxy and then closed. **Behind
-some HTTP proxies this way does not work.** Then a computer in the tailnet that is always on runs `ohand serve`, and the
-agent connects to that. [Step 4](#when-the-second-connection-fails) says more.
-
-Steps marked **Agent** are for the agent, and it can follow them alone. Steps marked **Owner** are for the person who
-owns the iPhone. None of them needs a look at the iPhone's screen.
+Check that the VM can establish both connections. If a proxy closes the second connection,
+[use the server on a trusted computer](#when-the-second-connection-fails) instead.
+The steps below distinguish commands for the agent from pairing decisions for the owner.
 
 ## Rules for the agent
 
@@ -157,12 +152,8 @@ the pairing.
 
 ## 3. Owner: decide, then pair the iPhone with the VM
 
-**The VM gets a key to your iPhone.** With it and a way to reach the iPhone, someone can use every app while the iPhone is
-unlocked. The company that runs the VM could copy it. Go on only if you accept that.
-
-**The rules of `ohand` are then in the VM.** They prevent mistakes, but they cannot stop an agent that wants to get around
-them. What stops it for sure is on your iPhone: [End the access](#end-the-access). **`ohand take` on your own computer does
-not stop this agent,** because it does not go through that computer. [Safety](../safety.md) says more.
+The VM stores its own pairing. Use only a host you trust and review [Safety](../safety.md).
+Run `ohand take` on the paired host. To stop the connection from the iPhone, [end access](#end-the-access).
 
 1. Set the [access rules for way 2](#rules-for-way-2), so that the VM can reach your iPhone and nothing else.
    If you later use [`ohand serve` instead](#when-the-second-connection-fails), change this rule.

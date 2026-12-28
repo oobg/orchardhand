@@ -1,6 +1,8 @@
 # Device control specification
 
-This document sets out, from the user's point of view, how `ohand` handles an iPhone. It says only what has to work, not how to build it. Whoever implements it works from this document alone and does not open the original repository.
+This design record describes goals for a paired host and iPhone. See [guided setup](../start/first-start.md)
+for the current workflow and [the command reference](../reference/commands.md) for supported features.
+Follow the [clean-room rules](../clean-room.md) when using this specification.
 
 ## How to read this
 
@@ -8,8 +10,8 @@ These marks show where each statement comes from.
 
 | Mark | Meaning |
 |---|---|
-| [doc] | Behavior from the public documentation of the reference tool, in our own words |
-| [issue] | Drawn from symptoms that users described in public issues |
+| [doc] | User-visible behavior from historical public documentation |
+| [issue] | Historical symptom report. Verify independently before use |
 | [decided] | Already decided for orchardhand. It wins over the other marks |
 | [proposed] | Added while writing this specification. It can change before implementation |
 | [open] | Cannot be settled from the documentation alone. Collected under [Open questions](#open-questions) |
@@ -20,10 +22,10 @@ The names of commands, options and result fields are not set here. Whoever imple
 
 - Device: a real iPhone with iOS 27 or later. [decided]
 - Controlling side: macOS, Linux, Windows. [decided]
-- Connection: over Tailscale only. USB or the same router is not offered as an everyday path. [decided]
-- No extra app is installed on the phone. [doc]
-- Simulators and Android are not covered. [doc]
-- iPad is [open]. The documentation is about iPhone, and one issue says that some of it worked on an iPad.
+- Pair once on trusted Wi-Fi or [by cable](../start/connect.md#3-pair-for-tailscale). Remote control uses Tailscale. [decided]
+- The host and iPhone run Tailscale. Standard setup needs no orchardhand app on the iPhone. A free Apple ID is enough. [decided]
+- This specification covers physical iPhones. [doc]
+- iPad support remains [open].
 
 ## Rules for every feature
 
@@ -370,7 +372,7 @@ The names of commands, options and result fields are not set here. Whoever imple
 **Expected result**
 - Connects over Tailscale only. It does not quietly switch to another path even if there is one. [decided]
 - When registering, it saves the address only after checking that the phone there is the chosen phone. [doc]
-- When the phone changes from Wi-Fi to cellular, a connection opened earlier stays and the next action can go on. [decided]
+- Reuse an open connection during a switch to cellular. If it drops, request Wi-Fi before reconnecting. [decided]
 - "Registered" and "ready for reading and input" are reported separately. [doc]
 
 **On failure**
@@ -387,45 +389,16 @@ The names of commands, options and result fields are not set here. Whoever imple
 
 Opening a **new** connection with only cellular on is not in these criteria. The documentation says that the phone refused in that state.
 
-## Problems to solve
-
-Limits written in the public documentation and issues that we have to solve or avoid.
-
-| Problem | What is known | Our goal |
-|---|---|---|
-| Linux | Out of scope in the documentation. Issue 17 reports that some of it worked | Pass the same criteria as macOS and Windows |
-| First registration over Tailscale | According to the documentation, another path (USB or home Wi-Fi) also has to be open for the first registration. In issue 17 it was blocked even then | Settle the first pairing procedure and verify it on a new device |
-| Cellular | New connections over cellular alone are refused | First guarantee that a connection opened earlier stays |
-| False success of taps | In a certain app, it reported a change although the screen was the same (issue 31) | Report could not compare when not sure |
-| Blocked pasting | Looks like success although no text went in (issue 5) | Korean through keys, check the value |
-| Loss of the clipboard | Formatted content copied in an app cannot be restored | Key input does not touch the clipboard |
-| Notification banners and popups | Not in the list, and they catch taps near the top | Report changes of the app in front. How to know about banners in advance is open |
-| Screens that keep moving | Reading and scrolling take long (issue 27) | Keep the time limit and say that it did not settle |
-| Speed of reading | Measurements in the documentation are over 1 second each, and a tap takes a few seconds including the check | Measure over Tailscale ourselves and set a goal |
-| Reading the screen stalls | Sometimes there is no answer and it needs recovery. Control Center cannot be read during a recording | Recover only the reading, without sending input again |
-| Damage in wireless recordings | A loss over wireless can break the rest of the video, so the documentation recommends USB | We do without USB, so reporting damage is a must. The quality goal is open |
-| Automatic installation of components | Not verified whether it really installs on a new phone | Verify with a phone that does not have them |
-| Gaps in remote checks | Developer Mode cannot be checked directly over a remote connection | Show could not check and make up for it with other checks |
-| Wrong verdict of the touch check | Judged normal input as a failure on a two-column screen (issue 17) | Judge on a list that really moves |
-| Landscape | On ordinary iPhones that do not fold, landscape is out of scope | Decide whether to support it |
-| Folding phones | While folding or turning, it may be unclear which screen it is. Upside down is not verified | Not sent if the screen is not certain |
-| Differences between iOS versions | Outside 27.0.1 to 27.2.1, the items read may mean something else | A reading test for every new version |
-| Windows 10 | Listed as supported, but only Windows 11 was checked with a real device | Decide which Windows versions to support |
-
 ## Open questions
 
-1. **First pairing.** The decision to connect over Tailscale only conflicts with the documentation, which says that USB or the same Wi-Fi is needed the first time. We have to decide whether the first setup is an exception.
-2. **How long cellular lasts.** There is no evidence for how long and in which cases it stays. This includes locking the phone, airplane mode, the computer sleeping and Tailscale reconnecting.
-3. **State of the keyboard.** How to check and change whether the phone is on 2-set Korean, and the effect of auto-correction and auto-capitalization, have to be checked on a real iPhone.
-4. **Characters without keys.** We have to decide whether to refuse emoji, Chinese characters and other languages, or to paste them only when the user chooses to.
-5. **What the expected app is.** We have to decide whether the app has to be named every time, or whether the last opened app or the app of the last screen read counts. This includes the Home Screen and system windows.
-6. **Apps that do not react to input.** The cause of issue 31 was not found. We do not know whether the app blocks it or the screen that was read is wrong.
-7. **Numbers.** Waiting times, number of scrolls, range of scale, recording length and script limits are measured in our environment and then set.
-8. **Overlapping requests.** We have to decide whether to queue or refuse them, and whether one can ask about an action in progress.
-9. **Failures of capture and opening apps.** The documentation hardly describes them. Most of what this document says about them is proposed.
-10. **iPad, landscape, folding phones.** We have to decide whether the first version includes them.
-11. **What the phone needs.** The checklist in section 10 follows the reference tool. The items needed may differ depending on the method we choose.
+Use [verification notes](../contributors/verification.md) for the current host setup and
+[the measurement record](sources-control.md) for observed behavior.
 
-## Features left out of this specification
+- How long can a connection opened on Wi-Fi survive a cellular transition, sleep or a network change?
+- Which keyboard layouts reliably support mixed-language input and automatic capitalization?
+- How should a result describe a moving screen or a partial recording?
+- Which device orientations and screen sizes support reliable element selection?
+- Which device checks still need coverage from Windows and Linux hosts?
 
-These are in the public documentation but were not in the requested scope, so they are not described in detail: a single swipe, single key input, the home, lock and volume buttons, turning Do Not Disturb on and off, collecting the phone's logs, and an MCP server for agents.
+For the current commands, supported platforms and setup requirements, see the
+[command reference](../reference/commands.md) and [installation guide](../start/install.md).

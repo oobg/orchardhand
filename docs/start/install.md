@@ -2,86 +2,64 @@
 
 ## What you need
 
-- An iPhone with iOS 27 or later. We tried an iPhone Air and an iPhone 13 Pro Max, both with iOS 27.2.1.
-  The iPhone 18 family is not supported yet.
-- A computer with macOS, Windows or Linux. Only macOS was tried with an iPhone.
-- [Tailscale](https://tailscale.com) on both the computer and the iPhone.
-- The same Wi-Fi for both, once, to pair them. A cable works too.
-- [Rust](https://rustup.rs) 1.89 or later, because there are no downloads yet.
-- To build it, Perl and a C compiler, because OpenSSL is built too. macOS has Perl, and its compiler comes with
-  `xcode-select --install`. On Windows, install [Strawberry Perl](https://strawberryperl.com) and the C++ build tools that
-  Rust asks for. On Linux, install `perl`, `make` and `gcc`.
-- Only for the cable: Apple's Apple Devices app on Windows, or `usbmuxd` on Linux.
+- An iPhone running iOS 27 or later, except the iPhone 18 family.
+- A macOS, Windows or Linux host. Keep it running for remote access.
+- [Tailscale](https://tailscale.com) on the host and iPhone. Join the same trusted Wi-Fi for guided pairing.
+  You can also [pair manually by cable](connect.md#3-pair-for-tailscale).
+- Git, [Rust](https://rustup.rs) 1.89 or later, Perl and a C compiler.
 
-You do not need Xcode, a paid Apple developer account or an app on the iPhone.
-[Using a runner](../guides/runner.md) is the exception.
+| Host | Build tools | For a USB cable only |
+| --- | --- | --- |
+| macOS | Run `xcode-select --install` for the compiler. Perl is included | No additional software |
+| Windows | Install the C++ build tools requested by Rust and [Perl](https://strawberryperl.com) | Apple Devices |
+| Linux | Install `perl`, `make` and `gcc` | `usbmuxd` |
 
-## Build
+A free Apple ID is enough. Standard setup needs no code signing or orchardhand app on the phone.
+Only the optional [runner](../guides/runner.md) needs a signed build.
+
+## Install
+
+Build from the repository on the host.
 
 ```sh
 git clone https://github.com/oobg/orchardhand
 cd orchardhand
-cargo build --release
-./target/release/ohand --help
 ```
 
-On Windows the program is `target\release\ohand.exe`.
-
-## Install
+On macOS or Linux, run the shell installer.
 
 ```sh
-scripts/install.sh               # macOS and Linux
+scripts/install.sh
 ```
+
+On Windows, run the PowerShell installer. The execution policy applies to this process only.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # Windows
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-Without the first part, Windows usually refuses to run scripts. It counts for this command only and changes no setting.
+The installer builds the locked release profile and installs `ohand` for your user. It needs no administrator rights.
+If the install folder is outside your `PATH`, follow the printed instructions to add it.
 
-This builds `ohand` and puts it in `.local/bin`, `bin` or `.cargo/bin` in your home folder, the first of them that is in
-your `PATH` already. Then you can call it as `ohand`, as the other pages do. If none is, it goes to `~/.local/bin`, or
-`%LOCALAPPDATA%\Programs\orchardhand` on Windows. It needs no administrator rights and does not change your `PATH`. At the
-end it shows one line to copy that adds the folder.
+The first interactive installation starts [guided setup](first-start.md#2-pair-your-iphone).
+Press Control-C to stop and run `ohand setup` to resume. Updates keep your configuration and skip setup.
 
-In a terminal on a Korean computer, the script says the beginning, the end and the usual errors in Korean. While it
-builds, it says every 30 seconds that it still works.
+## Installer options
 
-After the first installation in a terminal, [`ohand setup`](first-start.md#2-do-what-the-setup-says) begins by itself and
-connects your iPhone. Press Control-C to do that later. `--no-setup` (`-NoSetup`) leaves it out. An update never begins it.
+| macOS and Linux | Windows | Effect |
+| --- | --- | --- |
+| `--no-setup` | `-NoSetup` | Skip interactive prompts. Use this when an agent installs the program |
+| `--from FILE` | `-From FILE` | Install a trusted local build |
+| `--check` | `-Check` | Check the requested operation without making changes |
+| `--autostart` | `-Autostart` | Start [the MCP server](../serve.md) at login for a saved iPhone |
+| `--remove-autostart` | `-RemoveAutostart` | Stop launching the server at login |
+| `--uninstall` | `-Uninstall` | Remove the program and keep pairings and saved settings |
 
-An agent that installs `ohand` always needs `--no-setup` (`-NoSetup`). Setup waits for a person at the iPhone, so the
-command of the agent might never end.
+See [server installation options](../serve.md#install) for custom paths and login arguments.
+To update a source installation, run the installer again from an updated checkout.
 
-`--uninstall` (`-Uninstall`) removes it. Your pairing file stays. `--autostart` (`-Autostart`) also starts the MCP server
-when you log in. Read [Login and access control](../access.md) before you use that.
+## Build without installing
 
-## Install without building
-
-**There is no release yet, so this does not work for now.** These commands get the newest release, compare its checksum
-and install it in the same place:
-
-```sh
-# macOS and Linux
-curl -fsSL https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.sh | bash
-```
-
-```powershell
-# Windows
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/oobg/orchardhand/main/scripts/install.ps1)))
-```
-
-There are files for macOS and Linux on arm64 and x86_64, and for Windows on x86_64. Linux needs glibc 2.35 or later, as
-in Ubuntu 22.04 and Debian 12. On another system, build it.
-
-The files are not signed by Apple or Microsoft. The commands above are not affected by that, but a file from a browser is:
-
-- **macOS** says that it cannot check the program. Allow it in System Settings > Privacy & Security > Open Anyway.
-- **Windows** says that it protected your PC. Choose More info > Run anyway. Smart App Control can block it completely.
-
-`ohand` [says when there is a new version](../cli.md#new-versions). To install it, answer `ohand update` in a
-terminal, or run the same command again.
-
-To see that a file was built from this repository, use the GitHub CLI: `gh attestation verify FILE --repo oobg/orchardhand`.
-
-Next: [`ohand setup`](first-start.md#2-do-what-the-setup-says), or [connect an iPhone by hand](connect.md).
+From the repository root, run `cargo build --release --locked`. The executable is
+`target/release/ohand` on macOS and Linux or `target\release\ohand.exe` on Windows.
+Run it with `--help` to see the available commands.

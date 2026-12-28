@@ -27,7 +27,7 @@ Research and tests were done on 2026-12-24. They used one iPhone, and the iOS ve
 
 The service is named `com.apple.accessibility.axAuditDaemon.remoteAXService`. It sends the elements of the screen in front as one block.
 
-`[D3]` was confirmed on our own iPhone. The other marks are reports from public posts, with the sources in section 2. For similar tools we read only READMEs, issues and pull request descriptions, not the source.
+[D3] identifies results from our iPhone. Section 2 distinguishes observations from historical reports.
 
 ### 1.1 Order of connecting and reading
 
@@ -43,14 +43,7 @@ The service is named `com.apple.accessibility.axAuditDaemon.remoteAXService`. It
 
 Reading worked in this order. [D3] Steps 3 and 4 were sent with "reply needed" 0, step 6 with 1. All use channel 0, and the arguments are made as archived objects only, without the wrapping of section 4.3.
 
-**Do not leave out step 3.** In one attempt without step 3, no data came for 8 seconds, and after sending it every reading worked. [D3] It is still possible that this failed because it was the first attempt right after a restart. The descriptions of other tools disagree.
-
-| Source | Description |
-| --- | --- |
-| agent-iphone [M1] | Skips the greeting that announces capabilities, because it makes the service stop. |
-| quern [Q1] | Read by connecting with an ordinary DTX library that does the greeting. |
-| iphone-control [R1] | Asks for `deviceAPIVersion` when connecting. |
-| turnover [T1] | Exchanged API versions when connecting, and it was 26. It does not say which accessibility service. |
+**Do not leave out step 3.** In one attempt without step 3, no data came for 8 seconds, and after sending it every reading worked. [D3] It is still possible that this failed because it was the first attempt right after a restart. Historical reports disagree on the greeting. [M1] [Q1] [R1] [T1]
 
 The device sent `hostAPIVersion` without arguments once per connection. Reading worked without returning a value. [D3] Messages that need a reply get the acknowledgment of section 4.2.
 
@@ -151,7 +144,7 @@ The tests waited up to 8 seconds for the first data. We chose this value. It is 
 **Closing the connection without sending false is reported to make the iPhone slow.** The device reads the screen again about every 0.9 seconds, and the CPU use of the Home Screen process rose to 90 to 100%. Another program that connects later cannot end this state. [P1]
 
 1. Send false however it ends: success, failure, timeout or interruption.
-2. Wait until a reply comes or the device closes the connection. pinky waits at most 1 second. [P1]
+2. Wait until a reply comes or the device closes the connection. A one-second timeout was reported. [P1]
 3. Then close the service connection. The tunnel can stay in use.
 4. If this could not be confirmed, do not read again and tell the user.
 
@@ -175,7 +168,7 @@ After false is sent, the device closes the service connection. The same service 
 
 ### 1.7 Official ways to read without Developer Mode
 
-**We found none.** This does not prove that there is none. We did not research vulnerabilities or jailbreaks.
+We found no documented method for this workflow without Developer Mode.
 
 | Candidate | Result | How certain |
 | --- | --- | --- |
@@ -186,46 +179,22 @@ After false is sent, the device closes the service connection. The same service 
 
 ## 2. Sources and certainty
 
-Marks in brackets refer to the sources below. The code and recordings of go-ios and idevice were read at the two commits below. Q1 to T1 are used only in section 1, and only public descriptions were read. G7 to G9, which cite commit messages, have their SHA in the table.
+[D1] through [D4] identify our device observations in section 9. Other labels record the provenance
+of earlier research. Apply the [clean-room rules](../clean-room.md) before using this material.
+External reports and recordings do not establish current device behavior.
 
-- go-ios: `danielpaulus/go-ios`, MIT, `abba4dfcc5a0d8235ada81a720b586ede981cc70`
-- idevice: `jkcoxson/idevice`, MIT, `49e95846aede47a819177fcd51fcfbf92f1087a1`
-
-| Mark | Repository or publisher | File or address |
+| Mark | Origin | Scope |
 | --- | --- | --- |
-| G1 | go-ios | `ios/accessibility/accessibility_control.go`, `ios/accessibility/accessibility.go` |
-| G2 | go-ios | `ios/accessibility/ax_audit.go` |
-| G3 | go-ios | `ios/connect.go`, `ios/startservice.go` |
-| G4 | go-ios | `ios/rsd.go`, `ios/rsd_test.go` |
-| G5 | go-ios | In `ios/dtx_codec/`: `dtxmessage.go`, `encoder.go`, `decoder.go`, `fragmentdecoder.go`, `dtxprimitivedictionary.go`, `channel.go`, `lz4decompress.go` |
-| G6 | go-ios | `test/e2e/tunnel/accessibility_test.go`, `test/e2e/tunnel/helpers_test.go`, `test/e2e/preios17/main_test.go`, `test/e2e/harness/harness.go` |
-| G7 | go-ios | Description of commit `adbbd660e85b5fb442812cf52ebe6c1ab56d24b2` (`ios/accessibility/accessibility_control.go`) |
-| G8 | go-ios | Description of commit `fe75af0a56e8c866f70a29e2a468b84b986f6d64` (`ios/accessibility/accessibility_control.go`) |
-| G9 | go-ios | Description of commit `4e3a9281808797a1fd4b6b061b0a5f7fcb34670f` (`ios/accessibility/ax_audit.go`) |
-| G10 | go-ios | `main.go` |
-| C1 | go-ios | Recording `ios/dtx_codec/fixtures/accesibility-inspector-dump-to-device-1.bin`, `accesibility-inspector-dump-from-device-1.bin` |
-| C2 | go-ios | Recording of a reply `ios/dtx_codec/fixtures/broken-message-from-ax-1.bin` |
-| C3 | go-ios | Recording of an archived object `ios/nskeyedarchiver/fixtures/nsvalue.bin` |
-| C4 | go-ios | Recording of a reply `ios/dtx_codec/fixtures/nsnull.bin` |
-| I1 | idevice | `idevice/src/services/dvt/message.rs` |
-| I2 | idevice | `idevice/src/xpc/mod.rs`, `idevice/src/services/rsd.rs` |
-| I3 | idevice | `idevice/src/lib.rs` |
-| Q1 | quern-dev/quern, Apache-2.0 | <https://github.com/quern-dev/quern/issues/664>, <https://github.com/quern-dev/quern/issues/668> |
-| Q2 | quern-dev/quern, Apache-2.0 | <https://github.com/quern-dev/quern/issues/669> |
-| P1 | DIYgod/pinky, Apache-2.0 | <https://github.com/DIYgod/pinky/issues/283>, <https://github.com/DIYgod/pinky/pull/284> |
-| P2 | DIYgod/pinky, Apache-2.0 | <https://github.com/DIYgod/pinky/issues/285>, <https://github.com/DIYgod/pinky/pull/286> |
-| R1 | Derrors/iphone-control, MIT | <https://github.com/Derrors/iphone-control/issues/416>, <https://github.com/Derrors/iphone-control/issues/152> |
-| S1 | mrgnhnt96/slate, MIT | <https://github.com/mrgnhnt96/slate/pull/72> |
-| H1 | HyunSeob/iphone-cli, MIT | <https://github.com/HyunSeob/iphone-cli> README |
-| M1 | minpeter/agent-iphone, AGPL-3.0, facts only | <https://github.com/minpeter/agent-iphone> README, <https://docs.rs/agent_iphone_protocol> description |
-| T1 | TurnOver-For-Mac/turnover, GPL-3.0, facts only | <https://github.com/TurnOver-For-Mac/turnover/issues/191> |
+| G1–G6, G10 | Historical source review, MIT, revision `abba4dfc` | Accessibility, audit, service discovery, framing and examples |
+| G7–G9 | Historical change descriptions | Unconfirmed behavior |
+| C1–C4 | External recordings from the historical review | Inspector exchange, incomplete reply and archived values |
+| I1–I3 | Licensed device library, MIT, revision `49e95846` | Framing, service discovery and connection setup |
+| Q1–Q2, P1–P2, R1, S1, H1, M1, T1 | Historical public descriptions | Unconfirmed reports about whole-screen reading |
 | A1 | Apple | <https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app> |
 | A2 | Apple | <https://developer.apple.com/documentation/accessibility/inspecting-the-accessibility-of-screens> |
 | A3 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits> |
 | A4 | Apple | <https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/togglebutton> |
 | A5 | Apple | <https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device> |
-
-`[D1]` to `[D4]` are our own tests on a real iPhone, recorded in section 9.
 
 The levels of certainty are:
 
@@ -235,7 +204,7 @@ The levels of certainty are:
 - **Assumed**: inferred from names or values. Do not build on it.
 - **Unknown**: no evidence.
 
-**Without a separate mark, nothing here is confirmed on iOS 27.** go-ios and idevice mention iOS 27 directly for only two facts. The iOS versions in section 1 are given there.
+**Without a separate mark, nothing here is confirmed on iOS 27.** Only two historical library reports refer directly to iOS 27. The iOS versions in section 1 are given there.
 
 1. When selection mode is on, touches do not reach the app (section 5.2). [G1] [G7]
 2. From iOS 27.2, doing the RSD handshake several times behaves differently (section 3.2). [G4] [I2]
@@ -250,7 +219,7 @@ The service is named `com.apple.accessibility.axAuditDaemon.remoteserver`. (Repo
 
 ### 3.1 Through lockdown
 
-go-ios also connects to the accessibility service this way on iOS 17 and later, and its developer wrote that the audit feature was verified on iOS 18.4.1. (Reported) [G3] [G6] [G9]
+Historical reports describe this connection on iOS 17 and later and an audit on iOS 18.4.1. (Reported) [G3] [G6] [G9]
 
 1. Open a lockdown session with a paired device.
 2. Send lockdown a plist request with `Request` set to `StartService` and `Service` to the service name above. `Label` holds the client name.
@@ -279,15 +248,15 @@ The two libraries describe the RSD change in iOS 27.2 differently.
 
 | Source | Problem seen | Response |
 | --- | --- | --- |
-| go-ios [G4] | Every additional handshake from the host moves the services to new ports, and when that RSD connection closes, the ports close too. | Send the host handshake only once per tunnel. After that, only receive the list. |
-| idevice [I2] | A handshake with a UUID other than that of the earlier connection closes all advertised services. | All connections of one tunnel use the same UUID. |
+| [G4] | Every additional handshake from the host moves the services to new ports, and when that RSD connection closes, the ports close too. | Send the host handshake only once per tunnel. After that, only receive the list. |
+| [I2] | A handshake with a UUID other than that of the earlier connection closes all advertised services. | All connections of one tunnel use the same UUID. |
 
 Which description is right is not confirmed. Sending the host handshake only once and also keeping the UUID fixed satisfies both.
 
 ### 3.3 Developer image and Developer Mode
 
-- go-ios adds a line asking whether the developer image is mounted to the message for a failed `StartService`. It is added for every service, so it does not prove that this service needs the image. [G3]
-- The device tests for accessibility in go-ios try to mount the image at the start, both before and after iOS 17. They do not show whether it works without the image. [G6]
+- A historical diagnostic adds a line asking whether the developer image is mounted to the message for a failed `StartService`. It is added for every service, so it does not prove that this service needs the image. [G3]
+- Historical accessibility tests try to mount the image at the start, both before and after iOS 17. They do not show whether it works without the image. [G6]
 - The list of services in 3.2 alone does not tell whether this service is part of iOS or provided by the image. [G4]
 
 On a real iPhone we connected and queried names without the image. [D4] Whether moving through elements needs the image is **unknown**. Pressing did not work even with the image mounted. [D4] Developer Mode is a setting separate from the image, and we **assume** that it is needed. [D2]
@@ -333,7 +302,7 @@ idevice reads the first 4 bytes of the payload header as 1 byte of type and 3 mo
 | 4 | 4 | All 0 in C1 |
 | 8 | 8 | Total length of the argument entries that follow |
 
-Do not check the first value against a fixed 496 when receiving. go-ios reads the length at offset 8 as a 4-byte length and 4 bytes filled with 0. For the sizes observed, the result is the same.
+Do not check the first value against a fixed 496 when receiving. An earlier description reads the length at offset 8 as a 4-byte length and 4 bytes filled with 0. For the sizes observed, the result is the same.
 
 **Argument entries** alternate between key and value. The key is always the empty value, and the order of the values is the order of the method's arguments. Each entry starts with a 4-byte type number.
 
@@ -398,7 +367,7 @@ Steps 2 to 5 are sent with "reply needed". (Observed) [C1]
 
 The keys of the dictionary in step 1 are capability names and the values are integers. Both sides announced `com.apple.private.DTXConnection` as 1 and `com.apple.private.DTXBlockCompression` as 2. The device also announced `com.apple.accessibility.axAuditDaemon.protocolVersion` as 157. This is not the same value as the API version in step 3.
 
-go-ios says that API version 21 corresponds to iOS 15. The version of iOS 27 is not confirmed. (Reported) [G2]
+One report associates API version 21 with iOS 15. The version of iOS 27 is not confirmed. (Reported) [G2]
 
 First check that the methods you want to read with are in the reply to step 2. The list in C1 had all methods this document covers for moving, querying attributes and controlling the display.
 
@@ -428,7 +397,7 @@ Send `deviceInspectorMoveWithOptions:` without a reply, and get the result as a 
 
 The argument is one dictionary wrapped as `passthrough`. Each field of the dictionary is wrapped as `passthrough` too.
 
-| Field | Format | Value used by go-ios | Meaning |
+| Field | Format | Reported value | Meaning |
 | --- | --- | --- | --- |
 | `direction` | 32-bit integer | See the table below | Direction to move |
 | `allowNonAX` | boolean | false | Assumed: whether to allow what is not an accessibility element |
@@ -445,7 +414,7 @@ We do not know the meaning of other values.
 
 Apple's documentation explains that Inspector moves in the order used by features such as VoiceOver. Auto-play moves repeatedly from the current element to the end of the screen. (Documented) [A2] In Calculator on a real iPhone, an element that had already been read came after the last one. [D1] We do not know whether other screens do the same, so treat both no answer and a repeated element as the end. We also do not know whether elements scrolled off screen come up, or whether the app scrolls as the focus moves.
 
-The evidence on using monitoring and moving together disagrees. The device in C1 answered that it is not possible, but the example of go-ios turns on monitoring 2 and then sends `Next`. (Reported) [G10] On a real iPhone, moving worked with monitoring 0. [D1]
+The evidence on using monitoring and moving together disagrees. The device in C1 answered that it is not possible, but a historical example turns on monitoring 2 and then sends `Next`. (Reported) [G10] On a real iPhone, moving worked with monitoring 0. [D1]
 
 The argument of the **`hostInspectorCurrentElementChanged:` notification** is one wrapped `AXAuditInspectorFocus_v1`. (Observed) [C1]
 
@@ -463,7 +432,7 @@ The fields of `AXAuditElement_v1` are:
 | `PlatformElementValue_v1` | Byte string that points at the element. 20 bytes in C1. Do not interpret it or assume a fixed length. |
 | `AccessibilityIdentifier_v1` | Identifier set by the app. Not guaranteed to be unique. |
 
-We do not know whether `PlatformElementValue_v1` can be used after the connection has dropped. go-ios describes it as used within the same session. (Reported) [G2]
+We do not know whether `PlatformElementValue_v1` can be used after the connection has dropped. The reported use was within one session. (Reported) [G2]
 
 `AXAuditInspectorSection_v1` holds `IdentifierValue_v1`, `TitleValue_v1` and `ElementAttributesValue_v1`. The last field is the list of attribute descriptions of section 5.4. The sections in C1 were:
 
@@ -490,7 +459,7 @@ Send `deviceElement:valueForAttribute:` with "reply needed". The first argument 
 | `DisplayAsTree_v1` | boolean | Whether to show it as a tree. True only for the hierarchy attribute. |
 | `DisplayInlineValue_v1` | boolean | Whether to show it on one line. True only for traits. |
 
-Inspector sent back the full attribute description from the notification. go-ios sends only `AttributeNameValue_v1` and queries `Label` and `Identifier`. [C1] [G1] On iOS 27, first try sending back the description from the notification as it is.
+Inspector sent back the full attribute description from the notification. A second account describes sending only `AttributeNameValue_v1` and querying `Label` and `Identifier`. [C1] [G1] On iOS 27, first try sending back the description from the notification as it is.
 
 The replies in C1 were as follows. The recording ends midway, so the answers to many requests are not confirmed. **Do not read a missing reply as `no value`.**
 
@@ -534,8 +503,8 @@ The capability list of C1 also has methods whose meaning and arguments we do not
 
 ### 5.6 Position
 
-- go-ios says that on an iPhone 13 with iOS 18.4.1, querying the attribute names `AXFrame`, `AXBounds`, `AXPosition` and `AXSize` returned no value. (Reported) [G2]
-- `deviceFetchElementAtNormalizedDeviceCoordinate:`, which finds an element by coordinates, returned an empty reply on a real device. From `deviceFetchResolvesElementsOnSimulator`, which the service announces, go-ios concluded that it is for the simulator only. (Reported) [G2]
+- A report says that on an iPhone 13 with iOS 18.4.1, querying the attribute names `AXFrame`, `AXBounds`, `AXPosition` and `AXSize` returned no value. (Reported) [G2]
+- `deviceFetchElementAtNormalizedDeviceCoordinate:`, which finds an element by coordinates, returned an empty reply on a real device. From `deviceFetchResolvesElementsOnSimulator`, which the service announces, one report inferred simulator-only support. (Reported) [G2]
 - These four attributes and `Frame` gave no value on our iPhone either. [D1] We did not test the method that finds by coordinates.
 
 ### 5.7 Positions in audit results
@@ -548,7 +517,7 @@ An audit checks one screen for accessibility problems. (Documented) [A1] Its res
 | Start the audit. The argument is the list of types | `deviceBeginAuditTypes:` | `deviceBeginAuditCaseIDs:` |
 | Completion notification | `hostDeviceDidCompleteAuditCategoriesWithAuditIssues:` | Same |
 
-(Reported) [G2] go-ios says that audit types are integers from version 21, but initialization code of the same library takes the list to be strings. [G1] [G2] The format of the entries is not confirmed. Send the received list back as it is without interpreting it. In the recording of version 20, neither the list of audit types nor the start argument was wrapped. (Observed) [C1] For 21 and later this is not confirmed.
+(Reported) [G2] Reports disagree on whether audit types are integers or strings from version 21. [G1] [G2] The format of the entries is not confirmed. Send the received list back as it is without interpreting it. In the recording of version 20, neither the list of audit types nor the start argument was wrapped. (Observed) [C1] For 21 and later this is not confirmed.
 
 The completion notification brings a list of `AXAuditIssue_v1`. In C3 the list is wrapped as `passthrough` and each entry is wrapped too. The fields that matter for reading positions are these. (Observed, reported) [C1] [C3] [G2]
 
@@ -593,7 +562,7 @@ The allowed recordings contain no error payload actually sent by the accessibili
 | The screen changed and an element is gone | What a query for an old element returns | Unknown |
 | The device is locked | How starting the service and reading behave | Unknown |
 
-We found no time limit for replies in the protocol. The default of 5 seconds in go-ios is the library's choice. [G5]
+We found no time limit for replies in the protocol. A reported 5-second timeout is specific to that implementation. [G5]
 
 ## 8. Limits of the service that reads one element at a time
 
@@ -664,7 +633,7 @@ In Calculator, the focus was not cleared until the result had been read.
 | --- | --- | --- | --- |
 | Turn off the display and monitoring, set the focus directly, then send back the action the device gave | Request format [C1] | 233 milliseconds, acknowledgment without a payload | Still `0` |
 | Turn on app monitoring, selection mode and the display, then send the same request | The state when Inspector presses [C1] | 230 milliseconds, acknowledgment without a payload | Still `0` |
-| Move one element at a time to set the focus, and send with an empty dictionary in the place of the value | Request format of go-ios [G1] | 233 milliseconds, acknowledgment without a payload | Still `0` |
+| Move one element at a time to set the focus, and send with an empty dictionary in the place of the value | Reported request format [G1] | 233 milliseconds, acknowledgment without a payload | Still `0` |
 
 The display was checked by reading the whole screen about 1 second and 4 seconds after each press. The value was at the end of the identifier of the display element. The owner also confirmed that no digit was pressed. Whether the border remained after the test and whether finger touches worked was **not checked**. The device answered the requests to turn off the display and selection mode that had been turned on.
 
@@ -695,7 +664,7 @@ After mounting the image, we sent the same element press to the `5` in Calculato
 - Reading the whole screen also worked with the image mounted. In one of five readings, the data with identifiers did not come (section 1.6).
 - The first attempt, started at 14:59, lacked this data, so the display could not be read. We therefore stopped before sending a press. The results above are from the press sent at 15:02.
 
-**Going by this one result, the missing image alone cannot explain why pressing did not work.** The Apple developer forum has an answer that this feature works only in apps you develop yourself. This is the most likely reason, but we did not confirm it on a real iPhone ([research](tap-without-image.md)).
+This result alone does not establish why pressing failed. See [developer image observations](../without-ddi.md).
 
 ### 9.3 Reading one element at a time, Developer Mode on [D1]
 

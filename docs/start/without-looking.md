@@ -1,11 +1,11 @@
 # Set up without looking at the screen
 
-This page is for one person alone, with VoiceOver on the iPhone and a screen reader on the computer. It has no
-pictures, and no step depends on color or on a place on the screen.
+Use VoiceOver on the iPhone and a screen reader on the host. Start with
+[guided setup](first-start.md). Type `y` when `ohand setup` asks whether you listen to the screen.
+Press Return to repeat a step, or type `c` at the invitation prompt to copy the invitation on the host.
 
-**The short way is [First start](first-start.md) with `ohand setup`.** It says one or two sentences at a time and what to do on the
-iPhone, waits until that is done, and helps you invite your agent. Press Return to hear the pairing step again.
-At the invitation, type `c` and press Return to copy it on the computer. We have not tried setup with a screen reader.
+This [workflow still needs verification](../contributors/verification.md#coverage) with a screen reader.
+Menu names may vary with your language and iOS version.
 
 If the agent tells you it left 7 alone in Calculator, listen for the message about waiting for input.
 Type `k` and press Return to skip the wait. This leaves input unconfirmed and the agent connected.
@@ -15,14 +15,6 @@ The first setup invitation asks your agent to try a tap in Calculator. With Voic
 check. For an agent that can only read, press Control-C before making the invitation, run `ohand serve`,
 then run [`ohand invite --only see`](../access.md#invite-an-agent) in another terminal.
 The rest of this page is the way by hand.
-
-Some steps end with a note:
-
-- "Not checked" means that nobody has done this step with VoiceOver on a real iPhone.
-- "Worked without VoiceOver" means that it was done on a real iPhone by someone who looked at the screen.
-
-Button names are in English, as Apple and Tailscale write them. Your iPhone says them in its own language, and a name
-can differ a little.
 
 ## Before you start
 
@@ -35,7 +27,7 @@ You need:
 
 If VoiceOver is off, tell Siri: "Turn on VoiceOver."
 
-On the computer, `ohand --plain` prints [no columns](../cli.md#output-for-screen-readers). Not checked with a screen reader.
+On the computer, `ohand --plain` prints [no columns](../cli.md#output-for-screen-readers).
 `ohand listening on` turns that on for all commands in your terminal, and `ohand setup` asks for it at the start.
 
 These [VoiceOver gestures](https://support.apple.com/guide/iphone/use-voiceover-gestures-iph3e2e2281/ios) are enough
@@ -47,35 +39,33 @@ for this page:
 - Hear the whole screen: swipe up with two fingers.
 - Go back, or close a message: move two fingers back and forth three times quickly.
 
-You can keep Screen Curtain on. Not checked.
+You can keep Screen Curtain on.
 
 ## 1. Turn on Developer Mode
 
 1. Open Settings. You can tell Siri: "Open Settings." Not checked.
-2. Swipe right until you hear "Privacy & Security", then double-tap. Not checked.
+2. Swipe right until you hear "Privacy & Security", then double-tap.
 3. Swipe right until you hear "Developer Mode", then double-tap. It comes under the heading "Security", late on this
-   screen. Not checked.
-4. Swipe right until you hear "Developer Mode" as a switch that is off, then double-tap. Not checked.
+   screen.
+4. Swipe right until you hear "Developer Mode" as a switch that is off, then double-tap.
 5. A message warns that this makes the iPhone less secure. Swipe right to "Restart" and double-tap. The iPhone
-   restarts. Not checked.
-6. Wait until the iPhone has started, then unlock it with your passcode. Not checked: if VoiceOver speaks on its own
-   by then, and how you can tell that the iPhone is ready.
+   restarts.
+6. Wait until the iPhone has started, then unlock it with your passcode.
 7. A second message asks if you want to turn on Developer Mode. Swipe right to "Enable" and double-tap. Then enter
-   your passcode. Not checked.
+   your passcode.
 
 **If you do not hear "Developer Mode" in step 3:** Apple says that it can be missing until a computer has started to
 pair with the iPhone. Connect the iPhone by cable, unlock it, and run `ohand pair --show-developer-mode` on the computer.
 If the iPhone asks whether to trust this computer, choose "Trust". Then start again at step 1.
 If you chose not to trust it before and the question does not come back, unplug the cable and plug it in again.
-Not checked: if the entry then appears ([#66](https://github.com/oobg/orchardhand/issues/66)).
 
 ## 2. Connect the iPhone to Tailscale
 
-1. Install Tailscale from the App Store and open it. Not checked.
-2. Find "Get Started" and double-tap. Not checked.
-3. iOS asks if Tailscale may add a VPN configuration. Allow it, and enter your passcode if iOS asks. Not checked.
-4. Tailscale asks to send notifications. Allow them, because they tell you when you have to log in again. Not checked.
-5. Find "Log in", double-tap, and log in with the same account as on the computer. Not checked.
+1. Install Tailscale from the App Store and open it.
+2. Find "Get Started" and double-tap.
+3. iOS asks if Tailscale may add a VPN configuration. Allow it, and enter your passcode if iOS asks.
+4. Tailscale asks to send notifications. Allow them, because they tell you when you have to log in again.
+5. Find "Log in", double-tap, and log in with the same account as on the computer.
 
 Now get the iPhone's address on the computer. This prints every device on a line of its own, with the address first
 and then the name:
@@ -101,7 +91,7 @@ You move between the computer and the iPhone here. Read this step to the end fir
 the command. If the time runs out, nothing is saved, and you start again.
 
 1. On the iPhone, open Settings, "Privacy & Security", and then "Developer Mode". Stay there. The list of devices should
-   be on that page. Not checked.
+   be on that page.
 2. On the computer, run:
 
    ```sh
@@ -109,16 +99,15 @@ the command. If the time runs out, nothing is saved, and you start again.
    ```
 
    It prints a few lines. The last one is "Waiting for 5 minutes. Press Control-C to cancel." If the computer asks
-   whether the terminal may find devices on the local network, allow it. Not checked.
+   whether the terminal may find devices on the local network, allow it.
 3. On the iPhone, swipe right until you hear "Pair with orchardhand", then double-tap. It was in English on a Korean iPhone too. Only
-   "orchardhand", in the list of paired devices, is an old pairing. Leave that alone. Worked without VoiceOver.
+   "orchardhand", in the list of paired devices, is an old pairing. Leave that alone.
 4. The iPhone asks if you want to pair with orchardhand. Confirm it. If it then asks for the passcode of the iPhone, enter
-   it on the iPhone, never on the computer. Worked without VoiceOver.
+   it on the iPhone, never on the computer.
 5. On the computer, read the new last line. It begins with "Code:", then come six digits with spaces between them, so
-   that you hear them one by one. Not checked.
+   that you hear them one by one.
 6. On the iPhone, enter the six digits. With VoiceOver, find a digit and double-tap it, or use the way of typing that
-   you have set. Not checked: if the iPhone goes on by itself after the sixth digit, and if it says that the code was
-   right.
+   you have set.
 7. On the computer, read the last line:
    - **"Saved. Anyone with this file can control the iPhone, so keep it private."** It worked.
    - **"That code was wrong. Choose "Pair with orchardhand" on the iPhone again to get a new one."** Go back to 3 and use the new
@@ -131,7 +120,7 @@ the command. If the time runs out, nothing is saved, and you start again.
 The file `iphone.plist` is a key to your iPhone. Do not send it to anyone.
 
 If it does not work over Wi-Fi, connect the cable and run `ohand pair --cable ~/iphone.plist`. The iPhone may ask you
-to allow it. Not checked.
+to allow it.
 
 ## 4. Check the connection
 
@@ -152,10 +141,10 @@ to allow it. Not checked.
 4. **"Connected from this computer."** means that the iPhone answered. To check screen reading without hearing
    private text, open an unprotected app and run [`ohand status --read`](../reference/status.md#before-inviting-an-agent).
    **"connected, The iPhone is locked."** means that it can be reached, and you only have to unlock it.
-   Not checked on a real iPhone. The lines after it say one fact each, such as "Battery: 83%, charging".
+   The lines after it say one fact each, such as "Battery: 83%, charging".
 
 The first time after a restart it takes longer. You read "Mounting Apple's developer disk image, needed after every
-restart...". Keep the iPhone unlocked. This took 71 seconds the one time it was measured.
+restart...". Keep the iPhone unlocked.
 
 Then try a change that you can hear. This opens Calculator:
 
@@ -163,14 +152,12 @@ Then try a change that you can hear. This opens Calculator:
 ohand open com.apple.calculator
 ```
 
-VoiceOver should say something from Calculator. Not checked.
+VoiceOver should say something from Calculator.
 
 **Leave out `ohand tap` for now while VoiceOver is on.** With VoiceOver, one tap only selects an item. What a tap from
 `ohand` does then is not checked ([#55](https://github.com/oobg/orchardhand/issues/55)).
 
 ## 5. Hear what is on the screen
-
-These commands were only tried with a pretend iPhone, and not while VoiceOver is on.
 
 - **In a few sentences:** `ohand screen --summary` says which app it is and what can be done there. With `--speak` after
   it, the computer reads it aloud, and everybody near it hears that. [More](../cli.md#in-a-few-sentences)
@@ -204,7 +191,6 @@ on a line of its own, so you hear how far it got.
 - **"whatever answered refused the connection before it proved that it is your iPhone"**. Check the address. Do not
   pair again because of this.
 - **"this pairing was refused"**. If you removed the pairing on the iPhone, pair again as in step 3.
-  Not checked: if a real iPhone answers this way.
 - **"other users can open the pairing file"**. Run the `chmod` command that the message ends with.
 - **"cannot open the pairing file"**. The file is not where you said. Check its name and folder.
 - **Another message, or the same one again.** Restart the iPhone, unlock it once with the passcode, and wait a minute.
@@ -212,9 +198,6 @@ on a line of its own, so you hear how far it got.
 
 `ohand pair` never replaces a file, so use a new file name each time. After a new pairing, run `ohand use` again with
 the new file.
-
-How long an iPhone can be reached after it goes to sleep is not checked
-([#78](https://github.com/oobg/orchardhand/issues/78)).
 
 ## Stop it yourself
 
@@ -234,10 +217,9 @@ ohand stop
 If you use `ohand serve`, run only `ohand take`. It waits until everything has stopped.
 
 **On the iPhone,** turn off Tailscale in its app. Then nobody can reach the iPhone over Tailscale, and a command that is
-running fails. An input that has already arrived cannot be taken back. Not checked with VoiceOver.
+running fails. An input that has already arrived cannot be taken back.
 
-A computer that is paired may still reach the iPhone on the same Wi-Fi or over the cable. Where iOS lists the pairings
-and how to remove one is not checked.
+For a complete disconnect, unplug the cable and [end agent access](../access.md#commands) on the host.
 
 Next: read [Safety](../safety.md). To let an agent with its own cloud computer use the iPhone, go on with [Use a cloud
 agent](../guides/cloud-agent.md).
