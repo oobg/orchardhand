@@ -165,7 +165,7 @@ lines! {
         "숫자를 넣기 전에 페어링이 자꾸 멈춰서, 새 숫자를 매번 말하지는 않겠습니다. 아이폰이 숫자를 물으면 여기서 Return을 누르세요. 그때 말하겠습니다.";
     NotStarted
         "An iPhone came, but the pairing did not start. Choose \"Pair with orchardhand\" there again."
-        "아이폰이 왔지만 페어링이 시작되지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
+        "아이폰이 응답했지만 페어링이 시작되지 않았습니다. 아이폰에서 \"Pair with orchardhand\" 단추를 다시 누르세요.";
     OtherWifi
         "Is orchardhand not in the list? Check that both are on the same Wi-Fi, and that this terminal may find devices on the local network. Guest networks also keep devices apart."
         "목록에 orchardhand가 없나요? 둘이 같은 와이파이인지, 이 터미널이 로컬 네트워크의 기기를 찾아도 되는지 확인하세요. 손님용 와이파이에서도 서로 보이지 않습니다.";
@@ -524,7 +524,7 @@ lines! {
         "에이전트가 페어링을 받았지만 아직 아이폰에 연결하지 못했습니다. 아이폰의 잠금을 풀고 Tailscale이 켜져 있는지 확인하세요. 그다음 에이전트에게 ohand status를 실행해 달라고 하세요. 이 컴퓨터는 없어도 됩니다.";
     AgentLostIt
         "The iPhone is paired, but your agent could not save the pairing. Remove the new orchardhand agent on the iPhone. To try again, run `{ohand} pair --for-agent`."
-        "아이폰과 페어링했지만 에이전트가 그것을 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand agent를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "아이폰과 페어링했지만 에이전트가 페어링 정보를 저장하지 못했습니다. 아이폰에서 새로 생긴 orchardhand agent를 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     AgentSilent
         "The iPhone is paired with your agent's computer, but I did not hear if the agent reached the iPhone. Ask your agent to run ohand status."
         "아이폰과 에이전트의 컴퓨터를 페어링했지만, 에이전트가 아이폰에 연결했는지는 듣지 못했습니다. 에이전트에게 ohand status를 실행해 달라고 하세요.";
@@ -551,10 +551,10 @@ lines! {
         "지금은 에이전트를 도울 수 없습니다. 이유는 영어로 이렇습니다. {detail}";
     ForAgentAgain
         "Nothing was paired. To try again, run `{ohand} pair --for-agent`."
-        "페어링한 것은 없습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "이번에는 페어링이 이루어지지 않았습니다. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     MaybePaired
         "The iPhone may have been paired all the same. Look there for a new orchardhand agent in the list of paired computers. Remove it, unless you are sure that your agent is connected. To try again, run `{ohand} pair --for-agent`."
-        "그래도 아이폰은 페어링됐을 수 있습니다. 아이폰의 페어링한 컴퓨터 목록에 새로 생긴 orchardhand agent가 있는지 보세요. 에이전트가 연결된 것이 확실하지 않으면 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
+        "그래도 아이폰은 페어링됐을 수 있습니다. 아이폰에서 페어링된 컴퓨터 목록을 열고 새로 추가된 orchardhand agent가 있는지 확인하세요. 에이전트가 연결된 것이 확실하지 않으면 지우세요. 다시 하려면 `{ohand} pair --for-agent` 명령을 실행하세요.";
     ForAgentStopped
         "Stopped. The text for your agent is worth nothing now."
         "멈췄습니다. 에이전트에게 준 글은 이제 쓸 수 없습니다.";
@@ -1153,6 +1153,20 @@ mod tests {
             );
             assert!(korean.contains(is_korean), "{line:?} has no Korean");
             assert_eq!(places(english), places(korean), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn korean_setup_uses_the_pairing_term_on_the_iphone() {
+        for (line, term) in [
+            (Line::Choose, "\"페어링\""),
+            (Line::PairedBefore, "페어링된 기기"),
+            (Line::PairingFailed, "페어링이"),
+            (Line::NotSaved, "페어링을"),
+            (Line::NotSaved, "페어링은"),
+        ] {
+            let korean = line.text(Language::Korean);
+            assert!(korean.contains(term), "{line:?}: {korean}");
         }
     }
 
