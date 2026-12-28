@@ -1,5 +1,3 @@
-[English](README.md)
-
 <p align="center">
   <img src="assets/logo.png" alt="orchardhand 로고" width="160">
 </p>
@@ -7,6 +5,8 @@
 <h1 align="center">orchardhand</h1>
 
 <p align="center">Tailscale로 아이폰을 연결해 터미널이나 AI 에이전트로 조작하세요.</p>
+
+<p align="center"><a href="README.md">English</a></p>
 
 ## 주요 기능
 
