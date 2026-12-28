@@ -2,6 +2,28 @@
 //! Only the trusted side has a read credential and talks to the test server.
 
 use super::*;
+use crate::control::Link;
+
+/// The status call reports the current link immediately, even during startup.
+async fn after_first_attempt(phone: Fake) -> Server {
+    let store = temporary();
+    let desk = desk_for(&phone, store.clone());
+    timeout(Duration::from_secs(15), async {
+        let control = loop {
+            if let Some(control) = desk.control() {
+                break control;
+            }
+            tokio::task::yield_now().await;
+        };
+        let mut link = control.current_link();
+        link.wait_for(|state| matches!(state, Link::Up | Link::Down { .. }))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the fake did not finish its first connection attempt");
+    start_at(phone, tailnet::allow, store, desk, None).await
+}
 
 fn reader(server: &Server) -> (String, Tokens) {
     let rights = Rights {
@@ -66,7 +88,7 @@ fn a_message_or_an_error_cannot_stand_in_for_a_connection() {
 
 #[tokio::test]
 async fn only_the_connection_bit_leaves_the_home_computer() {
-    let server = start(Fake::default()).await;
+    let server = after_first_attempt(Fake::default()).await;
     let (id, tokens) = reader(&server);
     let ask = async |input: &[u8]| check(&server, &tokens.access, input).await;
 
@@ -110,7 +132,7 @@ async fn only_the_connection_bit_leaves_the_home_computer() {
 
 #[tokio::test]
 async fn losing_the_phone_and_refusing_the_caller_are_different() {
-    let offline = start(Fake::with(Trouble::Unreachable)).await;
+    let offline = after_first_attempt(Fake::with(Trouble::Unreachable)).await;
     let (_, tokens) = reader(&offline);
     assert_eq!(
         check(&offline, &tokens.access, b"{}").await,
