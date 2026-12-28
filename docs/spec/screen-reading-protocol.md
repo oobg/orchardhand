@@ -158,7 +158,7 @@ The host returns as soon as the complete stop reply arrives. Silence leaves clea
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 
-After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived. The host discards the socket and its partial data. A reset during a reply, malformed reply or failed tunnel check leaves cleanup unconfirmed. A failed warm reading can try once on a fresh connection after a confirmed stop or a service close on a live tunnel. No input is repeated. An unconfirmed stop still blocks later readings on that tunnel. Cancellation still runs the stop exchange.
+After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived. The host discards the socket and its partial data. It checks each complete stop reply header before waiting for the body. A zero fragment count, an invalid sequence or an impossible length fails that check even if EOF follows immediately. A reset during a reply, malformed reply or failed tunnel check leaves cleanup unconfirmed. A failed warm reading can try once on a fresh connection after a confirmed stop or a service close on a live tunnel. No input is repeated. An unconfirmed stop still blocks later readings on that tunnel. Cancellation still runs the stop exchange.
 
 ### 1.6 Errors and limits
 

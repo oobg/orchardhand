@@ -120,6 +120,16 @@ async fn only_complete_replies_confirm_a_stop() {
         ("changed channel", altered(&split, 32 + 24, 1)),
         ("zero count", altered(&whole, 8, 0)),
         ("out of range", altered(&whole, 8, (1 << 16) | 1)),
+        (
+            "out of range before EOF",
+            altered(&whole[..32], 8, (1 << 16) | 1),
+        ),
+        ("short payload before EOF", altered(&whole[..32], 12, 15)),
+        ("no announcement before EOF", one[..32].to_vec()),
+        (
+            "wrong length before EOF",
+            [start, one, &altered(&two[..32], 12, 9)].concat(),
+        ),
         ("replaced", [start, &whole].concat()),
         ("payload too long", altered(&whole, 40, 1)),
         ("arguments too long", altered(&whole, 36, 1)),
@@ -185,6 +195,28 @@ async fn a_close_alone_is_not_a_reply() {
     let until = Instant::now() + END;
     let end = timeout_at(until, stop(&mut ours, &mut Inbox::default(), until)).await;
     assert!(end.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_malformed_stop_header_blocks_the_next_read_even_if_the_peer_closes() {
+    let header = altered(&reply().await[..32], 8, 0);
+    let (ours, mut peer) = tokio::io::duplex(4096);
+    let turns = Turns::default();
+    let reading = begin(async { Ok(ours) }, async { true }, turns.clone(), true);
+    let mut inbox = Inbox::default();
+    for id in [1, 2] {
+        assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+    }
+    let screen = dtx::call(2, SCREEN, Value::Data(tests::screen_of(false, None)), false);
+    peer.write_all(&screen).await.unwrap();
+    assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, LAST_CALL);
+    peer.write_all(&header).await.unwrap();
+    peer.shutdown().await.unwrap();
+    assert!(!reading.await.unwrap().has_ended);
+    assert!(turns.are_stuck());
+    let never = async { panic!("unexpected open") };
+    let next = begin::<tokio::io::DuplexStream>(never, async { true }, turns, true);
+    assert!(matches!(next.await, Err(Unread::CleanupUnconfirmed)));
 }
 
 #[tokio::test(start_paused = true)]

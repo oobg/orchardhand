@@ -522,7 +522,7 @@ pub(super) struct Worker<C: Connect> {
     // Only ordinary quick reads and single named taps trust a reconciled listener.
     trust_events: bool,
     // A new AX root can contradict an otherwise quiet listener.
-    app_label: Option<(u64, u64, Option<String>)>,
+    app_label: Option<(u64, u64, u64)>,
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
@@ -1900,11 +1900,12 @@ impl<C: Connect> Worker<C> {
         self.check_news()?;
         // An uninterrupted listener is the default for quick reads. A gap
         // or a change still needs a full check and invalidates this scan.
+        let label = raw.app_mark();
         let root_changed = monitor.as_ref().is_some_and(|old| {
             self.app_label
                 .as_ref()
-                .is_some_and(|(source, changes, label)| {
-                    (*source, *changes) == (old.source, old.app_changes) && *label != raw.app_name
+                .is_some_and(|(source, changes, previous)| {
+                    (*source, *changes) == (old.source, old.app_changes) && *previous != label
                 })
         });
         let mut unchanged = false;
@@ -1941,7 +1942,7 @@ impl<C: Connect> Worker<C> {
                 return Err(Unread::Refused(Reason::ScreenMoved));
             }
             unchanged &= old.layout == new.layout;
-            self.app_label = Some((old.source, old.app_changes, raw.app_name.clone()));
+            self.app_label = Some((old.source, old.app_changes, label));
         }
         let front = (after == before).then_some(after);
         Ok((

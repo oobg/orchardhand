@@ -8561,6 +8561,31 @@ async fn a_monitored_button_is_read_again_on_an_event_or_incomplete_video() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_monitored_read_never_replays_a_pin_in_the_app_name() {
+    let (phone, control, how) = monitored_phone(false).await;
+    {
+        let mut p = at(&phone);
+        let tree = tree_of(&mut p);
+        tree.app_name = Some("Example 4702".into());
+        tree.elements.push(RawElement {
+            name: Some("PIN".into()),
+            value: Some("4702".into()),
+            ..Default::default()
+        });
+    }
+    let first = control.read_tree(how.clone()).await.unwrap();
+    assert!(first.app.name.is_none());
+    assert_eq!(first.elements[1].value_status, tree::ValueStatus::Withheld);
+    first.told.set();
+    let scans = at(&phone).trees_read;
+    // No listener event. The first screen must not be eligible for reuse.
+    tree_of(&mut at(&phone)).app_name = Some("Example".into());
+    let next = control.read_tree(how).await.unwrap();
+    assert_eq!(next.app.name.as_deref(), Some("Example"));
+    assert!(at(&phone).trees_read > scans);
+}
+
+#[tokio::test(start_paused = true)]
 async fn three_quick_home_reads_keep_one_redacted_capture_across_slow_direct_checks() {
     for protected in [false, true] {
         let phone = watched();
