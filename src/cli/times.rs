@@ -5,7 +5,7 @@
 //!
 //! It only listens to what happens anyway and asks the iPhone nothing. Only what
 //! worked counts: a tap that changed nothing and an app that did not open leave no
-//! trace. Nothing uses these times yet, see `docs/reference/learned-times.md`.
+//! trace. The live connection learns separately, see `docs/reference/learned-times.md`.
 //!
 //! No tool for agents may read this.
 
@@ -240,6 +240,36 @@ fn rules(dir: &Path) -> Result<Policy> {
 
 pub fn is_on(dir: &Path) -> bool {
     matches!(dir.join(OFF).try_exists(), Ok(false))
+}
+
+/// The memory of a running connection follows the same switches as the
+/// statistics. The lock file changes on forget, even between two requests.
+pub(crate) fn scope(dir: Option<&Path>, reader: &str, takes: u64) -> Option<u64> {
+    use std::{
+        hash::{BuildHasher, RandomState},
+        sync::LazyLock,
+    };
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let mut generation = 0u128;
+    let mut history = None;
+    if let Some(dir) = dir {
+        if !is_on(dir) || !super::history::is_on(dir) {
+            return None;
+        }
+        history = super::uses::mark(dir);
+        match fs::File::open(dir.join(format!("{FILE}.lock"))) {
+            Ok(file) => {
+                let mut text = String::new();
+                file.take(64).read_to_string(&mut text).ok()?;
+                if !text.is_empty() {
+                    generation = text.parse().ok()?;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(KEY.hash_one((reader, takes, generation, history)))
 }
 
 /// The app that was used last comes last. Also removes what the owner protects now.
@@ -480,6 +510,25 @@ mod tests {
 
     fn note(dir: &Path, address: &Address, sample: &Sample) -> Result<()> {
         super::note(dir, address, sample, SystemTime::now())
+    }
+
+    #[test]
+    fn running_connections_forget_places_with_the_statistics_and_history() {
+        let store = temporary();
+        let dir = store.dir();
+        let current = || scope(Some(dir), "agent", 0);
+        let first = current().unwrap();
+        assert_ne!(Some(first), scope(Some(dir), "other", 0));
+        assert_ne!(Some(first), scope(Some(dir), "agent", 1));
+        drop(forget(dir).unwrap());
+        let second = current().unwrap();
+        assert_ne!(first, second);
+        super::super::history::clear(dir).unwrap();
+        assert_ne!(Some(second), current());
+        switch(dir, false).unwrap();
+        assert_eq!(None, current());
+        switch(dir, true).unwrap();
+        assert!(current().is_some());
     }
 
     fn summary(all: impl IntoIterator<Item = f64>) -> Summary {

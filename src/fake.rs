@@ -139,6 +139,8 @@ struct State {
     is_dark: bool,
     /// It only changes at once, when something is opened.
     screen: watch::Sender<Scene>,
+    #[cfg(test)]
+    without_changes: bool,
     /// Tells on its own what is in front.
     heard: Option<watch::Sender<Option<Heard>>>,
     log: crate::control::FrontLog,
@@ -214,6 +216,8 @@ impl Default for Fake {
             finger: false,
             keys: BTreeSet::new(),
             is_dark: false,
+            #[cfg(test)]
+            without_changes: false,
             screen: watch::Sender::new(Scene {
                 is_still: true,
                 changed: None,
@@ -456,6 +460,11 @@ impl Fake {
     #[cfg(test)]
     pub fn leaves_out_times(&self, is_undated: bool) {
         self.state().is_undated = is_undated;
+    }
+
+    #[cfg(test)]
+    pub fn hide_changes(&self) {
+        self.state().without_changes = true;
     }
 
     #[cfg(test)]
@@ -844,6 +853,10 @@ impl Device for Fake {
     }
 
     fn changes(&mut self) -> Option<Changes> {
+        #[cfg(test)]
+        if self.state().without_changes {
+            return None;
+        }
         Some(self.state().screen.subscribe())
     }
 

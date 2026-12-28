@@ -2559,14 +2559,20 @@ impl Hands<'_> {
             Order::Open { app, link, .. } => link.clone().map(|link| (app.clone(), link)),
             _ => None,
         };
-        control.asking_first(move || {
-            check_guided(&*access, guided.as_deref())?;
-            if let Some((app, link)) = &link {
-                check_link(&*access, app, &link.0)?;
-            }
-            let may = access.may_begin(&caller, needs, takes, kept_out.as_deref());
-            may.map_err(|why| about_the_one_in_use(&*access, &apps, why))
-        })
+        control
+            .asking_first(move || {
+                check_guided(&*access, guided.as_deref())?;
+                if let Some((app, link)) = &link {
+                    check_link(&*access, app, &link.0)?;
+                }
+                let may = access.may_begin(&caller, needs, takes, kept_out.as_deref());
+                may.map_err(|why| about_the_one_in_use(&*access, &apps, why))
+            })
+            .learning(if run.guided.borrow().is_none() {
+                self.tasks.scope(run.caller, run.takes)
+            } else {
+                None
+            })
     }
 
     /// A picture, or what the agent may know about why there is none.
@@ -2876,14 +2882,15 @@ impl Hands<'_> {
                     press,
                     wait: then.wait(Wait::Checked),
                 };
-                let (mut pick, why) = elements::picker(elements::Wanted::Named(named));
+                let (key, pick, why) = elements::with_hint(elements::Wanted::Named(named));
+                let key = key.filter(|_| !is_guided);
                 let (steps, app) = (task.clone(), learn::app_of(&front));
                 let is_typing = Arc::new(AtomicBool::new(false));
                 let typing = is_typing.clone();
-                let pick = move |tree: &Tree| {
+                let pick = move |tree: &Tree, hint| {
                     typing.store(is_guided && guide::is_typing(tree), Ordering::Relaxed);
                     let known = is_guided.then(|| guide::told(tree));
-                    let mut picked = pick(known.as_ref().unwrap_or(tree))?;
+                    let mut picked = pick.choose(known.as_ref().unwrap_or(tree), hint)?;
                     let named = elements::named(known.as_ref().unwrap_or(tree), &picked);
                     if is_guided {
                         picked = guide::to_press(tree, &picked).ok_or(ONLY_ROWS)?;
@@ -2891,7 +2898,7 @@ impl Hands<'_> {
                     steps.note(|trail| trail.aims(app.clone(), named));
                     Ok(picked)
                 };
-                let mut report = control.tap_read(tap, pick).await;
+                let mut report = control.tap_with_hint(tap, key, pick).await;
                 // When nothing was tapped, it can come with a newer reading.
                 let newer = report.tree.as_ref().filter(|_| is_guided);
                 if is_typing.load(Ordering::Relaxed) || newer.is_some_and(guide::is_typing) {
@@ -2914,7 +2921,7 @@ impl Hands<'_> {
                     report.reason = Some(Reason::Moved);
                 }
                 found = match (&report.reason, report.tree.take()) {
-                    (Some(Reason::NotPicked(_)), _) => match why() {
+                    (Some(Reason::NotPicked(_)), _) => match why.take() {
                         Some(why) => Some((NOT_ONE, why.to_string())),
                         None => return Err(ONLY_ROWS.into()),
                     },

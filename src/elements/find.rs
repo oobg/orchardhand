@@ -379,19 +379,77 @@ pub fn picker(
     impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     impl FnOnce() -> Option<Unclear>,
 ) {
-    let unclear = Arc::new(Mutex::new(None));
-    let kept = unclear.clone();
-    let pick = move |tree: &Tree| {
-        wanted.find(tree).map(|e| e.id.clone()).map_err(|why| {
-            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+    let (_, pick, why) = with_hint(wanted);
+    (move |tree| pick.choose(tree, None), move || why.take())
+}
+
+pub(crate) struct Lookup {
+    wanted: Wanted,
+    why: WhyNot,
+    may_use_index: bool,
+}
+
+/// Only a unique, unescaped name may use a learned index. An escaped
+/// spelling can also refer to a different label. Zones and numbered choices
+/// always go through the ordinary selector.
+pub(crate) fn with_hint(wanted: Wanted) -> (Option<u64>, Lookup, WhyNot) {
+    use std::{
+        hash::{BuildHasher, RandomState},
+        sync::LazyLock,
+    };
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let key = match &wanted {
+        Wanted::Named(n)
+            if n.number.is_none()
+                && !n.name.trim().is_empty()
+                && !n.name.contains('\\')
+                && matches!(n.kind, None | Some(Kind::Button)) =>
+        {
+            Some(KEY.hash_one((&n.name, n.kind.is_some())))
+        }
+        _ => None,
+    };
+    let why = WhyNot::default();
+    let lookup = Lookup {
+        wanted,
+        why: why.clone(),
+        may_use_index: key.is_some(),
+    };
+    (key, lookup, why)
+}
+
+impl Lookup {
+    pub(crate) fn choose(&self, tree: &Tree, hint: Option<usize>) -> Result<String, String> {
+        if self.may_use_index
+            && let (Some(index), Wanted::Named(named)) = (hint, &self.wanted)
+            && let Some(button) = at_index(tree, named, index)
+        {
+            return Ok(button.id.clone());
+        }
+        self.wanted.find(tree).map(|e| e.id.clone()).map_err(|why| {
+            *self.why.lock() = Some(why);
             "it is not clear what to tap".into()
         })
-    };
-    let why = move || {
-        let mut why = unclear.lock().unwrap_or_else(PoisonError::into_inner);
-        why.take()
-    };
-    (pick, why)
+    }
+}
+
+/// An index is only a shortcut for finding the unique current element. A
+/// different label can only acquire a different written spelling by escaping
+/// a character, which would put a backslash in the requested name.
+fn at_index<'a>(tree: &'a Tree, named: &Named, index: usize) -> Option<&'a Element> {
+    check(tree).ok()?;
+    let button = tree.elements.get(index)?;
+    if button.kind != tree::Kind::Button
+        || button.tap.is_none()
+        || button.enabled == Some(false)
+        || button.name.as_ref() != Some(&named.name)
+    {
+        return None;
+    }
+    let duplicate = tree.elements.iter().enumerate().any(|(i, e)| {
+        i != index && e.name == button.name && (named.kind.is_none() || e.kind == button.kind)
+    });
+    (!duplicate).then_some(button)
 }
 
 /// Why the last look of a [`picker_for_batch`] chose nothing.
@@ -680,6 +738,40 @@ mod tests {
         ] {
             assert_eq!(find(&screen, &named(name)).unwrap().id, id, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_hint_cannot_resolve_ambiguity_or_skip_a_disabled_button() {
+        let screen = tree(
+            vec![
+                element("Fruit", BUTTON, 100.0),
+                element("Fruit", TEXT, 200.0),
+                element("Plum", BUTTON | DISABLED, 300.0),
+                element("Pear", BUTTON, 400.0),
+            ],
+            false,
+        )
+        .await;
+        for (name, index) in [
+            ("Fruit", 0),
+            ("Plum", 2),
+            ("Pear", 1),
+            ("Pear", 3),
+            ("Pear", 99),
+        ] {
+            let wanted = named(name);
+            let expected = find(&screen, &wanted).map(|e| e.id.clone());
+            let (_, pick, why) = with_hint(Wanted::Named(wanted));
+            assert_eq!(
+                pick.choose(&screen, Some(index))
+                    .map_err(|_| why.take().unwrap()),
+                expected
+            );
+        }
+        let mut numbered = named("Fruit");
+        numbered.number = Some(1);
+        assert!(with_hint(Wanted::Named(numbered)).0.is_none());
+        assert!(with_hint(Wanted::Named(named(r"Pay\u200b"))).0.is_none());
     }
 
     #[tokio::test]

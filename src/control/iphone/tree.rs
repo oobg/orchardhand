@@ -7,8 +7,11 @@
 
 use std::{io, sync::Arc, time::Duration};
 
-use idevice::tcp::handle::AdapterHandle;
+mod service;
 use plist::Dictionary;
+pub use service::Service;
+#[cfg(test)]
+use service::begin;
 use time::OffsetDateTime;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -33,7 +36,7 @@ const OPEN: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(8);
 /// The identifiers came within 3 seconds of asking, or not at all.
 const IDS: Duration = Duration::from_secs(3);
-const END: Duration = Duration::from_secs(3);
+const END: Duration = Duration::from_secs(1);
 const LAST_CALL: u32 = 3;
 
 // What a phone was seen to use as keys. The others are said to mean the same, and
@@ -68,77 +71,6 @@ impl Turns {
     pub async fn close(&self) {
         self.0.lock().await.closed = true;
     }
-}
-
-/// With `quick`, whatever comes first is enough.
-pub fn read(adapter: &AdapterHandle, port: u16, turns: &Turns, quick: bool) -> TreeReading {
-    let opener = adapter.clone();
-    let open = async move {
-        let mut opener = opener;
-        match timeout(OPEN, opener.connect(port)).await {
-            Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(e)) => Err(Unread::BadData(format!("the service refused: {e}"))),
-            Err(_) => Err(Unread::NoData(OPEN)),
-        }
-    };
-    let adapter = adapter.clone();
-    // Asking for a local port only fails when the whole tunnel is gone.
-    let is_alive = async move {
-        let port = timeout(Duration::from_secs(1), adapter.bind_udp(0)).await;
-        !matches!(port, Ok(Err(_)))
-    };
-    begin(open, is_alive, turns.clone(), quick)
-}
-
-fn begin<S>(
-    open: impl Future<Output = Result<S, Unread>> + Send + 'static,
-    is_alive: impl Future<Output = bool> + Send + 'static,
-    turns: Turns,
-    quick: bool,
-) -> TreeReading
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (mut caller, answer) = oneshot::channel();
-    tokio::spawn(async move {
-        let mut state = turns.0.lock().await;
-        if caller.is_closed() || state.closed {
-            return;
-        }
-        if state.left_running {
-            let _ = caller.send(Err(Unread::CleanupUnconfirmed));
-            return;
-        }
-        let opened = tokio::select! {
-            opened = open => opened,
-            // Nothing has been asked of the phone yet.
-            () = caller.closed() => return,
-        };
-        let (result, end) = match opened {
-            Ok(mut stream) => session(&mut stream, &mut caller, quick).await,
-            Err(why) => (Err(why), End::Confirmed),
-        };
-        // Only a hangup or a failed reading needs the tunnel to explain it.
-        let lost = (end == End::HungUp || result.is_err()) && !is_alive.await;
-        state.left_running = match end {
-            End::Confirmed => false,
-            End::HungUp => lost,
-            End::Unknown => true,
-        };
-        let _ = caller.send(match result {
-            Ok(mut tree) => {
-                tree.has_ended = !state.left_running;
-                Ok(tree)
-            }
-            Err(why) if lost => Err(Unread::Disconnected(why.to_string())),
-            Err(why) => Err(why),
-        });
-    });
-    Box::pin(async move {
-        // Without an answer, control is closing.
-        let given_up = || Unread::Disconnected("the reading was given up".into());
-        answer.await.unwrap_or_else(|_| Err(given_up()))
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

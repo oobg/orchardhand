@@ -14,7 +14,7 @@ pub use find::{
     Bounds, Choice, Kind, Named, Says, Spot, Unclear, Wanted, WhyNot, field_for_batch, find,
     picker, picker_for_batch, says, shown_for_batch, spot,
 };
-pub(crate) use find::{is_read_twice, named};
+pub(crate) use find::{is_read_twice, named, with_hint};
 
 mod outline;
 mod row;
