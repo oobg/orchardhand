@@ -54,6 +54,15 @@ ohand tap --name 7                 # Tap the button labeled 7
 ohand screen --image result.png    # Save the result
 ```
 
+## For AI agents
+
+- Ask the user to run [`ohand invite`](docs/access.md#invite-an-agent) on the host. Use the one-time invitation
+  to connect to the [MCP server](docs/serve.md).
+- Read the screen with `iphone_read_screen` over MCP or `ohand screen --json` in the [CLI](docs/reference/commands.md).
+  Take one action, then read the screen again to verify the result.
+- Leave [protected apps](docs/access.md#protected-apps) to the user. If the user takes the iPhone back with
+  `ohand take`, stop and wait for them to run `ohand give`.
+
 ## Documentation
 
 [All guides](docs/README.md) · [First commands](docs/start/first-commands.md) ·
