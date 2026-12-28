@@ -147,6 +147,7 @@ struct Phone {
     finger: Point,
     /// What happens whenever the phone gets ready for input, one each time.
     at_arm: VecDeque<Then>,
+    during_clipboard: Option<Then>,
     /// The control module ends while it gets ready or opens an app.
     dies: bool,
     /// How often everything in the connection was ended, and how long that takes.
@@ -359,6 +360,11 @@ impl Phone {
                 }
             }
             Event::Button(Button::Lock, false) => self.front = Front::Locked,
+            Event::Paste => {
+                if let Some(change) = self.during_clipboard.take() {
+                    change(self);
+                }
+            }
             Event::Key(CAPS_LOCK, true) => {
                 if let Some(page) = &mut self.page {
                     page.finish(self.keyboard);
@@ -492,6 +498,7 @@ struct Page {
     identifier: Option<String>,
     is_password: bool,
     is_search: bool,
+    omits_value: bool,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -609,7 +616,7 @@ impl Page {
         };
         RawElement {
             name,
-            value: Some(text),
+            value: (!self.omits_value).then_some(text),
             frame: Some([
                 20.0 + self.moved,
                 100.0 + self.moved + self.lower,
@@ -1096,6 +1103,7 @@ fn phone() -> Shared {
         in_form: None,
         finger: Point::new(0.0, 0.0).unwrap(),
         at_arm: VecDeque::new(),
+        during_clipboard: None,
         dies: false,
         cleared: 0,
         clear_delay: Duration::ZERO,
@@ -2840,6 +2848,282 @@ fn keeping(text: &str, seen: ShotId) -> Type {
     Type {
         method: Method::KeepWords,
         ..vouched(text, Layout::English, seen)
+    }
+}
+
+fn multiline(text: &str, seen: ShotId) -> Type {
+    Type {
+        seen: Some(seen),
+        field: Field::Focused,
+        method: Method::Multiline,
+        ..typing(text)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_checks_each_return_and_never_replays_it_on_a_lost_switch() {
+    for (text, lost) in [("one\r\n가\n\ntwo", 1), ("\na\n", 0), ("1\n2", 0)] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+        at(&phone).caps_lost = lost;
+        let report = control.type_text(multiline(text, seen)).await;
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(written(&phone), text.replace("\r\n", "\n"));
+        assert_eq!(
+            presses(&phone, keys::Stroke::RETURN),
+            text.matches('\n').count()
+        );
+        assert!(!at(&phone).events.contains(&Event::Paste));
+        let typed = report.typed.unwrap();
+        assert!(typed.returned);
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((typed.before, typed.after), (None, None));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_needs_an_explicit_empty_value_before_and_after_arming() {
+    fn omit(p: &mut Phone) {
+        p.page.as_mut().unwrap().omits_value = true;
+    }
+    fn repeat_name(p: &mut Phone) {
+        let page = p.page.as_mut().unwrap();
+        page.done = page.name.clone().unwrap();
+    }
+    for change in [omit as Then, repeat_name] {
+        for before in [true, false] {
+            let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+            if before {
+                change(&mut at(&phone));
+                at(&phone).at_arm.push_back(|p| p.page = Some(message("")));
+            } else {
+                at(&phone).at_arm.push_back(change);
+            }
+            let report = control.type_text(multiline("\nnext", seen)).await;
+            assert_not_sent(&report, &phone);
+            assert_eq!(presses(&phone, keys::Stroke::RETURN), 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_refuses_the_whole_request_before_the_first_key() {
+    for (page, text) in [
+        (message(""), "one\n→"),
+        (message(""), "one\nㄱㅏ"),
+        (message(""), "one\rtwo"),
+        (message("already here"), "one\ntwo"),
+        (
+            Page {
+                is_search: true,
+                ..message("")
+            },
+            "one\ntwo",
+        ),
+        (
+            Page {
+                is_password: true,
+                ..message("")
+            },
+            "one\ntwo",
+        ),
+    ] {
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control.type_text(multiline(text, seen)).await;
+        assert_not_sent(&report, &phone);
+        assert!(!format!("{report:?}").contains(['→', 'ㄱ']));
+    }
+    for method in [Method::Keys, Method::KeepWords] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+        let report = control
+            .type_text(Type {
+                method,
+                ..multiline("one\ntwo", seen)
+            })
+            .await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(
+            report.reason,
+            Some(Reason::CannotType(keys::Refused::LineBreak))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_more_keys_when_the_app_changes_a_line_or_uses_return_for_something_else() {
+    for (replace, returns, reason) in [
+        (("one", "One"), 0, Reason::ReturnHeldBack),
+        (("\n", ""), 1, Reason::NotConfirmed),
+    ] {
+        let page = Page {
+            replaces: Some(replace),
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let report = control.type_text(multiline("one\ntwo", seen)).await;
+        assert_eq!(
+            (report.outcome, report.reason),
+            (Outcome::Unknown, Some(reason))
+        );
+        assert_eq!(presses(&phone, keys::Stroke::RETURN), returns);
+        assert!(!written(&phone).contains("two"));
+        assert!(held_keys(&phone).is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiline_checks_the_app_again_before_return() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    at(&phone).front_after_keys = Some(Front::Home);
+    let report = control.type_text(multiline("1\n2", seen)).await;
+    assert_eq!(report.outcome, Outcome::Unknown);
+    assert_eq!(written(&phone), "1");
+    assert_eq!(presses(&phone, keys::Stroke::RETURN), 0);
+    assert!(held_keys(&phone).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_symbol_needs_an_explicit_paste_and_a_non_secret_field() {
+    for (paste, secret) in [(false, false), (true, true), (true, false)] {
+        let page = Page {
+            is_password: secret,
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        let mut request = vouched("private → text", Layout::English, seen);
+        if paste {
+            request.method = Method::Paste;
+        }
+        let report = control.type_text(request).await;
+        if paste && !secret {
+            assert_eq!(at(&phone).events[0], Event::Paste);
+            assert_eq!(presses(&phone, keys::Stroke::PASTE), 1);
+            assert_eq!(report.reason, Some(Reason::NotConfirmed));
+        } else {
+            assert_not_sent(&report, &phone);
+            let why = if secret {
+                Reason::SecureField
+            } else {
+                Reason::CannotType(keys::Refused::Characters(vec![9]))
+            };
+            assert_eq!(report.reason, Some(why));
+        }
+        assert!(!format!("{report:?}").contains("private"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn paste_rechecks_identifiers_and_security_after_arming() {
+    let changes: [(Then, Reason); 5] = [
+        (
+            |p| p.page.as_mut().unwrap().identifier = Some("pin_code".into()),
+            Reason::SecureField,
+        ),
+        (
+            |p| p.page.as_mut().unwrap().identifier = Some("other".into()),
+            Reason::FieldChanged,
+        ),
+        (
+            |p| p.page.as_mut().unwrap().identifier = None,
+            Reason::FieldChanged,
+        ),
+        (
+            |p| p.page.as_mut().unwrap().is_password = true,
+            Reason::SecureField,
+        ),
+        (|p| tree_of(p).has_ids = false, Reason::FieldUnclear),
+    ];
+    for (change, why) in changes {
+        let page = Page {
+            identifier: Some("message".into()),
+            ..message("")
+        };
+        let (phone, control, seen) = on_a_page(page, Layout::English).await;
+        at(&phone).at_arm.push_back(change);
+        let report = control
+            .type_text(Type {
+                method: Method::Paste,
+                ..vouched("→", Layout::English, seen)
+            })
+            .await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(why));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn paste_also_rechecks_the_field_on_a_readable_screen() {
+    let changes: [Then; 3] = [
+        |p| p.elements[0].secure = true,
+        |p| p.elements[0].id = Some("pin_code".into()),
+        |p| p.elements[0].id = Some("other".into()),
+    ];
+    for change in changes {
+        let phone = phone();
+        at(&phone).elements = field();
+        at(&phone).at_arm.push_back(change);
+        let report = start(&phone)
+            .type_text(Type {
+                method: Method::Paste,
+                ..typing("→")
+            })
+            .await;
+        assert_not_sent(&report, &phone);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn paste_stops_on_a_round_trip_before_the_clipboard_or_either_key() {
+    fn round_trip(p: &mut Phone) {
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::Home);
+        tell(heard, here_front());
+    }
+    for when in ["arm", "clipboard", "writing", "command", "v", "never"] {
+        let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+        let heard = Publisher::default();
+        tell(&heard, here_front());
+        at(&phone).heard = Some(heard);
+        if when == "arm" {
+            at(&phone).at_arm.push_back(round_trip);
+        } else if when == "writing" {
+            at(&phone).during_clipboard = Some(round_trip);
+        }
+        let copy = phone.clone();
+        let control = control.asking_first(move || {
+            let mut p = at(&copy);
+            if matches!(
+                (when, p.events.as_slice()),
+                ("clipboard", [])
+                    | ("command", [Event::Paste])
+                    | ("v", [Event::Paste, Event::Key(keys::LEFT_COMMAND, true)])
+            ) {
+                round_trip(&mut p);
+            }
+            Ok(())
+        });
+        let report = control
+            .type_text(Type {
+                method: Method::Paste,
+                ..vouched("→", Layout::English, seen)
+            })
+            .await;
+        assert!(held_keys(&phone).is_empty());
+        if when == "never" {
+            assert_eq!(presses(&phone, keys::Stroke::PASTE), 1);
+            continue;
+        }
+        assert_eq!(report.reason, Some(Reason::Interrupted), "{when}");
+        if matches!(when, "arm" | "clipboard") {
+            assert_not_sent(&report, &phone);
+        } else {
+            assert_eq!(report.outcome, Outcome::Unknown);
+            let mut expected = vec![Event::Paste];
+            if when == "v" {
+                expected.push(Event::Key(keys::LEFT_COMMAND, true));
+                expected.push(Event::Key(keys::LEFT_COMMAND, false));
+            }
+            assert_eq!(at(&phone).events, expected, "{when}");
+        }
     }
 }
 
@@ -10861,6 +11145,7 @@ async fn what_can_never_be_typed_or_tapped_is_refused_before_the_first_step() {
         (vec![home(), text()], 1),
         (vec![point(), text(), text()], 2),
         (vec![point(), enter("🙂", Field::Focused)], 1),
+        (vec![point(), enter("one\ntwo", Field::Focused)], 1),
         (vec![point(), enter(&"가".repeat(5000), Field::Focused)], 1),
         (
             vec![point(), enter("가", Field::Vouched(Layout::Korean))],

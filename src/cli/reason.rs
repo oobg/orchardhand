@@ -225,8 +225,8 @@ codes! {
         "The iPhone did not confirm that the last readings of its screen ended, also over a new connection, so ohand does not read it again for a minute."
         "Look at pictures until then: `ohand screen --image now.png`. Tell the owner if the iPhone feels slow. A restart of it helps, then `ohand stop`.";
     CannotType "cannot_type"
-        "No key makes one of these characters, such as an emoji."
-        "Leave the character out, or ask the owner to type it.";
+        "The keys cannot write the whole text as requested. Nothing was typed."
+        "For line breaks use `ohand type --multiline` only where Return starts a new line. For other characters choose a keyboard equivalent, ask the owner to enter them, or see `ohand help type` for --paste and its clipboard warning.";
     Invalid "invalid"
         "A value is out of range, or the text is too long to type at once."
         "Read the message, then correct the command.";

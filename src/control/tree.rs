@@ -170,6 +170,8 @@ pub(super) struct FocusedField {
     /// Upper edge.
     top: Option<f64>,
     pub(super) value: String,
+    /// The phone explicitly reported an empty string, before interpreting hints.
+    was_empty: bool,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
     is_odd: bool,
@@ -203,6 +205,7 @@ impl Tapped {
             across: element.frame.map(|frame| [frame.x, frame.width]),
             top: element.frame.map(|frame| frame.y),
             value: String::new(),
+            was_empty: false,
             is_hint: false,
             is_odd: false,
             is_only_one: false,
@@ -260,6 +263,17 @@ impl Tapped {
 }
 
 impl FocusedField {
+    /// Return could submit a real value that happens to match the field's name.
+    pub(super) fn require_empty(&self) -> Result<(), Reason> {
+        if self.was_empty {
+            Ok(())
+        } else {
+            Err(Reason::Invalid(
+                "choose an empty field. Return could send what is already there".into(),
+            ))
+        }
+    }
+
     /// Before anything is typed, a value like the name counts as empty.
     pub(super) fn before_typing(mut self) -> Self {
         if self.is_hint {
@@ -370,6 +384,7 @@ impl FocusedField {
     /// With the identifier of a later reading of the same field.
     pub(super) fn identified_by(self, later: Self) -> Self {
         Self {
+            was_empty: self.was_empty && later.was_empty,
             identifier: later.identifier,
             ..self
         }
@@ -421,9 +436,11 @@ fn names_suggestions(text: &str) -> bool {
 
 impl From<RawElement> for FocusedField {
     fn from(field: RawElement) -> Self {
+        let was_empty = field.value.as_deref() == Some("");
         let value = field.value.unwrap_or_default();
         Self {
             kind: Kind::of(field.traits.unwrap_or_default()),
+            was_empty,
             is_hint: field.name.as_ref() == Some(&value),
             name: field.name,
             identifier: field.identifier,
@@ -673,6 +690,23 @@ impl RawTree {
     /// Where letters go, and the keyboard that is up, when no caller has looked. So
     /// everything has to be certain that a caller would see in a picture.
     pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
+        let keyboard = self.keyboard();
+        self.input_field(true).map(|field| (field, keyboard))
+    }
+
+    /// Connecting our keyboard hides the on-screen keys and can move the cursor.
+    pub(super) fn after_arming(self, wanted: &FocusedField) -> Result<FocusedField, Reason> {
+        if !self.has_ids {
+            return Err(Reason::FieldUnclear);
+        }
+        let now = self.input_field(false)?;
+        if now.identifier != wanted.identifier || !now.is_still(wanted) {
+            return Err(Reason::FieldChanged);
+        }
+        Ok(now)
+    }
+
+    fn input_field(self, needs_keys: bool) -> Result<FocusedField, Reason> {
         if self.elements.is_empty() {
             return Err(Reason::KeyboardUnknown);
         }
@@ -682,12 +716,11 @@ impl RawTree {
         if self.orientation.is_some_and(Orientation::is_landscape) {
             return Err(Reason::Landscape);
         }
-        let has_keys = self.has_keys();
-        let keyboard = self.keyboard();
+        let has_keys = !needs_keys || self.has_keys();
         match self.focus() {
             Focus::Password => Err(Reason::SecureField),
             Focus::Field(field) if has_keys => match field.is_for_a_secret() {
-                Some(false) => Ok((field, keyboard)),
+                Some(false) => Ok(field),
                 Some(true) => Err(Reason::SecureField),
                 None => Err(Reason::FieldUnclear),
             },

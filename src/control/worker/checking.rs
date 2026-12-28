@@ -56,8 +56,7 @@ pub(super) struct Planned {
 
 impl Planned {
     pub(super) fn new(text: &str, start: Option<Layout>, method: Method) -> Result<Self, Reason> {
-        let keep = method == Method::KeepWords;
-        let plan = keys::plan_words(text, start, keep).map_err(|e| match e {
+        let plan = keys::plan_words(text, start, method).map_err(|e| match e {
             keys::Refused::LayoutUnknown => Reason::KeyboardUnknown,
             e => Reason::CannotType(e),
         })?;
@@ -177,6 +176,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         text: &str,
+        method: Method,
         tapped: Option<&Tapped>,
         into: Option<&Picker>,
     ) -> Result<Ready, Reason> {
@@ -210,7 +210,7 @@ impl<C: Connect> Worker<C> {
                 if !is_chosen || tapped.is_some_and(|tapped| !tapped.is(&field)) {
                     return Err(Reason::FieldUnclear);
                 }
-                Planned::new(text, keyboard, Method::Keys).map(|_| (field, keyboard))
+                Planned::new(text, keyboard, method).map(|_| (field, keyboard))
             });
             match found {
                 Ok(ready) if has_ids => return Ok(ready),
@@ -304,6 +304,20 @@ impl<C: Connect> Worker<C> {
         Err(missing)
     }
 
+    /// For a paste or a Return, start a full reading only once our keyboard is connected.
+    pub(super) async fn arm_and_recheck(
+        &mut self,
+        expect: &Expect,
+        wanted: &FocusedField,
+    ) -> Result<(Instant, Option<FocusedField>), Reason> {
+        let known = self.arm_keys(expect).await?;
+        let tree = self
+            .read_with_identifiers(expect, None)
+            .await?
+            .ok_or(Reason::NoField)?;
+        Ok((known, Some(tree.after_arming(wanted)?)))
+    }
+
     /// [`Self::arm_for`], when the whole screen still has to say what it said in `first`. The
     /// keyboard on it is gone by then, and what it covered may show. Where anything else is different or missing, one more
     /// reading without ours tells whether only the keyboard did that.
@@ -381,6 +395,69 @@ impl<C: Connect> Worker<C> {
         }
     }
 
+    /// A Return may send everything in the field. Start empty, confirm the entire
+    /// prefix before each Return, then wait for the actual line break before
+    /// allowing another key. Never replay a Return when checking a layout switch.
+    pub(super) async fn type_lines(
+        &mut self,
+        expect: &Expect,
+        text: &str,
+        mut layout: Option<Layout>,
+        field: &FocusedField,
+        mut known: Option<Instant>,
+        continuity: &mut Option<typing::Continuity>,
+    ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
+        field.require_empty()?;
+        let mut current = field.clone();
+        let text = keys::compose(text);
+        for part in text.split_inclusive('\n') {
+            let line = part.strip_suffix('\n');
+            let body = line.unwrap_or(part);
+            if !body.is_empty() {
+                let plan = Planned::new(body, layout, Method::Keys)?;
+                let (seen, end) = self
+                    .type_checked(expect, body, plan, &current, known.take(), continuity)
+                    .await?;
+                layout = end;
+                if line.is_none() {
+                    if let Some(written) = &mut self.written {
+                        written.is_added = false;
+                        let verdict = keys::judge(Some(""), Some(&written.value), &text);
+                        return Ok((Some(verdict), layout));
+                    }
+                    return Ok((seen, layout));
+                }
+                current.value.push_str(body);
+                if seen != Some(Verdict::Exact)
+                    || self
+                        .written
+                        .take()
+                        .is_none_or(|w| keys::compose(&w.value) != current.value)
+                {
+                    return Err(Reason::ReturnHeldBack);
+                }
+            }
+            let span = continuity.as_mut().ok_or(Reason::Interrupted)?;
+            span.submitting = true;
+            span.return_started = false;
+            self.press_sequence(expect, &[Stroke::RETURN], None, continuity)
+                .await?;
+            continuity.as_mut().ok_or(Reason::Interrupted)?.submitting = false;
+            known = None;
+            let value = self.wait_for_text(&current, "\n", false).await?;
+            current.value.push('\n');
+            if value.as_deref().map(keys::compose).as_ref() != Some(&current.value) {
+                return Err(Reason::NotConfirmed);
+            }
+        }
+        self.written = Some(Written {
+            field: field.clone(),
+            value: current.value,
+            is_added: false,
+        });
+        Ok((Some(Verdict::Exact), layout))
+    }
+
     /// Type and see that the field shows it. Gives how the field compares and the
     /// keyboard that is up at the end. A field that holds something else stays as it is.
     /// Leaves in `written` what it holds then. No verdict means the keys
@@ -391,13 +468,12 @@ impl<C: Connect> Worker<C> {
         text: &str,
         planned: Planned,
         field: &FocusedField,
-        known: Instant,
+        mut known: Option<Instant>,
         continuity: &mut Option<typing::Continuity>,
     ) -> Result<(Option<Verdict>, Option<Layout>), Reason> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
         let mut end = planned.end;
-        let mut known = Some(known);
         if self.caps_switches.is_none()
             && let Some((first, until)) = planned.first_letters()
         {

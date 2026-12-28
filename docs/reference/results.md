@@ -113,7 +113,7 @@ If permission returns after the deadline, the next touch is refused with `OutOfT
 | `FieldUnclear` | With `Field::Focused`: the name of the field does not say what it is for, no field was at the point of the tap before it, or another field has the keyboard. Nothing was typed |
 | `SameFields` | In a batch: another field has the same type, name and left edge, so nothing was tapped. Tap one on its own, look, and then type |
 | `KeyboardUnknown` | The text depends on the keyboard, which is not known |
-| `CannotType` | The text has characters without keys. Nothing was typed |
+| `CannotType` | The keys cannot produce the whole text, or a line break needs explicit permission to press Return. Nothing was typed. See [line breaks and symbols](../cli.md#line-breaks-and-symbols) |
 | `NotCleared` | The field could not be emptied |
 | `ReturnHeldBack` | The text went out, but not Return, because the field did not confirm the text |
 | `NotConfirmed` | The keys went out, but nobody checked the field |

@@ -152,6 +152,10 @@ pub enum Request {
         text: String,
         keyboard: Option<Keyboard>,
         keep_words: bool,
+        #[serde(default)]
+        multiline: bool,
+        #[serde(default)]
+        paste: bool,
         capture: Option<String>,
         show: bool,
     },

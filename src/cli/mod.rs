@@ -344,6 +344,12 @@ pub enum Command {
         /// Keep auto-correction away from the words, with two more keys for each. Not for a search or an address
         #[arg(long)]
         keep_words: bool,
+        /// Press Return for each line break. Only in an empty field where Return starts a new line, since it can send a message
+        #[arg(long, conflicts_with_all = ["keyboard", "screen", "keep_words", "paste"])]
+        multiline: bool,
+        /// Replace the iPhone clipboard and press Command-V. Requires --keyboard and the owner's permission to paste
+        #[arg(long, requires = "keyboard", conflicts_with_all = ["keep_words", "screen"])]
+        paste: bool,
         #[command(flatten)]
         look: Look,
         #[command(flatten)]
@@ -2955,6 +2961,8 @@ pub async fn run_on(mut phone: impl Phone, command: Command) -> Result<()> {
         Request::Type {
             text,
             keep_words: false,
+            multiline: false,
+            paste: false,
             capture: None,
             ..
         } => phone.type_text(&text).await,
@@ -3210,6 +3218,8 @@ fn request(command: Command) -> Result<Asked> {
             keyboard,
             screen,
             keep_words,
+            multiline,
+            paste,
             look,
             out,
         } => {
@@ -3226,6 +3236,8 @@ fn request(command: Command) -> Result<Asked> {
                     text,
                     keyboard,
                     keep_words,
+                    multiline,
+                    paste,
                     capture: look.capture,
                     show,
                 },

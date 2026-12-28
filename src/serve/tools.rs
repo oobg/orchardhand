@@ -1249,8 +1249,9 @@ impl Tools {
         description = "Type Korean, English, digits and symbols with a keyboard, into the field \
                        that has the cursor. Tap the field first, by its name and with `answer` \
                        \"text\". That gives the `screen` to type on, so no picture is needed, and the \
-                       answer says whether all of the text is there. Text that has no keys, such as \
-                       emoji, is refused as a whole. The iPhone may correct words by itself, such as \
+                       answer says whether all of the text is there. A line break or a symbol with no \
+                       key, such as → or emoji, stops the whole text before any key. Ask the owner to \
+                       enter it. The iPhone may correct words by itself, such as \
                        names and commands, so use keep_words for those, and check what is there before \
                        you send it.",
         annotations(title = "Enter text", read_only_hint = false)

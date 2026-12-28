@@ -935,6 +935,31 @@ mod tests {
     }
 
     #[test]
+    fn return_and_paste_are_separate_choices_for_a_single_type_command() {
+        let root = root();
+        for line in [
+            "ohand type - --multiline",
+            "ohand type - --paste --keyboard korean",
+        ] {
+            assert!(parse(&root, line).is_ok(), "{line}");
+        }
+        for options in [
+            "--multiline --keyboard english",
+            "--multiline --keep-words",
+            "--multiline --screen one",
+            "--multiline --paste --keyboard english",
+            "--paste",
+            "--paste --screen one",
+            "--paste --keyboard english --keep-words",
+        ] {
+            assert!(
+                parse(&root, &format!("ohand type - {options}")).is_err(),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
     fn every_command_and_argument_has_help() {
         let root = root();
         let commands = help::commands(&root);

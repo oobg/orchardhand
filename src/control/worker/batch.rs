@@ -1089,7 +1089,13 @@ impl<C: Connect> Worker<C> {
                     let found = match field {
                         Field::Focused => Some(Found {
                             ready: self
-                                .find_field(&expect, &request.text, tapped.as_ref(), into.as_ref())
+                                .find_field(
+                                    &expect,
+                                    &request.text,
+                                    request.method,
+                                    tapped.as_ref(),
+                                    into.as_ref(),
+                                )
                                 .await?,
                             first: None,
                         }),

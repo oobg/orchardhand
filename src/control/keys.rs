@@ -9,7 +9,7 @@ use std::fmt;
 
 use zeroize::{DefaultIsZeroes, Zeroizing};
 
-use super::Reason;
+use super::{Method, Reason};
 
 /// USB HID usages on the keyboard page. Apple lists them in `UIKeyboardHIDUsage`.
 const KEY_A: u8 = 0x04;
@@ -117,6 +117,8 @@ pub enum Refused {
     /// No keys make the characters at these places, for example emoji and 漢字. The first
     /// is 1. The text may be private, so this does not repeat any of it.
     Characters(Vec<usize>),
+    /// Return can do more than insert a line break.
+    LineBreak,
     /// The keys exist, but from this place on the letters would join into another text.
     WouldJoin(usize),
     /// The text has letters and the current keyboard is not known.
@@ -135,6 +137,10 @@ impl fmt::Display for Refused {
                     _ => Ok(()),
                 }
             }
+            Self::LineBreak => write!(
+                f,
+                "a line break needs permission to press Return, which can send a message"
+            ),
             Self::WouldJoin(at) => write!(
                 f,
                 "from character {at} of it on, the letters would join into something else"
@@ -146,15 +152,20 @@ impl fmt::Display for Refused {
 
 /// Plan the key presses for `text`, starting on the keyboard `start`.
 pub fn plan(text: &str, start: Option<Layout>) -> Result<Plan, Refused> {
-    plan_words(text, start, false)
+    plan_words(text, start, Method::Keys)
 }
 
-/// The same, and with `keep` the cursor moves back and forth after each word that something
-/// follows. iOS leaves the last one alone until then.
-pub(super) fn plan_words(text: &str, start: Option<Layout>, keep: bool) -> Result<Plan, Refused> {
+/// A multiline plan is for checking the whole request and its length. Return
+/// must still be sent separately, between checks of the field.
+pub(super) fn plan_words(
+    text: &str,
+    start: Option<Layout>,
+    method: Method,
+) -> Result<Plan, Refused> {
     let text = compose(text);
     let mut strokes = Vec::new();
     let mut refused = Vec::new();
+    let mut line_break = false;
     let mut layout = start;
     let mut unknown = false;
     let mut has_letter = false;
@@ -169,6 +180,17 @@ pub(super) fn plan_words(text: &str, start: Option<Layout>, keep: bool) -> Resul
             Some(next) => !next.is_alphanumeric(),
         };
         has_letter = c.is_alphabetic() || has_letter && c.is_alphanumeric();
+        if c == '\n' {
+            line_break = true;
+            strokes.push(Stroke::RETURN);
+            continue;
+        }
+        if layout == Some(Layout::English)
+            && c.is_ascii_lowercase()
+            && (i == 0 || strokes.last() == Some(&Stroke::RETURN))
+        {
+            strokes.push(Stroke::SHIFT);
+        }
         let Some((needs, keys)) = keys_for(c) else {
             refused.push(i + 1);
             continue;
@@ -184,18 +206,18 @@ pub(super) fn plan_words(text: &str, start: Option<Layout>, keep: bool) -> Resul
             }
         }
         strokes.extend(keys);
-        if keep && has_letter && c.is_alphanumeric() && is_end {
+        if method == Method::KeepWords && has_letter && c.is_alphanumeric() && is_end {
             strokes.extend(Stroke::KEEP_WORD);
         }
     }
     if !refused.is_empty() {
         return Err(Refused::Characters(refused));
     }
+    if line_break && method != Method::Multiline {
+        return Err(Refused::LineBreak);
+    }
     if unknown {
         return Err(Refused::LayoutUnknown);
-    }
-    if start == Some(Layout::English) && text.starts_with(|c: char| c.is_ascii_lowercase()) {
-        strokes.insert(0, Stroke::SHIFT);
     }
     // Without letters both keyboards give the same text, so either will do.
     let result = play(&strokes, start.unwrap_or(Layout::English));
@@ -471,7 +493,11 @@ pub fn play(strokes: &[Stroke], start: Layout) -> String {
             (Layout::Korean, Some(letter)) => now.press(letter, &mut out),
             _ => {
                 now.finish(&mut out);
-                out.extend(english_char(s.key, shift));
+                if *s == Stroke::RETURN {
+                    out.push('\n');
+                } else {
+                    out.extend(english_char(s.key, shift));
+                }
             }
         }
     }
@@ -934,7 +960,7 @@ mod tests {
     #[test]
     fn the_cursor_moves_back_and_forth_after_each_word_with_letters() {
         let keys = |text| {
-            let plan = plan_words(text, Some(Layout::English), true).unwrap();
+            let plan = plan_words(text, Some(Layout::English), Method::KeepWords).unwrap();
             let shown = plan.strokes.iter().filter_map(|s| match *s {
                 Stroke::SHIFT => None,
                 Stroke::LEFT => Some('<'),
@@ -974,10 +1000,36 @@ mod tests {
     fn refuses_the_whole_text_when_one_character_has_no_key() {
         assert_eq!(
             plan("좋아요 👍 漢字\n", Some(Layout::Korean)),
-            Err(Refused::Characters(vec![5, 7, 8, 9]))
+            Err(Refused::Characters(vec![5, 7, 8]))
         );
         // A cluster on its own has no single key, and typing its parts is ambiguous.
         assert!(plan("ㄳ", Some(Layout::Korean)).is_err());
+    }
+
+    #[test]
+    fn only_a_multiline_plan_can_contain_return() {
+        let start = Some(Layout::English);
+        for method in [Method::Keys, Method::KeepWords] {
+            assert_eq!(plan_words("a\nb", start, method), Err(Refused::LineBreak));
+        }
+        let text = "a\nb\nㄱ\nㅏ\n";
+        let planned = plan_words(text, start, Method::Multiline).unwrap();
+        assert_eq!(play(&planned.strokes, Layout::English), text);
+        assert_eq!(planned.layout, Some(Layout::Korean));
+        assert_eq!(planned.strokes[2..4], [Stroke::RETURN, Stroke::SHIFT]);
+        assert!(!is_text(&planned.strokes));
+        assert!(!Stroke::RETURN.is_text());
+        assert!(english_key('\n').is_none());
+        assert!(for_password(['a', '\n'].into_iter(), start).is_err());
+        assert_eq!(typed(r"a\nb", Layout::English), r"a\nb");
+    }
+
+    #[test]
+    fn unsupported_symbols_and_controls_only_report_positions() {
+        let refused =
+            plan_words("a\n→\t\r🚀", Some(Layout::English), Method::Multiline).unwrap_err();
+        assert_eq!(refused, Refused::Characters(vec![3, 4, 5, 6]));
+        assert!(!refused.to_string().contains(['→', '🚀']));
     }
 
     #[test]

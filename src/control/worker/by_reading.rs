@@ -95,7 +95,8 @@ impl<C: Connect> Worker<C> {
                 && (now.kind, &now.name) == (field.kind, &field.name);
             is_same.then(|| now.id.clone()).ok_or(Unpicked::NotYet)
         });
-        self.find_field(expect, text, None, Some(&is_field)).await
+        self.find_field(expect, text, Method::Keys, None, Some(&is_field))
+            .await
     }
 
     /// For a `text`, one complete reading can be enough, because the whole screen is
