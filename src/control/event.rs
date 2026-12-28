@@ -5,7 +5,10 @@
 //! `type` they do not know.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -280,13 +283,13 @@ pub(super) struct Track {
     hub: Arc<Hub>,
     kind: Kind,
     pub input: u64,
+    // Mark a batch without waiting for its event lock at dispatch.
+    begun: AtomicBool,
     now: Mutex<Now>,
 }
 
 struct Now {
     state: State,
-    /// A touch may have reached the phone.
-    begun: bool,
     sent: Option<Instant>,
     app: Option<String>,
     point: Option<Place>,
@@ -303,9 +306,9 @@ impl Track {
             hub: hub.clone(),
             kind,
             input: hub.next_input(),
+            begun: AtomicBool::new(false),
             now: Mutex::new(Now {
                 state: State::Queued,
-                begun: false,
                 sent: None,
                 app: expect.map(name_of),
                 point: point.map(Place::from),
@@ -315,10 +318,14 @@ impl Track {
         Arc::new(track)
     }
 
+    pub fn mark_begun(&self) {
+        self.begun.store(true, Ordering::Release);
+    }
+
     /// The touch is about to go out, there and for this app.
     pub fn begin(&self, expect: Option<&Expect>, point: Option<Point>) {
         let mut now = lock(&self.now);
-        now.begun = true;
+        self.mark_begun();
         now.app = expect.map(name_of).or(now.app.take());
         now.point = point.map(Place::from);
     }
@@ -392,7 +399,7 @@ impl Track {
 
 impl Drop for Track {
     fn drop(&mut self) {
-        let begun = lock(&self.now).begun;
+        let begun = *self.begun.get_mut();
         if begun {
             // Changes nothing when the end is already known.
             if self.state() == State::Queued {

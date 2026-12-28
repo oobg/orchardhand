@@ -86,6 +86,9 @@ struct Phone {
     questions: usize,
     /// The phone tells on its own what is in front.
     heard: Option<Publisher>,
+    revision_delay: Option<Duration>,
+    down_yields: usize,
+    closed_fronts: Option<Fronts>,
     /// Front becomes this once a finger lifts.
     front_after_touch: Option<Front>,
     /// What happens once this many fingers have lifted.
@@ -928,7 +931,10 @@ impl Device for Line {
     }
 
     fn front_revision(&self) -> Option<orchardhand::control::FrontRevision> {
-        let p = at(&self.0);
+        let mut p = at(&self.0);
+        if let Some(delay) = p.revision_delay.take() {
+            advance_during_call(delay);
+        }
         p.heard
             .as_ref()
             .filter(|h| !h.latest_only)
@@ -937,7 +943,10 @@ impl Device for Line {
 
     fn fronts(&mut self) -> Option<Fronts> {
         let p = self.0.lock().unwrap();
-        p.heard.as_ref().map(|heard| heard.subscribe())
+        p.heard
+            .as_ref()
+            .map(|heard| heard.subscribe())
+            .or_else(|| p.closed_fronts.clone())
     }
 
     async fn touch(&mut self, touch: Touch) -> Result<(), Fault> {
@@ -954,7 +963,14 @@ impl Device for Line {
             Touch::Several(fingers) if fingers.are_down => Event::Move,
             Touch::Several(_) => Event::Up,
         })
-        .await
+        .await?;
+        if matches!(touch, Touch::Down(_)) {
+            let yields = at(&self.0).down_yields;
+            for _ in 0..yields {
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(())
     }
 
     async fn key(&mut self, usage: u8, down: bool) -> Result<(), Fault> {
@@ -1025,6 +1041,9 @@ fn phone() -> Shared {
         lags: None,
         questions: 0,
         heard: None,
+        revision_delay: None,
+        down_yields: 0,
+        closed_fronts: None,
         front_after_touch: None,
         after_touches: None,
         elements: vec![
@@ -13186,6 +13205,455 @@ async fn a_verified_receiver_or_continuous_history_supports_repeated_entries() {
             sleep(Duration::from_secs(8)).await;
             assert_eq!(key_downs(&phone).len(), before + 2);
             assert!(held_keys(&phone).is_empty());
+        }
+    }
+}
+
+// Move the paused runtime inside a synchronous permission or device callback.
+fn advance_during_call(by: Duration) {
+    use futures_util::FutureExt;
+    let start = Instant::now();
+    let _ = tokio::time::advance(by).now_or_never();
+    assert_eq!(start.elapsed(), by);
+}
+
+// The worker must return to the scheduler before the first touch is polled.
+fn spend_budget() {
+    use futures_util::FutureExt;
+    for _ in 0..1024 {
+        if tokio::task::consume_budget().now_or_never().is_none() {
+            return;
+        }
+    }
+    panic!("no cooperative budget in this test");
+}
+
+async fn last_revision_at_deadline(second: bool, nanos: u64, schedule: bool) {
+    use std::sync::atomic::AtomicUsize;
+    let phone = phone();
+    let channel = Publisher::default();
+    tell(&channel, here_front());
+    at(&phone).heard = Some(channel);
+    let control = start(&phone);
+    assert_eq!(control.front().await.unwrap(), here_front());
+
+    // With a ready worker on a paused runtime the request starts at this tick.
+    let limits = Limits::default();
+    let deadline = Instant::now() + if second { limits.batch } else { limits.action };
+    let permit_end = deadline - Duration::from_nanos(2);
+    let delay = Duration::from_nanos(if schedule { 1 } else { nanos });
+    let resumed = Arc::new(AtomicBool::new(false));
+    let ran = resumed.clone();
+    let index = usize::from(second);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let device = phone.clone();
+    let guarded = control.asking_first(move || {
+        if count.fetch_add(1, Ordering::SeqCst) == index {
+            assert_eq!(taps(&device), index);
+            advance_during_call(permit_end - Instant::now());
+            assert_eq!(Instant::now(), permit_end);
+            at(&device).revision_delay = Some(delay);
+            if schedule {
+                spend_budget();
+                let probe = device.clone();
+                let ran = ran.clone();
+                tokio::spawn(async move {
+                    assert_eq!(Instant::now(), permit_end + delay);
+                    assert!(at(&probe).revision_delay.is_none());
+                    assert_eq!(taps(&probe), index);
+                    advance_during_call(Duration::from_nanos(nanos - 1));
+                    assert_eq!(Instant::now(), permit_end + Duration::from_nanos(nanos));
+                    ran.store(true, Ordering::SeqCst);
+                });
+            }
+        }
+        Ok(())
+    });
+
+    let report = if second {
+        let batch = guarded
+            .batch(Batch {
+                show: false,
+                ..steps([point(), point(), point()])
+            })
+            .await;
+        let stop = batch.stopped.unwrap();
+        assert_eq!((stop.step, stop.more_sent), (1, 0));
+        stop.report
+    } else {
+        guarded
+            .tap(Tap {
+                wait: Wait::Sent,
+                ..middle()
+            })
+            .await
+    };
+    let pairs = taps(&phone);
+    assert!(control.close().await);
+    assert_eq!(resumed.load(Ordering::SeqCst), schedule);
+    let p = at(&phone);
+    assert!(p.revision_delay.is_none());
+    let downs: Vec<_> = p
+        .events
+        .iter()
+        .zip(&p.times)
+        .filter_map(|(event, time)| (*event == Event::Down).then_some(*time))
+        .collect();
+    let expected = index + usize::from(nanos == 1);
+    println!(
+        "second={second} permit_ns=-2 schedule={schedule} dispatch_ns={} calls={} down_ns={:?} pairs={pairs} outcome={:?} reason={:?}",
+        nanos as i64 - 2,
+        calls.load(Ordering::SeqCst),
+        downs
+            .iter()
+            .map(|t| if *t >= deadline {
+                (*t - deadline).as_nanos() as i128
+            } else {
+                -((deadline - *t).as_nanos() as i128)
+            })
+            .collect::<Vec<_>>(),
+        report.outcome,
+        report.reason
+    );
+    println!("events={:?}", p.events);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        index + 1 + usize::from(schedule && nanos == 1)
+    );
+    assert_eq!(pairs, expected);
+    assert_eq!(p.events, [Event::Down, Event::Up].repeat(expected));
+    assert!(downs.iter().all(|t| *t < deadline));
+    assert_eq!(report.reason, Some(Reason::OutOfTime));
+    if nanos == 1 {
+        assert_eq!(downs[index], permit_end + delay);
+        assert_eq!(report.outcome, Outcome::Unknown);
+    } else {
+        assert_eq!(report.outcome, Outcome::NotSent);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_single_before_deadline() {
+    last_revision_at_deadline(false, 1, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_single_at_deadline() {
+    last_revision_at_deadline(false, 2, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_single_after_deadline() {
+    last_revision_at_deadline(false, 3, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_second_before_deadline() {
+    last_revision_at_deadline(true, 1, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_second_at_deadline() {
+    last_revision_at_deadline(true, 2, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_revision_second_after_deadline() {
+    last_revision_at_deadline(true, 3, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_single_before_deadline() {
+    last_revision_at_deadline(false, 1, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_single_at_deadline() {
+    last_revision_at_deadline(false, 2, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_single_after_deadline() {
+    last_revision_at_deadline(false, 3, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_second_before_deadline() {
+    last_revision_at_deadline(true, 1, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_second_at_deadline() {
+    last_revision_at_deadline(true, 2, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_second_after_deadline() {
+    last_revision_at_deadline(true, 3, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_checks_each_displaced_permit() {
+    use futures_util::FutureExt;
+    use std::sync::atomic::AtomicUsize;
+    for case in [
+        "replace",
+        "return",
+        "stop",
+        "revoke",
+        "renewed_return",
+        "renewed_expiry",
+        "steady",
+        "partial",
+        "held",
+    ] {
+        let phone = phone();
+        let channel = Publisher::default();
+        tell(&channel, here_front());
+        at(&phone).heard = Some(channel);
+        at(&phone).down_yields = 4;
+        let control = start(&phone);
+        assert_eq!(control.front().await.unwrap(), here_front());
+        let index = usize::from(case == "partial");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let permits = calls.clone();
+        let device = phone.clone();
+        let cancel = control.clone();
+        let changed = Arc::new(AtomicBool::new(false));
+        let ran = changed.clone();
+        let guarded = control.asking_first(move || {
+            let call = permits.fetch_add(1, Ordering::SeqCst);
+            if call == index {
+                spend_budget();
+                let probe = device.clone();
+                let cancel = cancel.clone();
+                let ran = ran.clone();
+                tokio::spawn(async move {
+                    assert_eq!(taps(&probe), index);
+                    match case {
+                        "replace" => at(&probe).heard = Some(Publisher::default()),
+                        "return" => {
+                            let p = at(&probe);
+                            let tx = p.heard.as_ref().unwrap();
+                            tell(tx, Front::App(WEB.into()));
+                            tell(tx, here_front());
+                        }
+                        "stop" => {
+                            let _ = cancel.stop().now_or_never();
+                        }
+                        _ => {}
+                    }
+                    ran.store(true, Ordering::SeqCst);
+                });
+            } else if call > index {
+                assert!(ran.load(Ordering::SeqCst));
+                assert_eq!(call, index + 1);
+                match case {
+                    "partial" | "revoke" => return Err("revoked".into()),
+                    "renewed_return" => {
+                        let p = at(&device);
+                        let tx = p.heard.as_ref().unwrap();
+                        tell(tx, Front::App(WEB.into()));
+                        tell(tx, here_front());
+                    }
+                    "renewed_expiry" => advance_during_call(Limits::default().action),
+                    "held" => {
+                        let cancel = cancel.clone();
+                        let probe = device.clone();
+                        tokio::spawn(async move {
+                            assert_eq!((downs(&probe), lifts(&probe)), (1, 0));
+                            let _ = cancel.stop().now_or_never();
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        });
+        let report = guarded
+            .tap(Tap {
+                wait: Wait::Sent,
+                press: if case == "partial" {
+                    Press::Twice
+                } else {
+                    Press::Once
+                },
+                ..middle()
+            })
+            .await;
+        let expected = match case {
+            "steady" => Outcome::Sent,
+            "held" | "partial" => Outcome::Unknown,
+            _ => Outcome::NotSent,
+        };
+        sleep(Duration::from_secs(2)).await;
+        assert!(control.close().await);
+        println!(
+            "{case}: calls={} events={:?} outcome={:?} reason={:?}",
+            calls.load(Ordering::SeqCst),
+            at(&phone).events,
+            report.outcome,
+            report.reason
+        );
+        assert!(changed.load(Ordering::SeqCst), "{case}");
+        assert_eq!(report.outcome, expected, "{case}");
+        assert_eq!(
+            at(&phone).events,
+            [Event::Down, Event::Up].repeat(usize::from(expected != Outcome::NotSent)),
+            "{case}"
+        );
+        let renewals = usize::from(case != "stop");
+        assert_eq!(calls.load(Ordering::SeqCst), index + 1 + renewals, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn yielded_revision_repeated_dispatch_never_replays_a_down() {
+    use std::sync::atomic::AtomicUsize;
+    let phone = phone();
+    let control = start(&phone);
+    at(&phone).down_yields = 4;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let device = phone.clone();
+    let guarded = control.asking_first(move || {
+        let call = count.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(taps(&device), call / 2);
+        if call.is_multiple_of(2) {
+            spend_budget();
+        }
+        Ok(())
+    });
+    let batch = guarded
+        .batch(Batch {
+            show: false,
+            ..steps([point(), point(), point()])
+        })
+        .await;
+    assert!(control.close().await);
+    assert!(batch.stopped.is_none());
+    assert_eq!(batch.done.len(), 3);
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up].repeat(3));
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+}
+
+// Together with the six last_revision tests, cover both entry points for
+// the twelve original permission and foreground cases without private hooks.
+#[tokio::test(start_paused = true)]
+async fn tap_permission_history_and_stop_matrix() {
+    use futures_util::FutureExt;
+    use std::sync::atomic::AtomicUsize;
+
+    for case in [
+        "return",
+        "eof",
+        "replace_same",
+        "remove",
+        "doubt_recover",
+        "same",
+        "revoke",
+        "cancel",
+        "inside",
+    ] {
+        for index in 0..=1 {
+            let phone = phone();
+            let channel = Publisher {
+                latest_only: case == "eof",
+                ..Default::default()
+            };
+            tell(&channel, here_front());
+            at(&phone).heard = Some(channel);
+            let control = start(&phone);
+            assert_eq!(control.front().await.unwrap(), here_front());
+            let span = if index == 0 {
+                Limits::default().action
+            } else {
+                Limits::default().batch
+            };
+            let deadline = Instant::now() + span;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seq = calls.clone();
+            let p = phone.clone();
+            let stop = control.clone();
+            let guarded = control.asking_first(move || {
+                if seq.fetch_add(1, Ordering::SeqCst) == index {
+                    assert_eq!(taps(&p), index);
+                    match case {
+                        "return" | "doubt_recover" | "same" => {
+                            let state = at(&p);
+                            let tx = state.heard.as_ref().unwrap();
+                            if case == "return" {
+                                tell(tx, Front::App(WEB.into()));
+                            } else if case == "doubt_recover" {
+                                tell(tx, Front::Unclear("switching".into()));
+                            }
+                            tell(tx, here_front());
+                        }
+                        "eof" => {
+                            // Retain the same receiver after its sender disappears.
+                            let mut state = at(&p);
+                            let old = state.heard.take().unwrap().subscribe();
+                            assert!(old.has_changed().is_err());
+                            state.closed_fronts = Some(old);
+                        }
+                        "replace_same" => {
+                            let replacement = Publisher::default();
+                            tell(&replacement, here_front());
+                            at(&p).heard = Some(replacement);
+                        }
+                        "remove" => at(&p).heard = None,
+                        "revoke" => return Err("revoked".into()),
+                        "cancel" => {
+                            let _ = stop.stop().now_or_never();
+                        }
+                        "inside" => advance_during_call(deadline - Instant::now()),
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(())
+            });
+            let outcome = if index == 0 {
+                guarded
+                    .tap(Tap {
+                        wait: Wait::Sent,
+                        ..middle()
+                    })
+                    .await
+                    .outcome
+            } else {
+                let batch = guarded
+                    .batch(Batch {
+                        show: false,
+                        ..steps([point(), point(), point()])
+                    })
+                    .await;
+                if let Some(stopped) = batch.stopped {
+                    assert_eq!((stopped.step, stopped.more_sent), (1, 0));
+                    stopped.report.outcome
+                } else {
+                    assert_eq!(batch.done.len(), 3);
+                    Outcome::Sent
+                }
+            };
+            assert!(control.close().await);
+            let allowed = case == "same";
+            let expected = if allowed { 1 + 2 * index } else { index };
+            let permits = calls.load(Ordering::SeqCst);
+            println!(
+                "case={case} index={index} permits={permits} pairs={} outcome={outcome:?}",
+                taps(&phone)
+            );
+            assert_eq!(permits, if allowed { expected } else { index + 1 });
+            assert_eq!(
+                outcome,
+                if allowed {
+                    Outcome::Sent
+                } else {
+                    Outcome::NotSent
+                }
+            );
+            assert_eq!(at(&phone).events, [Event::Down, Event::Up].repeat(expected));
         }
     }
 }

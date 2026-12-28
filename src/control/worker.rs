@@ -1328,22 +1328,30 @@ impl<C: Connect> Worker<C> {
     /// before does not show what the input did. The one that this request named
     /// stays good until its end.
     fn begin_input(&mut self) {
+        self.mark_input();
+        self.invalidate_input(Instant::now());
+    }
+
+    // Only local stores here. No lock or callback between the clock and touch.
+    fn mark_input(&mut self) {
         self.touched = true;
         self.may_send();
+        if let Some(batch) = &self.tracks.batch {
+            batch.mark_begun();
+        }
+    }
+
+    fn invalidate_input(&mut self, at: Instant) {
         self.told = None;
         self.just_seen = None;
         self.answered = None;
         self.checking = None;
-        self.input_at = Some(Instant::now());
+        self.input_at = Some(at);
         self.shot = None;
         for known in &mut self.screens {
             known.is_used = true;
         }
-        self.last_input = Some(Instant::now());
-        if let Some(batch) = &self.tracks.batch {
-            // However it ends from here, it is not safe to repeat.
-            batch.begin(None, None);
-        }
+        self.last_input = Some(at);
     }
 
     /// If this module ends from here on, nobody can say that nothing went out.
@@ -2739,25 +2747,39 @@ impl<C: Connect> Worker<C> {
         self.follow_path(expect, &path).await
     }
 
-    /// Every finger that goes down does so here, one or several.
-    async fn follow_path(
+    fn check_down(
         &mut self,
         expect: &Expect,
-        path: &[(Touch, Duration)],
+        before: Option<&super::FrontRevision>,
+        legacy: Option<&(Fronts, Option<Instant>)>,
     ) -> Result<(), Reason> {
-        let mut last = path[0].0;
-        let mut result = Ok(());
-        // The whole way of each finger.
-        for finger in 0..last.places().len() {
-            let places = path.iter().map(|(touch, _)| touch.places()[finger]);
-            self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
-        }
-        self.permitted()?;
         // Permission can return after this request has expired.
         self.go_on()?;
         // Check after the permit callback, before the first down. Never
         // interfere with lifting a finger already held on the screen.
-        if let Some(revision) = self.device.as_ref().and_then(Device::front_revision)
+        let latest = self.device.as_ref().and_then(Device::front_revision);
+        let continuous = match (before, &latest) {
+            (Some(old), Some(now)) => {
+                old.source == now.source
+                    && old.gaps == now.gaps
+                    && old.doubts == now.doubts
+                    && now.different <= old.observed
+            }
+            (None, None) => match (legacy, self.device.as_mut().and_then(Device::fronts)) {
+                (None, None) => true,
+                (Some((old, since)), Some(now)) => {
+                    old.same_channel(&now)
+                        && now.has_changed().is_ok()
+                        && now.borrow().as_ref().map(|h| h.since) == *since
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !continuous {
+            return Err(Reason::Interrupted);
+        }
+        if let Some(revision) = latest
             && (revision.provisional
                 || revision.unclear
                 || revision
@@ -2775,15 +2797,100 @@ impl<C: Connect> Worker<C> {
         {
             return Err(Reason::Interrupted);
         }
-        self.begin_input();
-        for &(touch, pause) in path {
+        Ok(())
+    }
+
+    /// Every finger that goes down does so here, one or several.
+    async fn follow_path(
+        &mut self,
+        expect: &Expect,
+        path: &[(Touch, Duration)],
+    ) -> Result<(), Reason> {
+        let mut last = path[0].0;
+        // The callbacks below can outlast a listener or an entire app switch.
+        // Retain the local evidence without holding a watch borrow across them.
+        let before = self.device.as_ref().and_then(Device::front_revision);
+        let legacy = if before.is_none() {
+            self.device.as_mut().and_then(Device::fronts).map(|rx| {
+                let since = rx.borrow().as_ref().map(|h| h.since);
+                (rx, since)
+            })
+        } else {
+            None
+        };
+        // The whole way of each finger.
+        for finger in 0..last.places().len() {
+            let places = path.iter().map(|(touch, _)| touch.places()[finger]);
+            self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
+        }
+        self.permitted()?;
+        self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+
+        // select! may yield before polling either branch. Renew the permit only
+        // if that actually happened, never when an in-flight touch wakes up.
+        let deferred = AtomicBool::new(false);
+        let mut started = None;
+        let over = over(self.turn.clone(), self.closing.clone());
+        let event = self.limits.event;
+        let send = async {
+            if deferred.load(Ordering::Relaxed) {
+                self.go_on()?;
+                self.has_permit()?;
+            }
+            self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+            self.goes_out()?;
+            if self.device.is_none() {
+                return Err(Reason::Phone(Fault::Lost("not connected".into())));
+            }
+            // Read the closing watch before the last lock-free stop checks.
+            if *self.closing.borrow() || self.turn.as_ref().is_some_and(|turn| turn.is_over()) {
+                return Err(Reason::Interrupted);
+            }
+            if self.halt.is_set() {
+                return Err(Reason::Halted);
+            }
+            let at = Instant::now();
+            if at >= self.deadline {
+                return Err(Reason::OutOfTime);
+            }
+            started = Some(at);
+            self.mark_input();
+            Ok(self.device.as_mut().unwrap().touch(last).await)
+        };
+        let first = {
+            let mut dispatch = std::pin::pin!(async {
+                tokio::select! {
+                    biased;
+                    () = over => Err(Reason::Phone(Fault::Slow)),
+                    sent = timeout(event, send) => sent.unwrap_or(Ok(Err(Fault::Slow))),
+                }
+            });
+            std::future::poll_fn(|cx| {
+                let poll = dispatch.as_mut().poll(cx);
+                deferred.store(true, Ordering::Relaxed);
+                poll
+            })
+            .await
+        };
+        let Some(at) = started else {
+            return first?.map_err(Reason::Phone);
+        };
+        self.invalidate_input(at);
+        let mut result = first.and_then(|sent| {
+            self.note(&sent);
+            sent.map_err(Reason::Phone)
+        });
+        if result.is_ok() {
+            result = self.hold(path[0].1).await;
+        }
+        for &(touch, pause) in &path[1..] {
+            if result.is_err() {
+                break;
+            }
             last = touch;
             result = ask!(self, self.limits.event, touch(touch)).map_err(Reason::Phone);
             if result.is_ok() {
                 result = self.hold(pause).await;
-            }
-            if result.is_err() {
-                break;
             }
         }
         let lifted = self.let_go(|_| Event::Touch(last.lifted()), 1).await;
