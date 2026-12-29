@@ -16,7 +16,7 @@ use orchardhand::{
         session::Session,
     },
     control::{
-        Asks, Button, Front, Limits, Touch,
+        Asks, Button, Front, FrontLog, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, Language, List, NOTE, Named, Part},
@@ -2074,7 +2074,8 @@ async fn a_name_is_tapped_on_the_screen_that_it_was_chosen_from() {
 
 /// Buttons below each other, in an app.
 fn menu(names: &[&str]) -> RawTree {
-    let elements = names.iter().zip(1..).map(|(name, line)| RawElement {
+    // Leave the notification strip clear.
+    let elements = names.iter().zip(2..).map(|(name, line)| RawElement {
         name: Some((*name).into()),
         frame: Some([175.0, 40.0 * f64::from(line), 40.0, 30.0]),
         traits: Some(1),
@@ -2115,7 +2116,7 @@ async fn a_number_from_a_short_list_is_tapped() {
     let first = list(&mut session, "find recipes").await;
     assert_eq!(names(&first), ["Recipes", "Weather", "Search", "Search"]);
     assert_eq!(first.items[0].at, None);
-    assert_eq!(first.items[3].at, Some((195.0, 175.0)));
+    assert_eq!(first.items[3].at, Some((195.0, 215.0)));
     let text = first.text("`ohand screen`", "a name");
     assert!(text.starts_with(NOTE), "{text}");
     assert!(
@@ -2130,7 +2131,7 @@ async fn a_number_from_a_short_list_is_tapped() {
     let Some(Touch::Up(at)) = last else {
         panic!("{last:?}")
     };
-    assert!((at.y() - 175.0 / 800.0).abs() < 0.001, "{}", at.y());
+    assert!((at.y() - 215.0 / 800.0).abs() < 0.001, "{}", at.y());
     // The next list comes along, for the same goal.
     let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
     assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
@@ -2224,6 +2225,218 @@ async fn a_number_does_not_count_on_another_screen() {
     assert_eq!(phone.taps(), 0);
     let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
     assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_stops_on_events_while_arming_even_if_the_app_returns() {
+    for event in ["layout", "touch", "lock", "switch", "video", "same app"] {
+        let (phone, folder) = with_keypad();
+        phone.at().tree = Some(menu(&["Recipes"]));
+        let app = Front::App(APP.into());
+        let log = FrontLog::default();
+        log.record(&app);
+        log.reconciled();
+        phone.at().front_log = Some(log.clone());
+        let mut session = start(&phone, &folder);
+        let first = list(&mut session, "").await;
+        phone.at().during_arm = Some(Box::new(move |phone| {
+            match event {
+                "layout" => log.changed(false),
+                "touch" => log.changed(true),
+                "lock" => log.record(&Front::Locked),
+                "switch" => log.record(&Front::App(BANK.into())),
+                "video" => phone.stops_moving(),
+                _ => (),
+            }
+            log.record(&app);
+            log.reconciled();
+        }));
+        let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+        assert!(phone.at().during_arm.is_none(), "{event}");
+        if event == "same app" {
+            assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+            assert_eq!(phone.taps(), 1);
+        } else {
+            assert_eq!(answer.outcome, Ending::NotSent, "{event}: {answer:?}");
+            assert!(phone.at().touches.is_empty(), "{event}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_does_not_follow_a_time_button_to_another_position() {
+    for [first, second] in [["9:00", "10:00"], ["25%", "50%"]] {
+        let (phone, folder) = with_keypad();
+        phone.at().tree = Some(menu(&[first, second]));
+        let mut session = start(&phone, &folder);
+        let before = list(&mut session, "").await;
+        assert_eq!(names(&before), [first, second]);
+        // The same two frames and types, with the time or percentage labels exchanged.
+        phone.at().tree = Some(menu(&[second, first]));
+        let answer = ask(&mut session, pick(&before.screen, 1, true)).await;
+        assert_refused(&answer, "screen_changed");
+        assert!(phone.at().touches.is_empty());
+        let now = answer.list.unwrap();
+        assert_eq!(names(&now), [second, first]);
+        assert_ne!(now.screen, before.screen);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_in_plain_text_can_advance_before_a_pick() {
+    let (phone, folder) = with_keypad();
+    let with_clock = |time: &str| {
+        let mut tree = menu(&[time, "Recipes"]);
+        tree.elements[0].traits = Some(T);
+        tree
+    };
+    phone.at().tree = Some(with_clock("9:59"));
+    let mut session = start(&phone, &folder);
+    let before = list(&mut session, "").await;
+    phone.at().tree = Some(with_clock("10:00"));
+    let answer = ask(&mut session, pick(&before.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(phone.taps(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn choices_hide_the_banner_and_bind_numbers_to_the_layout() {
+    let (phone, folder) = with_keypad();
+    let mut tree = menu(&["Banner recipes", "Where now?", "News", "Recipes"]);
+    tree.elements[0].frame = Some([10.0, 40.0, 60.0, 30.0]);
+    tree.elements[1].traits = Some(T);
+    tree.elements[1].frame = Some([90.0, 40.0, 60.0, 30.0]);
+    // The boundary itself is in the app. The phone's point takes precedence over the center.
+    tree.elements[3].frame = Some([175.0, 40.0, 40.0, 50.0]);
+    tree.elements[3].point = Some([195.0, 64.0]);
+    phone.at().tree = Some(tree.clone());
+    let mut session = start(&phone, &folder);
+    let first = list(&mut session, "recipes").await;
+    assert_eq!(names(&first), ["Recipes", "News"]);
+    assert_eq!(first.equal_fits, 0);
+    assert!(first.questions.is_empty());
+    let text = first.text("read", "tap");
+    assert!(text.contains(&format!(
+        "\nscreen {} \"Notes\"\n1 \"Recipes\"\n",
+        first.screen
+    )));
+    for shown in [text, serde_json::to_string(&first).unwrap()] {
+        assert!(
+            !shown.contains("Banner") && !shown.contains("Where now?"),
+            "{shown}"
+        );
+    }
+    // The name and frame have not changed, only where the tap would land.
+    tree.elements[3].point = Some([195.0, 63.0]);
+    phone.at().tree = Some(tree);
+    let refused = ask(&mut session, pick(&first.screen, 1, true)).await;
+    assert_refused(&refused, "screen_changed");
+    let now = refused.list.unwrap();
+    assert_ne!(now.screen, first.screen);
+    assert_eq!(names(&now), ["News"]);
+    assert_refused(
+        &ask(&mut session, pick(&now.screen, 2, false)).await,
+        "not_found",
+    );
+    assert!(phone.at().touches.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pick_look_ranks_the_new_screen_without_renumbering_the_old_one() {
+    let (phone, folder) = with_keypad();
+    phone.at().tree = Some(menu(&["News", "Recipes"]));
+    phone.at().on_lift = Some(Box::new(|phone| {
+        phone.tree = Some(menu(&["Back", "Soup", "Salad"]));
+    }));
+    let _keeping = common::keep(&folder, &phone, Duration::from_secs(60)).await;
+    let json = |output: std::process::Output| {
+        serde_json::from_slice::<Answer>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", text(&output.stderr)))
+    };
+    let read = common::run(&folder, &["choices", "--goal", "recipes", "--json"]).await;
+    let first = json(read).list.unwrap();
+    assert_eq!(first.app.as_deref(), Some("Notes"));
+    assert_eq!(names(&first), ["Recipes", "News"]);
+    let old = format!("{}:1", first.screen);
+    let pick = ["pick", &old, "--look", "--goal", "salad", "--json"];
+    let answer = json(common::run(&folder, &pick).await);
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    let next = answer.list.unwrap();
+    assert_ne!(next.screen, first.screen);
+    assert_eq!(names(&next), ["Salad", "Back", "Soup"]);
+    let stale = json(common::run(&folder, &pick).await);
+    assert_refused(&stale, "screen_changed");
+    assert_eq!(phone.taps(), 1);
+    let current = format!("{}:1", next.screen);
+    let output = common::run(&folder, &["pick", &current, "--look"]).await;
+    let short = text(&output.stdout).replace("\r\n", "\n");
+    assert!(
+        output.status.success() && short.starts_with("sent"),
+        "{output:?}"
+    );
+    assert!(
+        short.contains(" \"Notes\"\n1 \"Salad\"\n2 \"Back\"\n3 \"Soup\"\n0 none of these"),
+        "{short}"
+    );
+    let downs: Vec<_> = phone
+        .at()
+        .touches
+        .iter()
+        .filter_map(|touch| match touch {
+            Touch::Down(point) => Some(point.y() * 800.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(downs, [135.0, 175.0]);
+    assert_eq!(phone.at().captures, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_from_before_the_owner_took_control_stays_expired() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    let first = list(&mut session, "Save").await;
+    let mut state = State::default();
+    state.take();
+    state.give();
+    common::write_state(&folder.0, &state);
+    let answer = ask(&mut session, pick(&first.screen, 1, false)).await;
+    assert_refused(&answer, "old_screen");
+    assert!(phone.at().touches.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn choices_and_pick_stop_when_the_owner_protects_locks_or_takes_over() {
+    for code in ["protected", "locked", "taken_over"] {
+        let (phone, folder) = with_keypad();
+        phone.at().tree = Some(menu(&["Recipes"]));
+        let mut session = start(&phone, &folder);
+        let first = list(&mut session, "").await;
+        match code {
+            "protected" => folder.protect(false, &[APP]),
+            "locked" => phone.at().front = Front::Locked,
+            _ => folder.rules(true),
+        }
+        let picked = ask(&mut session, pick(&first.screen, 1, true)).await;
+        assert_refused(&picked, code);
+        let read = ask(
+            &mut session,
+            Request::Choices {
+                goal: String::new(),
+            },
+        )
+        .await;
+        for answer in [picked, read] {
+            assert_eq!(answer.reason.as_ref().unwrap().code, code);
+            assert!(answer.list.is_none());
+            let json = serde_json::to_string(&answer).unwrap();
+            assert!(
+                !json.contains("Recipes") && !json.contains("Notes"),
+                "{json}"
+            );
+        }
+        assert!(phone.at().touches.is_empty());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2505,7 +2718,7 @@ async fn a_search_and_a_menu_are_no_answer_unless_the_question_speaks_of_them() 
     ];
     let rows = names
         .iter()
-        .zip([10.0, 50.0, 90.0, 130.0, 170.0, 210.0, 250.0]);
+        .zip([70.0, 110.0, 150.0, 190.0, 230.0, 270.0, 310.0]);
     let bar: Vec<_> = rows.map(|(name, y)| (*name, B, row(y))).collect();
     let with = |question| [&bar[..], &[(question, T, row(400.0))]].concat();
     assert_eq!(free(&with("환불은 어떻게 하나요?")).await, names);
@@ -3144,21 +3357,43 @@ fn labs_are_listed_and_turned_on_and_off() {
 
 /// Windows gives no more than this, and every new command needs a little.
 #[test]
-#[cfg(unix)]
 fn the_arguments_are_read_with_a_small_stack() {
     let folder = Folder::new();
+    #[cfg(unix)]
     let ohand = common::ohand(&folder);
-    for (args, code) in [(&["--help"][..], 0), (&["labs"], 0), (&["tap", "0.5"], 2)] {
-        let mut limited = std::process::Command::new("sh");
-        limited.args(["-c", "ulimit -s 1024 && exec \"$@\"", "sh"]);
-        limited.arg(ohand.get_program()).args(args);
-        for (name, value) in ohand.get_envs() {
-            match value {
-                Some(value) => limited.env(name, value),
-                None => limited.env_remove(name),
-            };
-        }
-        let out = limited.output().unwrap();
+    for (args, code) in [
+        (&["--help"][..], 0),
+        (&["labs"], 0),
+        (&["tap", "0.5"], 2),
+        (&["choices", "--goal", "find recipes", "--json"], 1),
+        (
+            &[
+                "pick",
+                "7f3a9c21-12:1",
+                "--look",
+                "--goal",
+                "soup",
+                "--json",
+            ],
+            1,
+        ),
+        (&["pick", "1"], 2),
+    ] {
+        #[cfg(unix)]
+        let out = {
+            let mut limited = std::process::Command::new("sh");
+            limited.args(["-c", "ulimit -s 1024 && exec \"$@\"", "sh"]);
+            limited.arg(ohand.get_program()).args(args);
+            for (name, value) in ohand.get_envs() {
+                match value {
+                    Some(value) => limited.env(name, value),
+                    None => limited.env_remove(name),
+                };
+            }
+            limited.output().unwrap()
+        };
+        #[cfg(not(unix))]
+        let out = run(&folder, args);
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
     }
 }

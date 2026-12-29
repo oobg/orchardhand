@@ -65,7 +65,7 @@ async fn tap(control: &Control, keep_out: Vec<String>) -> (Report, usize, Durati
     let in_pick = hits.clone();
     let began = Instant::now();
     let report = control
-        .tap_with_hint(tap, key, move |tree, hint| {
+        .tap_with_hint(tap, key, None, move |tree, hint| {
             if hint.is_some() {
                 in_pick.fetch_add(1, Ordering::Relaxed);
             }
@@ -224,7 +224,7 @@ async fn even_a_recent_matching_list_needs_two_fresh_readings_without_video() {
         let count = Arc::new(AtomicUsize::default());
         let picks = count.clone();
         let report = control
-            .tap_with_hint(tap, key, move |tree, hint| {
+            .tap_with_hint(tap, key, None, move |tree, hint| {
                 picks.fetch_add(1, Ordering::Relaxed);
                 lookup.choose(tree, hint)
             })
@@ -264,7 +264,7 @@ async fn blocked_without_video(cover: RawTree) {
         let (key, lookup, _) =
             elements::with_hint(Wanted::Named(Named::only("Oranges".into(), None)));
         let report = control
-            .tap_with_hint(tap, key, move |tree, hint| lookup.choose(tree, hint))
+            .tap_with_hint(tap, key, None, move |tree, hint| lookup.choose(tree, hint))
             .await;
         assert_eq!(report.outcome, Outcome::NotSent, "learned={learned}");
         assert_eq!(phone.actions(), actions);

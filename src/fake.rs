@@ -1365,6 +1365,136 @@ mod touch_boundaries {
         replace_after_read(true).await;
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Video {
+        StartsWhileArming,
+        SettlesWhileArming,
+        SettlesDuringReread,
+        StartsDuringPermission,
+        SettlesDuringPermission,
+    }
+
+    async fn pick_after_video_settles(video: Video) {
+        use crate::{
+            control::{TapRead, tree::Read},
+            elements::{Lists, Wanted, with_hint},
+        };
+        use std::sync::atomic::AtomicBool;
+
+        for replace in [false, true] {
+            let phone = Fake::default();
+            let control = connected(&phone).await;
+            let mut menu = elements(true);
+            menu.elements.truncate(1);
+            menu.elements[0].name = Some("Recipes".into());
+            phone.shows(menu.clone());
+            let how = Read {
+                reader: "agent".into(),
+                quick: true,
+                ..Read::default()
+            };
+            let tree = control.inspect_tree(how.clone()).await.unwrap();
+            let mut lists = Lists::default();
+            let list = lists.add(&tree, "").unwrap();
+            tree.told.set();
+            let (named, _, layout) = lists.resolve(&list.screen, 1).unwrap();
+            assert_eq!(named.name, "Recipes");
+            let tap = TapRead {
+                how,
+                seen: named.screen.clone(),
+                expect: Some(Expect::App(TARGET.into())),
+                press: Press::Once,
+                wait: Wait::Sent,
+            };
+
+            // The first scan has no still video. The second still says Recipes.
+            if matches!(
+                video,
+                Video::StartsWhileArming | Video::StartsDuringPermission
+            ) {
+                phone.hide_changes();
+            } else {
+                phone.state().screen.send_replace(Scene::default());
+            }
+            let reread = Arc::new(AtomicBool::new(false));
+            let read = reread.clone();
+            let device = phone.clone();
+            phone.before_input(move || {
+                if matches!(video, Video::StartsWhileArming | Video::SettlesWhileArming) {
+                    device.state().without_changes = false;
+                    device.stops_moving();
+                }
+                let later = device.clone();
+                device.after_reading(move || {
+                    if matches!(video, Video::SettlesDuringReread) {
+                        // Motion began earlier. Only the end of motion is new.
+                        later.state().screen.send_modify(|scene| {
+                            scene.is_still = true;
+                            scene.settled = Some(Instant::now());
+                        });
+                    }
+                    read.store(true, Ordering::SeqCst);
+                });
+            });
+            // The last permission check runs after selection, before down.
+            let device = phone.clone();
+            menu.elements[0].name = Some("Delete".into());
+            let guarded = control.asking_first(move || {
+                assert!(reread.load(Ordering::SeqCst));
+                if replace {
+                    device.shows(menu.clone());
+                    device.state().without_changes = false;
+                    device.stops_moving();
+                }
+                Ok(())
+            });
+            let (key, lookup, _) = with_hint(Wanted::Named(named));
+            let report = guarded
+                .tap_with_hint(tap, key, Some(layout), move |tree, hint| {
+                    lookup.choose(tree, hint)
+                })
+                .await;
+            if replace {
+                assert_eq!(
+                    phone.state().tree.as_ref().unwrap().elements[0]
+                        .name
+                        .as_deref(),
+                    Some("Delete")
+                );
+                assert_eq!(touches(&phone), (0, 0), "{video:?}");
+                assert_eq!(
+                    (report.outcome, report.reason),
+                    (Outcome::NotSent, Some(Reason::Interrupted))
+                );
+            } else {
+                assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+                assert_eq!(touches(&phone), (1, 1));
+            }
+            assert!(control.close().await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_starts_while_arming() {
+        pick_after_video_settles(Video::StartsWhileArming).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_stops_moving_while_arming() {
+        pick_after_video_settles(Video::SettlesWhileArming).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_settles_during_the_second_read() {
+        pick_after_video_settles(Video::SettlesDuringReread).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_stops_if_video_first_changes_during_permission() {
+        pick_after_video_settles(Video::StartsDuringPermission).await;
+        pick_after_video_settles(Video::SettlesDuringPermission).await;
+    }
+
     async fn permit_deadline(expire: Option<usize>) {
         let phone = Fake::default();
         let control = connected(&phone).await;

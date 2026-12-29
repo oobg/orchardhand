@@ -3748,6 +3748,7 @@ pub(crate) fn describe(answer: &Answer) -> String {
     }
     let gap = plain::gap();
     let mut text = match answer.outcome {
+        Ending::Ok if answer.list.is_some() => "",
         Ending::Ok => "ok",
         Ending::Failed => "failed",
         Ending::Sent => "sent",
@@ -3814,7 +3815,9 @@ pub(crate) fn describe(answer: &Answer) -> String {
     if let Some(value) = answer.value {
         text += &format!("{gap}value: {value}%");
     }
-    if let Some(app) = &answer.app {
+    if let Some(app) = &answer.app
+        && answer.list.is_none()
+    {
         text += &format!("{gap}app: {app}");
     }
     if let Some(capture) = &answer.capture {
@@ -3843,14 +3846,14 @@ pub(crate) fn describe(answer: &Answer) -> String {
         text += &format!("\nThe screen now: {}", screen.trim_end());
     }
     if let Some(list) = &answer.list {
-        text += &format!(
-            "\n{}",
-            list.text(
-                "`ohand screen`",
-                "`ohand tap --name`, or `--type` for a field without a name",
-            )
-            .trim_end()
+        let list = list.text(
+            "`ohand screen`",
+            "`ohand tap --name`, or `--type` for a field without a name",
         );
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text += list.trim_end();
     }
     text
 }

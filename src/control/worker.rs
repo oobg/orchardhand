@@ -437,6 +437,25 @@ struct Shown {
     said: Option<told::Said>,
 }
 
+/// A numbered tap must keep the evidence from before its first reading
+/// through arming, permission callbacks and the actual finger down.
+struct ChoiceWatch {
+    events: batch::TapEvents,
+    legacy: Option<(Fronts, Option<Instant>)>,
+    video: Option<Changes>,
+}
+
+fn legacy_front(rx: Fronts) -> (Fronts, Option<Instant>) {
+    let since = rx.borrow().as_ref().map(|h| h.since);
+    (rx, since)
+}
+
+fn same_front((old, since): &(Fronts, Option<Instant>), now: &Fronts) -> bool {
+    old.same_channel(now)
+        && now.has_changed().is_ok()
+        && now.borrow().as_ref().map(|h| h.since) == *since
+}
+
 /// What the screen did since a reading began.
 enum Since {
     Same,
@@ -531,6 +550,7 @@ pub(super) struct Worker<C: Connect> {
     prepared_view: Option<snapshot::View>,
     // Veto only, while a batch tap has no prepared view.
     pending_tap: Option<batch::TapEvents>,
+    choice_watch: Option<ChoiceWatch>,
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
     sequence_end: Option<SequenceEnd>,
@@ -691,6 +711,7 @@ impl<C: Connect> Worker<C> {
             earliest_dump: None,
             prepared_view: None,
             pending_tap: None,
+            choice_watch: None,
             sequence_end: None,
             trust_events: false,
             app_label: None,
@@ -1265,6 +1286,7 @@ impl<C: Connect> Worker<C> {
         let sequence_end = self.sequence_end.take();
         self.prepared_view = None;
         self.pending_tap = None;
+        self.choice_watch = None;
         self.trust_events = false;
         if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
             self.button = None;
@@ -3333,6 +3355,17 @@ impl<C: Connect> Worker<C> {
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
+        self.check_choice(latest.as_ref())?;
+        // A stream first seen during permission cannot vouch for the point
+        // selected before the callback.
+        if self
+            .choice_watch
+            .as_ref()
+            .is_some_and(|watch| watch.video.is_none())
+            && self.device.as_mut().and_then(Device::changes).is_some()
+        {
+            return Err(Reason::Interrupted);
+        }
         // Pin the counter even if the first process list is still in flight.
         // Keep checking it through permission and the next actual down.
         if self.pending_tap.is_some()
@@ -3350,11 +3383,7 @@ impl<C: Connect> Worker<C> {
             }
             (None, None) => match (legacy, self.device.as_mut().and_then(Device::fronts)) {
                 (None, None) => true,
-                (Some((old, since)), Some(now)) => {
-                    old.same_channel(&now)
-                        && now.has_changed().is_ok()
-                        && now.borrow().as_ref().map(|h| h.since) == *since
-                }
+                (Some(old), Some(now)) => same_front(old, &now),
                 _ => false,
             },
             _ => false,
@@ -3394,10 +3423,10 @@ impl<C: Connect> Worker<C> {
         // Retain the local evidence without holding a watch borrow across them.
         let before = self.device.as_ref().and_then(Device::front_revision);
         let legacy = if before.is_none() {
-            self.device.as_mut().and_then(Device::fronts).map(|rx| {
-                let since = rx.borrow().as_ref().map(|h| h.since);
-                (rx, since)
-            })
+            self.device
+                .as_mut()
+                .and_then(Device::fronts)
+                .map(legacy_front)
         } else {
             None
         };
@@ -3560,6 +3589,43 @@ impl<C: Connect> Worker<C> {
             .await
     }
 
+    fn check_choice(&mut self, revision: Option<&super::FrontRevision>) -> Result<(), Reason> {
+        let Some(watch) = &mut self.choice_watch else {
+            return Ok(());
+        };
+        let device = self.device.as_mut().ok_or(Reason::Interrupted)?;
+        watch.events.update(revision)?;
+        if let Some(old) = &watch.legacy
+            && !device.fronts().is_some_and(|now| same_front(old, &now))
+        {
+            return Err(Reason::Interrupted);
+        }
+        if let Some(video) = &watch.video
+            && (!matches!(video.has_changed(), Ok(false))
+                || !device.changes().is_some_and(|now| video.same_channel(&now)))
+        {
+            return Err(Reason::Interrupted);
+        }
+        Ok(())
+    }
+
+    /// Close the gap between the final scan and asking for permission.
+    fn choice_ready(&mut self) -> bool {
+        let Some(watch) = &mut self.choice_watch else {
+            return true;
+        };
+        if watch.video.is_some() {
+            return true;
+        }
+        // If motion ended during the scan, verify the target once more on
+        // the still screen. Even a moving stream can veto a later change.
+        watch.video = self.device.as_mut().and_then(Device::changes);
+        watch
+            .video
+            .as_ref()
+            .is_none_or(|video| !video.borrow().is_still)
+    }
+
     /// Tap what `pick` chooses on a screen read just now, or move it as a slider.
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick, act: Act) -> Result<Report, Reason> {
         self.is_settled()?;
@@ -3636,6 +3702,19 @@ impl<C: Connect> Worker<C> {
                 return Ok(report);
             }
         }
+        if pick.layout.is_some() {
+            let device = self.device.as_mut().ok_or(Reason::Interrupted)?;
+            let revision = device.front_revision();
+            self.choice_watch = Some(ChoiceWatch {
+                events: batch::TapEvents::new(revision.as_ref(), true),
+                legacy: if revision.is_none() {
+                    device.fronts().map(legacy_front)
+                } else {
+                    None
+                },
+                video: None,
+            });
+        }
         let mut shown = self.read_to_tap(&how, &mut expect).await?;
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
         if let Some((of, shows, _)) = seen {
@@ -3646,7 +3725,11 @@ impl<C: Connect> Worker<C> {
             {
                 return self.turned_reading(&how, shown).await;
             }
-            if shows != Some(shown.tree.shows()) {
+            if shows != Some(shown.tree.shows())
+                || pick
+                    .layout
+                    .is_some_and(|layout| layout != shown.tree.choice_layout())
+            {
                 return self.moved(&how, shown).await;
             }
         }
@@ -3728,6 +3811,10 @@ impl<C: Connect> Worker<C> {
             {
                 return Ok(report);
             }
+            if self.choice_watch.is_some() {
+                let revision = self.device.as_ref().and_then(Device::front_revision);
+                self.check_choice(revision.as_ref())?;
+            }
             let is_last = readings == TAP_READINGS;
             // Without live video the screen can become covered while
             // arming. Only readings in this loop count, so the second
@@ -3735,6 +3822,7 @@ impl<C: Connect> Worker<C> {
             if let Some(point) = aim
                 && self.may_go(&shown, readings)
                 && (readings > 1 || !is_read_twice)
+                && self.choice_ready()
             {
                 self.basis = Some(Basis::Tree);
                 if let Some(path) = path {
@@ -3756,7 +3844,7 @@ impl<C: Connect> Worker<C> {
                 } else {
                     None
                 };
-                let aim = if self.trust_events {
+                let aim = if self.trust_events || pick.layout.is_some() {
                     TapPoint::Direct(point)
                 } else {
                     TapPoint::Checked(point)
@@ -3798,6 +3886,12 @@ impl<C: Connect> Worker<C> {
             // retry that as an ordinary change in the list.
             if shown.tree.screen.orientation != self.direction {
                 return self.turned_reading(&how, shown).await;
+            }
+            if pick
+                .layout
+                .is_some_and(|layout| layout != shown.tree.choice_layout())
+            {
+                return self.moved(&how, shown).await;
             }
             // The same name in the same place may be a button of another dialog.
             // Compare again using the ordinary selector.
@@ -3932,6 +4026,13 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Shown, Reason> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let changes = changes.filter(|changes| changes.borrow().is_still);
+        // Arming can start the stream or let it settle. Keep the first
+        // still reading's receiver through every later scan and finger down.
+        if let Some(watch) = &mut self.choice_watch
+            && watch.video.is_none()
+        {
+            watch.video.clone_from(&changes);
+        }
         let began = Instant::now();
         let read = self
             .read_tree(how.clone(), opening.zip(expect.as_ref()))
