@@ -204,12 +204,17 @@ and still need verification on hardware. Neither a frame nor a match permits an 
 On an iPhone 13 Pro Max with iOS 27, a larger non-key frame 127 ms after contact on “모두 지우기”
 passed the 71 ms round-trip threshold. There was no decoded picture before contact to compare with
 the result. After a fresh scan, the worker can request a missing key frame on the open stream.
-Before waiting up to 300 ms, it budgets time for another scan, a direction check on each side
-of that scan and the tap through lift. If time is short, it skips the request. In simulation
-with a 150 ms scan and a 140 ms direction check, the worker taps at 290 ms and lifts at 340 ms
-under both the 860 ms and 900 ms limits. A repeat using a saved button never requests a frame
-because that would break the video coverage needed to reuse the button. In the simulation, the
-highlight returning to the original pixels gives `no_change`, while a changed digit gives `seen`.
+Before waiting up to 300 ms, it budgets time for the two remaining scans, all three direction
+checks and the tap through lift. Asking for a frame can require a second scan. If the request
+expires during the second direction check, the worker needs a third scan to verify the target.
+A repeat using a saved button never requests a frame because that would break the video
+coverage needed to reuse the button.
+
+In simulation, the worker skips the request under short deadlines. With a 150 ms scan and a
+140 ms direction check, it taps at 290 ms and lifts at 340 ms under both the 860 ms and 900 ms
+limits. With a 250 ms scan and a 240 ms direction check, it taps at 490 ms and lifts at 540 ms
+under both the 1,601 ms and 1,800 ms limits. When there is time for a comparison, the highlight
+returning to the original pixels gives `no_change`, while a changed digit gives `seen`.
 
 A request makes the motion detector uncertain until the video settles. If the key frame never
 arrives, the first larger non-key frame can still show a change after contact. The request itself

@@ -634,7 +634,8 @@ mod tests {
     #[test]
     fn a_key_frame_that_never_comes_is_not_waited_for_long() {
         let mut screen = Screen::still();
-        screen.motion.asks_for_key(screen.now);
+        let asked = screen.now;
+        screen.motion.asks_for_key(asked);
         for _ in 0..5 {
             screen.shows(&PLAIN, &STILL);
             assert!(!screen.motion.scene.is_still);
@@ -643,6 +644,8 @@ mod tests {
             screen.shows(&PLAIN, &STILL);
         }
         assert!(screen.motion.scene.is_still);
+        assert!(screen.motion.scene.changed >= Some(asked + KEY_LATEST));
+        assert_eq!(screen.motion.scene.changed, screen.motion.scene.settled);
     }
 
     #[test]

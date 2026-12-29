@@ -263,15 +263,17 @@ impl<C: Connect> Worker<C> {
         listener: Option<(u64, u64)>,
         scan_began: Instant,
     ) -> Option<bool> {
-        // A lost request can force a second scan, with a direction check
-        // on each side. The iPhone reads direction alongside AX, so allow
-        // a full scan interval for each check. Keep time through lift too.
+        // Asking for a key can force a rescan, and expiry during that
+        // check can force another. Only the first scan is already done.
+        // The iPhone reads direction alongside AX, so allow a full scan
+        // interval for each direction check, including the first.
         let now = Instant::now();
         let until = now + PICTURE_AFTER;
         let scan = now.duration_since(scan_began).max(PICTURE_AFTER);
         let trip = self.soonest();
         let direction = scan.max(trip);
-        let reserve = direction + scan + direction + self.limits.tap_hold + trip;
+        let checks = scan * (TAP_READINGS - 1) + direction * TAP_READINGS;
+        let reserve = checks + self.limits.tap_hold + trip;
         if self.deadline.saturating_duration_since(until) <= reserve {
             return Some(false);
         }

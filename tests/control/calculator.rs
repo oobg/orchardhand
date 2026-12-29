@@ -184,18 +184,34 @@ fn unanswered_key_request(p: &mut Phone) {
     // Motion::asks_for_key breaks coverage immediately, even when the
     // iPhone never sends the requested key frame.
     p.video_since = None;
-    p.stream.as_ref().unwrap().send_replace(Scene {
+    let stream = p.stream.clone().unwrap();
+    stream.send_replace(Scene {
         changed: Some(Instant::now()),
         ..Scene::default()
     });
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(1)).await;
+        // Motion ends its uncertainty, with no new onset.
+        let now = Instant::now();
+        stream.send_replace(Scene {
+            changed: Some(now),
+            settled: Some(now),
+            ..STILL
+        });
+    });
 }
 
-async fn short_action(limit: u64, direction: u64, hold: u64) {
+async fn tap_without_a_key_frame(
+    limit: u64,
+    read: u64,
+    direction: u64,
+    hold: u64,
+) -> (Shared, Instant) {
     let ms = Duration::from_millis;
     let phone = watched();
     {
         let mut p = at(&phone);
-        p.read_delay = ms(150);
+        p.read_delay = ms(read);
         p.orientation_delay = ms(direction);
         p.tap_frame = Some(|_| TapFrame::Missing);
         p.on_frame_request = Some(unanswered_key_request);
@@ -224,34 +240,64 @@ async fn short_action(limit: u64, direction: u64, hold: u64) {
     let report = control.tap_read(tap, first).await;
     assert_eq!(report.outcome, Outcome::Sent, "{limit} ms: {report:?}");
     assert_eq!(report.change, Change::Changed);
+    {
+        let p = at(&phone);
+        assert_eq!(p.captures, 0);
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+        assert_eq!(p.times[1] - p.times[0], ms(hold));
+        assert!(p.times[1] - began < ms(limit));
+    }
+    (phone, began)
+}
+
+async fn short_action(limit: u64, read: u64, direction: u64, hold: u64) {
+    let (phone, began) = tap_without_a_key_frame(limit, read, direction, hold).await;
     let p = at(&phone);
     assert!(p.on_frame_request.is_some());
-    assert_eq!(
-        (p.trees_read, p.orientation_requests, p.captures),
-        (1, 1, 0)
-    );
-    assert_eq!(p.events, [Event::Down, Event::Up]);
-    assert_eq!(p.times[0] - began, ms(150 + direction));
-    assert_eq!(p.times[1] - p.times[0], ms(hold));
-    assert!(p.times[1] - began < ms(limit));
+    assert_eq!((p.trees_read, p.orientation_requests), (1, 1));
+    assert_eq!(p.times[0] - began, Duration::from_millis(read + direction));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_short_action_keeps_time_for_the_final_checks_before_contact() {
-    short_action(570, 100, 50).await;
+    short_action(570, 150, 100, 50).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_key_request_needs_time_for_direction_checks_on_both_sides_of_a_rescan() {
     // A lost request would put contact at 150 + 300 + 140 + 150 + 140 ms.
-    short_action(860, 140, 50).await;
+    short_action(860, 150, 140, 50).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_key_request_needs_time_to_finish_the_tap_after_contact() {
     // Contact at 880 ms fits, but the 50 ms hold would cross the deadline.
-    short_action(900, 140, 50).await;
-    short_action(1800, 140, 1000).await;
+    short_action(900, 150, 140, 50).await;
+    short_action(1800, 150, 140, 1000).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_third_scan_after_key_expiry_must_leave_time_for_contact() {
+    short_action(1601, 250, 240, 50).await;
+    // Counting only one of the final scan and its direction check would
+    // still let the request push contact to the deadline itself.
+    short_action(2100, 300, 300, 50).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_third_scan_after_key_expiry_must_leave_time_for_lift() {
+    short_action(1800, 250, 240, 50).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_third_scan_is_used_when_a_lost_key_expires_during_the_second_direction_check() {
+    // The request at 250 ms expires at 1250 ms, while the second
+    // direction check is in progress (1040 to 1280 ms).
+    let (phone, began) = tap_without_a_key_frame(3000, 250, 240, 50).await;
+    let p = at(&phone);
+    assert!(p.on_frame_request.is_none());
+    assert_eq!((p.trees_read, p.orientation_requests), (3, 3));
+    assert_eq!(p.times[0] - began, Duration::from_millis(1770));
 }
 
 #[tokio::test(start_paused = true)]
@@ -377,23 +423,7 @@ async fn a_key_request_expiring_without_motion_is_not_a_seen_tap() {
         let mut p = at(&phone);
         p.stream = Some(Arc::new(watch::Sender::new(STILL)));
         p.tap_frame = Some(|_| TapFrame::Missing);
-        p.on_frame_request = Some(|p| {
-            let stream = p.stream.clone().unwrap();
-            stream.send_replace(Scene {
-                changed: Some(Instant::now()),
-                ..Scene::default()
-            });
-            tokio::spawn(async move {
-                sleep(Duration::from_secs(1)).await;
-                // Motion ends its uncertainty, with no new onset.
-                let now = Instant::now();
-                stream.send_replace(Scene {
-                    changed: Some(now),
-                    settled: Some(now),
-                    ..STILL
-                });
-            });
-        });
+        p.on_frame_request = Some(unanswered_key_request);
     }
     let mut events = control.events();
     let report = control.tap_read(tap, clear_picker()).await;
