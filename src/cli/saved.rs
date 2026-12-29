@@ -272,6 +272,12 @@ impl Address {
         saved.is_some_and(|saved| saved.host == self.host)
     }
 
+    /// For the owner's input check, the port, pairing file and explicit proxy
+    /// have to match too.
+    pub(super) fn matches_saved_settings(&self, dir: &Path) -> bool {
+        Self::load(dir).is_ok_and(|saved| saved == Some(self.settings()))
+    }
+
     /// Tailscale hands out addresses from 100.64.0.0/10.
     pub fn new(host: IpAddr, port: u16, pairing_file: &Path) -> Result<Self> {
         let tailscale = match host {
@@ -306,12 +312,16 @@ impl Address {
         Ok(self)
     }
 
-    pub fn save(&self, dir: &Path) -> Result<()> {
+    fn settings(&self) -> Self {
         // The background process needs the current route. A later command
         // must make its own choice, including any change to NO_PROXY.
         let mut saved = self.clone();
         saved.proxy = saved.proxy.filter(|proxy| !proxy.is_automatic());
-        replace(&dir.join(FILE), &saved)
+        saved
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        replace(&dir.join(FILE), &self.settings())
     }
 
     /// `None` when no iPhone was saved.
@@ -408,12 +418,26 @@ mod tests {
         address.save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(address.clone()));
         let automatic = serde_json::from_str(r#"{"automatic":"http://127.0.0.1:1055"}"#).unwrap();
-        address.clone().through(Some(automatic)).save(&dir).unwrap();
+        let routed = address.clone().through(Some(automatic));
+        routed.save(&dir).unwrap();
         assert!(Address::load(&dir).unwrap() == Some(address.clone()));
+        assert!(routed.matches_saved_settings(&dir));
+        let mut other = routed.clone();
+        other.host = "100.64.1.2".parse().unwrap();
+        assert!(!other.matches_saved_settings(&dir));
+        other = routed.clone();
+        other.port += 1;
+        assert!(!other.matches_saved_settings(&dir));
+        other = routed.clone();
+        other.pairing_file = dir.join("other.plist");
+        assert!(!other.matches_saved_settings(&dir));
         let file = dir.join(FILE);
         for form in ["http://127.0.0.1:1055", "127.0.0.1:1055"] {
             let proxied = address.clone().through(Some(form.parse().unwrap()));
+            assert!(!proxied.matches_saved_settings(&dir));
             proxied.save(&dir).unwrap();
+            assert!(proxied.matches_saved_settings(&dir));
+            assert!(!routed.matches_saved_settings(&dir));
             let saved: serde_json::Value =
                 serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
             assert_eq!(saved["proxy"], form);

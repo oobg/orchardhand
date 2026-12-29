@@ -69,7 +69,7 @@ impl Checks {
         if !try_seven || !matches!(checks.screen, Screen::Read) {
             return checks;
         }
-        let saved = || Address::load(dir).ok().flatten().as_ref() == Some(address);
+        let saved = || address.matches_saved_settings(dir);
         if !terminal.is_there() || !saved() {
             checks.input = Input::NeedsOwner;
             return checks;

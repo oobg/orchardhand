@@ -55,8 +55,11 @@ addresses with a port, or networks such as `100.64.0.0/10`. The computer and iPh
 The iPhone chooses its tunnel port after the first connection. If that port is excluded, `ohand` stops
 before asking the proxy to connect to it. Excluding an address still requires a direct Tailscale route to it.
 
-These automatic settings are never saved. Keep them set for later commands. Run `ohand stop` before changing
-the proxy of a running connection. A runner on a private network always connects directly.
+Keep these variables set for later connections. `ohand` never saves an automatic proxy or shows its address
+in `ohand devices`, including with `--json`. Local commands such as `ohand point list` and `ohand zone list`
+can read saved data even if the proxy is unusable. `ohand point set` needs a connection to read the screen.
+Run `ohand stop` before changing the proxy of a running connection. A runner on a private network always
+connects directly.
 
 ## A proxy on another computer
 

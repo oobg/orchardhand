@@ -106,18 +106,68 @@ fn reaches_the_iphone_through_an_http_proxy() {
 }
 
 /// Do not contact a real tailnet on a developer's computer.
-fn direct_route(port: u16) -> bool {
+fn direct_route(host: &str, port: u16) -> bool {
     std::net::UdpSocket::bind("0.0.0.0:0")
         .and_then(|socket| {
-            socket.connect(("100.64.0.1", port))?;
+            socket.connect((host, port))?;
             socket.local_addr()
         })
         .is_ok_and(|ours| orchardhand::serve::tailnet::in_range(ours.ip()))
 }
 
+#[test]
+fn devices_keeps_an_automatic_proxy_out_of_text_and_json() {
+    let folder = common::Folder::new();
+    common::save(&folder);
+    let proxy = "http://127.0.0.1:17892";
+    for args in [&["devices"][..], &["devices", "--json"]] {
+        let out = common::ohand(&folder)
+            .env_remove("REQUEST_METHOD")
+            .env("HTTPS_PROXY", proxy)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        for said in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(said);
+            assert!(!text.contains("127.0.0.1") && !text.contains("17892"));
+        }
+        if args.contains(&"--json") {
+            let devices: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(devices[0]["iphone"], "saved");
+            assert!(devices[0]["proxy"].is_null());
+            assert_eq!(devices[0]["proxy_trusted"], false);
+        }
+    }
+}
+
+#[test]
+fn local_lists_do_not_need_a_usable_route_to_the_saved_iphone() {
+    let folder = common::Folder::new();
+    common::save(&folder);
+    let run = |args: &[&str]| {
+        common::ohand(&folder)
+            .env_remove("REQUEST_METHOD")
+            .env("HTTPS_PROXY", "http://198.18.0.1:3128")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for what in ["point", "zone"] {
+        assert!(run(&[what, "list"]).status.success(), "{what}");
+    }
+    // Setting a point still asks for the screen, so an untrusted proxy must
+    // stop it on a VM without a direct route.
+    if !direct_route("100.64.0.0", 1) {
+        let out = run(&["point", "set", "calc.7", "--name", "7"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--proxy-trusted"));
+    }
+}
+
 #[tokio::test]
 async fn the_environment_reaches_the_relay_and_the_saved_iphone_without_saving_the_proxy() {
-    if direct_route(7718) || direct_route(49152) {
+    if direct_route("100.64.0.1", 7718) || direct_route("100.64.0.1", 49152) {
         return;
     }
     let folder = common::Folder::new();
@@ -181,7 +231,7 @@ async fn the_environment_reaches_the_relay_and_the_saved_iphone_without_saving_t
 
 #[test]
 fn no_proxy_never_opens_a_direct_connection_outside_the_tailnet() {
-    if direct_route(7718) {
+    if direct_route("100.64.0.1", 7718) {
         return;
     }
     let folder = common::Folder::new();
