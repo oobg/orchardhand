@@ -401,10 +401,23 @@ The paired comparison starts 350 ms after the previous lift. Additional repeats 
 
 `ohand taps` sends a distinct one-screen request with an optional open and one name per argument.
 An ordinary `ohand run` can still select each button on a different screen.
-A launch starts the foreground listener while confirmation is pending. Its answer can supply the opening check of
-one quick scan for up to 1.5 seconds. A fresh closing check still applies unless an uninterrupted, reconciled listener
-covers the dump. A first process list that arrives during a dump can qualify only if a heartbeat preceded the data,
-there was no earlier publication or gap, the generation stayed unchanged and the same app is in front.
+A launch starts the foreground listener while confirmation is pending. The launch answer can describe an app
+that has already left by the time the phone is ready. Without a reconciled live view, the worker asks for the
+foreground again immediately before AX. Each scan also needs a fresh closing check unless an uninterrupted,
+reconciled listener covers the dump. A first process list that arrives during a dump can qualify only if
+a heartbeat preceded the data, there was no earlier publication or gap, the generation stayed unchanged
+and the same app is in front.
+
+Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
+The monitor may still be reporting the requested app's arrival while the first scan runs.
+Only a continuous series of arrivals naming that app can explain a change in the foreground counter.
+A repeated direct answer before the first list
+does not count as another switch. Neither kind of evidence can clear a touch, a lock, a gap or a visit to
+another app. The worker checks again after orientation so the listener can finish adopting the closing list.
+If the launch animation left no proof of stillness, or a layout event arrived, one more scan before contact
+must agree on the app root, screen contents and selected buttons. Each scan must pass the app and event checks
+before a selector can see the text or save candidate points. The comparison also checks the root and contents
+before selection. No input is retried.
 
 The worker selects every button and checks overlap and orientation before the first down. A missing name,
 a target needing its own reading or a point in the top 8% prevents all the taps. Each down still checks
@@ -442,6 +455,15 @@ at each lift. One 1,662 ms scan supplies all ten positions. The first down to la
 with 50 ms of contact and 40 ms between contacts. Delivery brings that to 910 ms. The final reading takes
 3,609 ms including one 2,359 ms identifier scan and one 1,000 ms foreground question. These are simulated
 times. The new path still needs measurement on the phone.
+
+The paused-clock test `a_late_launch_and_listener_finish_before_the_first_down` starts at Home. With a
+1,637 ms or 1,041 ms launch confirmation, the first down comes at 5,688 ms or 5,169 ms respectively.
+The independent check before AX takes 918 ms or 992 ms. Both cases use one pre-launch question,
+three after launch, one initial AX scan and one result scan.
+There are no reads between the ten contacts. These times include a simulated 50 ms initial question
+and exclude real connection and launch latency. With a continuously monitored keypad,
+`an_open_and_its_keypad_share_one_arm` uses just the launch confirmation. Without a listener the
+first quick read in `timed_first_read_after_open` again takes 2,150 ms for two lists and one scan.
 
 The earlier paired simulations below used the same fake phone before and after listener reuse. The monitor test starts
 with a delivered 150 ms screen and excludes that first screen from the input time. The phone takes 1,000 ms for a

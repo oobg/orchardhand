@@ -13,6 +13,12 @@ struct Row {
     ground: Ground,
 }
 
+enum Use {
+    Preset,
+    Sequence,
+    AfterOpen,
+}
+
 /// How long each part took.
 type Times = Vec<(&'static str, Duration)>;
 
@@ -30,7 +36,10 @@ impl<C: Connect> Worker<C> {
         let mut taps = batch_begun(input);
         let mut unsure = None;
         let mut sent = false;
-        match self.ready_row(&row, &mut pick, &mut times, false).await {
+        match self
+            .ready_row(&row, &mut pick, &mut times, Use::Preset)
+            .await
+        {
             Err(reason) => {
                 let refused = self.explain(Err(reason)).await;
                 taps.stopped = Some(Stopped {
@@ -85,6 +94,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         steps: &[Step],
         expect: Expect,
+        after_open: bool,
     ) -> Result<(Ground, Vec<Point>), Reason> {
         self.show_keyboard().await;
         self.trust_events = true;
@@ -124,8 +134,13 @@ impl<C: Connect> Worker<C> {
                 })
                 .collect()
         });
+        let kind = if after_open {
+            Use::AfterOpen
+        } else {
+            Use::Sequence
+        };
         let ready = self
-            .ready_row(&row, &mut select, &mut Vec::new(), true)
+            .ready_row(&row, &mut select, &mut Vec::new(), kind)
             .await?;
         let points: Vec<_> = ready.keys.into_iter().map(|(_, point)| point).collect();
         if points
@@ -143,7 +158,7 @@ impl<C: Connect> Worker<C> {
         row: &TapRow,
         pick: &mut PickRow,
         times: &mut Times,
-        sequence: bool,
+        kind: Use,
     ) -> Result<Row, Reason> {
         self.is_settled()?;
         let most = self.limits.batch_steps;
@@ -155,6 +170,21 @@ impl<C: Connect> Worker<C> {
         let mut expect = row.expect.clone();
         self.keep_out = row.how.keep_out.clone();
         let mut began = Instant::now();
+        let sequence = !matches!(kind, Use::Preset);
+        let mut opening = match kind {
+            Use::AfterOpen => Some(self.opened.take().ok_or(Reason::Interrupted)?),
+            _ => None,
+        };
+        if let (Some(events), Some(expect)) = (&mut opening, &expect) {
+            // A launch may already have armed a monitored view. Keep it
+            // live while the listener finishes publishing the transition.
+            if self.prepared_view.is_some() {
+                self.launch_view(events, expect, false).await?;
+            } else {
+                let rev = self.device.as_ref().and_then(Device::front_revision);
+                events.opening(rev.as_ref(), expect)?;
+            }
+        }
         if self.prepared_view.is_some() {
             self.check_prepared_view()?;
         } else if self.trust_events
@@ -181,30 +211,37 @@ impl<C: Connect> Worker<C> {
             times.push(("get ready", began.elapsed()));
             began = Instant::now();
         }
-        if self.prepared_view.is_none() {
+        if let (Some(events), Some(expect)) = (&mut opening, &expect) {
+            let rev = self.device.as_ref().and_then(Device::front_revision);
+            events.opening(rev.as_ref(), expect)?;
+        } else if self.prepared_view.is_none() {
             let revision = self.device.as_ref().and_then(Device::front_revision);
             self.pending_tap = Some(batch::TapEvents::new(revision.as_ref(), true));
         }
         let mut shown = match self.keypad_reading(&row.how, &mut expect) {
             Some(shown) => shown,
-            None => self.read_to_tap(&row.how, &mut expect).await?,
+            None => {
+                self.read_for_tap(&row.how, &mut expect, opening.as_ref())
+                    .await?
+            }
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
-        self.pin_direction(shown.tree.screen.orientation)?;
-        if self.prepared_view.is_none() && self.armed_at.is_some() {
+        let mut layout_changed = self
+            .check_row_reading(&shown, &expect, opening.as_mut())
+            .await?;
+        if opening.is_none() && self.prepared_view.is_none() && self.armed_at.is_some() {
             if shown.monitored {
                 self.prepared_view = self.reading_view.clone();
             } else if sequence && let Some(view) = self.monitored() {
                 // The first listener may start during the scan. Both direct
                 // checks must agree and no intervening event is allowed.
-                let revision = self.device.as_ref().and_then(Device::front_revision);
-                self.track_tap_events(revision.as_ref())?;
                 self.judge(view.front.clone(), &expect)?;
                 self.prepared_view = Some(view);
             }
         }
         let says = shown.tree.says();
+        let app_mark = shown.tree.app_mark();
         let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
         let mut readings = 1;
         loop {
@@ -217,6 +254,9 @@ impl<C: Connect> Worker<C> {
                     .await?
                 {
                     return Err(reason);
+                }
+                if let Some(events) = &mut opening {
+                    layout_changed |= self.launch_view(events, &expect, true).await?;
                 }
                 self.check_prepared_view()?;
                 Instant::now()
@@ -233,9 +273,15 @@ impl<C: Connect> Worker<C> {
             self.stay_in(&expect);
             self.go_on()?;
             times.push(("get ready", began.elapsed()));
-            if ((sequence || shown.monitored) && self.prepared_view.is_some())
-                || self.may_go(&shown, readings)
+            if !layout_changed
+                && (((sequence || shown.monitored) && self.prepared_view.is_some())
+                    || self.may_go(&shown, readings))
             {
+                if let Some(events) = opening {
+                    // No further launch exceptions, including during the
+                    // permit callback and before the first actual down.
+                    self.pending_tap = Some(events);
+                }
                 let read = shown.began;
                 let keys = keys.into_iter().zip(points).collect();
                 return Ok(Row {
@@ -248,21 +294,84 @@ impl<C: Connect> Worker<C> {
                     },
                 });
             }
-            if sequence || readings == TAP_READINGS {
+            if (sequence && (opening.is_none() || readings >= 2)) || readings == TAP_READINGS {
                 return Err(Reason::Moved);
             }
+            layout_changed = false;
             began = Instant::now();
+            // The comparison is a separate scan, with the same foreground
+            // requirements as the first one.
             shown = self
-                .read_to_tap(&row.how, &mut Some(expect.clone()))
+                .read_for_tap(&row.how, &mut Some(expect.clone()), opening.as_ref())
                 .await?;
             times.push(("read keys again", began.elapsed()));
-            self.pin_direction(shown.tree.screen.orientation)?;
+            if self
+                .check_row_reading(&shown, &expect, opening.as_mut())
+                .await?
+                || shown.tree.app_mark() != app_mark
+                || shown.tree.says() != says
+            {
+                return Err(Reason::Moved);
+            }
             let now = choose_row(pick, &shown.tree, When::Before, row.count)?;
             let mut pairs = now.iter().zip(&keys);
-            if shown.tree.says() != says || !pairs.all(|(now, old)| now.is_still(old)) {
+            if !pairs.all(|(now, old)| now.is_still(old)) {
                 return Err(Reason::Moved);
             }
             readings += 1;
+        }
+    }
+
+    /// A picker may retain text or candidate coordinates even on failure.
+    /// Validate every scan before exposing any of its elements to the caller.
+    async fn check_row_reading(
+        &mut self,
+        shown: &Shown,
+        expect: &Expect,
+        opening: Option<&mut batch::TapEvents>,
+    ) -> Result<bool, Reason> {
+        self.pin_direction(shown.tree.screen.orientation)?;
+        if let Some(events) = opening {
+            return self.launch_view(events, expect, false).await;
+        }
+        self.check_prepared_view()?;
+        if let Some(events) = &mut self.pending_tap {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            events.update(revision.as_ref())?;
+        }
+        Ok(false)
+    }
+
+    /// A first list may arrive during orientation or on the next beat.
+    /// Never downgrade a live view to video, or use a partial list as proof.
+    async fn launch_view(
+        &mut self,
+        events: &mut batch::TapEvents,
+        expect: &Expect,
+        armed: bool,
+    ) -> Result<bool, Reason> {
+        let began = Instant::now();
+        let mut moved = false;
+        loop {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            moved |= events.opening(revision.as_ref(), expect)?;
+            if let Some(view) = self.monitored() {
+                self.judge(view.front.clone(), expect)?;
+                self.prepared_view = Some(view);
+                return Ok(moved);
+            }
+            let pending =
+                revision.is_some_and(|r| r.provisional || r.last.as_deref() == Some(&Front::Home));
+            if self.prepared_view.is_none()
+                && !pending
+                && !(armed && self.awaits_first_news() && began.elapsed() < PICTURE_AFTER)
+            {
+                return Ok(moved);
+            }
+            if began.elapsed() >= self.limits.settle {
+                return Err(Reason::Interrupted);
+            }
+            self.hold(NOTICE).await?;
         }
     }
 

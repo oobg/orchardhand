@@ -205,9 +205,360 @@ async fn timed_first_read_after_open() {
         p.questions - lists,
         p.trees_read
     );
-    // The video is stable. Without a listener the closing check remains.
+    // Stable video alone cannot identify the app on either side of AX.
     assert_eq!(p.trees_read, 1);
-    assert_eq!(p.questions - lists, 1);
+    assert_eq!(p.questions - lists, 2);
+}
+
+fn open_sum() -> Batch {
+    let mut app = launch(CALC);
+    app.ready = true;
+    Batch {
+        steps: std::iter::once(Step::Open(app)).chain(steps()).collect(),
+        keep_out: keep_out(BANK).keep_out,
+        ..Batch::default()
+    }
+}
+
+fn calculator_arrives(p: &mut Phone) {
+    p.front_delay = Duration::from_millis(1063);
+    tell(p.heard.as_ref().unwrap(), p.front.clone());
+}
+
+fn launching_phone() -> Shared {
+    let phone = watched();
+    {
+        let mut p = at(&phone);
+        p.front = Front::Home;
+        show_keys(&mut p);
+        p.heard = Some(Publisher::default());
+        p.heard.as_ref().unwrap().log.record(&Front::Home);
+        p.read_delay = Duration::from_millis(1632);
+        p.orientation_delay = Duration::from_millis(317);
+        p.arm_delay = Duration::from_millis(71);
+        p.on_launch = Some(|p| p.front_delay = Duration::from_millis(1637));
+        p.during_tree = Some(calculator_arrives);
+    }
+    phone
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unmonitored_launch_is_checked_again_before_reading() {
+    use orchardhand::elements::{Named, Wanted, picker_for_batch};
+
+    for pending in [false, true] {
+        for delay in [1637, 300] {
+            let phone = launching_phone();
+            {
+                let mut p = at(&phone);
+                p.heard = pending.then(Publisher::default);
+                p.on_launch = None;
+                p.front_delay = Duration::from_millis(delay);
+                // The answer was sampled at submission. The protected app
+                // appears while that answer is still on its way.
+                p.at_arm.push_back(|p| {
+                    p.front = Front::App(BANK.into());
+                    tree_of(p).elements[1].name = Some("Search".into());
+                });
+                // If a scan does start, both the stale opening answer and
+                // the fresh closing list will claim it was Calculator.
+                p.during_tree = Some(|p| p.front = Front::App(CALC.into()));
+            }
+            let mut batch = open_sum();
+            batch.steps.truncate(1);
+            batch.steps.push(Step::TapRead {
+                pick: picker_for_batch(Wanted::Named(Named::only("Search".into(), None))).0,
+                press: Press::Once,
+            });
+            let report = start(&phone).tap_sequence(batch).await;
+            let p = at(&phone);
+            assert!(p.downs.is_empty());
+            assert_eq!(p.tree_requests, 0, "pending={pending}, delay={delay}");
+            assert_eq!(stop(&report).2, Reason::KeptOut(Front::App(BANK.into())));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protected_reread_never_reaches_the_picker() {
+    use orchardhand::elements::{Named, Wanted, picker_for_batch};
+
+    for case in ["round trip", "root", "unchanged text"] {
+        let phone = launching_phone();
+        {
+            let mut p = at(&phone);
+            p.during_tree = Some(|p| {
+                calculator_arrives(p);
+                tree_of(p).elements[1].name = Some("Search".into());
+                p.heard.as_ref().unwrap().log.changed(false);
+            });
+            p.during_second_tree = Some(match case {
+                "round trip" => |p| {
+                    interruptions()[2](p);
+                    tree_of(p).elements[2].name = Some("Search".into());
+                },
+                "root" => |p| {
+                    tree_of(p).app_name = Some("Other".into());
+                    tree_of(p).elements[2].name = Some("Search".into());
+                },
+                _ => interruptions()[2],
+            });
+        }
+        let mut batch = open_sum();
+        batch.steps.truncate(1);
+        let (pick, why) = picker_for_batch(Wanted::Named(Named::only("Search".into(), None)));
+        batch.steps.push(Step::TapRead {
+            pick,
+            press: Press::Once,
+        });
+        let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = called.clone();
+        batch.steps.push(Step::TapRead {
+            pick: Picker::new(move |tree| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(id(tree, '1'))
+            }),
+            press: Press::Once,
+        });
+        let report = start(&phone).tap_sequence(batch).await;
+        assert!(report.stopped.is_some(), "{case}");
+        assert_eq!(at(&phone).tree_requests, 2, "{case}: {:?}", report.stopped);
+        assert!(at(&phone).downs.is_empty(), "{case}");
+        assert!(why.take().is_none(), "disclosed candidate points: {case}");
+        assert_eq!(called.load(Ordering::Relaxed), 1, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_from_an_app_tracks_the_whole_transition() {
+    let other: Then = |p| {
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, Front::App(WEB.into()));
+        tell(heard, p.front.clone());
+        heard.log.reconciled();
+    };
+    for (case, change) in std::iter::once(None)
+        .chain(interruptions().map(Some))
+        .chain([Some(other)])
+        .enumerate()
+    {
+        let phone = launching_phone();
+        telling(&phone);
+        {
+            let mut p = at(&phone);
+            p.front = Front::App(APP.into());
+            tell(p.heard.as_ref().unwrap(), p.front.clone());
+            p.on_launch = Some(|p| {
+                let heard = p.heard.as_ref().unwrap();
+                tell(heard, p.front.clone());
+                heard.log.reconciled();
+            });
+            p.read_delay = Duration::from_millis(50);
+            p.at_arm.extend(change);
+        }
+        let report = start(&phone).tap_sequence(open_sum()).await;
+        let p = at(&phone);
+        if change.is_none() {
+            assert_eq!(report.done.len(), SUM.len() + 1, "{:?}", report.stopped);
+            check_sum(&p);
+        } else {
+            assert!(report.stopped.is_some(), "case {case}");
+            assert!(p.downs.is_empty(), "case {case}");
+            assert_eq!(p.tree_requests, 0, "case {case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_launch_and_listener_finish_before_the_first_down() {
+    for late in [false, true] {
+        let phone = launching_phone();
+        // The launch answer is already in flight when the phone arms.
+        at(&phone).at_arm.push_back(if late {
+            |p| p.front_delay = Duration::from_millis(992)
+        } else {
+            |p| p.front_delay = Duration::from_millis(918)
+        });
+        if late {
+            let mut p = at(&phone);
+            p.heard = Some(Publisher::default());
+            // A past event before launch must not be counted again.
+            p.heard.as_ref().unwrap().log.changed(true);
+            p.read_delay = Duration::from_millis(1621);
+            p.orientation_delay = Duration::from_millis(302);
+            p.on_launch = Some(|p| p.front_delay = Duration::from_millis(1041));
+            p.during_tree = Some(|p| {
+                flicker(p);
+                p.front_delay = Duration::from_millis(1092);
+            });
+        }
+        let control = start(&phone);
+        let watching = phone.clone();
+        let listener = tokio::spawn(async move {
+            // The closing answer can supply the first list on a heartbeat
+            // while the orientation check is still outstanding.
+            loop {
+                sleep(Duration::from_millis(100)).await;
+                let p = at(&watching);
+                if p.times_armed >= 2 {
+                    let heard = p.heard.as_ref().unwrap();
+                    tell(heard, p.front.clone());
+                    heard.log.reconciled();
+                }
+            }
+        });
+        at(&phone).after_touches = Some((1, update_display));
+        let began = Instant::now();
+        let report = control.tap_sequence(open_sum()).await;
+        assert_eq!(
+            report.done.len(),
+            SUM.len() + 1,
+            "{late}: {:?}",
+            report.stopped
+        );
+        {
+            let p = at(&phone);
+            check_sum(&p);
+            assert_eq!((p.tree_requests, p.reads), (1, 0));
+            // Before launch, confirmation, then a list on each side of AX.
+            assert_eq!(p.questions, 4);
+            println!(
+                "late={late}, first down {:?}, lists={}",
+                p.times[0] - began,
+                p.questions
+            );
+        }
+        let tree = control
+            .read_tree(Read {
+                is_result: true,
+                ..keep_out(BANK)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tree.elements.last().unwrap().identifier.as_deref(),
+            Some("StandardInputView;value:6912")
+        );
+        assert_eq!(at(&phone).tree_requests, 2);
+        listener.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsettled_launch_points_need_a_matching_preflight_and_stay_below_the_banner() {
+    for case in ["animation", "layout", "moved", "top", "root", "touch"] {
+        let phone = launching_phone();
+        {
+            let mut p = at(&phone);
+            if case == "animation" {
+                p.during_tree = Some(|p| {
+                    flicker(p);
+                    calculator_arrives(p);
+                });
+            } else {
+                p.during_tree = Some(|p| {
+                    calculator_arrives(p);
+                    p.heard.as_ref().unwrap().log.changed(false);
+                });
+            }
+            match case {
+                "moved" => p.during_second_tree = Some(|p| tree_of(p).elements.swap(1, 2)),
+                "top" => tree_of(&mut p).elements[1].frame = Some([100., 53., 80., 20.]),
+                "root" => {
+                    p.during_second_tree = Some(|p| tree_of(p).app_name = Some("Other".into()))
+                }
+                "touch" => {
+                    p.during_second_tree = Some(|p| p.heard.as_ref().unwrap().log.changed(true))
+                }
+                _ => {}
+            }
+        }
+        let report = start(&phone).tap_sequence(open_sum()).await;
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, 2, "{case}: {:?}", report.stopped);
+        if matches!(case, "animation" | "layout") {
+            assert_eq!(
+                report.done.len(),
+                SUM.len() + 1,
+                "{case}: {:?}",
+                report.stopped
+            );
+            check_sum(&p);
+        } else {
+            assert!(report.stopped.is_some(), "{case}");
+            assert!(p.downs.is_empty(), "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_cannot_hide_a_half_turn_before_the_first_down() {
+    for reread in [false, true] {
+        let phone = launching_phone();
+        {
+            let mut p = at(&phone);
+            landscape_keys(&mut p);
+            if reread {
+                p.during_tree = Some(|p| {
+                    calculator_arrives(p);
+                    p.heard.as_ref().unwrap().log.changed(false);
+                });
+                p.during_second_tree = Some(half_turn);
+            } else {
+                // The first arm belongs to Open, the second to the keypad.
+                p.at_arm = [(|_| {}) as Then, half_turn].into();
+            }
+        }
+        let report = start(&phone).tap_sequence(open_sum()).await;
+        assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Landscape));
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, if reread { 2 } else { 1 });
+        assert!(p.downs.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_cannot_swallow_an_interruption_before_the_first_down() {
+    let [touch, lock, bank] = interruptions();
+    let changes: [Then; 7] = [
+        touch,
+        lock,
+        bank,
+        |p| {
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, Front::App(APP.into()));
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        },
+        |p| tell(p.heard.as_ref().unwrap(), Front::App(APP.into())),
+        |p| p.heard = Some(Publisher::default()),
+        |p| p.heard = None,
+    ];
+    for (case, change) in changes.into_iter().enumerate() {
+        for when in ["launch", "scan", "arm", "permit"] {
+            let phone = launching_phone();
+            let checking = phone.clone();
+            let control = start(&phone).asking_first(move || {
+                let mut p = at(&checking);
+                if when == "permit" && !p.launched.is_empty() {
+                    change(&mut p);
+                }
+                Ok(())
+            });
+            {
+                let mut p = at(&phone);
+                match when {
+                    "launch" => p.at_arm.push_back(change),
+                    "scan" => p.during_tree = Some(change),
+                    "arm" => p.at_arm.extend([(|_: &mut Phone| {}) as Then, change]),
+                    _ => {}
+                }
+            }
+            let report = control.tap_sequence(open_sum()).await;
+            assert!(report.stopped.is_some(), "{when} {case}");
+            assert!(at(&phone).downs.is_empty(), "{when} {case}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

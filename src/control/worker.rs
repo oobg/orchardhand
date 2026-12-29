@@ -515,7 +515,9 @@ pub(super) struct Worker<C: Connect> {
     /// The names of the last screens that callers got, what was in front and what they
     /// said.
     screens: VecDeque<Known>,
-    opened: Option<snapshot::Opening>,
+    /// Event history for the first scan after launch. A launch answer is
+    /// never evidence of what is in front when the scan starts.
+    opened: Option<batch::TapEvents>,
     reading_view: Option<snapshot::View>,
     earliest_dump: Option<Instant>,
     // Only quick public reads and ordinary taps trust a reconciled listener.
@@ -1963,7 +1965,7 @@ impl<C: Connect> Worker<C> {
         let is_open = how.keep_out.is_empty();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
-        let (tree, observation) = self.read_tree(how.clone()).await?;
+        let (tree, observation) = self.read_tree(how.clone(), None).await?;
         let ended = observation.ended;
         let is_sure = match watched {
             _ if is_open => true,
@@ -2000,9 +2002,13 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Pair the public tree with the foreground checks for this dump.
-    async fn read_tree(&mut self, how: Read) -> Result<(Tree, Observation), Unread> {
+    async fn read_tree(
+        &mut self,
+        how: Read,
+        opening: Option<(&batch::TapEvents, &Expect)>,
+    ) -> Result<(Tree, Observation), Unread> {
         let quick = how.quick;
-        let (raw, observation) = self.read_raw(how, None).await?;
+        let (raw, observation) = self.read_raw(how, None, opening).await?;
         let tree = Tree::new(raw, quick, observation.front.as_ref());
         self.refuse_app_list(&tree)?;
         Ok((tree, observation))
@@ -2034,9 +2040,13 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
         known: Option<(Front, Instant)>,
+        opening: Option<(&batch::TapEvents, &Expect)>,
     ) -> Result<(RawTree, Observation), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
+        // Consume the launch even if an exclusion refuses this scan.
+        let launching = opening.is_some();
+        let after_launch = self.opened.take().is_some() || launching;
         self.may_show().map_err(Unread::Refused)?;
         // Whatever came since that question shows after the reading.
         let just_seen = self.just_seen.take();
@@ -2048,10 +2058,14 @@ impl<C: Connect> Worker<C> {
             None
         };
         self.reading_view = None;
-        let current = live.as_ref().map(|v| (v.front.clone(), Instant::now()));
-        let opening = self.opening_answer();
+        let current = live
+            .as_ref()
+            .filter(|v| !after_launch || v.front != Front::Home)
+            .map(|v| (v.front.clone(), Instant::now()));
+        // A launch answer can predate the entire interval spent arming.
+        // Only a reconciled live view can replace a new direct question.
         // A direct veto outranks the monitor, even on an explicit retry.
-        let direct = if self.screen_blocked() {
+        let direct = if self.screen_blocked() || (after_launch && current.is_none()) {
             let began = Instant::now();
             let front = self.ask_now(None).await;
             Some((
@@ -2061,7 +2075,7 @@ impl<C: Connect> Worker<C> {
         } else {
             None
         };
-        let (before, began) = match direct.or(current).or(known).or(just_seen).or(opening) {
+        let (before, began) = match direct.or(current).or(known).or(just_seen) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -2074,7 +2088,27 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Locked);
         }
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
-        let monitor = self.monitored_screen();
+        // Neither a matching closing answer nor a restored app can erase
+        // an interruption during the opening question or the dump. Keep
+        // the row's original counters for its independent layout check.
+        let mut scan = opening.map(|(events, expect)| (events.clone(), expect));
+        let mut check_launch = |worker: &mut Self| -> Result<(), Unread> {
+            if let Some((events, expect)) = &mut scan {
+                let revision = worker.device.as_ref().and_then(Device::front_revision);
+                if let Err(reason) = worker
+                    .judge(before.clone(), expect)
+                    .and_then(|()| events.opening(revision.as_ref(), expect))
+                {
+                    worker.block_screen();
+                    return Err(Unread::Refused(reason));
+                }
+            }
+            Ok(())
+        };
+        check_launch(self)?;
+        let monitor = self
+            .monitored_screen()
+            .filter(|v| !launching || v.front == before);
         let submitted = Instant::now();
         let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
         let starting = (self.trust_events && monitor.is_none())
@@ -2091,6 +2125,9 @@ impl<C: Connect> Worker<C> {
         let ended = Instant::now();
         self.last_call = ended;
         let raw = result?;
+        if raw.has_ended {
+            check_launch(self)?;
+        }
         // AX can start later than submission. This lower bound on arrival
         // excludes time spent waiting for the stop reply and orientation.
         self.earliest_dump = Some(submitted + raw.took.min(ended - submitted));
@@ -2099,14 +2136,19 @@ impl<C: Connect> Worker<C> {
         let watched = self.watched_still();
         let source = self.front_source();
         self.check_news()?;
-        let monitor = monitor
+        let mut monitor = monitor
             .or_else(|| starting.and_then(|start| self.reconciled_during_read(start, &before)));
+        // A late arrival can invalidate the launch view. Close this scan
+        // directly instead. The row still checks every intervening event.
+        if launching && monitor != self.monitored_screen() {
+            monitor = None;
+        }
         // An uninterrupted listener is the default for quick reads. A gap
         // or a change still needs a full check and invalidates this scan.
         let label = raw.app_mark();
         let baseline = monitor.as_ref().and_then(|view| self.trusted_root(view));
         let root_changed = baseline.is_some_and(|previous| previous != label);
-        if self.reader.managed && (root_changed || self.protected_root(&raw)) {
+        if (self.reader.managed || launching) && (root_changed || self.protected_root(&raw)) {
             self.block_screen();
             return Err(if raw.has_ended {
                 Unread::Refused(Reason::ScreenMoved)
@@ -2135,12 +2177,19 @@ impl<C: Connect> Worker<C> {
                 live.as_ref().is_none_or(|old| old == &view) && monitor.as_ref() == Some(&view);
             self.saw(view.front.clone(), Instant::now());
             view.front
+        } else if launching {
+            let asked = Instant::now();
+            let front = self.ask_now(None).await;
+            self.or_unclear(front, asked).map_err(Unread::Refused)?
         } else {
             self.front_after(&before, began)
                 .await
                 .map_err(Unread::Refused)?
         };
         let said = self.said_since(watched, source);
+        if raw.has_ended {
+            check_launch(self)?;
+        }
         if after == Front::Locked {
             self.block_screen();
             return Err(Unread::Locked);
@@ -3872,10 +3921,21 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         expect: &mut Option<Expect>,
     ) -> Result<Shown, Reason> {
+        self.read_for_tap(how, expect, None).await
+    }
+
+    async fn read_for_tap(
+        &mut self,
+        how: &Read,
+        expect: &mut Option<Expect>,
+        opening: Option<&batch::TapEvents>,
+    ) -> Result<Shown, Reason> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let changes = changes.filter(|changes| changes.borrow().is_still);
         let began = Instant::now();
-        let read = self.read_tree(how.clone()).await;
+        let read = self
+            .read_tree(how.clone(), opening.zip(expect.as_ref()))
+            .await;
         let (tree, observation) = read.map_err(unread_to_tap)?;
         let mut shown = self.fit_to_tap(
             (tree, observation.front, observation.said),
@@ -5175,6 +5235,8 @@ impl<C: Connect> Worker<C> {
         gate.map_or(Ok(()), |gate| gate.last(&app).map_err(Reason::Refused))?;
         self.goes_out()?;
         self.may_send();
+        let rev = self.device.as_ref().and_then(Device::front_revision);
+        let launch_events = batch::TapEvents::new(rev.as_ref(), true);
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
         note_apps(&self.apps_silent, &launched);
@@ -5237,7 +5299,8 @@ impl<C: Connect> Worker<C> {
                         None => true,
                     };
                     if is_gone {
-                        self.note_opening(&front);
+                        let rev = self.device.as_ref().and_then(Device::front_revision);
+                        self.opened = Some(launch_events.launched(rev.as_ref()));
                         if let Some(time) = timing
                             && !self.protected_seen
                         {

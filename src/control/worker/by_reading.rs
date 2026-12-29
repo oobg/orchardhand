@@ -235,7 +235,7 @@ impl<C: Connect> Worker<C> {
             quick: false,
             ..how.clone()
         };
-        let read = self.read_raw(whole, known).await;
+        let read = self.read_raw(whole, known, None).await;
         let (raw, Observation { front, said, .. }) = read.map_err(unread_to_tap)?;
         let tree = match how.quick {
             true => Tree::new(raw.without_identifiers(), true, front.as_ref()),
