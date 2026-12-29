@@ -342,7 +342,7 @@ async fn a_standby_connection_that_opens_too_late_is_closed_without_a_start() {
 
 #[tokio::test(start_paused = true)]
 async fn no_socket_survives_a_handshake_after_the_adapter_has_timed_out() {
-    for delay in [8010, 9000] {
+    for (delay, overlap) in [(8010, false), (9000, false), (8010, true), (9000, true)] {
         let (host, mut wire) = duplex(1 << 16);
         let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
         let turns = Turns::default();
@@ -353,10 +353,27 @@ async fn no_socket_survives_a_handshake_after_the_adapter_has_timed_out() {
         peer.send(TcpFlags::default(), &reply).await;
         assert!(reading.await.unwrap().has_ended);
         let mut late = Peer::incoming(&mut wire).await;
+        let began = Instant::now();
         if delay == 9000 {
             service.clear();
         }
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+        // Our five seconds have elapsed but the adapter is still opening.
+        // Leave any new SYN unanswered: it must not get ahead of close.
+        let queued = if overlap {
+            tokio::time::sleep(Duration::from_millis(5500)).await;
+            let next = service.read(&adapter, PORT, &turns, true);
+            // Other services started by this read use the same barrier.
+            let pending = service.wait_for_open();
+            let mut other = adapter.clone();
+            let listener = tokio::spawn(async move {
+                pending.await?;
+                other.connect(PORT + 1).await
+            });
+            Some((next, listener))
+        } else {
+            None
+        };
+        tokio::time::sleep_until(began + Duration::from_millis(delay)).await;
         // The tunnel may already have closed before the late SYN-ACK.
         let syn = TcpFlags {
             syn: true,
@@ -367,14 +384,39 @@ async fn no_socket_survives_a_handshake_after_the_adapter_has_timed_out() {
         }
         // Only retransmitted SYNs and possibly a final ACK may be queued.
         let mut rest = Vec::new();
-        timeout(Duration::from_secs(1), late.wire.read_to_end(&mut rest))
+        let deadline = Instant::now() + Duration::from_secs(1);
+        timeout_at(deadline, late.wire.read_to_end(&mut rest))
             .await
             .expect("a late AX socket outlived its adapter")
             .unwrap();
         let mut remaining = &rest[..];
         while !remaining.is_empty() {
-            assert!(packet(&mut remaining).await.payload.is_empty());
+            let sent = packet(&mut remaining).await;
+            assert!(sent.payload.is_empty());
+            if sent.flags.syn {
+                assert_eq!(sent.source_port, late.port, "another SYN overtook close");
+            }
         }
+        if let Some((next, listener)) = queued {
+            assert!(matches!(
+                timeout(Duration::from_millis(100), next).await,
+                Ok(Err(Unread::Disconnected(reason))) if reason == "the AX tunnel closed"
+            ));
+            assert!(
+                listener
+                    .await
+                    .unwrap()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotConnected)
+            );
+        }
+        tokio::time::sleep_until(deadline).await;
+        assert_eq!(
+            late.try_send(TcpFlags::default(), &[0])
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
         service.clear();
         assert!(service.needs_new_tunnel());
         assert!(matches!(
@@ -399,6 +441,59 @@ async fn no_socket_survives_a_handshake_after_the_adapter_has_timed_out() {
         let reply = peer.screen("fresh").await;
         peer.send(TcpFlags::default(), &reply).await;
         assert!(fresh.await.unwrap().has_ended);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_standby_socket_closes_before_the_next_syn() {
+    for cancel in [false, true] {
+        let (host, mut wire) = duplex(1 << 16);
+        let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+        let turns = Turns::default();
+        let service = Service::default();
+        let first = service.read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let reply = peer.screen("first").await;
+        peer.send(TcpFlags::default(), &reply).await;
+        assert!(first.await.unwrap().has_ended);
+
+        let mut late = Peer::incoming(&mut wire).await;
+        tokio::time::sleep(Duration::from_millis(5500)).await;
+        let mut queued = Some(service.read(&adapter, PORT, &turns, true));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if cancel {
+            drop(queued.take());
+        }
+        tokio::time::sleep(Duration::from_millis(2390)).await;
+        late.establish().await;
+        timeout(Duration::from_secs(1), async {
+            loop {
+                let sent = packet(late.wire).await;
+                assert_eq!(sent.source_port, late.port, "SYN before the late FIN");
+                assert!(sent.payload.is_empty());
+                if sent.flags.fin {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        if cancel {
+            assert!(
+                timeout(Duration::from_millis(100), packet(late.wire))
+                    .await
+                    .is_err()
+            );
+        }
+        let next = queued.unwrap_or_else(|| service.read(&adapter, PORT, &turns, true));
+        let mut peer = timeout(Duration::from_secs(1), Peer::accept(&mut wire))
+            .await
+            .unwrap();
+        let reply = peer.screen("fresh").await;
+        peer.send(TcpFlags::default(), &reply).await;
+        let tree = next.await.unwrap();
+        assert!(tree.has_ended && !service.needs_new_tunnel());
+        assert_eq!(tree.elements[0].identifier.as_deref(), Some("fresh"));
     }
 }
 

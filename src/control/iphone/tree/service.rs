@@ -5,22 +5,22 @@
 
 use super::*;
 use idevice::tcp::handle::AdapterHandle;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::{io::AsyncReadExt, task::JoinSet};
+use tokio::{io::AsyncReadExt, sync::Semaphore, task::JoinSet};
 
 const IDLE: Duration = Duration::from_secs(30);
 const CLOSE: Duration = Duration::from_millis(100);
 
 pub struct Service<S = super::super::Socket> {
     standby: Arc<Mutex<Option<Standby<S>>>>,
-    retired: Arc<AtomicBool>,
+    // One handshake at a time, even after the caller stops waiting.
+    opening: Arc<Semaphore>,
 }
 
 impl<S> Default for Service<S> {
     fn default() -> Self {
         Self {
             standby: Arc::default(),
-            retired: Arc::default(),
+            opening: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -57,12 +57,25 @@ impl<S: AsyncRead + Unpin + Send + 'static> Standby<S> {
 
 impl Service {
     pub fn clear(&mut self) {
-        // A new standby slot on the same tunnel keeps its retirement flag.
+        // A new standby slot still shares the tunnel's pending handshake.
         self.standby = Arc::default();
     }
 
     pub fn needs_new_tunnel(&self) -> bool {
-        self.retired.load(Ordering::Relaxed)
+        self.opening.is_closed()
+    }
+
+    /// A screen read can also open the app listener and orientation service.
+    /// Neither may queue a connect ahead of a pending AX tunnel close.
+    pub fn wait_for_open(&self) -> impl Future<Output = io::Result<()>> + Send + 'static {
+        let opening = self.opening.clone();
+        async move {
+            opening
+                .acquire()
+                .await
+                .map(drop)
+                .map_err(|_| io::ErrorKind::NotConnected.into())
+        }
     }
 
     pub fn read(
@@ -76,49 +89,62 @@ impl Service {
             return Box::pin(async { Err(Unread::Disconnected("the AX tunnel closed".into())) });
         }
         let opener = adapter.clone();
-        let retired = self.retired.clone();
-        let open = move || {
-            let mut adapter = opener.clone();
-            let retired = retired.clone();
-            async move {
-                // The adapter can complete a handshake after we stop waiting.
-                // Keep a receiver for that socket so its handle drops and
-                // sends FIN even on timeout, cancellation or standby eviction.
-                let opening = tokio::spawn(async move {
-                    let result = adapter.connect(port).await;
-                    if result
-                        .as_ref()
-                        .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
-                    {
-                        // jktcp 0.1.8 gave up the receiver. A later SYN-ACK
-                        // can still open a socket with no handle to close it.
-                        // Only this adapter owns it. Retire the tunnel and
-                        // let the worker reconnect on a new authorized request.
-                        retired.store(true, Ordering::Relaxed);
-                        let _ = adapter.close().await;
-                    }
-                    result
-                });
-                let stream = timeout(OPEN, opening)
-                    .await
-                    .map_err(|_| Unread::NoData(OPEN))?
-                    .map_err(|_| Unread::Disconnected("the AX connection task ended".into()))?
-                    .map_err(|e| Unread::BadData(format!("the service refused: {e}")))?;
-                Ok(Box::new(stream) as super::super::Socket)
-            }
-        };
+        let opening = self.opening.clone();
+        let open = move || open_socket(opener.clone(), port, opening.clone());
         let adapter = adapter.clone();
+        let opening = self.opening.clone();
         // Asking for a local port only fails when the whole tunnel is gone.
         let is_alive = move || {
             let adapter = adapter.clone();
+            let opening = opening.clone();
             async move {
                 // Local adapter operation, with no device round trip. A
                 // timeout cannot prove that the phone closed the service.
-                super::super::probe_tunnel(adapter, Duration::from_millis(100)).await == Some(true)
+                !opening.is_closed()
+                    && super::super::probe_tunnel(adapter, Duration::from_millis(100)).await
+                        == Some(true)
             }
         };
         self.request(open, is_alive, turns.clone(), quick)
     }
+}
+
+async fn open_socket(
+    mut adapter: AdapterHandle,
+    port: u16,
+    opening: Arc<Semaphore>,
+) -> Result<super::super::Socket, Unread> {
+    let until = Instant::now() + OPEN;
+    // Wait in the caller, so giving up in the queue never starts another SYN.
+    let permit = timeout_at(until, opening.clone().acquire_owned())
+        .await
+        .map_err(|_| Unread::NoData(OPEN))?
+        .map_err(|_| Unread::Disconnected("the AX tunnel closed".into()))?;
+    if Instant::now() >= until {
+        return Err(Unread::NoData(OPEN));
+    }
+    // Once sent, keep the handshake and its permit alive through cancellation.
+    let task = tokio::spawn(async move {
+        let result = adapter.connect(port).await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
+        {
+            // jktcp 0.1.8 can still accept a socket without giving us its
+            // handle. A queued connect would delay close, so first refuse
+            // every waiter, including those already past the initial check.
+            opening.close();
+            let _ = adapter.close().await;
+        }
+        // If abandoned, drop the late socket before releasing the permit.
+        (result, permit)
+    });
+    let (result, _permit) = timeout_at(until, task)
+        .await
+        .map_err(|_| Unread::NoData(OPEN))?
+        .map_err(|_| Unread::Disconnected("the AX connection task ended".into()))?;
+    let stream = result.map_err(|e| Unread::BadData(format!("the service refused: {e}")))?;
+    Ok(Box::new(stream))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
@@ -161,7 +187,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                             Ok(stream) => stream,
                             Err(why) => {
                                 state.tunnel_lost = !is_alive().await;
-                                let _ = caller.send(Err(if state.tunnel_lost {
+                                let disconnected = matches!(why, Unread::Disconnected(_));
+                                let _ = caller.send(Err(if state.tunnel_lost && !disconnected {
                                     Unread::Disconnected(why.to_string())
                                 } else {
                                     why

@@ -419,8 +419,12 @@ impl IPhone {
         };
         #[cfg(not(test))]
         let open = async move { opener.connect(port).await.map_err(std::io::Error::other) };
+        let pending = self.accessibility.wait_for_open();
         self.listener = Some(Listener::begin(
-            open,
+            async move {
+                pending.await?;
+                open.await
+            },
             Sidelines {
                 questions: self.questions.clone(),
                 adapter: self.adapter.clone(),
@@ -1038,13 +1042,16 @@ async fn orientation(
     mut adapter: AdapterHandle,
     rsd: RsdHandshake,
     ready: oneshot::Receiver<()>,
+    pending: impl Future<Output = std::io::Result<()>>,
 ) -> Option<Orientation> {
     let began = Instant::now();
-    let mut client: SpringBoardServicesClient =
-        timeout(TURNED, media::open_service(&mut adapter, &rsd))
-            .await
-            .ok()?
-            .ok()?;
+    let mut client: SpringBoardServicesClient = timeout(TURNED, async {
+        pending.await?;
+        media::open_service(&mut adapter, &rsd).await
+    })
+    .await
+    .ok()?
+    .ok()?;
     // Only the time spent opening and asking counts against the service timeout.
     let left = TURNED.saturating_sub(began.elapsed());
     ready.await.ok()?;
@@ -1270,7 +1277,12 @@ impl Device for IPhone {
     }
 
     fn ask_orientation(&mut self, ready: oneshot::Receiver<()>) -> Turning {
-        Box::pin(orientation(self.adapter.clone(), self.rsd.clone(), ready))
+        Box::pin(orientation(
+            self.adapter.clone(),
+            self.rsd.clone(),
+            ready,
+            self.accessibility.wait_for_open(),
+        ))
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

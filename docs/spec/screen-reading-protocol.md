@@ -159,9 +159,12 @@ The host returns as soon as the complete stop reply arrives. Silence leaves clea
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 
 The host waits up to five seconds for a connection. After that timeout or cancellation, the connection task
-still receives and closes a late socket without sending a start. If the adapter itself times out (eight seconds
+still receives and closes a late socket without sending a start. The next reading waits for the pending
+handshake to finish before opening another AX socket, an app listener or an orientation connection. This wait
+counts against each service's existing deadline. If the adapter itself times out (eight seconds
 with jktcp 0.1.8), it can still accept a late handshake but can no longer give the host a socket to close.
-In that case the host closes the affected tunnel, including its other services. The worker can reconnect
+In that case the host rejects queued opens before closing the affected tunnel, including its other services.
+Otherwise a second unanswered connection could delay the close. The worker can reconnect
 on the next eligible request. A refusal or the five-second timeout alone leaves the tunnel in use.
 
 After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived.
