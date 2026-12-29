@@ -456,6 +456,13 @@ struct ChoiceWatch {
     video: Option<Changes>,
 }
 
+/// Preserve the listener and its history across permission and dispatch.
+/// Never keep a watch borrow live while calling the owner's code.
+struct BeforeDown {
+    revision: Option<super::FrontRevision>,
+    legacy: Option<(Fronts, Option<Instant>)>,
+}
+
 fn legacy_front(rx: Fronts) -> (Fronts, Option<Instant>) {
     let since = rx.borrow().as_ref().map(|h| h.since);
     (rx, since)
@@ -1268,6 +1275,9 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
         self.direction = None;
+        if let Some(device) = &mut self.device {
+            device.protect_apps(job.ask.protected_apps(&job.keep_out));
+        }
         self.keep_out = job.keep_out;
         self.protected_seen = false;
         self.submission_batch = false;
@@ -3518,12 +3528,46 @@ impl<C: Connect> Worker<C> {
             .await
     }
 
-    fn check_down(
+    fn before_down(&mut self) -> BeforeDown {
+        let revision = self.device.as_ref().and_then(Device::front_revision);
+        let legacy = if revision.is_none() {
+            self.device
+                .as_mut()
+                .and_then(Device::fronts)
+                .map(legacy_front)
+        } else {
+            None
+        };
+        BeforeDown { revision, legacy }
+    }
+
+    fn check_dispatch(
         &mut self,
-        expect: &Expect,
-        before: Option<&super::FrontRevision>,
-        legacy: Option<&(Fronts, Option<Instant>)>,
+        before: &BeforeDown,
+        latest: Option<&super::FrontRevision>,
     ) -> Result<(), Reason> {
+        let continuous = match (before.revision.as_ref(), latest) {
+            (Some(old), Some(now)) => {
+                old.source == now.source
+                    && old.gaps == now.gaps
+                    && old.doubts == now.doubts
+                    && old.changes == now.changes
+                    && now.different <= old.observed
+            }
+            (None, None) => match (
+                &before.legacy,
+                self.device.as_mut().and_then(Device::fronts),
+            ) {
+                (None, None) => true,
+                (Some(old), Some(now)) => same_front(old, &now),
+                _ => false,
+            },
+            _ => false,
+        };
+        continuous.then_some(()).ok_or(Reason::Interrupted)
+    }
+
+    fn check_down(&mut self, expect: &Expect, before: &BeforeDown) -> Result<(), Reason> {
         // Permission can return after this request has expired.
         self.go_on()?;
         // Arming or reading the first tree can bring the listener online.
@@ -3561,24 +3605,7 @@ impl<C: Connect> Worker<C> {
         {
             self.track_tap_events(latest.as_ref())?;
         }
-        let continuous = match (before, &latest) {
-            (Some(old), Some(now)) => {
-                old.source == now.source
-                    && old.gaps == now.gaps
-                    && old.doubts == now.doubts
-                    && (!self.trust_events || old.changes == now.changes)
-                    && now.different <= old.observed
-            }
-            (None, None) => match (legacy, self.device.as_mut().and_then(Device::fronts)) {
-                (None, None) => true,
-                (Some(old), Some(now)) => same_front(old, &now),
-                _ => false,
-            },
-            _ => false,
-        };
-        if !continuous {
-            return Err(Reason::Interrupted);
-        }
+        self.check_dispatch(before, latest.as_ref())?;
         if let Some(revision) = latest
             && (revision.needs_first_list()
                 || revision.unclear
@@ -3609,15 +3636,7 @@ impl<C: Connect> Worker<C> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
         // Retain the local evidence without holding a watch borrow across them.
-        let before = self.device.as_ref().and_then(Device::front_revision);
-        let legacy = if before.is_none() {
-            self.device
-                .as_mut()
-                .and_then(Device::fronts)
-                .map(legacy_front)
-        } else {
-            None
-        };
+        let before = self.before_down();
         // The whole way of each finger.
         for finger in 0..last.places().len() {
             let places = path.iter().map(|(touch, _)| touch.places()[finger]);
@@ -3629,7 +3648,7 @@ impl<C: Connect> Worker<C> {
         };
         last = last.on_phone(way);
         self.permitted()?;
-        self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+        self.check_down(expect, &before)?;
 
         // select! may yield before polling either branch. Renew the permit only
         // if that actually happened, never when an in-flight touch wakes up.
@@ -3642,7 +3661,7 @@ impl<C: Connect> Worker<C> {
                 self.go_on()?;
                 self.has_permit()?;
             }
-            self.check_down(expect, before.as_ref(), legacy.as_ref())?;
+            self.check_down(expect, &before)?;
             self.goes_out()?;
             let Some(device) = self.device.as_mut() else {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));

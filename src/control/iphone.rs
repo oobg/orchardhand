@@ -53,6 +53,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+pub(super) use listen::IN_FRONT;
 pub(crate) use listen::Listener;
 use listen::{EmojiUpdate, KeyboardOrder, Shown};
 use motion::Motion;
@@ -260,6 +261,7 @@ pub struct IPhone {
     keyboard: Option<Keyboard>,
     stream: Option<LiveStream>,
     listener: Option<Listener>,
+    keep_out: Arc<[String]>,
     idle: Option<Arc<super::watching::Start>>,
     // A dropped wait may still be switching monitoring off on this connection.
     monitoring: Arc<Mutex<()>>,
@@ -341,6 +343,7 @@ impl IPhone {
             keyboard: None,
             stream: None,
             listener: None,
+            keep_out: Arc::default(),
             idle: None,
             monitoring: Arc::default(),
         };
@@ -387,6 +390,7 @@ impl IPhone {
                 },
                 true,
                 monitoring.clone(),
+                Arc::default(),
             ))
         });
         self.film.offer(&start);
@@ -437,6 +441,7 @@ impl IPhone {
             },
             false,
             self.monitoring.clone(),
+            self.keep_out.clone(),
         ));
         self.film
             .hears(self.listener.as_ref().and_then(Listener::heard));
@@ -1438,6 +1443,15 @@ impl Device for IPhone {
         self.listen_for_screen();
     }
 
+    fn protect_apps(&mut self, apps: &[String]) {
+        if self.keep_out.as_ref() != apps {
+            self.keep_out = apps.into();
+            if let Some(listener) = &self.listener {
+                listener.log.protect_apps(self.keep_out.clone());
+            }
+        }
+    }
+
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
         self.listener.as_ref().map(Listener::revision)
     }
@@ -1746,20 +1760,41 @@ fn front_among<'a>(
 }
 
 /// Seen as in front on a Home Screen with a widget, along with what is really there.
-fn draws_widgets(p: &Shown) -> bool {
-    let id = p.bundle_id.as_deref();
-    id.and_then(|id| id.strip_prefix(WIDGETS))
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+pub(super) fn is_system_service(id: &str) -> bool {
+    id.eq_ignore_ascii_case("com.apple.AccessibilityUIServer")
+        || id
+            .split_once('-')
+            .map_or(id, |(base, _)| base)
+            .eq_ignore_ascii_case(WIDGETS)
+}
+
+pub(super) const WEB_CONTENT: &str = "com.apple.WebKit.WebContent";
+
+pub(super) fn is_web_service(id: &str) -> bool {
+    [
+        WEB_CONTENT,
+        "com.apple.WebKit.Networking",
+        "com.apple.WebKit.GPU",
+    ]
+    .iter()
+    .any(|service| id.eq_ignore_ascii_case(service))
 }
 
 /// iOS draws web pages in processes of its own, which it marks along with the app
 /// that shows the page. Anything else without a bundle ID stays unclear.
 fn shows_web_pages(p: &Dictionary) -> bool {
     let text = |key| p.get(key).and_then(Value::as_string);
-    text("name").is_some_and(|name| name.starts_with("com.apple.WebKit."))
-        && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
-        && text("bundleIdentifier").is_none_or(str::is_empty)
-        && p.get("isApplication").and_then(Value::as_boolean) == Some(false)
+    if p.get("isApplication").and_then(Value::as_boolean) != Some(false) {
+        return false;
+    }
+    match text("bundleIdentifier").filter(|id| !id.is_empty()) {
+        Some(id) => is_web_service(id),
+        None => {
+            text("name")
+                .is_some_and(|name| name.starts_with("com.apple.WebKit.") || is_web_service(name))
+                && text("realAppName").is_some_and(|path| path.starts_with(SYSTEM_EXTENSIONS))
+        }
+    }
 }
 
 pub(super) fn is_keyboard_service(id: &str) -> bool {
@@ -1787,9 +1822,7 @@ impl Shown {
         // Bundle IDs, including the ones in displayID notifications, are
         // case insensitive. A different bundle always wins over the name.
         match self.bundle_id.as_deref() {
-            Some(id) => {
-                id.eq_ignore_ascii_case("com.apple.AccessibilityUIServer") || draws_widgets(self)
-            }
+            Some(id) => is_system_service(id),
             None => self.name == "AccessibilityUIServer",
         }
     }
@@ -2188,6 +2221,14 @@ mod tests {
         assert_eq!(front(&[]), safari);
         let gpu = web("com.apple.WebKit.GPU", system, false);
         assert_eq!(front(&[page.clone(), page.clone(), gpu]), safari);
+        let mut network = web("Networking", system, false);
+        network.insert(
+            "bundleIdentifier".into(),
+            "COM.APPLE.WEBKIT.NETWORKING".into(),
+        );
+        assert_eq!(front(&[network.clone()]), safari);
+        network.insert("isApplication".into(), true.into());
+        assert!(matches!(front(&[network]), Front::Unclear(_)));
         let home = process("SpringBoard", "com.apple.springboard", Some(true));
         let nobody = front_of(&[home, page.clone()], Some(false), &[]);
         assert!(matches!(nobody, Front::Unclear(_)), "{nobody:?}");

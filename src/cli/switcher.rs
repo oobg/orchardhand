@@ -763,6 +763,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.resume_screen_events();
     }
 
+    fn protect_apps(&mut self, apps: &[String]) {
+        self.inner.protect_apps(apps);
+    }
+
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
         self.inner.front_revision()
     }

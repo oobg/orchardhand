@@ -401,6 +401,9 @@ impl<C: Connect> Worker<C> {
             return;
         };
         self.keep_out = keep_out.clone();
+        if let Some(device) = &mut self.device {
+            device.protect_apps(&keep_out);
+        }
         if before
             .as_ref()
             .is_some_and(|seen| seen.front == Front::Locked || self.allowed(&seen.front).is_err())
