@@ -5331,20 +5331,42 @@ async fn locking_hides_stills_even_without_a_protected_app() {
 
 #[tokio::test]
 async fn protected_apps_are_not_on_the_page() {
+    async fn withheld(reply: reqwest::Response) {
+        assert_eq!(reply.status(), 404);
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert!(reply.bytes().await.unwrap().is_empty());
+    }
+
     let bank = || "com.example.bank".to_owned();
     let window = window().await;
     window
         .store
         .update(|s| s.protected = [bank()].into())
         .unwrap();
-    let still = async || {
-        let pictures = window.watch().await;
-        pictures.get("/still").send().await.unwrap().status()
+    let visible = async || {
+        let mut pictures = window.watch().await;
+        // Wait for this view to hear about the safe foreground. The initial
+        // status can have no reason to hide yet and no report either.
+        Window::read_until(&mut pictures.live, |now| {
+            now["hidden"].is_null() && now["is_late"] == true
+        })
+        .await;
+        let request = async || pictures.get("/still").send().await.unwrap();
+        let began = std::time::Instant::now();
+        let mut reply = request().await;
+        // After a change the first key waits for both safety delays. If
+        // decoding misses the deadline, the page asks again in the same view.
+        if reply.status() == 404 && began.elapsed() >= view::STILL {
+            withheld(reply).await;
+            reply = request().await;
+        }
+        assert_eq!(reply.status(), 200);
+        assert_eq!(reply.headers()["content-type"], "image/png");
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert!(reply.bytes().await.unwrap().starts_with(b"\x89PNG"));
+        assert_eq!(frame(&window, EVER).await, Some(1));
     };
-    assert_eq!(
-        (still().await.as_u16(), frame(&window, EVER).await),
-        (200, Some(1))
-    );
+    visible().await;
     let asks = Front::asked(Asks::Location);
     for front in [Front::App(bank()), Front::Hidden, asks, Front::Locked] {
         let why = match front {
@@ -5361,18 +5383,12 @@ async fn protected_apps_are_not_on_the_page() {
             timeout(SOON, first_frame(&mut video)),
             window.until(|now| now["hidden"] == why),
         );
-        let still = still.unwrap();
-        assert_eq!(still.status(), 404);
-        assert_eq!(still.headers()["cache-control"], "no-store");
-        assert!(still.bytes().await.unwrap().is_empty());
+        withheld(still.unwrap()).await;
         assert!(frame.is_err());
         assert_eq!(now["has_picture"], true);
     }
     window.phone.show(Front::Home);
-    assert_eq!(
-        (still().await.as_u16(), frame(&window, EVER).await),
-        (200, Some(1))
-    );
+    visible().await;
 
     // It comes to the front while someone watches.
     let pictures = window.watch().await;

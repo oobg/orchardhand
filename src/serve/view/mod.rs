@@ -94,7 +94,7 @@ const LATE: Duration = Duration::from_secs(2);
 /// How many frames may wait until they can be shown, about five seconds.
 const HELD_BACK: usize = 300;
 /// How long a still picture waits for that.
-const STILL: Duration = Duration::from_secs(5);
+pub(super) const STILL: Duration = Duration::from_secs(5);
 /// From one request for a key frame to the next.
 const ASK_KEY: Duration = Duration::from_secs(1);
 

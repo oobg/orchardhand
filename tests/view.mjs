@@ -259,7 +259,7 @@ test("only a new choice can show a still, even if the last one arrives late", as
   assert.equal(p.requests.at(-1).method, "GET");
 });
 
-test("a withheld still clears the page, and a brief privacy change cancels a pending picture", async () => {
+test("a withheld still clears the page and the same view can show the next safe picture", async () => {
   const p = await page();
   const first = await p.start();
   first.finish(new Blob(["visible"]));
@@ -268,7 +268,17 @@ test("a withheld still clears the page, and a brief privacy change cancels a pen
   await p.advance(3000);
   assert.equal(p.get("still").src, undefined);
   assert.equal(p.urls.size, 0);
+  await p.turn("portrait");
   p.withhold(false);
+  await p.advance(3000);
+  const fresh = p.requests.at(-1);
+  assert.equal(fresh.path, "/still");
+  assert.equal(fresh.signal, first.signal);
+  fresh.finish(new Blob(["fresh"]));
+  await tick();
+  assert.equal(p.urls.size, 1);
+
+  // A brief privacy change still clears that picture and cancels the next.
   await p.advance(3000);
   const live = p.requests.findLast((r) => r.path === "/live");
   const lines = [{ ...status, hidden: "locked" }, status].map((s) => JSON.stringify(s) + "\n").join("");
