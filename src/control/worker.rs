@@ -2242,7 +2242,9 @@ impl<C: Connect> Worker<C> {
         // the reader also survives until an independent closing check.
         // An inspection may share a full screen's cache key. When it
         // actually reads AX it still needs the partial read's closing check.
-        let needs_list = (self.trust_events && how.is_part)
+        // A full scan for a tap before typing always closes with a direct
+        // check. A listener alone could miss a switch to a protected app.
+        let needs_list = (self.trust_events && (how.is_part || !how.quick))
             || self.reader.managed
                 && (self.reader.verify_front || monitor.is_some() && baseline.is_none());
         let mut unchanged = false;
@@ -4265,6 +4267,17 @@ impl<C: Connect> Worker<C> {
         said: Option<&told::Said>,
     ) -> Result<Option<Report>, Reason> {
         let Some(reason) = self.arm_and_turn(expect, press, said).await? else {
+            // The direct answer closing a monitored field scan must still
+            // be fresh after the direction check.
+            if !how.quick
+                && self.prepared_view.is_some()
+                && self
+                    .front
+                    .as_ref()
+                    .is_none_or(|(_, asked)| asked.elapsed() > self.limits.fresh)
+            {
+                self.ask_for(expect).await?;
+            }
             return Ok(None);
         };
         // Keep the refusal even if the screen turns back or cannot be read.
@@ -4840,10 +4853,12 @@ impl<C: Connect> Worker<C> {
             return Ok(tree.and_then(|tree| tree.keyboard()));
         };
         // A second Caps Lock press must not follow a change of field.
-        let tree = tree.ok_or(Reason::FieldUnclear)?;
-        let has_ids = tree.has_ids;
+        let mut tree = tree.ok_or(Reason::FieldUnclear)?;
+        if !tree.has_ids {
+            tree = self.retry_field_ids(&tree, editor).await?;
+        }
         let (field, keyboard) = tree.ready_field()?;
-        if !has_ids || !field.may_have_moved_from(editor) {
+        if !field.may_have_moved_from(editor) {
             return Err(Reason::FieldChanged);
         }
         Ok(keyboard)
@@ -4952,7 +4967,7 @@ impl<C: Connect> Worker<C> {
         typing::check_length(&slow, &self.limits, self.deadline)?;
         let editor = focused.as_ref().filter(|field| field.safari_editor);
         let mut span = self.text_continuity(initial)?;
-        span.recheck_front = editor.is_some();
+        span.recheck_front |= editor.is_some();
         let mut continuity = Some(span);
         let tries_switch = focused.is_some()
             && is_in_batch
@@ -5097,6 +5112,11 @@ impl<C: Connect> Worker<C> {
             } else {
                 self.press_text(&expect, &planned.strokes, known, &mut continuity)
                     .await?;
+            }
+            if let Some(span) = &mut continuity
+                && span.recheck_front
+            {
+                self.check_history(span, &expect)?;
             }
             // When something else is there, a change of the keyboard may have got lost.
             self.keyboard_left &= seen.as_ref().is_some_and(Verdict::is_other);

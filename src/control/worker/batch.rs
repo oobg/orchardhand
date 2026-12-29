@@ -272,8 +272,8 @@ pub(super) struct Run {
     /// The next input is a text for the field that this step is on. Not when the text
     /// names its field, because then this may also be a button that opens it.
     pub before_text: bool,
-    /// The field that such a tap was on.
-    pub tapped: Option<Tapped>,
+    /// A pause before typing must not discard the tap's listener generation.
+    tapped: Option<(Tapped, Option<snapshot::View>)>,
     /// The field of the last text, once a key went there.
     typed: Option<checking::Written>,
     /// What the last [`Step::If`] or [`Step::Until`] saw.
@@ -1290,7 +1290,7 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
+                    run.tapped = Some((self.field_to_tap(point, run.sent).await?, None));
                 }
                 let tap = Tap {
                     expect: Some(expect),
@@ -1319,8 +1319,11 @@ impl<C: Connect> Worker<C> {
                 (run.typed, self.written) = (None, None);
                 let request = typing(&step, Some(expect.clone())).ok_or(Reason::NoField)?;
                 let submit = request.submit;
-                let initial = self.text_start();
+                let mut initial = self.text_start();
                 let result = async {
+                    if let Some((_, Some(view))) = &tapped {
+                        initial.after_tap(view)?;
+                    }
                     if run.sent && field == Field::Read {
                         self.wait_for_keyboard(&expect, request.method).await?;
                     }
@@ -1331,7 +1334,7 @@ impl<C: Connect> Worker<C> {
                                     &expect,
                                     &request.text,
                                     request.method,
-                                    tapped.as_ref(),
+                                    tapped.as_ref().map(|(field, _)| field),
                                     into.as_ref(),
                                 )
                                 .await?,
@@ -1624,13 +1627,16 @@ impl<C: Connect> Worker<C> {
         // The keyboard on the screen moves everything when it comes back.
         self.show_keyboard().await;
         let quick = !run.before_text;
-        let trust = quick && press == Press::Once && self.reached.is_none();
-        let previous = run.consecutive.take();
+        // A field still needs a full dump with identifiers. A live listener
+        // can cover its layout through preparation and down just as for a button.
+        let eligible = press == Press::Once && self.reached.is_none();
+        let mut previous = run.consecutive.take();
         if self.pending_tap.is_some() {
             let revision = self.device.as_ref().and_then(Device::front_revision);
             self.track_tap_events(revision.as_ref())?;
         }
-        let monitored = trust && self.monitored().is_some();
+        let monitored = eligible && self.monitored().is_some();
+        let trust = eligible && (quick || monitored);
         if run.sent && !monitored {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
@@ -1704,6 +1710,10 @@ impl<C: Connect> Worker<C> {
                     self.pending_tap = None;
                 }
                 run.consecutive = view;
+            } else if run.before_text && view.is_some() {
+                // A retry while the field appears must not cross a touch
+                // or an app switch during the preceding scan.
+                previous = view;
             }
             if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))
             {
@@ -1715,7 +1725,7 @@ impl<C: Connect> Worker<C> {
             };
             let is_final = match chosen {
                 Chosen::Field(field) => {
-                    run.tapped = Some(field);
+                    run.tapped = Some((field, run.consecutive.take()));
                     false
                 }
                 Chosen::NoText(reason) if !self.touched => return Err(reason),

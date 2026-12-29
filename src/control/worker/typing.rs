@@ -277,7 +277,18 @@ impl<C: Connect> Worker<C> {
         } else {
             FOR_SHORTCUTS
         };
-        let known = match known.filter(|known| known.elapsed() <= fresh) {
+        // A slow field scan can outlive the arming answer. With a live
+        // monitor, let the mandatory direct check after the last wait
+        // replace an otherwise identical question before orientation.
+        let known = match known.filter(|known| {
+            known.elapsed() <= fresh
+                || is_text
+                    && continuity.as_ref().is_some_and(|s| !s.stop_on_doubt)
+                    && self.recheck_before_down(continuity.as_ref())
+                    && self
+                        .monitored()
+                        .is_some_and(|v| is_expected(&v.front, expect))
+        }) {
             Some(known) => known,
             None => {
                 let asked = Instant::now();
@@ -335,6 +346,11 @@ impl<C: Connect> Worker<C> {
         result
     }
 
+    fn recheck_before_down(&self, span: Option<&Continuity>) -> bool {
+        !span.is_some_and(|s| s.submitting)
+            && (!self.keep_out.is_empty() || span.is_some_and(|s| s.recheck_front))
+    }
+
     /// Stops at the first news about another app, and at the first wrong answer. Only
     /// [`Limits::unproven_keys`] go out after the last moment at which the right app was
     /// certainly in front. News may be late, so it is only certain some time later, and
@@ -382,11 +398,7 @@ impl<C: Connect> Worker<C> {
             // Arming asks in parallel with the field read. A switch during that
             // read need not reach the listener. Ask directly after the last
             // wait, before the first down, even if the earlier answer is fresh.
-            if index == 0
-                && !submitting
-                && (!self.keep_out.is_empty()
-                    || continuity.as_ref().is_some_and(|s| s.recheck_front))
-            {
+            if index == 0 && self.recheck_before_down(continuity.as_ref()) {
                 let asked = Instant::now();
                 self.ask_for(expect).await?;
                 proof.asked = asked;
@@ -453,7 +465,7 @@ impl<C: Connect> Worker<C> {
             {
                 self.check_latest_source(state)?;
                 // A permit callback can also publish a change to the history.
-                if state.stop_on_doubt {
+                if state.stop_on_doubt || state.recheck_front {
                     self.check_continuity(
                         state,
                         &mut proof,
@@ -609,7 +621,11 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    fn check_history(&mut self, state: &mut Continuity, expect: &Expect) -> Result<(), Reason> {
+    pub(super) fn check_history(
+        &mut self,
+        state: &mut Continuity,
+        expect: &Expect,
+    ) -> Result<(), Reason> {
         self.still_wanted()?;
         if state.connection != self.connection.load(Ordering::Acquire) {
             return Err(Reason::Interrupted);
@@ -664,6 +680,7 @@ impl<C: Connect> Worker<C> {
             (Some(old), Some(now)) => {
                 if old.source != now.source
                     || old.gaps != now.gaps
+                    || state.recheck_front && old.tracks_app && old.app_changes != now.app_changes
                     || now.different > old.observed
                     || (now.observed > old.observed
                         && now
@@ -895,6 +912,19 @@ pub(super) struct Continuity {
     started: bool,
     closed: bool,
     pending: bool,
+}
+
+impl Continuity {
+    /// Focus and the keyboard can change the layout. A possible owner
+    /// touch or a trip to another app breaks the link to the named tap.
+    pub(super) fn after_tap(&mut self, view: &snapshot::View) -> Result<(), Reason> {
+        let now = self.revision.as_ref().ok_or(Reason::Interrupted)?;
+        if now.source != view.source || now.app_changes != view.app_changes {
+            return Err(Reason::Interrupted);
+        }
+        self.recheck_front = true;
+        Ok(())
+    }
 }
 
 /// Which keys certainly went to the right app.
