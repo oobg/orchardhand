@@ -106,6 +106,8 @@ const SWIPE_REST: Duration = Duration::from_millis(150);
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Press,
+    /// The next batch step reads the field with the keyboard up.
+    BeforeText,
     /// To this percentage.
     Slide(f64),
     /// It is not touched.
@@ -3562,6 +3564,11 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick, act: Act) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        let after = if act == Act::BeforeText {
+            After::Front
+        } else {
+            after_tap(tap.wait)
+        };
         self.settle_screens();
         let seen = match &tap.seen {
             None => None,
@@ -3621,13 +3628,7 @@ impl<C: Connect> Worker<C> {
                 }
                 self.basis = Some(Basis::Tree);
                 let report = self
-                    .press_at(
-                        &expect,
-                        TapPoint::Direct(point),
-                        tap.press,
-                        None,
-                        after_tap(tap.wait),
-                    )
+                    .press_at(&expect, TapPoint::Direct(point), tap.press, None, after)
                     .await?;
                 if self.tracks.batch.is_none() && self.requires_direct() {
                     self.last_button = Some((how.reader.clone(), view.front.clone(), place));
@@ -3690,7 +3691,7 @@ impl<C: Connect> Worker<C> {
         }
         // The tap could still be on another number than the one that was read.
         let is_read_twice = match act {
-            Act::Press => is_read_twice(&shown.tree, &picked, view.is_some()),
+            Act::Press | Act::BeforeText => is_read_twice(&shown.tree, &picked, view.is_some()),
             Act::Slide(_) => false,
             Act::Focus => true,
         };
@@ -3736,7 +3737,6 @@ impl<C: Connect> Worker<C> {
                 && (readings > 1 || !is_read_twice)
             {
                 self.basis = Some(Basis::Tree);
-                let after = after_tap(tap.wait);
                 if let Some(path) = path {
                     self.gesture(&expect, &path).await?;
                     return self.aftermath(&expect, None, after).await;
@@ -4741,6 +4741,13 @@ impl<C: Connect> Worker<C> {
             (None, _) => (self.arm_keys(&expect).await?, None),
         };
         let mut known = Some(known);
+        // A single run of keys can be reported as unconfirmed. A batch, a clear
+        // or a submission needs a known starting value before it can go ahead.
+        if field.as_ref().is_some_and(|field| field.lacks_value())
+            && (is_in_batch || request.clear || request.submit)
+        {
+            return Err(Reason::NotConfirmed);
+        }
         if request.method.has_keys()
             && layout.is_some()
             && let Some(device) = self.device.as_mut()
@@ -5569,17 +5576,23 @@ pub(super) fn is_bundle_id(app: &str) -> bool {
 }
 
 fn input_field(screen: &Screen, method: Method) -> Result<&Element, Reason> {
-    let field = screen.focused().ok_or(Reason::NoField)?;
-    if field.secure
-        || method == Method::Paste
-            && [&field.name, &field.id, &field.value]
+    let mut focused = screen.elements.iter().filter(|field| field.focused);
+    if focused.clone().any(|field| {
+        field.secure
+            || [&field.name, &field.id]
                 .into_iter()
                 .flatten()
                 .any(|text| tree::names_a_secret(text) == Some(true))
-    {
+            || method == Method::Paste
+                && field.value.as_deref().and_then(tree::names_a_secret) == Some(true)
+    }) {
         return Err(Reason::SecureField);
     }
-    Ok(field)
+    match (focused.next(), focused.next()) {
+        (Some(field), None) => Ok(field),
+        (None, _) => Err(Reason::NoField),
+        _ => Err(Reason::FieldUnclear),
+    }
 }
 
 fn is_same(a: &Element, b: &Element) -> bool {

@@ -428,9 +428,11 @@ impl Phone {
     fn waiting(&self) -> Option<RawElement> {
         let (page, _) = self.next_page.as_ref()?;
         let mut field = page.element(None);
-        field.frame = field
-            .frame
-            .map(|[x, _, width, height]| [x, 380.0, width, height]);
+        if page.frame.is_none() {
+            field.frame = field
+                .frame
+                .map(|[x, _, width, height]| [x, 380.0, width, height]);
+        }
         field.traits = field.traits.map(|traits| traits & !(1 << 21));
         Some(field)
     }
@@ -503,6 +505,10 @@ struct Page {
     is_password: bool,
     is_search: bool,
     omits_value: bool,
+    /// Only the reading with identifiers carries the value.
+    quick_omits_value: bool,
+    /// The phone can also omit the value on a single full reading.
+    omit_value_at: Option<usize>,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -526,6 +532,7 @@ struct Page {
     moved: f64,
     /// The same, but only down.
     lower: f64,
+    frame: Option<[f64; 4]>,
     /// Its names while it is empty and while it holds something, in place of `name`.
     unnamed: Option<[Option<&'static str>; 2]>,
 }
@@ -621,12 +628,12 @@ impl Page {
         RawElement {
             name,
             value: (!self.omits_value).then_some(text),
-            frame: Some([
+            frame: self.frame.or(Some([
                 20.0 + self.moved,
                 100.0 + self.moved + self.lower,
                 300.0 - self.moved,
                 40.0,
-            ]),
+            ])),
             traits: Some(
                 1 << if self.is_search { 10 } else { 18 }
                     | 1 << 21
@@ -796,7 +803,13 @@ impl Device for Line {
                 tree.has_ids &= !quick;
                 match p.form.is_empty() {
                     true => {
-                        let shown = p.page.as_ref().map(|page| page.element(p.keyboard));
+                        let shown = p.page.as_ref().map(|page| {
+                            let mut field = page.element(p.keyboard);
+                            if quick && page.quick_omits_value || page.omit_value_at == Some(read) {
+                                field.value = None;
+                            }
+                            field
+                        });
                         tree.elements.extend(shown.or_else(|| p.waiting()));
                     }
                     false => tree.elements.extend(p.form_elements()),
@@ -2717,6 +2730,138 @@ async fn a_hint_in_an_empty_field_is_not_taken_for_text() {
             .type_text(vouched(text, Layout::English, seen))
             .await;
         assert_eq!((report.outcome, report.reason), (Outcome::Sent, reason));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_starting_value_cannot_turn_partial_or_lost_letters_into_an_exact_match() {
+    for (before, sent) in [("a", "aabc"), ("abc", "abcabc")] {
+        for (search, omitted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let page = Page {
+                quick_omits_value: true,
+                omits_value: omitted,
+                is_search: search,
+                replaces: Some((sent, "abc")),
+                ..Page::holding(before)
+            };
+            let (phone, control, seen) = on_a_page(page, Layout::English).await;
+            at(&phone).during_second_tree = Some(|p| p.page.as_mut().unwrap().omits_value = false);
+            let report = control
+                .type_text(vouched("abc", Layout::English, seen))
+                .await;
+            assert_eq!(written(&phone), "abc");
+            assert_eq!(report.reason, Some(Reason::NotConfirmed));
+            assert_eq!(report.typed.unwrap().verdict, Verdict::NotCompared);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_starting_value_permits_neither_a_probe_nor_a_deletion() {
+    let page = Page {
+        omits_value: true,
+        ..Page::holding("abc")
+    };
+    let (phone, control, seen) = on_a_page(page, Layout::English).await;
+    let report = control
+        .type_text(vouched("a 가 and more", Layout::English, seen))
+        .await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::NotConfirmed));
+    assert_eq!(written(&phone), "abc");
+
+    let page = Page {
+        omits_value: true,
+        ..address()
+    };
+    let (phone, control, mut batch) = safari_bar(true, page).await;
+    batch.steps.push(Step::Key(Key::Backspace));
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::NotConfirmed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_read_after_a_keyboard_switch_can_reveal_a_secure_field() {
+    for reading in [2, 3] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+        at(&phone).during_second_tree = Some(|p| {
+            p.page.as_mut().unwrap().quick_omits_value = true;
+        });
+        at(&phone).during_later_tree = Some((reading, |p| {
+            p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+        }));
+        let report = control
+            .type_text(vouched("a 가 and more", Layout::English, seen))
+            .await;
+        assert_eq!(written(&phone), "a 가");
+        assert_eq!(backspaces(&phone), 0);
+        assert_eq!(report.outcome, Outcome::Unknown);
+        assert_eq!(report.reason, Some(Reason::SecureField));
+        assert_eq!(at(&phone).trees_read, reading);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_identifier_on_the_final_read_overrules_an_exact_value() {
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let incomplete: Then = |p| tree_of(p).has_ids = false;
+    for (change, why) in [
+        (secret, Reason::SecureField),
+        (other, Reason::FieldChanged),
+        (incomplete, Reason::FieldUnclear),
+    ] {
+        let page = Page {
+            identifier: None,
+            quick_omits_value: false,
+            ..address()
+        };
+        let (phone, control, batch) = safari_bar(true, page).await;
+        at(&phone).during_later_tree = Some((4, change));
+        let report = control.batch(batch).await;
+        assert_eq!(written(&phone), "서울");
+        assert_eq!(at(&phone).trees_read, 4);
+        assert_eq!(stop(&report), (1, Outcome::Unknown, why));
+        assert!(report.stopped.unwrap().report.typed.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_an_identifier_can_still_be_confirmed_in_four_readings() {
+    for quick_omits_value in [false, true] {
+        let page = Page {
+            identifier: None,
+            quick_omits_value,
+            ..address()
+        };
+        let (phone, control, batch) = safari_bar(true, page).await;
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(
+            report.done[1].typed.as_ref().unwrap().verdict,
+            Verdict::Exact
+        );
+        assert_eq!(at(&phone).trees_read, 4);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_retry_for_a_missing_value_must_check_the_new_identifier() {
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    for (change, why) in [(secret, Reason::SecureField), (other, Reason::FieldChanged)] {
+        let page = Page {
+            omit_value_at: Some(4),
+            identifier: None,
+            ..address()
+        };
+        let (phone, control, mut batch) = safari_bar(true, page).await;
+        batch.steps.push(Step::Key(Key::Left));
+        at(&phone).during_later_tree = Some((5, change));
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, Outcome::Unknown, why));
+        assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+        assert_eq!(at(&phone).trees_read, 5);
     }
 }
 
@@ -4723,6 +4868,8 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     let batch = steps([on("메모"), enter("가", Field::Read)]);
     let report = control.batch(batch).await;
     assert_eq!(report.stopped, None);
+    // Locate, wait for the keyboard, recheck focus, then two reads to see it settle.
+    assert_eq!(at(&phone).reads, 5);
     let typed = report.done[1].typed.as_ref().unwrap();
     assert_eq!(typed.verdict, Verdict::Exact);
 
@@ -4739,6 +4886,29 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     assert_eq!(stopped.step, 0);
     assert_eq!(stopped.report.typed.unwrap().verdict, Verdict::Different);
     assert_eq!(taps(&phone), sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_checks_for_secure_focus_again_after_the_keyboard_appears() {
+    let secure: Then = |p| {
+        p.during_read = Some(|p| p.during_read = Some(|p| p.elements[0].secure = true));
+    };
+    let pin: Then = |p| {
+        p.during_read =
+            Some(|p| p.during_read = Some(|p| p.elements[0].id = Some("login_pin".into())));
+    };
+    for change in [secure, pin] {
+        let phone = phone();
+        at(&phone).elements = vec![element(Kind::Field, "메모", 0.1)];
+        at(&phone).after_touches = Some((1, |p| p.elements = field()));
+        // Locate the field, then wait for its keyboard. Only the next reading
+        // says that the focus has gone to a secure field.
+        at(&phone).during_read = Some(change);
+        let report = start(&phone)
+            .batch(steps([on("메모"), enter("가", Field::Read)]))
+            .await;
+        assert_no_key(&phone, &report, 1, &Reason::SecureField);
+    }
 }
 
 #[test]
@@ -8238,7 +8408,7 @@ async fn one_monitored_keystroke_needs_no_speculative_list_behind_the_arm_check(
     // The listener can prove delivery by the time the final reading arrives.
     at(&phone).slow_read = Some(SlowRead {
         number: trees + 3,
-        quick: true,
+        quick: false,
         elapsed: Duration::from_millis(2100),
         no_data: false,
     });
@@ -12312,7 +12482,7 @@ async fn a_batch_can_finish_a_shifted_letter_after_checking_six_keys() {
         at(&phone).read_delay = Duration::ZERO;
         at(&phone).slow_read = Some(SlowRead {
             number: 1,
-            quick: true,
+            quick: false,
             elapsed: Duration::from_millis(read_ms),
             no_data: false,
         });
@@ -12491,6 +12661,254 @@ async fn a_text_goes_into_an_address_bar_that_moves_and_replaces_the_address() {
         assert_eq!(report.stopped, None);
         assert_eq!(held(&phone), [text]);
     }
+}
+
+// The centres before and after focus are the ones observed in Safari in #215.
+const BAR: [f64; 4] = [16.0, 848.0, 396.0, 40.0];
+const EDITING: [f64; 4] = [16.0, 554.0, 308.0, 40.0];
+
+async fn safari_bar(by_name: bool, page: Page) -> (Shared, Control, Batch) {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.readable = false;
+        let tree = tree_of(&mut p);
+        tree.size = Some((428.0, 926.0));
+        tree.app_name = Some("Safari".into());
+        tree.elements.clear();
+        p.next_page = Some((
+            Page {
+                frame: Some(BAR),
+                ..page
+            },
+            |p| {
+                p.page.as_mut().unwrap().frame = Some(EDITING);
+                p.at_arm
+                    .push_back(|p| p.page.as_mut().unwrap().frame = Some(BAR));
+            },
+        ));
+        p.after_touches = Some((1, show_page));
+    }
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    let tap = if by_name {
+        called("주소")
+    } else {
+        Step::Tap {
+            target: Target::Point(Point::new(214.0 / 428.0, 868.0 / 926.0).unwrap()),
+            press: Press::Once,
+        }
+    };
+    let batch = Batch {
+        show: false,
+        ..seen_steps(Some(seen), [tap, enter("서울", Field::Focused)])
+    };
+    (phone, control, batch)
+}
+
+fn address() -> Page {
+    Page {
+        name: Some("주소".into()),
+        selected: "https://old.example".into(),
+        identifier: Some("URLField".into()),
+        ..Page::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_replaces_the_withheld_address_after_the_bar_moves_twice() {
+    for by_name in [false, true] {
+        let (phone, control, batch) = safari_bar(by_name, address()).await;
+        let reads = at(&phone).reads;
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(at(&phone).trees_read, 4);
+        // Only a raw point needs a separate coverage check before the tap.
+        assert_eq!(at(&phone).reads, reads + usize::from(!by_name));
+        assert_eq!(written(&phone), "서울");
+        let sent = &report.done[1];
+        assert_eq!((sent.outcome, &sent.reason), (Outcome::Sent, &None));
+        let typed = sent.typed.as_ref().unwrap();
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((&typed.before, &typed.after), (&None, &None));
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        let bar = &tree.elements[0];
+        assert_eq!(bar.value_status, tree::ValueStatus::Withheld);
+        assert!(bar.value.is_none());
+        assert!(!tree.short().contains("서울"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sole_search_field_can_move_by_its_identifier_without_a_name() {
+    let page = Page {
+        name: None,
+        is_search: true,
+        ..address()
+    };
+    let (phone, control, batch) = safari_bar(false, page).await;
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(
+        report.done[1].typed.as_ref().unwrap().verdict,
+        Verdict::Exact
+    );
+    assert_eq!(written(&phone), "서울");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_value_is_checked_again_and_never_treated_as_an_empty_field() {
+    for missing in [false, true] {
+        let page = Page {
+            identifier: None,
+            omit_value_at: Some(4),
+            ..address()
+        };
+        let (phone, control, mut batch) = safari_bar(true, page).await;
+        if missing {
+            batch.steps.push(Step::Key(Key::Left));
+            at(&phone).during_later_tree =
+                Some((4, |p| p.page.as_mut().unwrap().omits_value = true));
+        }
+        let report = control.batch(batch).await;
+        assert_eq!(written(&phone), "서울");
+        assert_eq!(at(&phone).trees_read, 5);
+        if missing {
+            assert_eq!(stop(&report), (1, Outcome::Sent, Reason::NotConfirmed));
+            assert!(!report.stopped.unwrap().report.is_partial());
+            assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(
+                report.done[1].typed.as_ref().unwrap().verdict,
+                Verdict::Exact
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moving_address_bar_never_vouches_for_another_field_or_app() {
+    let different: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let app: Then = |p| tree_of(p).app_name = Some("Another".into());
+    let protected: Then = |p| tree_of(p).app_name = Some("com.example.private".into());
+    for (change, why) in [
+        (different, Reason::FieldChanged),
+        (secret, Reason::SecureField),
+        (password, Reason::SecureField),
+        (app, Reason::FieldChanged),
+        (protected, Reason::ScreenMoved),
+    ] {
+        for reading in [2, 3] {
+            let (phone, control, mut batch) = safari_bar(false, address()).await;
+            batch.keep_out.push("com.example.private".into());
+            at(&phone).during_later_tree = Some((reading, change));
+            let report = control.batch(batch).await;
+            assert_no_key(&phone, &report, 1, &why);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protected_root_stops_typing_even_when_its_tree_is_empty() {
+    let (phone, control, mut batch) = safari_bar(true, address()).await;
+    batch.keep_out.push("com.example.private".into());
+    at(&phone).during_later_tree = Some((3, |p| {
+        tree_of(p).app_name = Some("com.example.private".into());
+        p.page = None;
+        p.keyboard = None;
+        p.during_tree = Some(|p| {
+            tree_of(p).app_name = Some("Safari".into());
+            p.page = Some(address());
+            p.keyboard = Some(Layout::Korean);
+        });
+    }));
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::ScreenMoved);
+    assert_eq!(at(&phone).trees_read, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_address_still_needs_the_right_field_and_the_right_text() {
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let wrong: Then = |p| p.page.as_mut().unwrap().replaces = Some(("서울", "another value"));
+    for (change, outcome, reason) in [
+        (other, Outcome::Unknown, Reason::FieldChanged),
+        (password, Outcome::Unknown, Reason::SecureField),
+        (wrong, Outcome::Sent, Reason::OtherText),
+    ] {
+        let (phone, control, mut batch) = safari_bar(true, address()).await;
+        batch.steps.push(Step::Key(Key::Left));
+        at(&phone).during_later_tree = Some((4, change));
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, outcome, reason));
+        assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_reminder_can_reveal_a_button_at_the_right_of_the_only_field() {
+    for ambiguous in [false, true] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        tree_of(&mut at(&phone)).app_name = Some("Reminders".into());
+        if ambiguous {
+            let mut other = Page::default().element(None);
+            other.traits = Some(1 << 18);
+            other.frame = Some([20.0, 200.0, 300.0, 40.0]);
+            tree_of(&mut at(&phone)).elements.push(other);
+        }
+        at(&phone).during_second_tree = Some(|p| {
+            p.page.as_mut().unwrap().frame = Some([20.0, 100.0, 252.0, 40.0]);
+        });
+        let report = control
+            .type_text(vouched("내일", Layout::Korean, seen))
+            .await;
+        assert_eq!(written(&phone), "내일");
+        if ambiguous {
+            assert_eq!(
+                (report.outcome, report.reason),
+                (Outcome::Unknown, Some(Reason::FieldChanged))
+            );
+        } else {
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_point_can_distinguish_two_titles_while_the_one_it_hit_narrows() {
+    let title = Page {
+        name: Some("Title".into()),
+        ..Page::default()
+    };
+    let mut other = title.element(None);
+    other.frame = Some([0.0, 100.0, 12.0, 40.0]);
+    other.traits = Some(1 << 18);
+    let (phone, control, batch) = safari_bar(false, title).await;
+    tree_of(&mut at(&phone)).elements.push(other);
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(written(&phone), "서울");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_prefix_in_a_resized_unlabelled_field_cannot_authorize_more_keys() {
+    let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+    at(&phone).during_second_tree = Some(|p| {
+        p.page.as_mut().unwrap().frame = Some([20.0, 100.0, 252.0, 40.0]);
+    });
+    let report = control
+        .type_text(vouched("a 가 and more", Layout::English, seen))
+        .await;
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::Unknown, Some(Reason::FieldChanged))
+    );
+    assert_eq!(written(&phone), "a 가");
 }
 
 #[tokio::test(start_paused = true)]
@@ -13186,6 +13604,37 @@ async fn a_key_in_a_batch_stays_out_of_every_other_field() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn every_batch_key_requires_a_readable_field_with_the_same_identifier() {
+    let missing: Then = |p| p.page.as_mut().unwrap().omits_value = true;
+    let no_ids: Then = |p| tree_of(p).has_ids = false;
+    let gaps: Then = |p| tree_of(p).has_gaps = true;
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    for (change, why) in [
+        (missing, Reason::FieldUnclear),
+        (no_ids, Reason::FieldUnclear),
+        (gaps, Reason::FieldUnclear),
+        (other, Reason::FieldUnclear),
+        (secret, Reason::SecureField),
+    ] {
+        for keys in [1, 0] {
+            let (phone, control, _) = form().await;
+            at(&phone).during_later_tree = Some((5 + keys, change));
+            let report = control
+                .batch(steps([
+                    called("제목"),
+                    enter("가나다", Field::Focused),
+                    Step::Key(Key::Backspace),
+                    Step::Key(Key::Backspace),
+                ]))
+                .await;
+            assert_eq!(backspaces(&phone), keys);
+            assert_eq!(stop(&report), (2 + keys, Outcome::NotSent, why.clone()));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_key_without_a_known_field_is_refused_before_the_first_step() {
     let text = || enter("가", Field::Focused);
     let key = Step::Key;
@@ -13600,7 +14049,7 @@ async fn a_slow_check_after_typing_never_repeats_the_text() {
         let (phone, control, typed) = before_a_text_by_reading(true).await;
         at(&phone).slow_read = Some(SlowRead {
             number: 4,
-            quick: true,
+            quick: false,
             elapsed: Duration::from_millis(8034),
             no_data,
         });
@@ -14162,7 +14611,8 @@ mod unconfirmed_stop {
             let (phone, control, _) = on_a_page(message(""), Layout::English).await;
             at(&phone).slow_read = Some(SlowRead {
                 number,
-                quick: number == 2,
+                // Both selection and arming check the field's identifier.
+                quick: false,
                 elapsed: Limits::default().call + Duration::from_secs(1),
                 no_data: false,
             });

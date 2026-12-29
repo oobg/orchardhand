@@ -162,6 +162,8 @@ impl PasswordField {
 /// What it holds is only to compare. It never leaves the control module.
 #[derive(Clone, PartialEq)]
 pub(super) struct FocusedField {
+    /// A change of AX root vetoes a match, even if the new app uses the same labels.
+    app: u64,
     kind: Kind,
     name: Option<String>,
     /// Only in a reading that waits for it.
@@ -171,13 +173,16 @@ pub(super) struct FocusedField {
     /// Upper edge.
     top: Option<f64>,
     pub(super) value: String,
-    /// The phone explicitly reported an empty string, before interpreting hints.
-    was_empty: bool,
+    /// Whether the phone gave an empty string, before interpreting hints.
+    /// None when it gave no value at all.
+    was_empty: Option<bool>,
     /// It gives its name as its value, as some empty fields do.
     is_hint: bool,
     is_odd: bool,
-    /// It has a name, and no other field on its screen has the same.
+    /// Its name is unique, or it is the sole field and has an identifier.
     is_only_one: bool,
+    /// This unlabelled field was the only field on a complete screen.
+    alone: bool,
     /// A complete reading showed other fields with this name at other left edges.
     by_left_edge: bool,
 }
@@ -192,7 +197,7 @@ pub(super) struct Tapped {
 impl Tapped {
     /// For a tap on this element of a screen, by its name. An error says why no text can
     /// go there.
-    pub(super) fn on(element: &Element) -> Result<Self, Reason> {
+    pub(super) fn on(tree: &Tree, element: &Element) -> Result<Self, Reason> {
         if element.kind == Kind::PasswordField {
             return Err(Reason::SecureField);
         }
@@ -200,16 +205,18 @@ impl Tapped {
             return Err(Reason::FieldUnclear);
         }
         let field = FocusedField {
+            app: KEY.hash_one(&tree.app.name),
             kind: element.kind,
             name: element.name.clone(),
             identifier: element.identifier.clone(),
             across: element.frame.map(|frame| [frame.x, frame.width]),
             top: element.frame.map(|frame| frame.y),
             value: String::new(),
-            was_empty: false,
+            was_empty: None,
             is_hint: false,
             is_odd: false,
             is_only_one: false,
+            alone: false,
             by_left_edge: false,
         };
         match field.is_for_a_secret() {
@@ -231,7 +238,8 @@ impl Tapped {
 
     /// A reading with gaps cannot confirm that a name is still unique.
     pub(super) fn is(&self, now: &FocusedField) -> bool {
-        self.field.kind == now.kind
+        self.field.app == now.app
+            && self.field.kind == now.kind
             && self.matches(now.name.as_deref(), now.across.map(|[x, _]| x))
             && (!self.field.is_only_one || now.is_only_one)
     }
@@ -240,6 +248,9 @@ impl Tapped {
     /// The password trait can change the kind. Count it only for refusal and only when
     /// that field has the cursor. Another field may still have it just after the tap.
     pub(super) fn check(&self, tree: &RawTree) -> Result<(), Reason> {
+        if names_an_app(tree.app_name.as_deref()) && self.field.app != tree.app_mark() {
+            return Err(Reason::FieldChanged);
+        }
         let mut candidates = tree.elements.iter().filter(|e| {
             let traits = e.traits.unwrap_or_default();
             let kind = Kind::of(traits);
@@ -253,11 +264,18 @@ impl Tapped {
             return Err(Reason::FieldUnclear);
         }
         let traits = one.traits.unwrap_or_default();
-        if traits & FOCUSED != 0
-            && (Kind::of(traits) == Kind::PasswordField
-                || FocusedField::from(one.clone()).is_for_a_secret() == Some(true))
-        {
-            return Err(Reason::SecureField);
+        if traits & FOCUSED != 0 {
+            if Kind::of(traits) == Kind::PasswordField
+                || FocusedField::new(one.clone(), tree.app_mark()).is_for_a_secret() == Some(true)
+            {
+                return Err(Reason::SecureField);
+            }
+            if tree.has_ids
+                && self.field.has_identifier()
+                && self.field.identifier != one.identifier
+            {
+                return Err(Reason::FieldChanged);
+            }
         }
         Ok(())
     }
@@ -266,7 +284,7 @@ impl Tapped {
 impl FocusedField {
     /// Return could submit a real value that happens to match the field's name.
     pub(super) fn require_empty(&self) -> Result<(), Reason> {
-        if self.was_empty {
+        if self.was_empty == Some(true) {
             Ok(())
         } else {
             Err(Reason::Invalid(
@@ -290,9 +308,12 @@ impl FocusedField {
         self.kind == Kind::SearchField && self.is_nameless() && !self.value.is_empty()
     }
 
-    /// What it holds later. `None` when it started with a hint and `text` is the same as
-    /// that, so that nobody can tell whether the text is there.
+    /// Without a starting value, existing letters could hide a partial input.
+    /// A hint identical to the requested text also proves nothing.
     pub(super) fn compared<'a>(&self, value: &'a str, text: &str) -> Option<&'a str> {
+        if self.lacks_value() {
+            return None;
+        }
         let is_name = |text: &str| self.is_hint && self.name.as_deref() == Some(text);
         match is_name(value) {
             true if is_name(text) => None,
@@ -301,16 +322,26 @@ impl FocusedField {
         }
     }
 
-    pub(super) fn is_same_field(&self, other: &Self) -> bool {
-        (self.kind, &self.name, self.across) == (other.kind, &other.name, other.across)
+    pub(super) fn has_identifier(&self) -> bool {
+        self.identifier.as_deref().is_some_and(|id| !id.is_empty())
     }
 
-    /// Whether this is the only field with this name, as the other one was on its screen.
-    /// Then it may be anywhere: the keyboard moves the address bar of Safari and makes it
-    /// narrower.
+    pub(super) fn same_source(&self, before: &Self) -> bool {
+        self.app == before.app
+            && self.kind == before.kind
+            && self.identifier.as_deref().unwrap_or_default()
+                == before.identifier.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn is_same_field(&self, other: &Self) -> bool {
+        self.may_have_moved_from(other)
+            && (self.across == other.across
+                || self.by_left_edge && other.by_left_edge && self.is_tapped(other))
+    }
+
+    /// A unique name or a sole field with the same identifier can follow the keyboard.
     pub(super) fn is_only_one_like(&self, other: &Self) -> bool {
-        let is_like = (self.kind, &self.name) == (other.kind, &other.name);
-        is_like && self.is_only_one && other.is_only_one
+        self.may_have_moved_from(other) && self.is_only_one && other.is_only_one
     }
 
     pub(super) fn is_nameless(&self) -> bool {
@@ -324,13 +355,29 @@ impl FocusedField {
     pub(super) fn is_as_nameless_as(&self, other: &Self) -> bool {
         self.is_nameless()
             && other.is_nameless()
-            && self.kind == other.kind
+            && self.same_source(other)
             && self.across.is_some()
             && self.across == other.across
     }
 
-    pub(super) fn is_as_high_as(&self, other: &Self) -> bool {
-        self.top.is_some() && self.top == other.top
+    /// With only one unlabelled field, a trailing button can change its width.
+    /// This is evidence only together with the text, never permission to start typing.
+    pub(super) fn is_same_row(&self, other: &Self) -> bool {
+        let (Some([x, _]), Some([old, _])) = (self.across, other.across) else {
+            return false;
+        };
+        self.top.is_some()
+            && self.top == other.top
+            && x == old
+            && self.is_nameless()
+            && other.is_nameless()
+            && self.same_source(other)
+            && (self.across == other.across || self.alone && other.alone)
+    }
+
+    /// An omitted value is not evidence that no letters arrived.
+    pub(super) fn lacks_value(&self) -> bool {
+        self.was_empty.is_none()
     }
 
     /// The same before anything was typed, so it has to hold the same too.
@@ -343,12 +390,12 @@ impl FocusedField {
         } else {
             self.is_same_field(other)
         };
-        same && value(self) == value(other)
+        same && self.lacks_value() == other.lacks_value() && value(self) == value(other)
     }
 
     /// The same, but it may be anywhere on the screen.
     pub(super) fn may_have_moved_from(&self, other: &Self) -> bool {
-        (self.kind, &self.name) == (other.kind, &other.name)
+        self.same_source(other) && self.name == other.name
     }
 
     /// Whether this one, which has the keyboard now, is the one that was tapped. A field
@@ -383,10 +430,10 @@ impl FocusedField {
 
 impl FocusedField {
     /// With the identifier of a later reading of the same field.
-    pub(super) fn identified_by(self, later: Self) -> Self {
+    pub(super) fn identified_by(self, later: &Self) -> Self {
         Self {
-            was_empty: self.was_empty && later.was_empty,
-            identifier: later.identifier,
+            was_empty: self.was_empty.zip(later.was_empty).map(|(a, b)| a && b),
+            identifier: later.identifier.clone(),
             ..self
         }
     }
@@ -435,11 +482,12 @@ fn names_suggestions(text: &str) -> bool {
     PARTS.iter().any(|part| letters.contains(part)) || words(text).any(|word| is_whole(&word))
 }
 
-impl From<RawElement> for FocusedField {
-    fn from(field: RawElement) -> Self {
-        let was_empty = field.value.as_deref() == Some("");
+impl FocusedField {
+    fn new(field: RawElement, app: u64) -> Self {
+        let was_empty = field.value.as_ref().map(String::is_empty);
         let value = field.value.unwrap_or_default();
         Self {
+            app,
             kind: Kind::of(field.traits.unwrap_or_default()),
             was_empty,
             is_hint: field.name.as_ref() == Some(&value),
@@ -449,6 +497,7 @@ impl From<RawElement> for FocusedField {
             top: field.frame.map(|[_, y, ..]| y),
             is_odd: field.is_odd,
             is_only_one: false,
+            alone: false,
             by_left_edge: false,
             value,
         }
@@ -749,13 +798,12 @@ impl RawTree {
         let (Some(field), None) = (hit.next(), hit.next()) else {
             return Err(Reason::FieldUnclear);
         };
-        let mut field = FocusedField::from(field.clone());
-        field.is_only_one = self.has_one_like(&field);
+        let field = self.describe_field(field);
         let fields = self
             .elements
             .iter()
             .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field());
-        let twins = fields.filter(|e| field.is_tapped(&FocusedField::from((*e).clone())));
+        let twins = fields.filter(|e| field.is_tapped(&FocusedField::new((*e).clone(), field.app)));
         match twins.count() {
             1 => Ok(field),
             _ => Err(Reason::SameFields),
@@ -768,15 +816,34 @@ impl RawTree {
         })
     }
 
-    /// Whether a name belongs to one field only. What did not arrive may have another.
-    fn has_one_like(&self, field: &FocusedField) -> bool {
-        !field.is_nameless() && !self.has_gaps && self.named_like(field).take(2).count() == 1
+    /// Missing elements could hide another field with the same name or identifier.
+    fn describe_field(&self, raw: &RawElement) -> FocusedField {
+        let mut field = FocusedField::new(raw.clone(), self.app_mark());
+        if !self.has_gaps {
+            if field.is_nameless() {
+                field.alone = names_an_app(self.app_name.as_deref()) && !self.has_other_fields();
+                field.is_only_one = field.alone && field.has_identifier();
+            } else {
+                let unique = self.named_like(&field).nth(1).is_none();
+                field.is_only_one = unique;
+                field.by_left_edge = !field.is_only_one && !self.left_is_ambiguous(&field);
+            }
+        }
+        field
+    }
+
+    fn has_other_fields(&self) -> bool {
+        self.elements
+            .iter()
+            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field())
+            .nth(1)
+            .is_some()
     }
 
     /// A missing cursor can reappear. Two matches cannot be told apart by their text.
     pub(super) fn is_ambiguous_after(&self, field: &FocusedField) -> bool {
         if field.is_nameless() {
-            return false;
+            return field.is_only_one && (self.has_gaps || self.has_other_fields());
         }
         if self.has_gaps {
             return true;
@@ -816,20 +883,22 @@ impl RawTree {
             traits & FOCUSED != 0 && Kind::of(traits).is_field()
         };
         let mut focused = self.elements.iter().filter(is_focused);
-        let (Some(field), None) = (focused.next(), focused.next()) else {
-            return Focus::Unclear;
-        };
-        let kind = Kind::of(field.traits.unwrap_or_default());
-        if kind == Kind::PasswordField || field.value.as_deref().is_some_and(is_only_dots) {
+        // A full reading may reveal a password identifier even when the quick
+        // one showed an ordinary field. A second cursor cannot hide that veto.
+        if focused.clone().any(|field| {
+            Kind::of(field.traits.unwrap_or_default()) == Kind::PasswordField
+                || field.value.as_deref().is_some_and(is_only_dots)
+                || [&field.name, &field.identifier]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| names_a_secret(text) == Some(true))
+        }) {
             return Focus::Password;
         }
-        let mut field = FocusedField::from(field.clone());
-        field.is_only_one = self.has_one_like(&field);
-        field.by_left_edge = !field.is_only_one
-            && !field.is_nameless()
-            && !self.has_gaps
-            && !self.left_is_ambiguous(&field);
-        Focus::Field(field)
+        match (focused.next(), focused.next()) {
+            (Some(field), None) => Focus::Field(self.describe_field(field)),
+            _ => Focus::Unclear,
+        }
     }
 
     /// The one empty password field of an app, if a password may go into it and it has the

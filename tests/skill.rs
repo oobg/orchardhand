@@ -275,7 +275,11 @@ async fn a_task_that_was_done_three_times_is_offered_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_is_the_same_whatever_was_typed() {
     let (folder, phone) = (Folder::new(), Fake::new());
-    phone.at().tree = Some(page(&[("Message", FIELD | FOCUSED), ("Send", BUTTON)]));
+    // Each run verifies the new text against a complete field reading.
+    phone.at().tree = Some(RawTree {
+        has_ids: true,
+        ..page(&[("Message", FIELD | FOCUSED), ("Send", BUTTON)])
+    });
     keep(&folder, &phone, LONG).await;
     for (count, typed) in (1..).zip([TYPED, "other", "one more", "again"]) {
         let mut said = Vec::new();

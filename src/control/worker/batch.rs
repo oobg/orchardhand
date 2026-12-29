@@ -1307,7 +1307,7 @@ impl<C: Connect> Worker<C> {
                 let initial = self.text_start();
                 let result = async {
                     if run.sent && field == Field::Read {
-                        self.wait_for_keyboard(&expect).await?;
+                        self.wait_for_keyboard(&expect, request.method).await?;
                     }
                     let found = match field {
                         Field::Focused => Some(Found {
@@ -1632,7 +1632,7 @@ impl<C: Connect> Worker<C> {
                 let field = || {
                     let id = picked.as_ref().ok()?;
                     let element = tree.elements.iter().find(|e| e.id == *id)?;
-                    Some(Tapped::on(element))
+                    Some(Tapped::on(tree, element))
                 };
                 let now = match (&picked, before_text) {
                     (Err(Unpicked::Never), _) => Chosen::Never,
@@ -1674,9 +1674,12 @@ impl<C: Connect> Worker<C> {
                 // The preceding tap already armed the same live touch service.
                 self.prepared_view = (trust && old == &now).then_some(now);
             }
-            let result = self
-                .tap_read(tap, super::Pick::new(choose), Act::Press)
-                .await;
+            let act = if run.before_text {
+                Act::BeforeText
+            } else {
+                Act::Press
+            };
+            let result = self.tap_read(tap, super::Pick::new(choose), act).await;
             let view = self.prepared_view.take();
             self.trust_events = false;
             // Only the view checked before down can take over from the
@@ -1744,16 +1747,19 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A field that was just tapped needs a moment to get its keyboard.
-    async fn wait_for_keyboard(&mut self, expect: &Expect) -> Result<(), Reason> {
+    async fn wait_for_keyboard(&mut self, expect: &Expect, method: Method) -> Result<(), Reason> {
         self.show_keyboard().await;
         let until = Instant::now() + self.limits.settle;
         loop {
             let screen = self.read_screen().await?;
-            let ready = self.usable(&screen, expect)?
-                && screen.focused().is_some()
-                && screen.keyboard().is_some();
-            // Typing itself says what is missing.
-            if ready || Instant::now() >= until {
+            if self.usable(&screen, expect)? && screen.focused().is_some() {
+                input_field(&screen, method)?;
+                if screen.keyboard().is_some() {
+                    // Focus can change as the keyboard appears. Typing checks it again.
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= until {
                 return Ok(());
             }
             self.rest(POLL).await?;
