@@ -370,6 +370,12 @@ Typing into a focused field checks its identifiers and keyboard, checks the curs
 
 In the simulation for [#215](https://github.com/oobg/orchardhand/issues/215), the address bar moves from (214, 868) to (170, 574) and narrows when the keyboard appears. The batch uses four accessibility readings to locate the bar, check focus and the keyboard, check again while connecting the keyboard and compare the text. A named tap still checks the app after lift. It skips the separate screen request between the tap and the focus check.
 
+On an iPhone 13 Pro Max with iOS 27, Safari reported the address field as `TabBarItemTitle` at (155, 858, 119 × 20) before a tap and as `URL` at (20, 550, 300 × 48) with focus afterward. Both readings called it `주소` and withheld its value. A simulation checks this change when the caller explicitly names `주소` or `Address`. A tap by type alone cannot authorize it.
+
+The native address bar must be the only input field from the tap through the last key. The worker checks this when the keyboard appears, when connecting it or checking its layout, when reading back the text and before a follow-up key. A web field with the same name and identifier stops the batch even if the cursor disappears for that reading.
+
+A foreground query started while connecting the keyboard can miss an app switch during the field read. The worker asks the phone directly again before the first key, even if the listener still reports Safari.
+
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 
 The final reading always requests identifiers. Even when the starting field had no identifier and the text matches exactly, a new identifier can reveal a different field or a password field. If the phone omits the final value for a field without an identifier, the worker retries once and checks the identifiers again.

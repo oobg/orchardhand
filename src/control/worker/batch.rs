@@ -1290,11 +1290,7 @@ impl<C: Connect> Worker<C> {
                         (_, Some((screen, mark))) => target_point(screen, *mark)?,
                         _ => return Err(Reason::FieldUnclear),
                     };
-                    let field = self.field_to_tap(point, run.sent).await?;
-                    run.tapped = Some(Tapped {
-                        field,
-                        by_name: false,
-                    });
+                    run.tapped = Some(self.field_to_tap(point, run.sent).await?);
                 }
                 let tap = Tap {
                     expect: Some(expect),
@@ -1640,18 +1636,18 @@ impl<C: Connect> Worker<C> {
         }
         let until = Instant::now() + self.limits.settle;
         // One reading then also says whether the field is for a password.
-        let reader = pick.1;
+        let reader = pick.reader;
         let mut without_ids = 0;
         loop {
             self.go_on()?;
             let chosen = Arc::new(std::sync::Mutex::new(Chosen::Nothing));
             let (pick, kept, before_text) = (pick.clone(), chosen.clone(), run.before_text);
             let choose = Box::new(move |tree: &Tree| {
-                let picked = pick.0(tree);
+                let picked = (pick.select)(tree);
                 let field = || {
                     let id = picked.as_ref().ok()?;
                     let element = tree.elements.iter().find(|e| e.id == *id)?;
-                    Some(Tapped::on(tree, element))
+                    Some(Tapped::on(tree, element, pick.tap_name.as_deref()))
                 };
                 let now = match (&picked, before_text) {
                     (Err(Unpicked::Never), _) => Chosen::Never,
@@ -1888,7 +1884,7 @@ impl<C: Connect> Worker<C> {
         // Even without a capture, later steps depend on what this condition saw.
         self.pin_direction(shown.tree.screen.orientation)?;
         // An error in the code of the caller only ends this batch.
-        let found = catch_unwind(AssertUnwindSafe(|| pick.0(&shown.tree)));
+        let found = catch_unwind(AssertUnwindSafe(|| (pick.select)(&shown.tree)));
         match found.unwrap_or(Err(Unpicked::Never)) {
             Ok(_) => Ok(Seen::There(shown.front)),
             Err(Unpicked::NotYet) => Ok(Seen::Missing),

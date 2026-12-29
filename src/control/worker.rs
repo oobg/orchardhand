@@ -4790,11 +4790,12 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         ready: Option<(Layout, Instant)>,
+        editor: Option<&tree::FocusedField>,
         continuity: &mut Option<typing::Continuity>,
     ) -> Result<Option<Layout>, Reason> {
         let before = match ready {
             Some((before, _)) => Some(before),
-            None => self.keyboard_on_screen().await?,
+            None => self.keyboard_on_screen(editor).await?,
         };
         let Some(before) = before else {
             return Ok(None);
@@ -4808,7 +4809,7 @@ impl<C: Connect> Worker<C> {
             };
             self.press_sequence(expect, &[Stroke::SWITCH], Some(known), continuity)
                 .await?;
-            now = self.keyboard_on_screen().await?;
+            now = self.keyboard_on_screen(editor).await?;
             if now == Some(before.other()) {
                 // Also when only the second press did it: then the first one got lost.
                 self.caps_switches = Some(true);
@@ -4822,16 +4823,30 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Goes by the letters on the keys. The phone hides them while ours is connected.
-    async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
+    async fn keyboard_on_screen(
+        &mut self,
+        editor: Option<&tree::FocusedField>,
+    ) -> Result<Option<Layout>, Reason> {
         self.show_keyboard().await;
         self.still_wanted()?;
-        let reading = timeout(self.limits.read, self.start_reading(true)?);
+        let reading = timeout(self.limits.read, self.start_reading(editor.is_none())?);
         let over = over(self.turn.clone(), self.closing.clone());
-        tokio::select! {
+        let tree = tokio::select! {
             biased;
-            () = over => Err(self.why(Reason::Interrupted)),
-            tree = reading => Ok(self.input_tree(tree.ok())?.and_then(|tree| tree.keyboard())),
+            () = over => return Err(self.why(Reason::Interrupted)),
+            tree = reading => self.input_tree(tree.ok())?,
+        };
+        let Some(editor) = editor else {
+            return Ok(tree.and_then(|tree| tree.keyboard()));
+        };
+        // A second Caps Lock press must not follow a change of field.
+        let tree = tree.ok_or(Reason::FieldUnclear)?;
+        let has_ids = tree.has_ids;
+        let (field, keyboard) = tree.ready_field()?;
+        if !has_ids || !field.may_have_moved_from(editor) {
+            return Err(Reason::FieldChanged);
         }
+        Ok(keyboard)
     }
 
     /// `found` is the field for [`Field::Focused`] in a batch, where nothing is deleted.
@@ -4935,7 +4950,10 @@ impl<C: Connect> Worker<C> {
             switches.for_each(|s| *s = Stroke::SLOW_SWITCH);
         }
         typing::check_length(&slow, &self.limits, self.deadline)?;
-        let mut continuity = Some(self.text_continuity(initial)?);
+        let editor = focused.as_ref().filter(|field| field.safari_editor);
+        let mut span = self.text_continuity(initial)?;
+        span.recheck_front = editor.is_some();
+        let mut continuity = Some(span);
         let tries_switch = focused.is_some()
             && is_in_batch
             && planned.has_switch()
@@ -4974,7 +4992,9 @@ impl<C: Connect> Worker<C> {
         if let Some(wanted) = focused.as_ref().filter(|_| tries_switch) {
             // Letters that show it might have to be deleted again.
             let ready = layout.zip(known);
-            let up = self.try_caps_lock(&expect, ready, &mut continuity).await?;
+            let up = self
+                .try_caps_lock(&expect, ready, editor, &mut continuity)
+                .await?;
             if self.caps_switches.is_none() {
                 return Err(Reason::KeyboardUnknown);
             }
@@ -4990,7 +5010,9 @@ impl<C: Connect> Worker<C> {
             planned = Planned::new(&request.text, up, request.method)?;
         }
         if field.is_none() && planned.has_switch() && self.caps_switches.is_none() {
-            let up = self.try_caps_lock(&expect, None, &mut continuity).await?;
+            let up = self
+                .try_caps_lock(&expect, None, None, &mut continuity)
+                .await?;
             // That took a while, so look again where the letters go.
             let (now, there) = self.arm_and_look(&expect).await?;
             (known, field) = (Some(now), there);

@@ -1401,18 +1401,32 @@ impl fmt::Debug for TypeRead {
 
 /// Chooses what a [`Step::TapRead`] taps, by its [`tree::Element::id`].
 #[derive(Clone)]
-pub struct Picker(Arc<PickFn>, &'static str);
+pub struct Picker {
+    select: Arc<PickFn>,
+    reader: &'static str,
+    /// Only the caller's explicit tap name, never inferred from the selected element.
+    tap_name: Option<Arc<str>>,
+}
 
 type PickFn = dyn Fn(&Tree) -> Result<String, Unpicked> + Send + Sync;
 
 impl Picker {
     pub fn new(pick: impl Fn(&Tree) -> Result<String, Unpicked> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(pick), "")
+        Self {
+            select: Arc::new(pick),
+            reader: "",
+            tap_name: None,
+        }
+    }
+
+    pub(crate) fn with_tap_name(mut self, name: Option<Arc<str>>) -> Self {
+        self.tap_name = name;
+        self
     }
 
     /// Only the reader that received a public screen can use it for a batch.
     pub(crate) fn for_reader(mut self, reader: &'static str) -> Self {
-        self.1 = reader;
+        self.reader = reader;
         self
     }
 }
