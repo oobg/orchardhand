@@ -74,8 +74,14 @@ impl<C: Connect> Worker<C> {
             expect: Some(expect),
             ..request
         };
-        self.type_text(request, after_keys(typed.wait), Some(found), Some(initial))
-            .await
+        self.type_text(
+            request,
+            after_keys(typed.wait),
+            Some(found),
+            Some(initial),
+            None,
+        )
+        .await
     }
 
     /// Waits until the field that has the cursor on this screen can take the text.

@@ -106,6 +106,8 @@ const SWIPE_REST: Duration = Duration::from_millis(150);
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Press,
+    /// The next batch step reads the field with the keyboard up.
+    BeforeText,
     /// To this percentage.
     Slide(f64),
     /// It is not touched.
@@ -1468,7 +1470,8 @@ impl<C: Connect> Worker<C> {
             Ask::Type(text, wait, tx) => {
                 let submit = text.submit || text.method == Method::Multiline;
                 self.name(text.seen);
-                let result = Box::pin(self.type_text(text, after_keys(wait), None, None)).await;
+                let result =
+                    Box::pin(self.type_text(text, after_keys(wait), None, None, None)).await;
                 let result = self.explain(result).await;
                 self.after_text(&result, after_keys(wait).is_shown()).await;
                 self.finish(self.submission_result(submit, result), tx)
@@ -3562,6 +3565,11 @@ impl<C: Connect> Worker<C> {
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick, act: Act) -> Result<Report, Reason> {
         self.is_settled()?;
         check_press(tap.press)?;
+        let after = if act == Act::BeforeText {
+            After::Front
+        } else {
+            after_tap(tap.wait)
+        };
         self.settle_screens();
         let seen = match &tap.seen {
             None => None,
@@ -3621,13 +3629,7 @@ impl<C: Connect> Worker<C> {
                 }
                 self.basis = Some(Basis::Tree);
                 let report = self
-                    .press_at(
-                        &expect,
-                        TapPoint::Direct(point),
-                        tap.press,
-                        None,
-                        after_tap(tap.wait),
-                    )
+                    .press_at(&expect, TapPoint::Direct(point), tap.press, None, after)
                     .await?;
                 if self.tracks.batch.is_none() && self.requires_direct() {
                     self.last_button = Some((how.reader.clone(), view.front.clone(), place));
@@ -3690,7 +3692,7 @@ impl<C: Connect> Worker<C> {
         }
         // The tap could still be on another number than the one that was read.
         let is_read_twice = match act {
-            Act::Press => is_read_twice(&shown.tree, &picked, view.is_some()),
+            Act::Press | Act::BeforeText => is_read_twice(&shown.tree, &picked, view.is_some()),
             Act::Slide(_) => false,
             Act::Focus => true,
         };
@@ -3736,7 +3738,6 @@ impl<C: Connect> Worker<C> {
                 && (readings > 1 || !is_read_twice)
             {
                 self.basis = Some(Basis::Tree);
-                let after = after_tap(tap.wait);
                 if let Some(path) = path {
                     self.gesture(&expect, &path).await?;
                     return self.aftermath(&expect, None, after).await;
@@ -4627,6 +4628,7 @@ impl<C: Connect> Worker<C> {
         after: After,
         found: Option<Found>,
         initial: Option<typing::Continuity>,
+        ready_screen: Option<Screen>,
     ) -> Result<Report, Reason> {
         let keeps = request.method == Method::KeepWords;
         if keeps {
@@ -4700,8 +4702,13 @@ impl<C: Connect> Worker<C> {
                 (None, Some(layout))
             }
             Field::Read => {
-                self.show_keyboard().await;
-                let screen = self.read_screen().await?;
+                let screen = match ready_screen {
+                    Some(screen) => screen,
+                    None => {
+                        self.show_keyboard().await;
+                        self.read_screen().await?
+                    }
+                };
                 let field = input_field(&screen, request.method)?;
                 if request.method == Method::Paste {
                     paste_target = Some(field.clone());

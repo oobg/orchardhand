@@ -427,9 +427,11 @@ impl Phone {
     fn waiting(&self) -> Option<RawElement> {
         let (page, _) = self.next_page.as_ref()?;
         let mut field = page.element(None);
-        field.frame = field
-            .frame
-            .map(|[x, _, width, height]| [x, 380.0, width, height]);
+        if page.frame.is_none() {
+            field.frame = field
+                .frame
+                .map(|[x, _, width, height]| [x, 380.0, width, height]);
+        }
         field.traits = field.traits.map(|traits| traits & !(1 << 21));
         Some(field)
     }
@@ -502,6 +504,8 @@ struct Page {
     is_password: bool,
     is_search: bool,
     omits_value: bool,
+    /// Only the reading with identifiers carries the value.
+    quick_omits_value: bool,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -525,6 +529,7 @@ struct Page {
     moved: f64,
     /// The same, but only down.
     lower: f64,
+    frame: Option<[f64; 4]>,
     /// Its names while it is empty and while it holds something, in place of `name`.
     unnamed: Option<[Option<&'static str>; 2]>,
 }
@@ -620,12 +625,12 @@ impl Page {
         RawElement {
             name,
             value: (!self.omits_value).then_some(text),
-            frame: Some([
+            frame: self.frame.or(Some([
                 20.0 + self.moved,
                 100.0 + self.moved + self.lower,
                 300.0 - self.moved,
                 40.0,
-            ]),
+            ])),
             traits: Some(
                 1 << if self.is_search { 10 } else { 18 }
                     | 1 << 21
@@ -795,7 +800,13 @@ impl Device for Line {
                 tree.has_ids &= !quick;
                 match p.form.is_empty() {
                     true => {
-                        let shown = p.page.as_ref().map(|page| page.element(p.keyboard));
+                        let shown = p.page.as_ref().map(|page| {
+                            let mut field = page.element(p.keyboard);
+                            if quick && page.quick_omits_value {
+                                field.value = None;
+                            }
+                            field
+                        });
                         tree.elements.extend(shown.or_else(|| p.waiting()));
                     }
                     false => tree.elements.extend(p.form_elements()),
@@ -4717,6 +4728,8 @@ async fn a_batch_taps_a_field_and_types_once_its_keyboard_is_up() {
     let batch = steps([on("메모"), enter("가", Field::Read)]);
     let report = control.batch(batch).await;
     assert_eq!(report.stopped, None);
+    // Locate the field, wait for the keyboard, then two reads to see it settle.
+    assert_eq!(at(&phone).reads, 4);
     let typed = report.done[1].typed.as_ref().unwrap();
     assert_eq!(typed.verdict, Verdict::Exact);
 
@@ -12487,6 +12500,233 @@ async fn a_text_goes_into_an_address_bar_that_moves_and_replaces_the_address() {
     }
 }
 
+// The centres before and after focus are the ones observed in Safari in #215.
+const BAR: [f64; 4] = [16.0, 848.0, 396.0, 40.0];
+const EDITING: [f64; 4] = [16.0, 554.0, 308.0, 40.0];
+
+async fn safari_bar(by_name: bool, page: Page) -> (Shared, Control, Batch) {
+    let phone = phone();
+    {
+        let mut p = at(&phone);
+        p.readable = false;
+        let tree = tree_of(&mut p);
+        tree.size = Some((428.0, 926.0));
+        tree.app_name = Some("Safari".into());
+        tree.elements.clear();
+        p.next_page = Some((
+            Page {
+                frame: Some(BAR),
+                ..page
+            },
+            |p| {
+                p.page.as_mut().unwrap().frame = Some(EDITING);
+                p.at_arm
+                    .push_back(|p| p.page.as_mut().unwrap().frame = Some(BAR));
+            },
+        ));
+        p.after_touches = Some((1, show_page));
+    }
+    let control = start(&phone);
+    let seen = control.capture().await.unwrap().id;
+    let tap = if by_name {
+        called("주소")
+    } else {
+        Step::Tap {
+            target: Target::Point(Point::new(214.0 / 428.0, 868.0 / 926.0).unwrap()),
+            press: Press::Once,
+        }
+    };
+    let batch = Batch {
+        show: false,
+        ..seen_steps(Some(seen), [tap, enter("서울", Field::Focused)])
+    };
+    (phone, control, batch)
+}
+
+fn address() -> Page {
+    Page {
+        name: Some("주소".into()),
+        selected: "https://old.example".into(),
+        identifier: Some("URLField".into()),
+        ..Page::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_replaces_the_withheld_address_after_the_bar_moves_twice() {
+    for by_name in [false, true] {
+        let (phone, control, batch) = safari_bar(by_name, address()).await;
+        let reads = at(&phone).reads;
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(at(&phone).trees_read, 4);
+        // Only a raw point needs a separate coverage check before the tap.
+        assert_eq!(at(&phone).reads, reads + usize::from(!by_name));
+        assert_eq!(written(&phone), "서울");
+        let sent = &report.done[1];
+        assert_eq!((sent.outcome, &sent.reason), (Outcome::Sent, &None));
+        let typed = sent.typed.as_ref().unwrap();
+        assert_eq!(typed.verdict, Verdict::Exact);
+        assert_eq!((&typed.before, &typed.after), (&None, &None));
+        let tree = control.read_tree(Read::default()).await.unwrap();
+        let bar = &tree.elements[0];
+        assert_eq!(bar.value_status, tree::ValueStatus::Withheld);
+        assert!(bar.value.is_none());
+        assert!(!tree.short().contains("서울"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sole_search_field_can_move_by_its_identifier_without_a_name() {
+    let page = Page {
+        name: None,
+        is_search: true,
+        ..address()
+    };
+    let (phone, control, batch) = safari_bar(false, page).await;
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(
+        report.done[1].typed.as_ref().unwrap().verdict,
+        Verdict::Exact
+    );
+    assert_eq!(written(&phone), "서울");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_value_is_checked_again_and_never_treated_as_an_empty_field() {
+    for missing in [false, true] {
+        let page = Page {
+            identifier: None,
+            quick_omits_value: true,
+            ..address()
+        };
+        let (phone, control, batch) = safari_bar(true, page).await;
+        if missing {
+            at(&phone).during_later_tree =
+                Some((4, |p| p.page.as_mut().unwrap().omits_value = true));
+        }
+        let report = control.batch(batch).await;
+        assert_eq!(written(&phone), "서울");
+        assert_eq!(at(&phone).trees_read, 5);
+        if missing {
+            assert_eq!(stop(&report), (1, Outcome::Sent, Reason::NotConfirmed));
+            assert!(!report.stopped.unwrap().report.is_partial());
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(
+                report.done[1].typed.as_ref().unwrap().verdict,
+                Verdict::Exact
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moving_address_bar_never_vouches_for_another_field_or_app() {
+    let different: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let app: Then = |p| tree_of(p).app_name = Some("Another".into());
+    let protected: Then = |p| tree_of(p).app_name = Some("com.example.private".into());
+    for (change, why) in [
+        (different, Reason::FieldChanged),
+        (secret, Reason::SecureField),
+        (password, Reason::SecureField),
+        (app, Reason::FieldChanged),
+        (protected, Reason::ScreenMoved),
+    ] {
+        for reading in [2, 3] {
+            let (phone, control, mut batch) = safari_bar(false, address()).await;
+            batch.keep_out.push("com.example.private".into());
+            at(&phone).during_later_tree = Some((reading, change));
+            let report = control.batch(batch).await;
+            assert_no_key(&phone, &report, 1, &why);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_address_still_needs_the_right_field_and_the_right_text() {
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let password: Then = |p| p.page.as_mut().unwrap().is_password = true;
+    let wrong: Then = |p| p.page.as_mut().unwrap().replaces = Some(("서울", "another value"));
+    for (change, outcome, reason) in [
+        (other, Outcome::Unknown, Reason::FieldChanged),
+        (password, Outcome::Unknown, Reason::SecureField),
+        (wrong, Outcome::Sent, Reason::OtherText),
+    ] {
+        let (phone, control, mut batch) = safari_bar(true, address()).await;
+        batch.steps.push(Step::Key(Key::Left));
+        at(&phone).during_later_tree = Some((4, change));
+        let report = control.batch(batch).await;
+        assert_eq!(stop(&report), (1, outcome, reason));
+        assert_eq!(presses(&phone, keys::Stroke::LEFT), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_reminder_can_reveal_a_button_at_the_right_of_the_only_field() {
+    for ambiguous in [false, true] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        tree_of(&mut at(&phone)).app_name = Some("Reminders".into());
+        if ambiguous {
+            let mut other = Page::default().element(None);
+            other.traits = Some(1 << 18);
+            other.frame = Some([20.0, 200.0, 300.0, 40.0]);
+            tree_of(&mut at(&phone)).elements.push(other);
+        }
+        at(&phone).during_second_tree = Some(|p| {
+            p.page.as_mut().unwrap().frame = Some([20.0, 100.0, 252.0, 40.0]);
+        });
+        let report = control
+            .type_text(vouched("내일", Layout::Korean, seen))
+            .await;
+        assert_eq!(written(&phone), "내일");
+        if ambiguous {
+            assert_eq!(
+                (report.outcome, report.reason),
+                (Outcome::Unknown, Some(Reason::FieldChanged))
+            );
+        } else {
+            assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+            assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_point_can_distinguish_two_titles_while_the_one_it_hit_narrows() {
+    let title = Page {
+        name: Some("Title".into()),
+        ..Page::default()
+    };
+    let mut other = title.element(None);
+    other.frame = Some([0.0, 100.0, 12.0, 40.0]);
+    other.traits = Some(1 << 18);
+    let (phone, control, batch) = safari_bar(false, title).await;
+    tree_of(&mut at(&phone)).elements.push(other);
+    let report = control.batch(batch).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(written(&phone), "서울");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_prefix_in_a_resized_unlabelled_field_cannot_authorize_more_keys() {
+    let (phone, control, seen) = on_a_page(Page::default(), Layout::English).await;
+    at(&phone).during_second_tree = Some(|p| {
+        p.page.as_mut().unwrap().frame = Some([20.0, 100.0, 252.0, 40.0]);
+    });
+    let report = control
+        .type_text(vouched("a 가 and more", Layout::English, seen))
+        .await;
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::Unknown, Some(Reason::FieldChanged))
+    );
+    assert_eq!(written(&phone), "a 가");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_single_field_can_move_and_change_width_without_an_extra_reading() {
     for delayed in [false, true] {
@@ -14156,7 +14396,8 @@ mod unconfirmed_stop {
             let (phone, control, _) = on_a_page(message(""), Layout::English).await;
             at(&phone).slow_read = Some(SlowRead {
                 number,
-                quick: number == 2,
+                // Both selection and arming check the field's identifier.
+                quick: false,
                 elapsed: Limits::default().call + Duration::from_secs(1),
                 no_data: false,
             });

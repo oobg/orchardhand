@@ -118,15 +118,17 @@ impl<C: Connect> Worker<C> {
     /// Before Return, right after a text: an app may have completed it since. When the field
     /// cannot be read, what the caller saw has to do, as after anything else.
     pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
-        let reading = self.start_reading(true)?;
+        let reading = self.start_reading(!written.field.has_identifier())?;
         let Some(tree) = self.wait_for_tree(reading).await? else {
             return Ok(());
         };
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
+            Focus::Field(now) if !now.same_source(&written.field) => Err(Reason::FieldChanged),
             Focus::Field(now)
                 if now.is_same_field(&written.field)
                     || now.is_only_one_like(&written.field)
+                    || now.is_same_row(&written.field)
                     || now.is_as_nameless_as(&written.field) =>
             {
                 match now.value == written.value {
@@ -148,11 +150,13 @@ impl<C: Connect> Worker<C> {
         written: &Written,
         first: bool,
     ) -> Result<Instant, Reason> {
-        let (known, tree) = self.arm_and_read(expect, true).await?;
         let field = &written.field;
+        let (known, tree) = self.arm_and_read(expect, false).await?;
         let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
+        let identified = tree.as_ref().is_some_and(|t| t.has_ids);
         let missing = match self.field_of(tree).await? {
-            _ if ambiguous => Reason::FieldUnclear,
+            Some(now) if now.is_for_a_secret() == Some(true) => Reason::SecureField,
+            _ if ambiguous || !identified => Reason::FieldUnclear,
             Some(now)
                 if now.is_only_one_like(field)
                     || now.is_same_field(field) && !now.is_nameless()
@@ -280,8 +284,8 @@ impl<C: Connect> Worker<C> {
         if is_later {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
-        let reading = self.start_reading(true)?;
-        match self.wait_for_filled(reading, true).await? {
+        let reading = self.start_reading(false)?;
+        match self.wait_for_filled(reading, false).await? {
             Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
             _ => Err(Reason::KeyboardUnknown),
         }
@@ -293,11 +297,15 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         wanted: &FocusedField,
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
-        let (known, field) = self.arm_and_look(expect).await?;
-        let missing = match field {
-            Some(field) if field.is_still(wanted) => return Ok((known, Some(field))),
-            Some(_) => Reason::FieldChanged,
-            None => Reason::NoField,
+        // A different field can have the same name and value. Check its identifier
+        // (including one that only now says it takes a password) as the keyboard connects.
+        let (known, tree) = self.arm_and_read(expect, false).await?;
+        let missing = match tree
+            .ok_or(Reason::NoField)
+            .and_then(|t| t.after_arming(wanted))
+        {
+            Ok(field) => return Ok((known, Some(field.before_typing()))),
+            Err(why) => why,
         };
         self.release().await;
         Err(missing)
@@ -577,7 +585,7 @@ impl<C: Connect> Worker<C> {
         let up = self.keyboard_on_screen().await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
-        match self.wait_until(field, |_| true, |_, _| false).await? {
+        match self.wait_until(field, |_| true, |_| false).await? {
             Some(_) => Ok(up),
             None => Err(Reason::NotConfirmed),
         }
@@ -611,7 +619,7 @@ impl<C: Connect> Worker<C> {
                 .await?;
             // Every time, because somebody may write or go to another field meanwhile.
             let is_done = |value: &str| find(value).is_some_and(|step| step != now);
-            let Some(value) = self.wait_until(field, is_done, |_, _| false).await? else {
+            let Some(value) = self.wait_until(field, is_done, |_| false).await? else {
                 return Err(Reason::NotConfirmed);
             };
             match find(&value) {
@@ -646,8 +654,14 @@ impl<C: Connect> Worker<C> {
                 || is_hint(value) && is_corrected("", value, text)
         };
         let says_enough = text.chars().filter(|c| c.is_alphanumeric()).count() >= SAYS_ENOUGH;
-        let is_ours = |value: &str, is_in_place: bool| {
-            (says_enough || is_in_place) && (is_done(value) || is_end && is_nearly(value))
+        let is_ours = |now: &FocusedField| {
+            let in_place = now.is_same_row(field);
+            // An exact short text can confirm a resize at the end. It must
+            // never authorize more letters after an uncertain layout switch.
+            if !says_enough && !now.is_as_nameless_as(field) {
+                return is_end && in_place && is_done(&now.value);
+            }
+            (says_enough || in_place) && (is_done(&now.value) || is_end && is_nearly(&now.value))
         };
         self.wait_until(field, is_done, is_ours).await
     }
@@ -655,40 +669,49 @@ impl<C: Connect> Worker<C> {
     /// Read the field until it is as wanted or stays the same. Gives what it holds,
     /// or `None` when it cannot be read. A field that has moved has to be `is_ours` by
     /// then; the last letters may still be on their way. So does one without a name that is
-    /// told in another way now, also when it is still in its place, which `is_ours` gets.
+    /// told in another way now, also when it is still in its place.
     async fn wait_until(
         &mut self,
         field: &FocusedField,
         is_done: impl Fn(&str) -> bool,
-        is_ours: impl Fn(&str, bool) -> bool,
+        is_ours: impl Fn(&FocusedField) -> bool,
     ) -> Result<Option<String>, Reason> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
         let mut is_another = false;
+        let mut quick = !field.has_identifier();
         loop {
             let started = Instant::now();
-            let reading = self.start_reading(true)?;
+            let reading = self.start_reading(quick)?;
             let tree = self.wait_for_tree(reading).await?;
             let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
             match tree.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 _ if ambiguous => return Err(Reason::FieldChanged),
-                Some(Focus::Field(now))
-                    if !now.is_same_field(field)
-                        && !now.may_have_moved_from(field)
-                        && !now.is_as_nameless_as(field) =>
-                {
-                    return Err(Reason::FieldChanged);
-                }
                 Some(Focus::Field(now)) => {
-                    let is_same = now.is_same_field(field) || now.is_only_one_like(field);
-                    let is_in_place = now.is_as_nameless_as(field) && now.is_as_high_as(field);
-                    is_another = !is_same && !is_ours(&now.value, is_in_place);
-                    if !is_another && is_done(&now.value) {
-                        return Ok(Some(now.value));
+                    if !now.may_have_moved_from(field)
+                        && !now.is_as_nameless_as(field)
+                        && !now.is_same_row(field)
+                    {
+                        return Err(Reason::FieldChanged);
                     }
-                    let is_still = same.as_ref().is_some_and(|(value, _)| *value == now.value);
-                    if !is_still {
+                    let is_same = now.is_same_field(field) || now.is_only_one_like(field);
+                    is_another = !is_same && !is_ours(&now);
+                    if now.lacks_value() {
+                        // Withholding from the caller does not hide the raw value here.
+                        // If the phone itself omitted it, try the full reading once.
+                        if !quick {
+                            return if is_another {
+                                Err(Reason::FieldChanged)
+                            } else {
+                                Ok(None)
+                            };
+                        }
+                        quick = false;
+                        same = None;
+                    } else if !is_another && is_done(&now.value) {
+                        return Ok(Some(now.value));
+                    } else if same.as_ref().is_none_or(|(value, _)| *value != now.value) {
                         same = Some((now.value, started));
                     } else if let Some((value, _)) =
                         same.take_if(|(_, since)| started >= *since + SETTLES)
@@ -755,6 +778,11 @@ impl<C: Connect> Worker<C> {
         match result {
             Some(Ok(tree)) if tree.has_ended => {
                 if !tree.elements.is_empty() {
+                    if self.protected_root(&tree) {
+                        self.protected_seen = true;
+                        self.block_screen();
+                        return Err(Reason::ScreenMoved);
+                    }
                     let way = self.pin_direction(tree.orientation)?;
                     if let Some(size) = tree.size {
                         way.check_size(size)?;
