@@ -59,11 +59,15 @@ What nobody knows is `unknown`. `null` means that there is none.
   After an input they are `unknown` until the next check. On the Home Screen, a blank name alone leaves
   `covered_by` at `unknown`. With no protected apps, a foreground process for a permission question can also
   identify an `alert` while `place` remains `unknown`.
+- On a watched screen, a system overlay can change the accessibility root while the iPhone keeps naming the
+  same app. `ohand screen` still refuses the changed reading with `app_changed`. If a fresh check confirms
+  the same allowed app, `state` can report the cover without showing text from that reading.
 - `orientation` can also come from taking a picture, checking an input or seeing movement settle in an open video.
   The last answer can be old. Input checks the direction again.
 - When a reading finds app cards, `place` is `app_switcher` and `app` is null, even if you opened it by hand.
   With any protected app, `ohand screen` refuses the list with `app_switcher`. Only that refusal can tell state
-  about the list. No card text, keyboard or orientation comes from the refused reading.
+  about the list. No card text, keyboard or orientation comes from the refused reading. The block survives
+  a restart and incomplete readings. Open an app and wait for the screen to change and settle.
 - A keyboard from another company may not be noticed.
 - Only what `ohand` saw since you last gave control back or changed the protected apps is said. Before the next look,
   nothing is known.

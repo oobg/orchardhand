@@ -28,7 +28,9 @@ use super::{
 use crate::control::{
     Asking, Batch, Button, Changes, Connect, Control, Device, Expect, Fault, Front, Fronts, Gate,
     Go, Input, Launch, Listing, Naming, Next, Powering, Reading, Reason, Report, Say, Scene, Shot,
-    Step, Touch, TreeReading, Turning, tree::Tree, watching::Film,
+    Step, Touch, TreeReading, Turning,
+    tree::{Overlay, Tree, Unread},
+    watching::Film,
 };
 
 /// How long the app switcher may stay on the screen after something else counts as
@@ -57,11 +59,15 @@ const HOME_APART: Duration = Duration::from_secs(1);
 /// the folder.
 #[derive(Clone)]
 pub struct Memory {
-    folder: Option<PathBuf>,
-    is_open: Arc<AtomicBool>,
     pub watch: Watch,
     /// Said instead of what is known. See [`Memory::stands_still`].
     still: Arc<Mutex<Option<Said>>>,
+}
+
+#[derive(Default)]
+struct Guard {
+    folder: Option<PathBuf>,
+    is_open: AtomicBool,
 }
 
 struct Said {
@@ -85,21 +91,23 @@ impl Memory {
         let is_open = folder.as_deref().is_some_and(saved::in_switcher);
         let watch = Watch {
             shown: Shown::under(folder.clone().map(Rules::in_folder)),
+            guard: Arc::new(Guard {
+                folder,
+                is_open: AtomicBool::new(is_open),
+            }),
             ..Watch::default()
         };
         if is_open {
             watch.shown.switcher_may_be_open();
         }
         Self {
-            folder,
-            is_open: Arc::new(AtomicBool::new(is_open)),
             watch,
             still: Arc::default(),
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_open.load(Ordering::SeqCst)
+        self.watch.guard.is_open.load(Ordering::SeqCst)
     }
 
     /// What is known about the screen, as far as the rules allow to say it.
@@ -134,7 +142,7 @@ impl Memory {
     /// From now on [`Self::state`] says what is known now, with the same time and age,
     /// whatever happens on the screen. Only the owner's rules still count.
     pub(crate) fn stands_still(&self) -> Still {
-        let rules = self.folder.clone().map(Rules::in_folder);
+        let rules = self.watch.guard.folder.clone().map(Rules::in_folder);
         let policy = rules.and_then(|rules| rules.permit().ok());
         let state = policy.as_ref().map(|policy| self.state_under(policy));
         *self.still() = Some(Said {
@@ -171,7 +179,7 @@ impl Memory {
 
     /// [`Self::state`] by the rules in its own folder. Without one, nothing is known.
     pub fn known(&self) -> ScreenState {
-        let rules = self.folder.clone().map(Rules::in_folder);
+        let rules = self.watch.guard.folder.clone().map(Rules::in_folder);
         rules.map_or_else(|| ScreenState::nothing(None), |rules| self.state(&rules))
     }
 
@@ -188,19 +196,26 @@ impl Memory {
         }
     }
 
+    /// The root changed, but the same allowed app stayed in front.
+    pub(crate) fn was_refused(&self, cover: Option<(Front, Overlay)>, after: &Front, asked: When) {
+        if let Some((before, cover)) = cover
+            && before == *after
+        {
+            self.shown().saw_cover(cover, asked);
+        }
+    }
+
     /// Before an input that can open it. After an error nothing may be sent.
     pub fn opens(&self) -> io::Result<()> {
-        self.is_open.store(true, Ordering::SeqCst);
-        self.watch.opens();
-        self.folder.as_deref().map_or(Ok(()), saved::opens_switcher)
+        self.watch.mark_open()
     }
 
     /// Once it is surely gone from the screen.
     pub fn is_gone(&self) {
-        self.is_open.store(false, Ordering::SeqCst);
+        self.watch.guard.is_open.store(false, Ordering::SeqCst);
         self.watch.end();
         self.watch.shown.switcher_is_gone();
-        if let Some(folder) = &self.folder {
+        if let Some(folder) = &self.watch.guard.folder {
             saved::left_switcher(folder);
         }
     }
@@ -209,6 +224,7 @@ impl Memory {
 /// Notices when the app switcher is left and what the screen does after that.
 #[derive(Clone, Default)]
 pub struct Watch {
+    guard: Arc<Guard>,
     seen: Arc<Mutex<Seen>>,
     home: Arc<Mutex<Option<Pressed>>>,
     shown: Shown,
@@ -319,6 +335,17 @@ impl Watch {
     /// Before an input that opens the app switcher.
     pub fn opens(&self) {
         *self.seen() = Seen::default();
+    }
+
+    /// A finger can open the same list as two Home presses. A later AX
+    /// reading with missing traits cannot prove that the list went away.
+    fn mark_open(&self) -> io::Result<()> {
+        self.guard.is_open.store(true, Ordering::SeqCst);
+        self.opens();
+        self.guard
+            .folder
+            .as_deref()
+            .map_or(Ok(()), saved::opens_switcher)
     }
 
     /// Before an input is sent while the app switcher may be open.
@@ -593,20 +620,31 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
-        let shown = self.watch.shown.clone();
-        let asked = shown.asks();
+        let watch = self.watch.clone();
+        let asked = watch.shown.asks();
         // Notes it when a change can go unnoticed.
         self.is_flickering();
         let reading = self.inner.read_tree(quick);
         Box::pin(async move {
-            let tree = reading.await;
-            if asked.is_open
-                && let Ok(tree) = &tree
+            let tree = reading.await?;
+            if !asked.is_open && tree.is_app_list() {
+                // Latch before any further await, even on an unattended
+                // scan or if the caller leaves during the foreground check.
+                let saved = watch.mark_open();
+                if tree.has_ended {
+                    watch.shown.saw_cover(Overlay::AppSwitcher, asked);
+                    saved.map_err(|_| {
+                        Unread::Refused(Reason::Refused(
+                            "cannot remember that the app switcher is open".into(),
+                        ))
+                    })?;
+                }
+            } else if asked.is_open
                 && let Some(surface) = tree.surface()
             {
-                shown.was_read(surface, tree.orientation, asked);
+                watch.shown.was_read(surface, tree.orientation, asked);
             }
-            tree
+            Ok(tree)
         })
     }
 

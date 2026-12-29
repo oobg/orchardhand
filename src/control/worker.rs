@@ -545,6 +545,8 @@ pub(super) struct Worker<C: Connect> {
     trust_events: bool,
     // A new AX root can contradict an otherwise quiet listener.
     app_label: Option<(u64, u64, u64)>,
+    // Only for the current tree request, never for reuse or input.
+    refused_cover: Option<(Front, tree::Overlay)>,
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
@@ -718,6 +720,7 @@ impl<C: Connect> Worker<C> {
             sequence_end: None,
             trust_events: false,
             app_label: None,
+            refused_cover: None,
             button: None,
             last_button: None,
             last_app: None,
@@ -1367,6 +1370,7 @@ impl<C: Connect> Worker<C> {
                 let _ = tx.send(look);
             }
             Ask::Tree(how, purpose, tx) => {
+                self.refused_cover = None;
                 let read = how.clone();
                 let inspect = matches!(purpose, TreeUse::Inspect);
                 self.trust_events =
@@ -1399,7 +1403,11 @@ impl<C: Connect> Worker<C> {
                     tree
                 });
                 read_screen = tree.as_ref().is_ok_and(Tree::has_ended);
-                let _ = tx.send(tree);
+                let cover = self
+                    .refused_cover
+                    .take()
+                    .filter(|_| matches!(tree, Err(Unread::Refused(Reason::ScreenMoved))));
+                let _ = tx.send((tree, cover));
             }
             Ask::Capture(front, tx) => {
                 let image = match (self.may_show(), front) {
@@ -2156,6 +2164,9 @@ impl<C: Connect> Worker<C> {
         // A switcher opened by hand can change a trusted AX root. Refuse
         // before the generic root mismatch and before the public tree is cut.
         if !is_open && raw.is_app_list() {
+            // The next request may omit keep_out, just as after recents.
+            self.switcher = Some(before);
+            self.hides_switcher = true;
             self.block_screen();
             return Err(if raw.has_ended {
                 Unread::Refused(Reason::AppSwitcher)
@@ -2186,7 +2197,16 @@ impl<C: Connect> Worker<C> {
         let label = raw.app_mark();
         let baseline = monitor.as_ref().and_then(|view| self.trusted_root(view));
         let root_changed = baseline.is_some_and(|previous| previous != label);
-        if (self.reader.managed || launching) && (root_changed || self.protected_root(&raw)) {
+        let protected = self.protected_root(&raw);
+        if (self.reader.managed || launching) && (root_changed || protected) {
+            if raw.has_ended
+                && root_changed
+                && !protected
+                && !launching
+                && let Some(cover) = raw.overlay()
+            {
+                self.refused_cover = Some((before, cover));
+            }
             self.block_screen();
             return Err(if raw.has_ended {
                 Unread::Refused(Reason::ScreenMoved)

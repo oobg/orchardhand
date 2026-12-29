@@ -161,6 +161,13 @@ So a reading whose `app.name` is missing, empty or has nothing to see in it, lik
 
 For [state](../reference/state.md), a blank root and trait bit 62 identify app cards. With any protected app,
 this check runs on the whole dump before truncation and before comparing the root with a previous reading.
+Finding a card sets the same persistent guard as opening the switcher with `recents`. A later dump without
+the trait cannot clear it. The guard stays until the usual exit and screen change checks pass.
+
+When the monitored root changes to a system screen, the worker still refuses to deliver the tree.
+Only the cover kind can accompany the refusal, for a check against the same allowed foreground.
+It cannot authorize a tap or replace the trusted root.
+
 Other names require a complete list and an explicit sign. The tests use English and Korean headings,
 container identifiers (`ControlCenter`, `NotificationCenter`, `SystemAlert`, `Siri`) and buttons for both
 allowing and denying a permission. These examples still need device verification. Ordinary text, a lone

@@ -204,6 +204,12 @@ impl Interrupted for Result<Tree, Unread> {
     }
 }
 
+impl Interrupted for control::TreeReply {
+    fn was_interrupted(&self) -> bool {
+        self.0.was_interrupted()
+    }
+}
+
 impl<T> Interrupted for Result<T, Reason> {
     fn was_interrupted(&self) -> bool {
         self.is_err()
@@ -1450,7 +1456,7 @@ impl Session {
         timer: &mut Timer,
     ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
-        // The reading itself makes sure of the app in front, but knows no app switcher.
+        // The switcher can still be open after a restart or a partial reading.
         self.allowed(&Front::Home)?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
@@ -1459,14 +1465,8 @@ impl Session {
         };
         let control = self.control.clone();
         let asked = self.switcher.asks();
-        let reading = self.watched(async {
-            if query == Query::Inspect {
-                control.inspect_tree(how).await
-            } else {
-                control.read_tree(how).await
-            }
-        });
-        let (tree, stopped) = timer.time("read", reading).await;
+        let reading = self.watched(control.read_for_state(how, query == Query::Inspect));
+        let ((tree, cover), stopped) = timer.time("read", reading).await;
         if let Some(why) = stopped {
             return Err(why);
         }
@@ -1476,10 +1476,8 @@ impl Session {
             Err(unread @ Unread::Refused(_)) => {
                 self.still_permitted()?;
                 // What is in front now says more.
-                timer.time("check", self.front()).await?;
-                if matches!(unread, Unread::Refused(Reason::AppSwitcher)) {
-                    self.switcher.shown().saw_app_switcher(asked);
-                }
+                let front = timer.time("check", self.front()).await?;
+                self.switcher.was_refused(cover, &front, asked);
                 return Err(match &unread {
                     Unread::Refused(
                         Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_),

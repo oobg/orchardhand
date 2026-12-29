@@ -25,6 +25,18 @@ async fn switcher_cards_veto_even_a_changed_root_or_a_truncated_list() {
         }
         let result = control.read_tree(how).await;
         assert!(matches!(result, Err(Unread::Refused(Reason::AppSwitcher))));
+        let reads = at(&phone).tree_requests;
+        {
+            let mut p = at(&phone);
+            let tree = tree_of(&mut p);
+            tree.has_gaps = true;
+            tree.elements.last_mut().unwrap().traits = None;
+        }
+        assert!(matches!(
+            control.read_tree(Read::default()).await,
+            Err(Unread::Refused(Reason::AppSwitcher))
+        ));
+        assert_eq!(at(&phone).tree_requests, reads);
     }
 }
 

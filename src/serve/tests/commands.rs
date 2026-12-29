@@ -2774,6 +2774,74 @@ async fn state_names_system_screens_without_repeating_their_text() {
     assert_eq!(json["keyboard"], "unknown");
     assert_eq!(json["orientation"], "unknown");
     assert!(!json.to_string().contains("Secret plan"));
+
+    // A different caller cannot get a partial copy after the refusal.
+    phone.shows(RawTree {
+        app_name: Some(" ".into()),
+        has_gaps: true,
+        ..keypad_tree()
+    });
+    for tool in ["iphone_read_screen", "iphone_screenshot"] {
+        let answer = result(both.server.call(tool, json!({}))).await;
+        assert_eq!(answer["isError"], true);
+        assert!(!answer.to_string().contains("Secret plan"));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_change_of_the_monitored_root_updates_only_the_cover() {
+    let phone = Fake::default();
+    phone.monitors_screen();
+    let both = both(phone.clone()).await;
+    let state = || async { keeper::state(&both.dir, &both.address).await.unwrap() };
+    for (title, expected) in [
+        ("Control Center", "control_center"),
+        ("알림 센터", "notification_center"),
+        ("Siri", "siri"),
+        ("Permission", "alert"),
+        ("Other", "system"),
+    ] {
+        phone.covers_app(keypad_tree());
+        let app = both.ask(read(false, false)).await;
+        assert_eq!(app.outcome, Ending::Ok, "{app:?}");
+        assert_eq!(state().await.covered_by, None);
+
+        let mut tree = keypad_tree();
+        tree.app_name = Some(" ".into());
+        tree.elements[1].traits = Some(1 << 16);
+        tree.elements[1].name = Some(title.into());
+        if expected == "alert" {
+            tree.elements[0].name = Some("Allow".into());
+            tree.elements[2].name = Some("Don’t Allow".into());
+        }
+        phone.covers_app(tree);
+        let refused = both.ask(read(true, false)).await;
+        assert_eq!(code(&refused), "app_changed", "{refused:?}");
+        assert!(refused.text.as_deref().unwrap_or_default().is_empty());
+        assert!(refused.list.is_none());
+        let questions = phone.questions();
+        let json = serde_json::to_value(state().await).unwrap();
+        assert_eq!(phone.questions(), questions);
+        assert_eq!(json["app"], "com.example.orchard");
+        assert_eq!(json["covered_by"], expected);
+        assert_eq!(json["keyboard"], "unknown");
+        assert_eq!(json["orientation"], "unknown");
+        assert!(!json.to_string().contains("Secret plan"));
+    }
+
+    // The server's own read must also report the new cover to the keeper.
+    let mut tree = keypad_tree();
+    tree.app_name = Some(String::new());
+    tree.elements[1].traits = Some(1 << 16);
+    tree.elements[1].name = Some("Siri".into());
+    phone.covers_app(tree);
+    let answer = result(both.server.call("iphone_read_screen", json!({}))).await;
+    assert_eq!(answer["isError"], true, "{answer}");
+    assert!(!answer.to_string().contains("Secret plan"));
+    assert_eq!(
+        serde_json::to_value(state().await).unwrap()["covered_by"],
+        "siri"
+    );
 }
 
 /// Like it is without the server.

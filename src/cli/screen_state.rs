@@ -458,14 +458,14 @@ impl Shown {
         }
     }
 
-    /// A refused list discloses just its reason. Never keep any part of the
-    /// reading itself, even the keyboard or orientation.
-    pub(crate) fn saw_app_switcher(&self, asked: When) {
-        let cards = Surface {
-            overlay: Some(Overlay::AppSwitcher),
+    /// A refused reading may identify a cover. Nothing else from it is
+    /// retained, even the keyboard or orientation.
+    pub(crate) fn saw_cover(&self, cover: Overlay, asked: When) {
+        let surface = Surface {
+            overlay: Some(cover),
             keyboard: None,
         };
-        self.was_read(cards, None, asked);
+        self.was_read(surface, None, asked);
     }
 
     /// A direction alone says nothing about the keyboard or system overlays.

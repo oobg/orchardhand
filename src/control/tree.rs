@@ -1140,12 +1140,28 @@ impl RawTree {
     }
 
     /// Check the whole dump before any truncation or filtering of cards.
-    pub(super) fn is_app_list(&self) -> bool {
+    pub(crate) fn is_app_list(&self) -> bool {
         !self.is_of_an_app()
             && self
                 .elements
                 .iter()
                 .any(|e| e.traits.unwrap_or_default() & CARD != 0)
+    }
+
+    /// May be used without keeping any text, keyboard or orientation.
+    pub(super) fn overlay(&self) -> Option<Overlay> {
+        overlay(
+            self.app_name.as_deref(),
+            self.is_app_list(),
+            self.has_ended && !self.has_gaps && self.elements.len() <= MOST_ELEMENTS,
+            self.elements.iter().map(|e| {
+                (
+                    Kind::of(e.traits.unwrap_or_default()),
+                    e.name.as_deref(),
+                    e.identifier.as_deref(),
+                )
+            }),
+        )
     }
 
     /// `None` when it has nothing, as some readings do for no known reason.
@@ -1159,18 +1175,7 @@ impl RawTree {
             false => (!self.has_gaps).then_some(Keys::None),
         };
         Some(Surface {
-            overlay: overlay(
-                self.app_name.as_deref(),
-                self.is_app_list(),
-                self.has_ended && !self.has_gaps && self.elements.len() <= MOST_ELEMENTS,
-                self.elements.iter().map(|e| {
-                    (
-                        Kind::of(e.traits.unwrap_or_default()),
-                        e.name.as_deref(),
-                        e.identifier.as_deref(),
-                    )
-                }),
-            ),
+            overlay: self.overlay(),
             keyboard,
         })
     }

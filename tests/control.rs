@@ -5576,6 +5576,7 @@ async fn quick_taps_do_not_wait_for_slow_answers() {
     let control = start(&phone);
     control.front().await.unwrap();
     at(&phone).front_delay = Duration::from_millis(1100);
+    at(&phone).during_tree = Some(|p| assert!(p.events.is_empty(), "AX before the first point"));
     let report = control.batch(many_points(&phone, &control, 6).await).await;
     assert_eq!((report.done.len(), report.stopped), (6, None));
     assert!(report.done.iter().all(|r| r.outcome == Outcome::Sent));

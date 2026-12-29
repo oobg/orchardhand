@@ -112,6 +112,10 @@ switcher can show protected apps, so there is no picture of it and no input unti
 The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
 open another app.
 
+The same protection applies when a reading finds cards after you opened the switcher by hand. With a protected
+app configured, `screen` keeps refusing the list, including with `--json` or `--ids`. Missing card markings in
+a later reading do not show that you left the switcher.
+
 Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
 between them, also between commands and agents. After every new connection the first press waits too, because another
 process may have pressed it right before. Whether one second is enough was not checked on an iPhone.
