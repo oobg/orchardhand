@@ -2585,6 +2585,38 @@ async fn a_capital_after_a_change_of_keyboard_locks_no_capitals() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn shift_waits_from_caps_lock_release_even_across_a_quick_field_check() {
+    for (text, before, delay) in [
+        ("Hello 안녕 ok", Layout::Korean, 20),
+        // The check ends at a space or after six keys. The next Shift is
+        // in a new sequence, but the same keyboard is still connected.
+        ("안녕 a Hello ok", Layout::Korean, 0),
+        ("안녕 abcdefGit ok", Layout::Korean, 0),
+        ("hi 가 까 ok", Layout::English, 0),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), before).await;
+        at(&phone).caps_late = Duration::from_millis(delay);
+        at(&phone).read_delay = Duration::ZERO;
+        at(&phone).front_delay = Duration::ZERO;
+        let report = control.type_text(vouched(text, before, seen)).await;
+        assert_eq!(written(&phone), text);
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        assert!(held_keys(&phone).is_empty());
+        let p = at(&phone);
+        assert!(!p.caps_locked);
+        let mut events = p.events.iter().zip(&p.times);
+        let (_, up) = events
+            .find(|(e, _)| **e == Event::Key(CAPS_LOCK, false))
+            .unwrap();
+        let (_, shift) = events
+            .find(|(e, _)| **e == Event::Key(keys::LEFT_SHIFT, true))
+            .unwrap();
+        assert!(*shift - *up >= Limits::default().caps_to_shift, "{text}");
+    }
+}
+
 fn backspaces(phone: &Shared) -> usize {
     let deleted = Event::Key(keys::Stroke::BACKSPACE.key, true);
     at(phone).events.iter().filter(|e| **e == deleted).count()
@@ -2829,6 +2861,7 @@ async fn deleting_stops_at_once_when_the_cursor_is_somewhere_else() {
 #[tokio::test(start_paused = true)]
 async fn where_caps_lock_locks_the_capitals_the_text_is_right_and_they_are_unlocked() {
     for (start, text) in [
+        (Layout::Korean, "Hello 안녕 ok"),
         (Layout::Korean, "가나 abc 다"),
         (Layout::English, "abc 가나 de"),
     ] {

@@ -1,7 +1,7 @@
 //! Typing that is checked: the field is read before the first key and after the last
 //! one. What it holds is only compared here and never leaves the control module.
 
-use super::{typing::check_length, *};
+use super::*;
 use crate::control::{
     Picker,
     tree::{Focus, FocusedField, Rest, Tapped},
@@ -564,7 +564,7 @@ impl<C: Connect> Worker<C> {
             s => s,
         });
         let keys: Vec<_> = keys.collect();
-        check_length(&keys, &self.limits, self.deadline)?;
+        self.check_remaining(&keys)?;
         self.press_sequence(expect, &keys, known, continuity).await
     }
 

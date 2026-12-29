@@ -170,7 +170,9 @@ in runs, presets, the MCP text tool and the runner. The new options were tested 
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
-seconds, and up to 0.3 more when a key with Shift comes right after it, such as a capital. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+seconds. To avoid locking the capitals, `type` waits at least 0.3 seconds from releasing Caps Lock to pressing Shift.
+Time spent typing other letters or checking the field counts toward that wait.
+While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they

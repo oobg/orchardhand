@@ -485,6 +485,8 @@ pub(super) struct Worker<C: Connect> {
     has_keyboard: bool,
     /// The phone may be busy with the last keys until then.
     keys_until: Option<Instant>,
+    /// The last release of Caps Lock on this keyboard, even across a field check.
+    caps_up: Option<Instant>,
     /// Typing was stopped, and the phone may still be writing.
     letters_follow: bool,
     /// See [`Report::cursor_left`].
@@ -663,6 +665,7 @@ impl<C: Connect> Worker<C> {
             armed_at: None,
             has_keyboard: false,
             keys_until: None,
+            caps_up: None,
             letters_follow: false,
             cursor_left: false,
             keyboard_left: false,
@@ -1143,6 +1146,7 @@ impl<C: Connect> Worker<C> {
     /// The keyboard on screen comes back and moves things, so older pictures no
     /// longer show where they are.
     fn unplugged(&mut self) {
+        self.caps_up = None;
         if std::mem::take(&mut self.has_keyboard) {
             self.shot = None;
         }
