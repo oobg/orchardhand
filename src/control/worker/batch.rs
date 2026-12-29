@@ -4,9 +4,37 @@ use std::{ops::Range, sync::PoisonError};
 
 use super::*;
 use crate::control::{
-    Batch, BatchReport, CheckReport, Condition, Next, Picker, Step, Stopped, Unpicked, Unsure,
-    batch_begun, event::Evidence, tree::Tapped,
+    Batch, BatchReport, CheckReport, Condition, FrontRevision, Next, Picker, Step, Stopped,
+    Unpicked, Unsure, batch_begun, event::Evidence, tree::Tapped,
 };
+
+/// The listener may not even have a channel when the first finger goes down.
+pub(super) struct TapEvents {
+    source: Option<u64>,
+    app_changes: u64,
+}
+
+impl<C: Connect> Worker<C> {
+    /// A listener that appears mid-contact can join only with a clean log.
+    /// Once observed, its identity and event count must both stay fixed.
+    pub(super) fn track_tap_events(
+        &mut self,
+        revision: Option<&FrontRevision>,
+    ) -> Result<(), Reason> {
+        let source = revision.map(|r| r.source);
+        let app_changes = revision.map_or(0, |r| r.app_changes);
+        if let Some(old) = &self.pending_tap
+            && (old.app_changes != app_changes || (old.source.is_some() && old.source != source))
+        {
+            return Err(Reason::Interrupted);
+        }
+        self.pending_tap = Some(TapEvents {
+            source,
+            app_changes,
+        });
+        Ok(())
+    }
+}
 
 /// What a [`Picker`] found right before a text.
 enum Chosen {
@@ -411,6 +439,7 @@ impl<C: Connect> Worker<C> {
                 }
             ) {
                 run.consecutive = None;
+                self.pending_tap = None;
                 self.button = None;
                 self.snapshot = None;
             }
@@ -1403,6 +1432,10 @@ impl<C: Connect> Worker<C> {
         let quick = !run.before_text;
         let trust = quick && press == Press::Once && self.reached.is_none();
         let previous = run.consecutive.take();
+        if self.pending_tap.is_some() {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            self.track_tap_events(revision.as_ref())?;
+        }
         let monitored = trust && self.monitored().is_some();
         if run.sent && !monitored {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
@@ -1467,9 +1500,12 @@ impl<C: Connect> Worker<C> {
                 .await;
             let view = self.prepared_view.take();
             self.trust_events = false;
-            // Even a transient lock can disappear before the next check.
-            // Retain the generation that authorized this down in either case.
+            // Only the view checked before down can take over from the
+            // event counter. An answer after lift could hide a round trip.
             if matches!(&result, Ok(r) if r.outcome == Outcome::Sent) {
+                if view.is_some() {
+                    self.pending_tap = None;
+                }
                 run.consecutive = view;
             }
             if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))

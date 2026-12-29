@@ -18,26 +18,30 @@ async fn keypad() -> (Shared, Control, Read) {
         let heard = p.heard.as_ref().unwrap();
         tell(heard, p.front.clone());
         heard.log.reconciled();
-        p.readable = false;
-        let tree = tree_of(&mut p);
-        tree.app_name = Some("Calculator".into());
-        tree.elements = KEYS
-            .chars()
-            .enumerate()
-            .map(|(i, key)| RawElement {
-                name: Some(key.to_string()),
-                frame: Some([
-                    100.0 * (i % 4) as f64,
-                    200.0 + 100.0 * (i / 4) as f64,
-                    80.0,
-                    80.0,
-                ]),
-                traits: Some(1),
-                ..RawElement::default()
-            })
-            .collect();
+        show_keys(&mut p);
     }
     (phone, control, how)
+}
+
+fn show_keys(p: &mut Phone) {
+    p.readable = false;
+    let tree = tree_of(p);
+    tree.app_name = Some("Calculator".into());
+    tree.elements = KEYS
+        .chars()
+        .enumerate()
+        .map(|(i, key)| RawElement {
+            name: Some(key.to_string()),
+            frame: Some([
+                100.0 * (i % 4) as f64,
+                200.0 + 100.0 * (i / 4) as f64,
+                80.0,
+                80.0,
+            ]),
+            traits: Some(1),
+            ..RawElement::default()
+        })
+        .collect();
 }
 
 fn id(tree: &Tree, key: char) -> String {
@@ -231,9 +235,14 @@ async fn interrupted_keypads_stop_before_the_next_down() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_listener_starting_during_the_first_read_guards_the_first_lift() {
-    let changes: [Then; 3] = [
+fn interruptions() -> [Then; 3] {
+    fn visit(p: &Phone, front: Front) {
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, front);
+        tell(heard, p.front.clone());
+        heard.log.reconciled();
+    }
+    [
         |p| {
             let heard = p.heard.as_ref().unwrap();
             heard.log.changed(true);
@@ -241,14 +250,12 @@ async fn a_listener_starting_during_the_first_read_guards_the_first_lift() {
         },
         |p| visit(p, Front::Locked),
         |p| visit(p, Front::App(BANK.into())),
-    ];
-    fn visit(p: &Phone, front: Front) {
-        let heard = p.heard.as_ref().unwrap();
-        tell(heard, front);
-        tell(heard, p.front.clone());
-        heard.log.reconciled();
-    }
-    for (case, change) in changes.into_iter().enumerate() {
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_listener_starting_during_the_first_read_guards_the_first_lift() {
+    for (case, change) in interruptions().into_iter().enumerate() {
         for batch in [true, false] {
             let (phone, control, how) = keypad().await;
             {
@@ -271,6 +278,82 @@ async fn a_listener_starting_during_the_first_read_guards_the_first_lift() {
                 [Event::Down, Event::Up],
                 "case {case}, batch {batch}"
             );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_before_the_first_heartbeat_guards_the_first_lift() {
+    for pending in [true, false] {
+        for (case, change) in std::iter::once(None)
+            .chain(interruptions().map(Some))
+            .enumerate()
+        {
+            let phone = phone();
+            {
+                let mut p = at(&phone);
+                show_keys(&mut p);
+                p.front_delay = Duration::from_millis(1);
+                p.read_delay = Duration::from_millis(5);
+                p.heard = pending.then(Publisher::default);
+                if let Some(heard) = &p.heard {
+                    // Events before the first contact are not a new interruption.
+                    heard.log.changed(true);
+                }
+                p.after_touches = change.map(|change| (1, change));
+            }
+            let control = start(&phone);
+            let watching = phone.clone();
+            let began = Instant::now();
+            let ready = began + Duration::from_millis(450);
+            let listener = tokio::spawn(async move {
+                // The launch becomes visible before the listener's first list.
+                tokio::time::sleep_until(began + Duration::from_millis(105)).await;
+                flicker(&mut at(&watching));
+                tokio::time::sleep_until(ready).await;
+                loop {
+                    {
+                        let mut p = at(&watching);
+                        let front = p.front.clone();
+                        let heard = p.heard.get_or_insert_with(Publisher::default);
+                        tell(heard, front);
+                        heard.log.reconciled();
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            });
+            let mut app = launch(CALC);
+            app.ready = true;
+            let mut taps = vec![Step::Open(app)];
+            taps.extend(steps());
+            let report = control
+                .batch(Batch {
+                    steps: taps,
+                    keep_out: keep_out(BANK).keep_out,
+                    ..Batch::default()
+                })
+                .await;
+            listener.abort();
+            let p = at(&phone);
+            assert!(p.times.len() >= 2, "{:?}", report.stopped);
+            let (down, up) = (p.times[0], p.times[1]);
+            assert!(
+                down < ready && ready < up,
+                "first contact {:?}..{:?}",
+                down - began,
+                up - began
+            );
+            if change.is_some() {
+                assert_eq!(
+                    p.events,
+                    [Event::Down, Event::Up],
+                    "case {case}, pending {pending}"
+                );
+                assert_eq!(stop(&report), (2, Outcome::NotSent, Reason::Interrupted));
+            } else {
+                assert_eq!(report.done.len(), SUM.len() + 1, "{:?}", report.stopped);
+                check_sum(&p);
+            }
         }
     }
 }

@@ -530,6 +530,8 @@ pub(super) struct Worker<C: Connect> {
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
+    // Veto only, while a batch tap has no prepared view.
+    pending_tap: Option<batch::TapEvents>,
     // Only while sending a Calculator row. A video change vetoes its points.
     row_layout: Option<row::Layout>,
     // A veto only. A field that silently replaced the last button at the
@@ -692,6 +694,7 @@ impl<C: Connect> Worker<C> {
             reading_view: None,
             earliest_dump: None,
             prepared_view: None,
+            pending_tap: None,
             row_layout: None,
             trust_events: false,
             app_label: None,
@@ -1238,6 +1241,7 @@ impl<C: Connect> Worker<C> {
         }
         let sample = self.sample.take();
         self.prepared_view = None;
+        self.pending_tap = None;
         self.trust_events = false;
         if !matches!(job.ask, Ask::Front(_) | Ask::TapRead(..)) {
             self.button = None;
@@ -3180,6 +3184,13 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Interrupted);
         }
         let latest = self.device.as_ref().and_then(Device::front_revision);
+        // Pin the counter even if the first process list is still in flight.
+        // Keep checking it through permission and the next actual down.
+        if self.pending_tap.is_some()
+            || (self.trust_events && self.tracks.batch.is_some() && self.prepared_view.is_none())
+        {
+            self.track_tap_events(latest.as_ref())?;
+        }
         let continuous = match (before, &latest) {
             (Some(old), Some(now)) => {
                 old.source == now.source
