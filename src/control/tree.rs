@@ -1746,6 +1746,11 @@ impl Tree {
         self.screen.height.map(f64::to_bits).hash(&mut state);
         for e in &self.elements {
             (e.on, e.geometry()).hash(&mut state);
+            // A clock in plain text can advance. On controls, "9:00" and
+            // "10:00" can be different appointments at the same two points.
+            if !matches!(e.kind, Kind::Text | Kind::Heading) {
+                (e.kind, &e.name, &e.value).hash(&mut state);
+            }
         }
         ChoiceLayout(state.finish())
     }

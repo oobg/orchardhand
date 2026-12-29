@@ -227,6 +227,13 @@ pub enum Order {
 }
 
 impl Then {
+    fn choice_goal(&self) -> Option<&str> {
+        match self {
+            Self::Choices(goal) => Some(goal.as_deref().unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     /// Until then the control module waits.
     fn wait(&self, quickest: Wait) -> Wait {
         match self {
@@ -2374,6 +2381,28 @@ impl Hands<'_> {
         })
     }
 
+    /// A refusal must apply the same disclosure rules as a successful look.
+    fn changed_screen(
+        &mut self,
+        run: &Run<'_>,
+        tree: Tree,
+        guided: bool,
+        goal: Option<&str>,
+    ) -> String {
+        if let Some(goal) = goal {
+            if guided {
+                return GUIDED.into();
+            }
+            return self
+                .list(run, &tree, goal)
+                .map(|list| list.text)
+                .unwrap_or_else(|why| why);
+        }
+        let tree = if guided { guide::told(&tree) } else { tree };
+        run.told.replace(Some(tree.told.clone()));
+        elements::text_for_agent(&tree)
+    }
+
     fn picked(
         &self,
         run: &Run<'_>,
@@ -2751,10 +2780,7 @@ impl Hands<'_> {
                 named,
                 layout: None,
                 press,
-                again: match &then {
-                    Then::Choices(goal) => Some(goal.clone().unwrap_or_default()),
-                    _ => None,
-                },
+                again: then.choice_goal().map(str::to_owned),
             }),
             Order::Pick {
                 screen,
@@ -2964,18 +2990,7 @@ impl Hands<'_> {
                         None => return Err(ONLY_ROWS.into()),
                     },
                     (_, Some(tree)) => {
-                        let tree = if is_guided { guide::told(&tree) } else { tree };
-                        let text = match again {
-                            Some(_) if is_guided => GUIDED.into(),
-                            Some(goal) => self
-                                .list(run, &tree, &goal)
-                                .map(|list| list.text)
-                                .unwrap_or_else(|why| why),
-                            None => {
-                                run.told.replace(Some(tree.told.clone()));
-                                elements::text_for_agent(&tree)
-                            }
-                        };
+                        let text = self.changed_screen(run, tree, is_guided, again.as_deref());
                         Some((CHOOSE_AGAIN, text))
                     }
                     _ => None,
@@ -3039,9 +3054,8 @@ impl Hands<'_> {
                     (report.screen, report.capture) = (None, None);
                 }
                 found = newer.map(|tree| {
-                    let tree = if is_guided { guide::told(&tree) } else { tree };
-                    run.told.replace(Some(tree.told.clone()));
-                    (SCROLL_AGAIN, elements::text_for_agent(&tree))
+                    let text = self.changed_screen(run, tree, is_guided, then.choice_goal());
+                    (SCROLL_AGAIN, text)
                 });
                 report
             }
@@ -3092,8 +3106,8 @@ impl Hands<'_> {
                 };
                 let mut report = control.type_read(typed).await;
                 found = report.tree.take().map(|tree| {
-                    run.told.replace(Some(tree.told.clone()));
-                    (TYPE_AGAIN, elements::text_for_agent(&tree))
+                    let text = self.changed_screen(run, tree, false, then.choice_goal());
+                    (TYPE_AGAIN, text)
                 });
                 report
             }

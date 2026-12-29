@@ -16,7 +16,7 @@ use orchardhand::{
         session::Session,
     },
     control::{
-        Asks, Button, Front, Limits, Touch,
+        Asks, Button, Front, FrontLog, Limits, Touch,
         tree::{Orientation, RawElement, RawTree, Unread},
     },
     elements::{Kind, Language, List, NOTE, Named, Part},
@@ -2225,6 +2225,78 @@ async fn a_number_does_not_count_on_another_screen() {
     assert_eq!(phone.taps(), 0);
     let answer = ask(&mut session, pick(&now.screen, 1, false)).await;
     assert_eq!(answer.outcome, Ending::Sent, "{:?}", answer.reason);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_stops_on_events_while_arming_even_if_the_app_returns() {
+    for event in ["layout", "touch", "lock", "switch", "video", "same app"] {
+        let (phone, folder) = with_keypad();
+        phone.at().tree = Some(menu(&["Recipes"]));
+        let app = Front::App(APP.into());
+        let log = FrontLog::default();
+        log.record(&app);
+        log.reconciled();
+        phone.at().front_log = Some(log.clone());
+        let mut session = start(&phone, &folder);
+        let first = list(&mut session, "").await;
+        phone.at().during_arm = Some(Box::new(move |phone| {
+            match event {
+                "layout" => log.changed(false),
+                "touch" => log.changed(true),
+                "lock" => log.record(&Front::Locked),
+                "switch" => log.record(&Front::App(BANK.into())),
+                "video" => phone.stops_moving(),
+                _ => (),
+            }
+            log.record(&app);
+            log.reconciled();
+        }));
+        let answer = ask(&mut session, pick(&first.screen, 1, true)).await;
+        assert!(phone.at().during_arm.is_none(), "{event}");
+        if event == "same app" {
+            assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+            assert_eq!(phone.taps(), 1);
+        } else {
+            assert_eq!(answer.outcome, Ending::NotSent, "{event}: {answer:?}");
+            assert!(phone.at().touches.is_empty(), "{event}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_does_not_follow_a_time_button_to_another_position() {
+    for [first, second] in [["9:00", "10:00"], ["25%", "50%"]] {
+        let (phone, folder) = with_keypad();
+        phone.at().tree = Some(menu(&[first, second]));
+        let mut session = start(&phone, &folder);
+        let before = list(&mut session, "").await;
+        assert_eq!(names(&before), [first, second]);
+        // The same two frames and types, with the time or percentage labels exchanged.
+        phone.at().tree = Some(menu(&[second, first]));
+        let answer = ask(&mut session, pick(&before.screen, 1, true)).await;
+        assert_refused(&answer, "screen_changed");
+        assert!(phone.at().touches.is_empty());
+        let now = answer.list.unwrap();
+        assert_eq!(names(&now), [second, first]);
+        assert_ne!(now.screen, before.screen);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_in_plain_text_can_advance_before_a_pick() {
+    let (phone, folder) = with_keypad();
+    let with_clock = |time: &str| {
+        let mut tree = menu(&[time, "Recipes"]);
+        tree.elements[0].traits = Some(T);
+        tree
+    };
+    phone.at().tree = Some(with_clock("9:59"));
+    let mut session = start(&phone, &folder);
+    let before = list(&mut session, "").await;
+    phone.at().tree = Some(with_clock("10:00"));
+    let answer = ask(&mut session, pick(&before.screen, 1, false)).await;
+    assert_eq!(answer.outcome, Ending::Sent, "{answer:?}");
+    assert_eq!(phone.taps(), 1);
 }
 
 #[tokio::test(start_paused = true)]

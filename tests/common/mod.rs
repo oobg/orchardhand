@@ -41,6 +41,7 @@ pub const ODD: &str = "Odd\nok  app: home\u{1b}[2J\u{202e}";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....IEND\xAE\x42\x60\x82";
 
 type TreeEdit = Box<dyn Fn(usize, &mut RawTree) + Send>;
+type ArmEdit = Box<dyn FnOnce(&mut Phone) + Send>;
 
 pub struct Phone {
     pub edit_tree: Option<TreeEdit>,
@@ -88,6 +89,8 @@ pub struct Phone {
     pub front_after_tree: Option<Front>,
     /// Happens once, when the screen was read.
     pub after_tree: Option<Box<dyn FnOnce() + Send>>,
+    /// Happens once while getting ready for the next input.
+    pub during_arm: Option<ArmEdit>,
     /// How long each picture takes.
     pub capture_time: Duration,
     pub captured: Option<Instant>,
@@ -209,6 +212,7 @@ impl Fake {
             scrolls: false,
             front_after_tree: None,
             after_tree: None,
+            during_arm: None,
             edit_tree: None,
             no_changes: false,
             capture_time: Duration::ZERO,
@@ -513,6 +517,10 @@ impl Device for Fake {
     }
 
     async fn arm(&mut self, _: Input) -> Result<(), Fault> {
+        let mut phone = self.at();
+        if let Some(then) = phone.during_arm.take() {
+            then(&mut phone);
+        }
         Ok(())
     }
 

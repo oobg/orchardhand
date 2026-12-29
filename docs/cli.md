@@ -486,6 +486,8 @@ $ ohand pick 1f0c22ab-1:1 --look --goal "soup"
 - **When several fit the goal best and equally well**, a line says so, such as `(1 to 3 fit the goal equally well)`. With
   `--json` it is `equal_fits`, their number. Without a goal, or when nothing shares a word with it, there is no such line.
 - **A number only counts for its own screen.** If the app, text or layout changed, nothing is tapped.
+  Times and percentages on buttons must still match exactly. A touch, lock, app switch or layout
+  change detected while preparing the tap stops it even if the same app comes back.
   After `screen_changed` the answer has the new list. Only the last 8 lists count, and taking control
   expires all of them (`old_screen`).
 - Protected apps have no list. The list skips points in the top 8% and in zones the owner marked off limits.
