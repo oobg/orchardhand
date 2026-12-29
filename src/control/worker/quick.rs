@@ -248,7 +248,7 @@ impl<C: Connect> Worker<C> {
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));
         }
-        let watched = if run.ground.is_some() {
+        let mut watched = if run.ground.is_some() {
             self.note_down()
         } else {
             self.watch(before.as_ref())
@@ -258,7 +258,7 @@ impl<C: Connect> Worker<C> {
                 &watch.expect,
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
-                &mut None,
+                Some(&mut watched),
             )
             .await
         {
@@ -508,12 +508,12 @@ impl<C: Connect> Worker<C> {
             if let Some(track) = &self.track {
                 track.begin(Some(&expect), Some(point));
             }
-            let watched = self.watch(before);
+            let mut watched = self.watch(before);
             self.send_tap(
                 &expect,
                 TapPoint::Direct(point),
                 self.limits.tap_hold,
-                &mut None,
+                Some(&mut watched),
             )
             .await?;
             self.follow(watched, None);

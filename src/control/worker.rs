@@ -339,6 +339,8 @@ struct BatchWatch {
 /// What the screen was doing when a finger went down.
 struct Watched {
     changes: Option<Changes>,
+    /// Sampled at the first contact, after permission and the final direction check.
+    baseline: Option<seen::Baseline>,
     /// Even a spike too early to attribute can settle back to the original pixels.
     compare: Option<oneshot::Sender<(Instant, oneshot::Sender<bool>)>>,
     down: Instant,
@@ -3097,6 +3099,7 @@ impl<C: Connect> Worker<C> {
         }
         Watched {
             changes: None,
+            baseline: None,
             compare: None,
             down,
             is_clear: false,
@@ -3129,6 +3132,7 @@ impl<C: Connect> Worker<C> {
         }
         Watched {
             changes,
+            baseline: None,
             compare: None,
             down,
             is_clear,
@@ -3165,7 +3169,7 @@ impl<C: Connect> Worker<C> {
                     let Some(at) = scene.changed.filter(|at| *at >= down) else {
                         return false;
                     };
-                    if watched.compare.is_some() && at < down + soonest {
+                    if at < down + soonest {
                         early = Some(at);
                         return false;
                     }
@@ -3179,8 +3183,11 @@ impl<C: Connect> Worker<C> {
                     }
                 };
                 let last = (*last_down.borrow()).unwrap_or(down);
+                // Once a flash beat our round-trip estimate, the next tap
+                // could be just as fast. Stop attributing motion at its down.
+                let cutoff = if early.is_some() { last } else { last + trip };
                 if let Some(at) = at
-                    && (last == down || at < last + trip)
+                    && (last == down || at < cutoff)
                 {
                     if let Some(compare) = watched.compare {
                         let (reply, same) = oneshot::channel();
@@ -3211,12 +3218,7 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A tap that comes back before the app in front was checked again.
-    async fn follow_alone(
-        &mut self,
-        mut watched: Watched,
-        after: After,
-        before: Option<seen::Baseline>,
-    ) -> Result<Report, Reason> {
+    async fn follow_alone(&mut self, mut watched: Watched, after: After) -> Result<Report, Reason> {
         self.guard = None;
         let source = self.front_source();
         let asked = Instant::now();
@@ -3248,7 +3250,7 @@ impl<C: Connect> Worker<C> {
             tx.send_replace(Some(answer));
         });
         self.checking = (!delivery_only).then(|| (asked, source, answer.clone()));
-        let compare = before.map(|before| {
+        let compare = watched.baseline.take().map(|before| {
             let (tx, request) = oneshot::channel();
             watched.compare = Some(tx);
             (before, request)
@@ -3486,7 +3488,7 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path, &mut None).await
+        self.follow_path(expect, &path, None).await
     }
 
     async fn send_tap(
@@ -3494,13 +3496,13 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         aim: TapPoint,
         hold: Duration,
-        baseline: &mut Option<seen::Baseline>,
+        watched: Option<&mut Watched>,
     ) -> Result<(), Reason> {
         // A banner can be missing from the tree, with or without a listener.
         if matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE) {
             return Err(Reason::OffLimits);
         }
-        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], baseline)
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], watched)
             .await
     }
 
@@ -3590,7 +3592,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
-        baseline: &mut Option<seen::Baseline>,
+        mut watched: Option<&mut Watched>,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -3635,8 +3637,10 @@ impl<C: Connect> Worker<C> {
             };
             // Permission and even the first poll can delay contact. Only
             // sample after both, before the final stop and deadline checks.
-            if let Some(before) = baseline.take() {
-                *baseline = before.at_down(device);
+            if let Some(watch) = watched.as_deref_mut()
+                && let Some(before) = watch.baseline.take()
+            {
+                watch.baseline = before.at_down(device);
             }
             // Read the closing watch before the last lock-free stop checks.
             if *self.closing.borrow() || self.turn.as_ref().is_some_and(|turn| turn.is_over()) {
@@ -3671,6 +3675,18 @@ impl<C: Connect> Worker<C> {
         let Some(at) = started else {
             return first?.map_err(Reason::Phone);
         };
+        // The stream was subscribed before permission. Attribute motion from
+        // the time recorded immediately before dispatch, even if touch awaited
+        // a reply. Keep watch locks out of the final deadline-to-touch path.
+        if let Some(watch) = watched {
+            if let Some(batch) = &mut self.batch_watch
+                && batch.first == watch.down
+            {
+                batch.first = at;
+            }
+            watch.down = at;
+            self.last_down.send_replace(Some(at));
+        }
         self.invalidate_input(at);
         let mut result = first.and_then(|sent| {
             self.note(&sent);
@@ -4459,16 +4475,16 @@ impl<C: Connect> Worker<C> {
         if let Some(track) = &self.track {
             track.begin(Some(expect), Some(aim.point()));
         }
-        let watched = self.watch(before);
-        let mut baseline = baseline.filter(|frame| frame.covers(&watched));
+        let mut watched = self.watch(before);
+        watched.baseline = baseline.filter(|frame| frame.covers(&watched));
         let hold = match press {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,
         };
-        self.send_tap(expect, aim, hold, &mut baseline).await?;
+        self.send_tap(expect, aim, hold, Some(&mut watched)).await?;
         if press == Press::Twice {
             self.may_tap_again(expect, &watched).await?;
-            self.send_tap(expect, aim, hold, &mut None).await?;
+            self.send_tap(expect, aim, hold, None).await?;
         }
         let after = if after == After::Once
             && self.prepared_view.is_some()
@@ -4479,7 +4495,7 @@ impl<C: Connect> Worker<C> {
             after
         };
         let mut report = if matches!(after, After::Nothing | After::Change) {
-            self.follow_alone(watched, after, baseline).await?
+            self.follow_alone(watched, after).await?
         } else {
             self.follow(watched, None);
             self.aftermath(expect, before, after).await?
@@ -4663,7 +4679,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path, &mut None).await?;
+        self.follow_path(&expect, &path, None).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

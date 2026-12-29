@@ -470,6 +470,74 @@ async fn an_early_clear_flash_can_prove_restoration_but_not_delivery_or_change()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clear_without_a_baseline_waits_for_motion_after_the_flash() {
+    for later in [true, false] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| TapFrame::Missing);
+            p.moves.push((Event::Down, 75, 210));
+            if later {
+                p.moves.push((Event::Down, 350, 510));
+            }
+        }
+        let mut events = control.events();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        let elapsed = at(&phone).times[0].elapsed();
+        let states = states(&told(&mut events).await, report.input);
+        if later {
+            assert_eq!(report.change, Change::Changed, "{elapsed:?}");
+            assert_eq!(states, [State::Queued, State::Sent, State::Seen]);
+            assert!((350..360).contains(&elapsed.as_millis()), "{elapsed:?}");
+        } else {
+            // No comparable pixels and no later spike prove neither result.
+            assert_eq!(report.change, Change::NotCompared);
+            assert_eq!(states, [State::Queued, State::Sent]);
+            assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+        }
+        let p = at(&phone);
+        assert_eq!(
+            (p.trees_read, p.orientation_requests, p.captures),
+            (1, 1, 0)
+        );
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_measures_motion_from_contact_after_a_slow_permit() {
+    for delay in [75, 110] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+            p.moves.push((Event::Down, delay, 210));
+            p.after_touches = Some((1, |p| p.tap_frame = Some(|_| video_picture(255))));
+        }
+        let guarded = control.asking_first(|| {
+            advance_during_call(Duration::from_millis(40));
+            Ok(())
+        });
+        let mut events = guarded.events();
+        let report = guarded.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent);
+        let states = states(&told(&mut events).await, report.input);
+        if delay == 75 {
+            // 115 ms from the permit request, only 75 ms from finger down.
+            assert_eq!(report.change, Change::NotCompared);
+            assert_eq!(states, [State::Queued, State::Sent]);
+        } else {
+            assert_eq!(report.change, Change::Changed);
+            assert_eq!(states, [State::Queued, State::Sent, State::Seen]);
+        }
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_named_clear_compares_highlights_accepted_just_after_lift() {
     let ms = Duration::from_millis;
     for delay in [60, 75, 90] {

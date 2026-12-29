@@ -216,7 +216,9 @@ This rule was chosen from the frame sizes recorded then, and run again on the sa
 | A still screen changed after the tap | `seen` |
 | A still screen was watched to the end and stayed the same | `no_change` |
 | The screen was moving, the change of an earlier tap was still awaited, or there is no stream | Stays at `sent` |
-| Motion earlier than the measured round trip (or 100 ms after contact if unmeasured) | Cannot prove `seen`. For a named tap, keep watching for later motion. If only that early flash occurred, matching settled pixels in the same app can still prove `no_change`. |
+| Motion earlier than the measured round trip (or 100 ms after contact if unmeasured) | Cannot prove `seen`. Keep watching for later motion even without a reference frame. If only the early flash occurred, matching settled pixels in the same app can still prove `no_change` for a named tap. |
+
+The clock starts when the first touch goes out, after permission. In the paused-clock Calculator tests, a 40 ms permission check followed by a flash 75 ms after contact still leaves the flash inside the 100 ms window. A second change 350 ms after contact can establish `seen` even if the reference frame was missing.
 
 Taps in a batch are only reported up to `sent`, because in a quick row nobody can tell which tap changed the screen. The whole batch is reported with one `input.batch`. A clock or a moving picture can look like a change too, so `seen` does not prove that the tap caused it.
 
