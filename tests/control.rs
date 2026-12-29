@@ -12282,6 +12282,44 @@ async fn another_text_in_the_field_ends_the_batch_and_nothing_is_deleted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_batch_can_finish_a_shifted_letter_after_checking_six_keys() {
+    // After checking "abcdef", 100 or 90 ms remain. Releasing g takes
+    // 15 ms of the 60 ms before Shift, then H needs another 35 ms.
+    let text = "abcdefgH";
+    for (read_ms, fits) in [(3255, true), (3265, false)] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        at(&phone).front_delay = Duration::ZERO;
+        at(&phone).read_delay = Duration::ZERO;
+        at(&phone).slow_read = Some(SlowRead {
+            number: 1,
+            quick: true,
+            elapsed: Duration::from_millis(read_ms),
+            no_data: false,
+        });
+        let batch = Batch {
+            seen: Some(seen),
+            time: Some(Duration::from_secs(4)),
+            show: false,
+            ..steps([enter(text, Field::Vouched(Layout::Korean))])
+        };
+        let report = control.batch(batch).await;
+        if fits {
+            assert_eq!(report.stopped, None);
+            assert_eq!(written(&phone), text);
+            assert_eq!(
+                report.done[0].typed.as_ref().unwrap().verdict,
+                Verdict::Exact
+            );
+        } else {
+            assert_eq!(stop(&report).2, Reason::TooLittleTime);
+            assert_eq!(written(&phone), "abcdef");
+        }
+        assert!(held_keys(&phone).is_empty());
+        assert!(!at(&phone).caps_locked);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_batch_finds_out_about_caps_lock_without_a_letter_to_delete() {
     for (switches, lost) in [(true, 0), (true, 1), (false, 0)] {
         let (phone, control, seen) = before_a_text(message(""), 0).await;

@@ -73,6 +73,9 @@ impl Schedule {
             // The same key again, or a key that has to stand alone.
             if down.is_some_and(|key| is_apart || key == s.key) {
                 plan.push(wait, vec![]);
+                // The time until release counts toward the wait since a
+                // keyboard change. The gap between keys starts at release.
+                before = gap.max(before.saturating_sub(wait));
                 wait = limits.key_gap;
             }
             if s == Stroke::SWITCH || s == Stroke::SLOW_SWITCH {
@@ -984,7 +987,7 @@ mod tests {
         let at = frames.iter().position(|f| *f.down == [space]).unwrap();
         let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
         let waited: Duration = frames[switched + 1..=at].iter().map(|f| f.wait).sum();
-        assert!(waited >= limits.switch_to_space, "{waited:?}");
+        assert_eq!(waited, limits.switch_to_space);
     }
 
     #[test]
@@ -1057,7 +1060,7 @@ mod tests {
         for shift in [capital, Stroke::SHIFT] {
             assert!(waited(&[Stroke::SWITCH, shift]) >= limits.caps_to_shift);
             // Also when other letters are in between.
-            assert!(waited(&[Stroke::SWITCH, A, shift]) >= limits.caps_to_shift);
+            assert_eq!(waited(&[Stroke::SWITCH, A, shift]), limits.caps_to_shift);
             assert!(waited(&[A, shift]) <= Duration::from_millis(50));
         }
         // It waited long enough already.
