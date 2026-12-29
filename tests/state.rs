@@ -7,7 +7,7 @@ use std::{process::Stdio, time::Duration};
 use common::{APP, BANK, Fake, Folder, keep, ohand, run, save, text};
 use orchardhand::cli::{saved::Address, wire};
 use orchardhand::control::{
-    Front,
+    Device, Front,
     tree::{Orientation, RawElement, RawTree},
 };
 use serde_json::{Value, json};
@@ -336,17 +336,22 @@ async fn tap(folder: &Folder) {
 /// It begins to tell with the first input.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_can_wait_for_what_the_iphone_tells_on_its_own() {
-    const NOTES: &str = "com.example.notes";
-    let (phone, folder) = (orchardhand::fake::Fake::default(), Folder::new());
+    let notes = Front::App("com.example.notes".into());
+    let (mut phone, folder) = (orchardhand::fake::Fake::default(), Folder::new());
     phone.tells();
+    let mut fronts = phone.fronts().unwrap();
     let (dir, address, iphone) = (folder.0.clone(), save(&folder), phone.clone());
     folder.protect(false, &[BANK]);
-    let _keeping =
-        tokio::spawn(
-            async move { orchardhand::cli::keeper::keep(&dir, address, iphone, LONG).await },
-        );
-    let waits = async |event: &str, seconds: &str, act: &dyn Fn()| {
-        phone.show(Front::App(NOTES.into()));
+    let keeping = async move { orchardhand::cli::keeper::keep(&dir, address, iphone, LONG).await };
+    let _keeping = common::has_begun(&folder, tokio::spawn(keeping)).await;
+    let mut waits = async |event: &str, seconds: &str, act: &dyn Fn()| {
+        phone.show(notes.clone());
+        // Until the fake reports Notes, screen and tap can still see the lock screen.
+        let ready = fronts.wait_for(|heard| heard.as_ref().is_some_and(|h| h.front == notes));
+        timeout(Duration::from_secs(20), ready)
+            .await
+            .expect("the iPhone did not report Notes")
+            .unwrap();
         tap(&folder).await;
         let wait = ["wait", event, "--timeout", seconds, "--json"];
         let (told, ()) = tokio::join!(run(&folder, &wait), async {
