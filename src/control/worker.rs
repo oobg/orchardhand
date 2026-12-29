@@ -3354,6 +3354,16 @@ impl<C: Connect> Worker<C> {
         self.check_prepared_view()?;
         let latest = self.device.as_ref().and_then(Device::front_revision);
         self.check_choice(latest.as_ref())?;
+        // A stream first seen during permission cannot vouch for the point
+        // selected before the callback.
+        if self
+            .choice_watch
+            .as_ref()
+            .is_some_and(|watch| watch.video.is_none())
+            && self.device.as_mut().and_then(Device::changes).is_some()
+        {
+            return Err(Reason::Interrupted);
+        }
         // Pin the counter even if the first process list is still in flight.
         // Keep checking it through permission and the next actual down.
         if self.pending_tap.is_some()
@@ -3597,6 +3607,23 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
+    /// Close the gap between the final scan and asking for permission.
+    fn choice_ready(&mut self) -> bool {
+        let Some(watch) = &mut self.choice_watch else {
+            return true;
+        };
+        if watch.video.is_some() {
+            return true;
+        }
+        // If motion ended during the scan, verify the target once more on
+        // the still screen. Even a moving stream can veto a later change.
+        watch.video = self.device.as_mut().and_then(Device::changes);
+        watch
+            .video
+            .as_ref()
+            .is_none_or(|video| !video.borrow().is_still)
+    }
+
     /// Tap what `pick` chooses on a screen read just now, or move it as a slider.
     async fn tap_read(&mut self, tap: TapRead, mut pick: Pick, act: Act) -> Result<Report, Reason> {
         self.is_settled()?;
@@ -3794,6 +3821,7 @@ impl<C: Connect> Worker<C> {
             if let Some(point) = aim
                 && self.may_go(&shown, readings)
                 && (readings > 1 || !is_read_twice)
+                && self.choice_ready()
             {
                 self.basis = Some(Basis::Tree);
                 let after = after_tap(tap.wait);

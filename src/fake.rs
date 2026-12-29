@@ -1365,7 +1365,16 @@ mod touch_boundaries {
         replace_after_read(true).await;
     }
 
-    async fn pick_after_video_settles(missing: bool) {
+    #[derive(Clone, Copy, Debug)]
+    enum Video {
+        StartsWhileArming,
+        SettlesWhileArming,
+        SettlesDuringReread,
+        StartsDuringPermission,
+        SettlesDuringPermission,
+    }
+
+    async fn pick_after_video_settles(video: Video) {
         use crate::{
             control::{TapRead, tree::Read},
             elements::{Lists, Wanted, with_hint},
@@ -1398,9 +1407,11 @@ mod touch_boundaries {
                 wait: Wait::Sent,
             };
 
-            // No still video for the first scan. Arming makes it available
-            // for the next one, which still says Recipes.
-            if missing {
+            // The first scan has no still video. The second still says Recipes.
+            if matches!(
+                video,
+                Video::StartsWhileArming | Video::StartsDuringPermission
+            ) {
                 phone.hide_changes();
             } else {
                 phone.state().screen.send_replace(Scene::default());
@@ -1409,9 +1420,21 @@ mod touch_boundaries {
             let read = reread.clone();
             let device = phone.clone();
             phone.before_input(move || {
-                device.state().without_changes = false;
-                device.stops_moving();
-                device.after_reading(move || read.store(true, Ordering::SeqCst));
+                if matches!(video, Video::StartsWhileArming | Video::SettlesWhileArming) {
+                    device.state().without_changes = false;
+                    device.stops_moving();
+                }
+                let later = device.clone();
+                device.after_reading(move || {
+                    if matches!(video, Video::SettlesDuringReread) {
+                        // Motion began earlier. Only the end of motion is new.
+                        later.state().screen.send_modify(|scene| {
+                            scene.is_still = true;
+                            scene.settled = Some(Instant::now());
+                        });
+                    }
+                    read.store(true, Ordering::SeqCst);
+                });
             });
             // The last permission check runs after selection, before down.
             let device = phone.clone();
@@ -1420,6 +1443,7 @@ mod touch_boundaries {
                 assert!(reread.load(Ordering::SeqCst));
                 if replace {
                     device.shows(menu.clone());
+                    device.state().without_changes = false;
                     device.stops_moving();
                 }
                 Ok(())
@@ -1437,7 +1461,7 @@ mod touch_boundaries {
                         .as_deref(),
                     Some("Delete")
                 );
-                assert_eq!(touches(&phone), (0, 0), "missing: {missing}");
+                assert_eq!(touches(&phone), (0, 0), "{video:?}");
                 assert_eq!(
                     (report.outcome, report.reason),
                     (Outcome::NotSent, Some(Reason::Interrupted))
@@ -1452,12 +1476,23 @@ mod touch_boundaries {
 
     #[tokio::test(start_paused = true)]
     async fn a_numbered_tap_watches_video_that_starts_while_arming() {
-        pick_after_video_settles(true).await;
+        pick_after_video_settles(Video::StartsWhileArming).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_numbered_tap_watches_video_that_stops_moving_while_arming() {
-        pick_after_video_settles(false).await;
+        pick_after_video_settles(Video::SettlesWhileArming).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_settles_during_the_second_read() {
+        pick_after_video_settles(Video::SettlesDuringReread).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_stops_if_video_first_changes_during_permission() {
+        pick_after_video_settles(Video::StartsDuringPermission).await;
+        pick_after_video_settles(Video::SettlesDuringPermission).await;
     }
 
     async fn permit_deadline(expire: Option<usize>) {
