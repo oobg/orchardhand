@@ -179,6 +179,8 @@ async fn the_calculator_finds_its_keys_by_their_names() {
     for names in [ENGLISH, KOREAN] {
         let (phone, folder) = (Fake::new(), Folder::new());
         let _keeping = keep(&folder, &phone, LONG).await;
+        // Count the required reads independently of delayed redraws.
+        phone.at().reacts = false;
         phone.at().tree = Some(keypad(names));
         let (answer, code) = calc(&folder, &["12+3"]).await;
         assert_eq!(code, Some(0), "{answer}");
@@ -186,8 +188,9 @@ async fn the_calculator_finds_its_keys_by_their_names() {
             (&answer["outcome"], &answer["done"]),
             (&"sent".into(), &6.into())
         );
-        // One before the keys and one after them.
-        assert_eq!(phone.at().trees, 2);
+        // This phone supplies movement but no dated video. Check each
+        // key before pressing and the whole layout once after the row.
+        assert_eq!(phone.at().trees, 7);
         // Clear, 1, 2, +, 3 and =.
         let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
         assert_eq!(tapped(&phone), wanted);
@@ -329,7 +332,9 @@ async fn it_is_unknown_when_the_keys_are_not_in_their_places_afterwards() {
         let (phone, folder) = (Fake::new(), Folder::new());
         let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(keypad(ENGLISH));
-        after(&phone, 3, move |phone| {
+        // Change the layout only once the last finger is down. A change
+        // before that is caught by the next key's check instead.
+        after(&phone, 4, move |phone| {
             let mut page = keypad(ENGLISH);
             let frames: Vec<_> = page.elements.iter().map(|key| key.frame).collect();
             change(&mut page);
@@ -369,7 +374,7 @@ async fn it_is_unknown_when_another_app_comes_after_the_last_key() {
         let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(keypad(ENGLISH));
         // The last question says Calculator, and then the other app has the same keys.
-        after(&phone, 3, move |phone| {
+        after(&phone, 4, move |phone| {
             phone.at().front_after_tree = Some(Front::App(other.into()));
         });
         let (answer, code) = calc(&folder, &["12"]).await;

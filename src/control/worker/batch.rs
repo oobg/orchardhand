@@ -1472,10 +1472,8 @@ impl<C: Connect> Worker<C> {
             if matches!(&result, Ok(r) if r.outcome == Outcome::Sent) {
                 run.consecutive = view;
             }
-            if matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))
+            if !matches!(&result, Ok(r) if r.outcome == Outcome::Sent && r.reason.is_none() && r.front_changed == Some(false))
             {
-                self.follow_keypad();
-            } else {
                 self.button = None;
             }
             let chosen = {

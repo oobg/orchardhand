@@ -4163,6 +4163,10 @@ async fn a_search_field_without_a_name_is_chosen_by_its_type() {
         let (phone, folder) = with_keypad();
         let mut session = start(&phone, &folder);
         let mut tree = menu(&[names, &["Open"]].concat());
+        // The search field must be below the notification strip for a fast tap.
+        for element in &mut tree.elements {
+            element.frame.as_mut().unwrap()[1] += 40.;
+        }
         let count = names.len();
         for field in &mut tree.elements[..count] {
             field.traits = Some(1 << 10);

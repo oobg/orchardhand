@@ -7,9 +7,6 @@ pub(super) struct Button {
     pub screen: Snapshot,
     /// None before the first tap on a screen delivered to this reader.
     pub id: Option<String>,
-    /// Only within a batch of fixed Calculator keys. Its display redraws
-    /// after each down, even though the accessible layout stays unchanged.
-    pub keypad_since: Option<Instant>,
 }
 
 /// A launch confirmation may start one AX scan, never authorize a touch.
@@ -225,60 +222,47 @@ impl<C: Connect> Worker<C> {
         })
     }
 
-    fn current(&mut self, cached: &Snapshot, keypad_since: Option<Instant>) -> bool {
+    fn view_is_current(&mut self, cached: &Snapshot) -> bool {
         if self.look_after.is_some() || self.is_flickering() {
             return false;
         }
         let now = self.monitored_screen();
-        let changes = self.device.as_mut().and_then(Device::changes);
-        if now.as_ref() != Some(&cached.view) {
-            return false;
-        }
-        match (&cached.video, changes) {
+        now.as_ref() == Some(&cached.view) && self.same_video(Some(cached.began), &cached.video)
+    }
+
+    /// A fresh selection needs an unchanged scene through permission.
+    /// Reusing one across inputs also requires continuous, dated coverage.
+    pub(super) fn same_video(
+        &mut self,
+        reuse_since: Option<Instant>,
+        video: &Option<(Scene, Changes)>,
+    ) -> bool {
+        match (video, self.device.as_mut().and_then(Device::changes)) {
             (None, None) => true,
             (Some((scene, old)), Some(rx)) => {
-                let Some((from, through)) = self.device.as_ref().and_then(Device::video_span)
-                else {
-                    return false;
-                };
-                let latest = *rx.borrow();
+                // Video cannot distinguish a display redraw from a moved key.
                 old.same_channel(&rx)
                     && rx.has_changed().is_ok()
-                    && (latest == *scene
-                        || keypad_since.is_some_and(|down| {
-                            cached.began.elapsed() <= self.limits.seen
-                                && latest.changed.is_some_and(|at| at >= down)
-                        }))
-                    && from <= cached.began
-                    && through >= cached.began
-                    && through.elapsed() <= PICTURE_AFTER
+                    && *rx.borrow() == *scene
+                    && reuse_since.is_none_or(|began| {
+                        self.device
+                            .as_ref()
+                            .and_then(Device::video_span)
+                            .is_some_and(|(from, through)| {
+                                from <= began
+                                    && through >= began
+                                    && through.elapsed() <= PICTURE_AFTER
+                            })
+                    })
             }
             _ => false,
-        }
-    }
-
-    fn view_is_current(&mut self, cached: &Snapshot) -> bool {
-        self.current(cached, None)
-    }
-
-    pub(super) fn follow_keypad(&mut self) {
-        if let Some(button) = &mut self.button
-            && button.keypad_since.is_none()
-            && let Some(id) = &button.id
-            && let tree = &button.screen.tree
-            && tree
-                .elements
-                .iter()
-                .any(|e| &e.id == id && crate::elements::calculator_key(tree, e))
-        {
-            button.keypad_since = *self.last_down.borrow();
         }
     }
 
     pub(super) fn can_repeat(&mut self, button: &Button) -> bool {
         // The live channel, when present, supplies an additional veto.
         // No new frame or extra wait is required after our own finger lifts.
-        self.current(&button.screen, button.keypad_since)
+        self.view_is_current(&button.screen)
     }
 
     pub(super) fn keypad_reading(

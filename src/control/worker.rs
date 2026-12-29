@@ -530,6 +530,8 @@ pub(super) struct Worker<C: Connect> {
     button: Option<snapshot::Button>,
     // Recheck the same listener and layout through permission and finger down.
     prepared_view: Option<snapshot::View>,
+    // Only while sending a Calculator row. A video change vetoes its points.
+    row_layout: Option<row::Layout>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
@@ -690,6 +692,7 @@ impl<C: Connect> Worker<C> {
             reading_view: None,
             earliest_dump: None,
             prepared_view: None,
+            row_layout: None,
             trust_events: false,
             app_label: None,
             button: None,
@@ -3135,7 +3138,7 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path, false).await
+        self.follow_path(expect, &path).await
     }
 
     async fn send_tap(
@@ -3144,8 +3147,11 @@ impl<C: Connect> Worker<C> {
         aim: TapPoint,
         hold: Duration,
     ) -> Result<(), Reason> {
-        let top_tap = matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE);
-        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], top_tap)
+        // A banner can be missing from the tree, with or without a listener.
+        if matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE) {
+            return Err(Reason::OffLimits);
+        }
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)])
             .await
     }
 
@@ -3154,24 +3160,32 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         before: Option<&super::FrontRevision>,
         legacy: Option<&(Fronts, Option<Instant>)>,
-        top_tap: bool,
     ) -> Result<(), Reason> {
         // Permission can return after this request has expired.
         self.go_on()?;
+        // Arming or reading the first tree can bring the listener online.
+        // Bind the already armed input to its generation before sending,
+        // never to a later generation observed after the finger lifts.
+        if self.trust_events
+            && self.prepared_view.is_none()
+            && let Some(view) = self.monitored()
+        {
+            self.judge(view.front.clone(), expect)?;
+            self.prepared_view = Some(view);
+        }
         // Check after the permit callback, before the first down. Never
         // interfere with lifting a finger already held on the screen.
         self.check_prepared_view()?;
-        let latest = self.device.as_ref().and_then(Device::front_revision);
-        // A banner may be absent from the tree. Monitoring can start while
-        // arming or asking permission, even with no reusable app snapshot.
-        if top_tap && latest.as_ref().is_some_and(|revision| revision.tracks_app) {
-            return Err(Reason::OffLimits);
+        if !self.row_is_current() {
+            return Err(Reason::Interrupted);
         }
+        let latest = self.device.as_ref().and_then(Device::front_revision);
         let continuous = match (before, &latest) {
             (Some(old), Some(now)) => {
                 old.source == now.source
                     && old.gaps == now.gaps
                     && old.doubts == now.doubts
+                    && (!self.trust_events || old.changes == now.changes)
                     && now.different <= old.observed
             }
             (None, None) => match (legacy, self.device.as_mut().and_then(Device::fronts)) {
@@ -3214,7 +3228,6 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
-        top_tap: bool,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -3234,7 +3247,7 @@ impl<C: Connect> Worker<C> {
             self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
         }
         self.permitted()?;
-        self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
+        self.check_down(expect, before.as_ref(), legacy.as_ref())?;
 
         // select! may yield before polling either branch. Renew the permit only
         // if that actually happened, never when an in-flight touch wakes up.
@@ -3247,7 +3260,7 @@ impl<C: Connect> Worker<C> {
                 self.go_on()?;
                 self.has_permit()?;
             }
-            self.check_down(expect, before.as_ref(), legacy.as_ref(), top_tap)?;
+            self.check_down(expect, before.as_ref(), legacy.as_ref())?;
             self.goes_out()?;
             if self.device.is_none() {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));
@@ -3369,7 +3382,7 @@ impl<C: Connect> Worker<C> {
                 )
             }
             Target::Point(point) => {
-                if self.requires_direct() && point.y() < super::TOP_EDGE {
+                if point.y() < super::TOP_EDGE {
                     return Err(Reason::OffLimits);
                 }
                 (TapPoint::Direct(*point), self.read_screen().await.ok())
@@ -3411,20 +3424,21 @@ impl<C: Connect> Worker<C> {
             self.snapshot
                 .take()
                 .filter(snapshot::Snapshot::delivered)
-                .map(|screen| snapshot::Button {
-                    screen,
-                    id: None,
-                    keypad_since: None,
-                })
+                .map(|screen| snapshot::Button { screen, id: None })
         });
-        let view = self.trust_events.then(|| self.monitored()).flatten();
+        // Do not replace the previous down's generation if an event arrived
+        // between the batch continuity check and this step.
+        let view = self
+            .trust_events
+            .then(|| self.prepared_view.clone().or_else(|| self.monitored()))
+            .flatten();
         if let Some(view) = &view {
             self.may_show()?;
             if let Some(expected) = &expect {
                 self.judge(view.front.clone(), expected)?;
             }
             self.still_wanted()?;
-            if self.prepared_view.as_ref() != Some(view) {
+            if self.prepared_view.is_none() {
                 self.prepare(Input::Touch).await?;
                 self.prepared_view = Some(view.clone());
             }
@@ -3568,7 +3582,6 @@ impl<C: Connect> Worker<C> {
                     Some(snapshot::Button {
                         screen,
                         id: Some(picked.id.clone()),
-                        keypad_since: None,
                     })
                 } else {
                     None
@@ -4106,7 +4119,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path, false).await?;
+        self.follow_path(&expect, &path).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

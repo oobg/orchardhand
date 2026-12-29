@@ -362,13 +362,13 @@ ohand tap --type search_field
 ```
 
 A tap by name needs no picture. A repeat can reuse the same button while the listener reports no change to the app
-or layout. Video gaps also rule out reuse. So does movement, except for a display redraw within a verified Calculator batch. The daemon checks the selection, overlap,
+or layout. Video gaps and movement rule out reuse, even in Calculator. The daemon checks the selection, overlap,
 orientation and permission again before touching. Fields, risky choices and ordinary numeric targets still need new readings.
 Only a complete, unambiguous Calculator keypad can reuse different arithmetic keys.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 
-Fast taps and monitored point taps refuse the top 8% of the screen (`y < 0.08`, `off_limits`). A notification banner
+Fast taps and point taps refuse the top 8% of the screen (`y < 0.08`, `off_limits`) even without a listener. A notification banner
 can be missing from the list. For an app navigation button in that strip, choose it by name with `--screen` from
 a new reading. This compares the screen again and still refuses a button covered by another element. Banners can
 extend below the strip. Hide private notification previews and avoid tapping while a banner is visible.
@@ -1048,6 +1048,8 @@ ohand preset check calc   # with the Calculator open: which button each key is. 
 - Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
   the ones to press. That reading says where they are, and they are pressed in a row, like points in a
   [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
+- If video shows movement, the preset checks the remaining keys again before pressing the next one.
+  A video stream without frame times requires this check for every key. A moved key stops the sequence.
 - Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
   is `unknown`, because it is not certain which keys were pressed.
 - The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press

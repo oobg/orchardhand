@@ -8474,6 +8474,62 @@ async fn a_point_tap_checks_the_top_strip_when_monitoring_starts_during_arming()
 }
 
 #[tokio::test(start_paused = true)]
+async fn unmonitored_fast_taps_and_points_keep_out_of_the_top_strip() {
+    for y in [0.0475, 0.08] {
+        for mode in ["named", "point", "batch", "points"] {
+            let phone = phone();
+            tree_of(&mut at(&phone)).elements[0].frame = Some([20., 800. * y - 18., 44., 36.]);
+            let control = start(&phone);
+            let point = Target::Point(Point::new(0.1, y).unwrap());
+            let report = match mode {
+                "named" => {
+                    control
+                        .tap_read(
+                            TapRead {
+                                how: Read {
+                                    quick: true,
+                                    ..keep_out(BANK)
+                                },
+                                ..reading()
+                            },
+                            first,
+                        )
+                        .await
+                }
+                "point" => control.tap(tap_on(point)).await,
+                _ => {
+                    let mut batch = if mode == "batch" {
+                        steps(vec![Step::TapRead {
+                            pick: Picker::new(|tree| Ok(tree.elements[0].id.clone())),
+                            press: Press::Once,
+                        }])
+                    } else {
+                        let mut batch = many_points(&phone, &control, 2).await;
+                        batch.steps[0] = Step::Tap {
+                            target: point,
+                            press: Press::Once,
+                        };
+                        batch
+                    };
+                    batch.keep_out = vec![BANK.into()];
+                    let mut result = control.batch(batch).await;
+                    match result.stopped {
+                        Some(stop) => stop.report,
+                        None => result.done.remove(0),
+                    }
+                }
+            };
+            if y < 0.08 {
+                assert_eq!(report.reason, Some(Reason::OffLimits), "{mode}");
+                assert!(at(&phone).events.is_empty());
+            } else {
+                assert_eq!(report.outcome, Outcome::Sent, "{mode}: {:?}", report.reason);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_monitored_batch_checks_the_top_strip_even_with_one_check_per_tap() {
     for covered in [None, Some(false)] {
         let (phone, control, _) = monitored_phone(false).await;
@@ -12646,7 +12702,7 @@ async fn a_tap_by_name_finds_a_field_that_a_swipe_or_the_keyboard_moved() {
 
 fn point_at_the_top() -> Step {
     Step::Tap {
-        target: Target::Point(Point::new(0.5, 0.05).unwrap()),
+        target: Target::Point(Point::new(0.5, 0.1).unwrap()),
         press: Press::Once,
     }
 }
@@ -13929,7 +13985,6 @@ async fn a_batch_stops_where_another_app_came() {
         ),
     ] {
         let phone = phone();
-        at_the_top(&phone);
         at(&phone).after_touches = Some((1, |p| p.front = Front::App(WEB.into())));
         let report = start(&phone).batch(steps([tap(), next])).await;
         assert_eq!(taps(&phone), 1, "{said}");
@@ -13948,7 +14003,6 @@ async fn a_batch_may_check_or_wait_for_the_app_that_came() {
         Step::Wait(web, Duration::from_secs(5)),
     ] {
         let phone = phone();
-        at_the_top(&phone);
         at(&phone).after_touches = Some((1, |p| p.front = Front::App(WEB.into())));
         let tap = Step::TapRead {
             pick: Picker::new(|tree| Ok(tree.elements[0].id.clone())),

@@ -80,8 +80,9 @@ An unambiguous Calculator keypad also supports different arithmetic keys in sequ
 [`ohand taps`](../cli.md#tap-several-buttons) and named steps of a batch. This separate in-memory
 selection lasts only while the same reader, protection rules, listener, foreground and layout agree. It needs no
 saved history. A gap in an active video stream, a possible local touch, an app or lock event and
-handover invalidate it. Video movement also invalidates a selection except for a redraw during a
-[verified Calculator sequence](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons). Fast taps exclude the top 8% of the screen because a notification can be absent from the
+handover invalidate it. Video movement also invalidates a selection during a
+[Calculator sequence](../spec/sources-control.md#opening-an-app-and-tapping-its-buttons).
+Fast taps and point taps exclude the top 8% of the screen because a notification can be absent from the
 accessibility tree. See [tap by name](../cli.md#tap-by-name) for checks and limitations.
 
 On one connection, ordinary taps by name and picks from a list can get faster without saving a preset. After two

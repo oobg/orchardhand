@@ -383,7 +383,7 @@ The iOS 27 Home Screen run spent about 3.5 seconds reading elements each time. I
 
 A single named tap can keep a separate, handle-free button selection. It requires the same reader, rules, monitor, app and layout. When video is present it must be live and unchanged. Without video, the worker can use one complete scan if the input service was prepared first and a reconciled listener covered the scan. Otherwise it needs two matching scans. A repeat can use the existing evidence immediately, before any new frame or delayed notification arrives. The selector and overlap checks run again. A different choice, stale video or movement requires a fresh scan. Fields and choices that need two readings cannot use this path. The worker checks orientation, permission and the view again before finger down. Delivery can use the next background heartbeat.
 
-The existing top-edge boundary of 0.08 also excludes fast taps and monitored raw point taps from the top strip. This guard checks the final point locally. It does not infer a banner from an app button's label. Explicit screen comparisons still allow normal navigation buttons after fresh overlap checks. The overlap policy and the owner's excluded zones apply everywhere. A banner below the strip can still go undetected.
+The top-edge boundary of 0.08 excludes fast taps and raw point taps from the top strip, even without a listener. This guard checks the final point locally. It does not infer a banner from an app button's label. Explicit screen comparisons still allow normal navigation buttons after fresh overlap checks. The overlap policy and the owner's excluded zones apply everywhere. A banner below the strip can still go undetected.
 
 These paused-clock measurements use the fake phone in `tests/control.rs`. Each full foreground and lock check takes 1,000 ms and each complete tree takes 150 ms with a prompt stop reply. A late reply adds its actual delay up to the two-second deadline. Zero means no simulated phone wait. These figures exclude CLI startup, transport and host processing.
 
@@ -405,12 +405,15 @@ one quick scan for up to 1.5 seconds. A fresh closing check still applies unless
 covers the dump. A first process list that arrives during a dump can qualify only if a heartbeat preceded the data,
 there was no earlier publication or gap, the generation stayed unchanged and the same app is in front.
 
-A batch retains the touch service between consecutive monitored taps. Each down still checks permission, exclusions,
+A batch retains the touch service between consecutive monitored taps. A listener that becomes ready during the
+first scan guards the sequence from the first down. Each down still checks permission, exclusions,
 the screen generation and the expected app. Named steps also check orientation. A tap on an ordinary button can
 reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
-pad with unambiguous names. The display can redraw after the first key of that batch while the same video stream
-has continuous, recent coverage and the accessibility layout is unchanged. A gap, owner touch event, handover or
-app or lock event invalidates the proof. A listener check after lift confirms delivery only. It cannot authorize a down.
+pad with unambiguous names. Video movement cannot distinguish a display update from a moved key.
+It requires a new tree for the next selection. A preset rechecks the remaining positions before continuing.
+If the stream has no frame times, it checks every key against a fresh tree. A gap, owner touch event,
+handover or app or lock event invalidates the proof. A listener check after lift confirms delivery only.
+It cannot authorize a down.
 A Calculator preset still checks the positions at the end. A successful `--read` asks for a fresh tree with identifiers.
 
 The following paired simulations used the same fake phone before and after the change. The monitor test starts

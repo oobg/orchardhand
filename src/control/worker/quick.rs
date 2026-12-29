@@ -236,6 +236,9 @@ impl<C: Connect> Worker<C> {
                 })
             }
         };
+        if run.ground.is_some() {
+            self.recheck_row(&watch.expect).await?;
+        }
         self.go_on()?;
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));

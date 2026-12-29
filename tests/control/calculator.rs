@@ -63,6 +63,27 @@ fn steps() -> Vec<Step> {
         .collect()
 }
 
+async fn sequence(control: &Control, how: Read, batch: bool) -> BatchReport {
+    if batch {
+        control
+            .batch(Batch {
+                expect: Some(expect()),
+                steps: steps(),
+                keep_out: how.keep_out,
+                ..Batch::default()
+            })
+            .await
+    } else {
+        let report = control
+            .tap_row(row(how), |tree, _| {
+                Ok(SUM.chars().map(|key| id(tree, key)).collect())
+            })
+            .await;
+        assert_eq!(report.unsure, None);
+        report.taps
+    }
+}
+
 fn check_sum(p: &Phone) {
     assert_eq!(p.events, [Event::Down, Event::Up].repeat(10));
     let mut display = 0;
@@ -199,24 +220,52 @@ async fn interrupted_keypads_stop_before_the_next_down() {
         for batch in [true, false] {
             let (phone, control, how) = keypad().await;
             at(&phone).after_touches = Some((1, change));
-            if batch {
-                let report = control
-                    .batch(Batch {
-                        expect: Some(expect()),
-                        steps: steps(),
-                        keep_out: how.keep_out,
-                        ..Batch::default()
-                    })
-                    .await;
-                assert!(report.done.len() < SUM.len(), "case {case}, batch");
-            } else {
-                let report = control
-                    .tap_row(row(how), |tree, _| {
-                        Ok(SUM.chars().map(|key| id(tree, key)).collect())
-                    })
-                    .await;
-                assert!(report.taps.done.len() < SUM.len(), "case {case}, row");
+            let report = sequence(&control, how, batch).await;
+            assert!(report.stopped.is_some(), "case {case}, batch {batch}");
+            assert_eq!(
+                at(&phone).events,
+                [Event::Down, Event::Up],
+                "case {case}, batch {batch}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_listener_starting_during_the_first_read_guards_the_first_lift() {
+    let changes: [Then; 3] = [
+        |p| {
+            let heard = p.heard.as_ref().unwrap();
+            heard.log.changed(true);
+            heard.log.reconciled();
+        },
+        |p| visit(p, Front::Locked),
+        |p| visit(p, Front::App(BANK.into())),
+    ];
+    fn visit(p: &Phone, front: Front) {
+        let heard = p.heard.as_ref().unwrap();
+        tell(heard, front);
+        tell(heard, p.front.clone());
+        heard.log.reconciled();
+    }
+    for (case, change) in changes.into_iter().enumerate() {
+        for batch in [true, false] {
+            let (phone, control, how) = keypad().await;
+            {
+                let mut p = at(&phone);
+                p.front_delay = Duration::from_millis(10);
+                p.read_delay = Duration::from_millis(10);
+                p.heard = None;
+                p.during_tree = Some(|p| {
+                    let heard = Publisher::default();
+                    tell(&heard, p.front.clone());
+                    heard.log.reconciled();
+                    p.heard = Some(heard);
+                });
+                p.after_touches = Some((1, change));
             }
+            let report = sequence(&control, how, batch).await;
+            assert!(report.stopped.is_some(), "case {case}, batch {batch}");
             assert_eq!(
                 at(&phone).events,
                 [Event::Down, Event::Up],
@@ -245,33 +294,113 @@ async fn a_cached_key_cannot_tap_the_notification_area() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn calculation_redraws_the_display_between_keys() {
+async fn a_video_change_alone_can_move_the_next_key() {
+    fn move_key(p: &mut Phone) {
+        let keys = &mut tree_of(p).elements;
+        let old = keys[2].frame;
+        keys[2].frame = keys[3].frame;
+        keys[3].frame = old;
+        flicker(p);
+        p.video_until = Some(Instant::now());
+    }
+    for batch in [true, false] {
+        let (phone, control, how) = keypad().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.video_since = Some(Instant::now());
+            p.video_until = p.video_since;
+            p.after_touches = Some((1, move_key));
+        }
+        if batch {
+            let report = control
+                .batch(Batch {
+                    expect: Some(expect()),
+                    steps: steps()[..2].to_vec(),
+                    keep_out: how.keep_out,
+                    ..Batch::default()
+                })
+                .await;
+            assert_eq!(report.done.len(), 2, "{:?}", report.stopped);
+            let p = at(&phone);
+            assert!(p.downs[1].x() > 0.75, "pressed the old position");
+            assert_eq!(p.trees_read, 2);
+        } else {
+            let report = control
+                .tap_row(row(how), |tree, _| {
+                    Ok(SUM.chars().map(|key| id(tree, key)).collect())
+                })
+                .await;
+            assert_eq!(stop(&report.taps), (1, Outcome::NotSent, Reason::KeysMoved));
+            assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_checks_each_key_again_without_dated_video() {
+    for redraw_during_scan in [false, true] {
+        let (phone, control, how) = keypad().await;
+        at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+        if redraw_during_scan {
+            at(&phone).during_second_tree = Some(flicker);
+        }
+        let report = sequence(&control, how, false).await;
+        assert_eq!(report.done.len(), SUM.len(), "{:?}", report.stopped);
+        let p = at(&phone);
+        check_sum(&p);
+        assert_eq!(
+            p.trees_read,
+            SUM.len() + 1 + usize::from(redraw_during_scan)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_unchanged_video_allows_the_next_key_without_a_scan() {
+    fn still(p: &mut Phone) {
+        p.video_until = Some(Instant::now());
+        p.after_touches = Some((p.downs.len() + 1, still));
+    }
     fn redraw(p: &mut Phone) {
         flicker(p);
         p.video_until = Some(Instant::now());
         p.after_touches = Some((p.downs.len() + 1, redraw));
     }
-    let (phone, control, how) = keypad().await;
-    {
-        let mut p = at(&phone);
-        p.stream = Some(Arc::new(watch::Sender::new(STILL)));
-        p.video_since = Some(Instant::now());
-        p.video_until = p.video_since;
-        p.after_touches = Some((1, redraw));
+    fn frame(p: &mut Phone) {
+        p.video_until = Some(Instant::now());
+        p.during_tree = Some(frame);
     }
-    let report = control
-        .batch(Batch {
-            expect: Some(expect()),
-            steps: steps(),
-            keep_out: how.keep_out,
-            ..Batch::default()
-        })
-        .await;
-    let p = at(&phone);
-    assert_eq!(report.done.len(), SUM.len(), "{:?}", report.stopped);
-    check_sum(&p);
-    assert_eq!(p.trees_read, 1);
-    assert_eq!(p.times_armed, 1);
+    for changed in [false, true] {
+        for batch in [true, false] {
+            let (phone, control, how) = keypad().await;
+            {
+                let mut p = at(&phone);
+                p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+                p.video_since = Some(Instant::now());
+                frame(&mut p);
+                p.after_touches = Some((1, if changed { redraw } else { still }));
+            }
+            control.read_tree(how.clone()).await.unwrap().told.set();
+            at(&phone).video_until = Some(Instant::now());
+            let start = Instant::now();
+            let report = sequence(&control, how, batch).await;
+            let p = at(&phone);
+            assert_eq!(report.done.len(), SUM.len(), "{:?}", report.stopped);
+            check_sum(&p);
+            let span = *p.times.last().unwrap() - p.times[0];
+            println!(
+                "video changed={changed} batch={batch} inputs={:?} contact span={span:?}",
+                start.elapsed()
+            );
+            let scans = if changed { SUM.len() } else { 1 };
+            assert_eq!(p.trees_read, scans + usize::from(!batch));
+            if !changed {
+                assert!(span <= Duration::from_millis(1000));
+            }
+            assert_eq!(p.times_armed, 1);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
