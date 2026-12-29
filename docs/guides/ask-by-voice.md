@@ -41,6 +41,7 @@ Action names may differ by iOS version or language.
   same request, and the second is told so.
 - **Heard no answer? Say "status" first.** If you say the same again, nothing is done twice: you hear that it still goes on,
   or the answer that you missed. Once you heard that, saying it again does it again.
+  For a preset with a blank, the text must match exactly. “Note 1-2” and “Note 12” are different requests.
 - Answers are kept for 10 minutes.
 - After about 8 seconds you hear that it goes on. Ask for the status later.
 - What you say is not in the activity log, in events or in errors. A matching preset runs without forwarding the request.

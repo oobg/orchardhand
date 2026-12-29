@@ -41,16 +41,44 @@ async fn a_running_preset_belongs_to_the_shortcut_that_supplied_the_text() {
         &format!("see --type text --name Nowhere\n{WRITE}"),
     );
     let session = phone.start().await;
-    assert_eq!(phone.say("Note my words").await.0, "started");
+    assert_eq!(phone.say("Note 1-2").await.0, "started");
     wait_while!(server.phone.actions().is_empty());
-    let reply = phone.ask(&session, 1, "Note my words").await;
+    assert_eq!(phone.say("NO-TE   1-2").await.0, "started");
+    let reply = phone.ask(&session, 1, "Note 1-2").await;
     assert_eq!(reply["state"], "failed");
     assert!(reply["say"].as_str().unwrap().contains("other shortcut"));
-    assert!(!reply.to_string().contains("my words"));
-    let (_, busy) = phone.say("Note another value").await;
+    assert!(!reply.to_string().contains("1-2"));
+    let (state, busy) = phone.say("Note 12").await;
+    assert_eq!(state, "failed", "{busy}");
     assert!(busy.contains("still running"), "{busy}");
+    let other = phone.ask(&session, 2, "Note 12").await;
+    assert_eq!(other["say"], busy);
     assert_eq!(server.phone.actions(), [format!("open {APP}")]);
     voice::turn_off(&server.store).unwrap();
+}
+
+#[tokio::test]
+async fn the_single_shortcut_checks_the_exact_text_of_a_pending_turn() {
+    let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+    let server = &both.server;
+    save(
+        server,
+        "note",
+        &format!("see --type text --name Nowhere\n{WRITE}"),
+    );
+    let session = phone.start().await;
+    let first = phone.ask(&session, 1, "Note A_b!").await;
+    assert_eq!(first["state"], "started");
+    wait_while!(server.phone.actions().is_empty());
+    let (_, same) = phone.say("NOTE  A_b!").await;
+    assert!(same.contains("other shortcut"), "{same}");
+    for different in ["a_b!", "A_b", "A_ b!", "Ab!", "Ａ_b!"] {
+        let (state, busy) = phone.say(&format!("Note {different}")).await;
+        assert_eq!(state, "failed", "{busy}");
+        assert!(busy.contains("still running"), "{busy}");
+    }
+    assert_eq!(server.phone.actions(), [format!("open {APP}")]);
+    phone.end(&session).await;
 }
 
 #[tokio::test]

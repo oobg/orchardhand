@@ -17,7 +17,7 @@ pub(super) struct Session {
     /// At most one job or preset, even if the shortcut has already heard "started".
     pending: Option<u64>,
     last: Option<Reply>,
-    /// The normalized request, until the owner hears its result here.
+    /// The request, including any verbatim value, until the owner hears its result here.
     awaiting: Option<String>,
 }
 
@@ -342,7 +342,7 @@ impl Voice {
             }
         };
         session.pending = Some(begun.id);
-        session.awaiting = Some(heard.name.to_owned());
+        session.awaiting = Some(begun.request.clone());
         session.hearing = true;
         session.last = None;
         self.note_waiting(&board);

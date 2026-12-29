@@ -198,6 +198,35 @@ async fn the_text_after_a_whole_preset_name_is_typed_and_never_read_back() {
 }
 
 #[tokio::test]
+async fn only_the_same_dictated_value_gets_an_unheard_preset_answer() {
+    let (both, phone) = heard(|voice| voice.times.answer = Duration::ZERO).await;
+    let server = &both.server;
+    save(server, "note", WRITE);
+    for value in ["1-2", "12"] {
+        server.phone.shows(presets::page(None));
+        let before = server.phone.actions().len();
+        let (state, said) = phone.say(&format!("Note {value}")).await;
+        assert_eq!(state, "started", "{said}");
+        wait_while!(
+            !server.phone.actions()[before..]
+                .iter()
+                .any(|a| a.starts_with("key"))
+        );
+        server.phone.shows(presets::page(Some(value)));
+        wait_while!(server.voice.runs());
+    }
+
+    // Each answer is still owed, even though the preset names sound the same.
+    let actions = server.phone.actions();
+    for again in ["NO-TE   1-2", "note 12"] {
+        let (state, said) = phone.say(again).await;
+        assert_eq!(state, "done", "{said}");
+        assert!(said.contains("before"), "{said}");
+    }
+    assert_eq!(server.phone.actions(), actions);
+}
+
+#[tokio::test]
 async fn ambiguous_or_unmatched_text_goes_to_the_chosen_agent_without_guessing() {
     let (both, phone) = heard(|_| {}).await;
     let server = &both.server;

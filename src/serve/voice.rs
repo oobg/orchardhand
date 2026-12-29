@@ -262,6 +262,18 @@ struct Preset {
     values: Vec<String>,
 }
 
+impl Preset {
+    /// A retry must type exactly the same text. `plain` removes every space, so
+    /// the first space separates the name from the value without ambiguity.
+    fn request(&self) -> String {
+        let name = plain(&self.name);
+        match self.values.first() {
+            Some(value) => format!("{name} {value}"),
+            None => name,
+        }
+    }
+}
+
 fn preset(
     dir: &Path,
     all: &[String],
@@ -386,7 +398,7 @@ struct Taken {
 struct Known {
     /// What it is the end of. 0 is nothing.
     of: u64,
-    /// See [`plain`].
+    /// See [`plain`] and [`Preset::request`].
     name: String,
     language: Language,
     reply: Reply,
@@ -397,7 +409,7 @@ struct Known {
 struct Running {
     id: u64,
     preset: String,
-    /// The whole normalized request, including any value. Never read aloud.
+    /// The normalized name and any verbatim value. Never read aloud.
     request: String,
     cancel: CancellationToken,
 }
@@ -479,6 +491,8 @@ struct Heard<'a> {
 /// Something that goes on now.
 struct Begun {
     id: u64,
+    /// Also identifies a retry from the other shortcut.
+    request: String,
     came: oneshot::Receiver<Reply>,
     /// When the end takes too long.
     now: Said,
@@ -847,7 +861,14 @@ impl Voice {
         if state.is_taken() || session_takes.is_some_and(|takes| state.takes() != takes) {
             return Err(Said::YouHaveControl.into());
         }
-        let name = heard.name;
+        let dir = self.store.dir();
+        let all = own::names(dir);
+        let selected = preset(dir, &all, heard);
+        let request = match &selected {
+            Ok(Some(preset)) => preset.request(),
+            _ => heard.name.to_owned(),
+        };
+        let name = request.as_str();
         // Each shortcut can hear only its own result. Leave both histories alone
         // if the same request is still owed to the other shortcut.
         if session_takes.is_some() {
@@ -877,10 +898,8 @@ impl Voice {
                 None => Said::StillWaits,
             }));
         }
-        let dir = self.store.dir();
-        let all = own::names(dir);
-        if let Some(preset) = preset(dir, &all, heard)? {
-            let begun = self.run(board, preset, state.takes(), heard)?;
+        if let Some(preset) = selected? {
+            let begun = self.run(board, preset, state.takes(), heard, request)?;
             *logs = Some("preset");
             return Ok(begun);
         }
@@ -923,7 +942,12 @@ impl Voice {
             true => Said::PassedOn,
             false => Said::Kept { near },
         };
-        Ok(Begun { id, came, now })
+        Ok(Begun {
+            id,
+            request,
+            came,
+            now,
+        })
     }
 
     fn log(&self, result: &str) {
@@ -938,6 +962,7 @@ impl Voice {
         preset: Preset,
         takes: u64,
         heard: Heard<'_>,
+        request: String,
     ) -> std::result::Result<Begun, Said> {
         let dir = self.store.dir().to_owned();
         let Preset {
@@ -962,7 +987,7 @@ impl Voice {
         let address = self.address.clone().ok_or(Said::Pretend)?;
         if let Some(running) = &board.running {
             let name = running.preset.clone();
-            return Err(match running.request == heard.name {
+            return Err(match running.request == request {
                 true => Said::Running(name),
                 false => Said::Busy(name),
             });
@@ -973,12 +998,12 @@ impl Voice {
             cancel: cancel.clone(),
             id,
             preset: preset.clone(),
-            request: heard.name.to_owned(),
+            request: request.clone(),
         });
         let (tell, came) = oneshot::channel();
         let voice = self.clone();
         let now = Said::Running(preset.clone());
-        let (name, key) = (heard.name.to_owned(), heard.key.to_owned());
+        let (name, key) = (request.clone(), heard.key.to_owned());
         let language = heard.language;
         tokio::spawn(async move {
             let said = tokio::select! {
@@ -1023,7 +1048,12 @@ impl Voice {
             }
             let _ = tell.send(reply);
         });
-        Ok(Begun { id, came, now })
+        Ok(Begun {
+            id,
+            request,
+            came,
+            now,
+        })
     }
 
     fn ended(&self, board: &mut Board, id: u64, heard: Heard<'_>, said: &Said, reply: &Reply) {
