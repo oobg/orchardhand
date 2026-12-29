@@ -718,6 +718,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.tap_frame()
     }
 
+    fn tap_observer(&self) -> Option<crate::control::TapObserver> {
+        self.inner.tap_observer()
+    }
+
     fn request_tap_frame(&mut self, until: tokio::time::Instant) {
         self.inner.request_tap_frame(until);
     }

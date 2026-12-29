@@ -199,7 +199,13 @@ in memory. It keeps a bounded queue and skips the comparison if decoding falls b
 chain breaks or if either frame is at least 150 ms old. The worker samples the latest frame after
 permission, when it dispatches the first touch. It compares brightness and color only inside the
 display crop of each plane, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
-and still need verification on hardware. Neither a frame nor a match permits an input.
+and still need verification on hardware. Feedback never permits an input.
+
+The default named tap returns at lift. For a portrait Calculator screen the feedback task can still
+recognize a flash that restores exactly the original app pixels. It compares process-local fingerprints
+below the top strip after 300 ms of stillness. It needs a fresh frame on each side, the same decoder,
+the same continuous foreground and no later contact. It neither requests a frame nor captures a picture.
+Without that evidence a motion spike can still be reported as `seen`.
 
 On an iPhone 13 Pro Max with iOS 27, a larger non-key frame 127 ms after contact on “모두 지우기”
 passed the 71 ms round-trip threshold. There was no decoded picture before contact to compare with
@@ -269,6 +275,13 @@ Reading a screen or preparing an input opens one connection that listens to what
 While text was going in, the iPhone was sent to the Home Screen, and the keys that still went out after that were counted. Measured 6 times each, it was 10 to 61 keys without the news (28 on average) and 6 to 26 with it (13 on average). The 61 without the news are probably because the list of the iPhone showed the new app late.
 
 ### When it has to ask
+
+The `app in front` measurement includes the DTX `runningProcesses` reply and a concurrent lock check.
+The phone sends the process list and the host filters it. There is no fixed one-second delay in this call.
+The listener can adopt an independent list before the normal two-second settling interval only when a
+positive foreground notification, a later process request and a subsequent lock heartbeat agree.
+The request must follow the start of monitoring and the last transition. A departure, possible touch,
+lock or gap cancels this opportunity. All event counters still apply to the operation in progress.
 
 How late the news comes was measured 20 times each on an iPhone 13 Pro Max (iOS 27.2.1), from the moment the command was sent.
 
@@ -460,6 +473,19 @@ The following times use a paused clock and the fake phone in `tests/control.rs`.
 
 ### Repeated requests on a monitored connection
 
+A first quick screen starts the listener before requesting the foreground. A closing process list can
+establish the first baseline on the next beat, within 300 ms. The listener must have been active before
+the dump and its generation must still match. The first transition from uninitialized video to still
+video can also qualify when it precedes the dump and there has been no motion.
+
+After a complete Calculator result, the reader can keep a separately redacted quick map built without
+identifiers. It compares the public labels and kinds, requires the same reader and policy, and waits for
+acknowledgement of the full result. Clear can consume this map once. The location cannot be carried over
+from a previous tap because Clear can turn into All Clear. Before the first contact, an unchanged still
+stream with exactly matching fresh app pixels can cover a pulsing sharing indicator or a pending sender
+report. The direction check uses the same SpringBoard service connection but asks for a fresh answer.
+The connection is discarded on reset. A silent half turn can leave the listener counters untouched.
+
 The worker keeps one complete quick screen in memory for text delivery on the same uninterrupted listener. It must have reached the same reader under the same protection rules. Fields, keyboard keys outside the verified Calculator pad and warnings rule out reuse. A `withheld` marker can stay only when the corresponding text is absent. The worker checks for copies of withheld values in the app name, bundle ID and other elements before it discards those values. If a copy remains, the worker skips the cache. The worker removes device handles and private slider values. A new delivery gets a fresh screen ID and retains its capture time. A lock, app or accessibility event, handover, listener gap or changed video invalidates the screen. The worker treats `hostInspectorMonitoredEventTypeChanged:` as a possible touch and requires a new baseline. The [observations](screen-reading-protocol.md) do not distinguish automation from the user or guarantee an event for every touch. A monitor can miss changes, particularly without video.
 
 Home has no app bundle ID. A blank accessibility name qualifies only when the foreground says Home and there are no app cards. If the read starts monitoring, the first heartbeat must precede the data and the listener must report no intervening changes. The next request can wait up to 300 ms for the listener to adopt the closing list. A live, reconciled view is required before delivery. This cannot tell Home from every system overlay.
@@ -515,6 +541,9 @@ name or bundle ID is present. The system UI and widget processes excluded from t
 list can still invalidate the layout. The launch check fails if its bounded history is incomplete.
 A touch, lock, gap, unknown departure, different app or return to the starting screen still stops the row.
 The worker checks again after orientation so the listener can finish adopting the closing list.
+Layout notices received while asking the opening question precede the coordinates. The worker pins the
+layout just before submitting AX while preserving all app, lock and touch history from before launch.
+When the first scan already requires comparison, only the replacement needs the final direction check.
 If the launch animation left no proof of stillness, or a layout event arrived, one more scan before contact
 must agree on the app root, screen contents and selected buttons. Each scan must pass the app and event checks
 before a selector can see the text or save candidate points. The comparison also checks the root and contents
@@ -552,6 +581,14 @@ checks agree. While the listener awaits its first process list, its event log ca
 The worker checks that log from before the last down through the result scan, including a visit to another
 app and back. A layout event invalidates fixed points. An ordinary `run` can select the next name again on
 the new layout, but still stops on app changes.
+Even when the first process list is pending, a layout change after the last point and before the
+result scan no longer invalidates spent coordinates. A layout change during that scan still vetoes it.
+
+The AX service sends one start request. A quick read accepts the first usable dump. The result scan
+waits for identifiers on that same connection because the displayed number can occur only in an
+identifier. The service must confirm cleanup. With a 2,377 ms identifier scan and a 1,100 ms independent
+closing check, these two calls alone take 3,477 ms. Reusing the resulting map saves the next scan.
+It cannot make a fresh protected result available within a second at these device timings.
 
 The iOS 27 trace for ten taps contained one initial scan and two before each of the next nine taps.
 The previous batch selected each name separately. A changed or undated video invalidated the previous

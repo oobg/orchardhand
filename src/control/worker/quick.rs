@@ -266,6 +266,9 @@ impl<C: Connect> Worker<C> {
             watch.cut = self.touched.then_some(i);
             return Err(reason);
         }
+        if run.ground.is_some() {
+            self.button = None;
+        }
         self.follow(watched, None);
         watch.open.push_back((i, Instant::now()));
         let left = end - i - 1;

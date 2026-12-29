@@ -325,6 +325,11 @@ pub trait Device: Send + 'static {
     fn tap_frame(&self) -> TapFrame {
         TapFrame::Unsupported
     }
+    /// A local, read-only sample for delivery feedback after a sent tap.
+    /// It must expire with the listener or decoder. Never used for input.
+    fn tap_observer(&self) -> Option<TapObserver> {
+        None
+    }
     /// Ask the open input stream for a reference picture before a named tap.
     fn request_tap_frame(&mut self, _until: Instant) {}
     /// Start and latest frame of the current uninterrupted video stream.
@@ -413,6 +418,8 @@ impl Scene {
 }
 
 pub type Changes = watch::Receiver<Scene>;
+
+pub type TapObserver = Box<dyn Fn() -> Option<(TapFrame, FrontRevision)> + Send>;
 
 /// Local comparison only. A missing frame on a video device must not start a slow RPC.
 #[derive(Clone)]

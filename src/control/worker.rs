@@ -412,6 +412,9 @@ struct Observation {
 /// A reading that a caller may get if `is_sure`.
 struct Glance {
     tree: Tree,
+    // A full result can also supply the next quick read. Construct this
+    // independently, before identifier-dependent redaction loses information.
+    quick: Option<Box<Tree>>,
     front: Option<Front>,
     is_sure: bool,
     ended: Option<Instant>,
@@ -1396,6 +1399,14 @@ impl<C: Connect> Worker<C> {
                 let inspect = matches!(purpose, TreeUse::Inspect);
                 self.trust_events =
                     !matches!(purpose, TreeUse::Check(_)) && snapshot::eligible(&how);
+                // The first process answer can arrive while the listener
+                // connects. Start it before asking, not after that answer.
+                if self.trust_events
+                    && !self.handed_over
+                    && let Some(device) = &mut self.device
+                {
+                    device.resume_screen_events();
+                }
                 let began = Instant::now();
                 let reading = match (purpose, sequence_end) {
                     (TreeUse::Check(check), _) => self.read_shown(how, None, Some(check)).await,
@@ -1820,7 +1831,12 @@ impl<C: Connect> Worker<C> {
             // foreground checks and the final AX root agree.
             let revision = self.device.as_ref().and_then(Device::front_revision);
             let events = end.pending.as_mut().ok_or_else(moved)?;
-            events.update(revision.as_ref()).map_err(|_| moved())?;
+            if scanning {
+                events.update(revision.as_ref())
+            } else {
+                events.before_result(revision.as_ref())
+            }
+            .map_err(|_| moved())?;
             if revision.is_some_and(|r| {
                 r.unclear
                     || r.provisional
@@ -1829,6 +1845,11 @@ impl<C: Connect> Worker<C> {
                         .is_some_and(|f| !is_expected(f, &end.expect))
             }) {
                 return Err(moved());
+            }
+            if !scanning {
+                end.view = self
+                    .monitored()
+                    .filter(|view| is_expected(&view.front, &end.expect));
             }
         }
         Ok(())
@@ -1862,6 +1883,8 @@ impl<C: Connect> Worker<C> {
             }
         }
         self.check_sequence_end(&mut end, false)?;
+        let began = Instant::now();
+        let frame = self.calculator_frame();
         let read = self.read_watched(&how, end.view.as_ref()).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
@@ -1878,6 +1901,7 @@ impl<C: Connect> Worker<C> {
         if !read.is_sure {
             return Err(Unread::Refused(Reason::KeptChanging));
         }
+        self.remember_result(&how, &read, began, frame);
         Ok((read.tree, read.front))
     }
 
@@ -1889,6 +1913,26 @@ impl<C: Connect> Worker<C> {
         sample: Option<Sample>,
     ) -> Result<(Tree, Option<Front>), Unread> {
         if !how.is_result {
+            if !how.quick
+                && !how.is_part
+                && how.gone.is_empty()
+                && self.reader.managed
+                && self.monitored().is_some()
+            {
+                // A full screen (including run --read) still closes with
+                // an independent list. Its opening view can come from the
+                // listener, just as for the result of a fixed row.
+                self.reader.state.ax = None;
+                self.trust_events = true;
+                let began = Instant::now();
+                let frame = self.calculator_frame();
+                let first = self.read_watched(&how, None).await?;
+                if first.is_sure {
+                    self.remember_result(&how, &first, began, frame);
+                    return Ok((first.tree, first.front));
+                }
+                return self.read_shown(how, Some(first), None).await;
+            }
             if how.quick
                 && !how.is_part
                 && !how.keep_out.is_empty()
@@ -2031,9 +2075,16 @@ impl<C: Connect> Worker<C> {
         sequence: Option<&snapshot::View>,
     ) -> Result<Glance, Unread> {
         let is_open = how.keep_out.is_empty();
+        let began = Instant::now();
         let changes = self.device.as_mut().and_then(Device::changes);
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
-        let (tree, observation) = self.read_tree(how.clone(), None).await?;
+        let (raw, observation) = self.read_raw(how.clone(), None, None).await?;
+        let quick = (!how.quick && !how.is_part && how.gone.is_empty()
+            && observation.unchanged && raw.has_ids && raw.has_ended
+            && matches!(&observation.front, Some(Front::App(app)) if app == crate::elements::CALCULATOR))
+            .then(|| Box::new(Tree::new(raw.without_identifiers(), true, observation.front.as_ref())));
+        let tree = Tree::new(raw, how.quick, observation.front.as_ref());
+        self.refuse_app_list(&tree)?;
         let ended = observation.ended;
         // A single sequence result has no second scan to reconcile a
         // moving, incomplete tree, even when every app may be shown.
@@ -2047,7 +2098,12 @@ impl<C: Connect> Worker<C> {
                     && self.device.as_mut().and_then(Device::changes).is_none()
                     && !self.is_flickering()
             }
-            Some((scene, changes)) if !scene.is_still => {
+            Some((scene, changes))
+                if !scene.is_still
+                    && !(scene == Scene::default()
+                        && self.trust_events
+                        && snapshot::eligible(how)) =>
+            {
                 // Overlapping highlights can start before the last lift.
                 // Only a sequence checks the root and a fresh closing list
                 // against the same monitor that covered the row.
@@ -2071,11 +2127,30 @@ impl<C: Connect> Worker<C> {
                 {
                     return Err(Unread::Refused(Reason::ScreenMoved));
                 }
-                changes.has_changed().is_ok() && *changes.borrow() == scene
+                if scene.is_still {
+                    changes.has_changed().is_ok() && *changes.borrow() == scene
+                } else {
+                    // The stream can start while the first quick screen is
+                    // being read. Only its first settle, before the dump,
+                    // can qualify. Never excuse movement during the scan.
+                    observation.unchanged
+                        && tree.is_known_screen()
+                        && self.look_after.is_none()
+                        && self.reading_view.is_some()
+                        && self.monitored_screen() == self.reading_view
+                        && self.watched_still().is_some_and(|(now, live)| {
+                            live.same_channel(&changes)
+                                && now.changed.is_none()
+                                && now
+                                    .settled
+                                    .is_some_and(|at| at >= began && Some(at) <= self.earliest_dump)
+                        })
+                }
             }
         };
         Ok(Glance {
             tree,
+            quick,
             front: observation.front,
             is_sure,
             ended: Some(ended),
@@ -2086,7 +2161,7 @@ impl<C: Connect> Worker<C> {
     async fn read_tree(
         &mut self,
         how: Read,
-        opening: Option<(&batch::TapEvents, &Expect)>,
+        opening: Option<(&mut batch::TapEvents, &Expect)>,
     ) -> Result<(Tree, Observation), Unread> {
         let quick = how.quick;
         let (raw, observation) = self.read_raw(how, None, opening).await?;
@@ -2121,7 +2196,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: Read,
         known: Option<(Front, Instant)>,
-        opening: Option<(&batch::TapEvents, &Expect)>,
+        opening: Option<(&mut batch::TapEvents, &Expect)>,
     ) -> Result<(RawTree, Observation), Unread> {
         let is_open = how.keep_out.is_empty();
         self.keep_out = how.keep_out;
@@ -2171,30 +2246,33 @@ impl<C: Connect> Worker<C> {
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
         // Neither a matching closing answer nor a restored app can erase
         // an interruption during the opening question or the dump. Keep
-        // the row's original counters for its independent layout check.
-        let mut scan = opening.map(|(events, expect)| (events.clone(), expect));
-        let mut check_launch = |worker: &mut Self| -> Result<(), Unread> {
-            if let Some((events, expect)) = &mut scan {
-                let revision = worker.device.as_ref().and_then(Device::front_revision);
-                if let Err(reason) = worker
-                    .judge(before.clone(), expect)
-                    .and_then(|()| events.opening(revision.as_ref(), expect))
-                {
-                    worker.block_screen();
-                    return Err(Unread::Refused(reason));
-                }
+        // the row's layout counter from immediately before AX. Layout
+        // notifications during a slow opening question predate the points.
+        let check_launch = |worker: &mut Self, events: &mut batch::TapEvents, expect: &Expect| {
+            let revision = worker.device.as_ref().and_then(Device::front_revision);
+            if let Err(reason) = worker
+                .judge(before.clone(), expect)
+                .and_then(|()| events.opening(revision.as_ref(), expect))
+            {
+                worker.block_screen();
+                return Err(Unread::Refused(reason));
             }
             Ok(())
         };
-        check_launch(self)?;
+        let mut scan = if let Some((events, expect)) = opening {
+            check_launch(self, events, expect)?;
+            Some((events.clone(), expect))
+        } else {
+            None
+        };
         let monitor = self
             .monitored_screen()
             .filter(|v| !launching || v.front == before);
         let submitted = Instant::now();
-        let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
         let starting = (self.trust_events && monitor.is_none())
             .then(|| self.device.as_ref()?.front_revision())
             .flatten();
+        let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
         let result = tokio::select! {
             biased;
             () = over(self.turn.clone(), self.closing.clone()) => {
@@ -2219,8 +2297,10 @@ impl<C: Connect> Worker<C> {
                 Unread::CleanupUnconfirmed
             });
         }
-        if raw.has_ended {
-            check_launch(self)?;
+        if raw.has_ended
+            && let Some((events, expect)) = &mut scan
+        {
+            check_launch(self, events, expect)?;
         }
         // AX can start later than submission. This lower bound on arrival
         // excludes time spent waiting for the stop reply and orientation.
@@ -2230,8 +2310,11 @@ impl<C: Connect> Worker<C> {
         let watched = self.watched_still();
         let source = self.front_source();
         self.check_news()?;
-        let mut monitor = monitor
-            .or_else(|| starting.and_then(|start| self.reconciled_during_read(start, &before)));
+        let mut monitor = monitor.or_else(|| {
+            starting
+                .as_ref()
+                .and_then(|start| self.reconciled_during_read(start, &before))
+        });
         // A late arrival can invalidate the launch view. Close this scan
         // directly instead. The row still checks every intervening event.
         if launching && monitor != self.monitored_screen() {
@@ -2292,8 +2375,10 @@ impl<C: Connect> Worker<C> {
                 .map_err(Unread::Refused)?
         };
         let said = self.said_since(watched, source);
-        if raw.has_ended {
-            check_launch(self)?;
+        if raw.has_ended
+            && let Some((events, expect)) = &mut scan
+        {
+            check_launch(self, events, expect)?;
         }
         if after == Front::Locked {
             self.block_screen();
@@ -2312,6 +2397,15 @@ impl<C: Connect> Worker<C> {
         if (!is_open && after != before) || (sequence_result && root_changed) {
             return Err(moved());
         }
+        // A direct closing answer can itself supply the first process
+        // baseline. The listener publishes it on the next heartbeat.
+        if monitor.is_none()
+            && before == after
+            && let Some(start) = &starting
+        {
+            monitor = self.first_view_after_read(start, &before).await;
+            self.check_news()?;
+        }
         if let Some(old) = monitor {
             let new = self.monitored_screen().ok_or_else(moved)?;
             if old.source != new.source
@@ -2323,7 +2417,8 @@ impl<C: Connect> Worker<C> {
             }
             // A sequence result has the same coverage plus a direct
             // closing answer, even on a device with no video.
-            unchanged |= (sequence_result || needs_list) && live.as_ref() == Some(&old);
+            unchanged |= (sequence_result || needs_list) && live.as_ref().is_none_or(|v| v == &old)
+                || starting.is_some() && live.is_none();
             unchanged &= old.layout == new.layout;
             if needs_list {
                 self.reader.verify_front = false;
@@ -3272,11 +3367,16 @@ impl<C: Connect> Worker<C> {
             tx.send_replace(Some(answer));
         });
         self.checking = (!delivery_only).then(|| (asked, source, answer.clone()));
-        let compare = watched.baseline.take().map(|before| {
+        let mut compare = watched.baseline.take().map(|before| {
             let (tx, request) = oneshot::channel();
             watched.compare = Some(tx);
             (before, request)
         });
+        if after == After::Nothing
+            && let Some((before, request)) = compare.take()
+        {
+            self.follow_flash(before, request, answer.clone(), watched.down);
+        }
         let mut following = self.follow(watched, Some(answer.clone()));
         let mut report = Report::new(Outcome::Sent, None);
         if let (After::Change, Some(following)) = (after, &mut following) {
@@ -4066,8 +4166,9 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             // A picture can take longer than a scan. Never wait for it
             // after rechecking an amount or the wording of a prompt.
-            let sample =
-                aim.filter(|_| readings == 1 && act == Act::Press && after == After::Change);
+            let sample = aim.filter(|_| readings == 1 && act == Act::Press
+                && (after == After::Change || after == After::Nothing
+                    && matches!(&shown.front, Front::App(id) if id == crate::elements::CALCULATOR)));
             let opening =
                 sample.is_some() && self.device.as_mut().and_then(Device::changes).is_none();
             if let Some(point) = sample
@@ -4237,6 +4338,7 @@ impl<C: Connect> Worker<C> {
         let began = shown.began;
         let first = Glance {
             tree: shown.tree,
+            quick: None,
             front: Some(shown.front),
             is_sure: self.keep_out.is_empty(),
             ended: None,
@@ -4311,7 +4413,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         how: &Read,
         expect: &mut Option<Expect>,
-        opening: Option<&batch::TapEvents>,
+        opening: Option<&mut batch::TapEvents>,
     ) -> Result<Shown, Reason> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let starting = changes
@@ -5635,6 +5737,13 @@ impl<C: Connect> Worker<C> {
         // iOS leaves some of its own apps out of the list, so an ID is used as it is.
         app.app = self.resolve(app.app).await?;
         let expect = Expect::App(app.app.clone());
+        if app.ready
+            && self.reached.is_none()
+            && self.tracks.batch.is_some()
+            && let Some(device) = &mut self.device
+        {
+            device.resume_screen_events();
+        }
         // Whoever asked for it has often just asked this too. Where the screen is
         // watched, it must not have moved since, as it does when the phone locks.
         // Otherwise a lock in that short time is not noticed here, and the phone is

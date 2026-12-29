@@ -1636,6 +1636,28 @@ async fn a_late_launch_and_listener_finish_before_the_first_down() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn layout_before_the_first_dump_does_not_require_another_keypad_or_turn() {
+    let phone = launching_phone();
+    let control = start(&phone);
+    let opening = async {
+        for _ in 0..500 {
+            if at(&phone).questions >= 3 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        let p = at(&phone);
+        assert_eq!((p.questions, p.tree_requests), (3, 0));
+        p.heard.as_ref().unwrap().log.changed(false);
+    };
+    let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), opening);
+    let p = at(&phone);
+    assert_eq!(report.done.len(), SUM.len() + 1, "{report:?}");
+    assert_eq!((p.tree_requests, p.orientation_requests), (1, 1));
+    check_sum(&p);
+}
+
+#[tokio::test(start_paused = true)]
 async fn unsettled_launch_points_need_a_matching_preflight_and_stay_below_the_banner() {
     for case in ["animation", "layout", "moved", "top", "root", "touch"] {
         let phone = launching_phone();
@@ -1668,6 +1690,9 @@ async fn unsettled_launch_points_need_a_matching_preflight_and_stay_below_the_ba
         let p = at(&phone);
         assert_eq!(p.tree_requests, 2, "{case}: {:?}", report.stopped);
         if matches!(case, "animation" | "layout") {
+            if case == "layout" {
+                assert_eq!(p.orientation_requests, 1);
+            }
             assert_eq!(
                 report.done.len(),
                 SUM.len() + 1,
@@ -2420,6 +2445,236 @@ fn round_trip(p: &mut Phone) {
     let heard = p.heard.as_ref().unwrap();
     tell(heard, Front::App(BANK.into()));
     tell(heard, p.front.clone());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_settle_before_a_monitored_screen_dump_costs_one_scan() {
+    for moved in [false, true] {
+        let (phone, control, how) = keypad().await;
+        let control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+        let stream = Arc::new(watch::Sender::new(Scene::default()));
+        {
+            let mut p = at(&phone);
+            tree_of(&mut p).took = Duration::from_millis(150);
+            p.stream = Some(stream.clone());
+        }
+        let starts = async {
+            sleep(Duration::from_millis(50)).await;
+            stream.send_replace(Scene {
+                changed: moved.then(Instant::now),
+                settled: Some(Instant::now()),
+                ..STILL
+            });
+        };
+        let (read, ()) = tokio::join!(control.read_tree(how), starts);
+        assert_eq!(read.unwrap().app.name.as_deref(), Some("Calculator"));
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, if moved { 2 } else { 1 });
+        assert_eq!(p.questions, 1);
+        assert!(p.downs.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_managed_full_read_supplies_the_next_run_or_fixed_row() {
+    for case in ["run", "row", "changed at arm"] {
+        let (phone, control, how) = keypad().await;
+        let control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+        {
+            let mut p = at(&phone);
+            write_display(&mut p);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+            p.flickers = true;
+        }
+        let result = control
+            .read_tree(Read {
+                quick: false,
+                ..how.clone()
+            })
+            .await
+            .unwrap();
+        result.told.set();
+        if case == "changed at arm" {
+            at(&phone).during_orientation = Some(|p| p.tap_frame = Some(|_| video_picture(255)));
+        }
+        let began = Instant::now();
+        let report = if case == "run" {
+            control
+                .batch(Batch {
+                    expect: Some(expect()),
+                    steps: vec![steps().remove(0)],
+                    keep_out: how.keep_out,
+                    ..Batch::default()
+                })
+                .await
+        } else {
+            sequence(&control, how, true).await
+        };
+        let p = at(&phone);
+        assert_eq!(
+            (p.tree_requests, p.questions, p.orientation_requests),
+            (1, 1, 1),
+            "{case}: {report:?}"
+        );
+        if case == "changed at arm" {
+            assert!(report.stopped.is_some() && p.downs.is_empty());
+        } else {
+            assert!(report.stopped.is_none(), "{report:?}");
+            assert!(p.times[0] - began < Duration::from_millis(100));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivered_result_can_supply_a_quick_screen_and_one_clear() {
+    for case in ["direct", "screen", "changed", "undelivered", "gap"] {
+        let (phone, control, mut tap) = clear_key().await;
+        tap.how.reader = "cli".into();
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+        }
+        let report = sequence(&control, tap.how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+        {
+            let mut p = at(&phone);
+            let clear = tree_of(&mut p).elements.pop().unwrap();
+            write_display(&mut p);
+            let tree = tree_of(&mut p);
+            tree.elements.last_mut().unwrap().frame = Some([10., 20., 200., 50.]);
+            tree.elements.push(clear);
+            p.flickers = true;
+        }
+        let result = control
+            .read_tree(Read {
+                quick: false,
+                is_result: true,
+                ..tap.how.clone()
+            })
+            .await
+            .unwrap();
+        assert!(
+            result
+                .elements
+                .iter()
+                .any(|e| e.identifier.as_deref() == Some("StandardInputView;value:6912"))
+        );
+        if case != "undelivered" {
+            result.told.set();
+        }
+        match case {
+            "screen" => {
+                let quick = control.read_tree(tap.how.clone()).await.unwrap();
+                assert!(quick.elements.iter().all(|e| e.identifier.is_none()));
+                quick.told.set();
+            }
+            "changed" => at(&phone).tap_frame = Some(|_| video_picture(255)),
+            "gap" => at(&phone).tap_frame = Some(|_| TapFrame::Missing),
+            _ => {}
+        }
+        tap.wait = Wait::Sent;
+        let began = Instant::now();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{case}: {report:?}");
+        let p = at(&phone);
+        if matches!(case, "direct" | "screen") {
+            assert_eq!(
+                (p.tree_requests, p.questions, p.orientation_requests),
+                (2, 1, 2 + usize::from(case == "screen")),
+                "{case}"
+            );
+            assert!(p.times.last().unwrap().duration_since(began) < Duration::from_millis(100));
+        } else {
+            assert!(p.tree_requests > 2, "{case}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sent_clear_compares_the_flash_without_holding_the_next_command() {
+    for case in ["restored", "different", "touch", "gap"] {
+        let (phone, control, mut tap) = clear_key().await;
+        tap.wait = Wait::Sent;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+            p.moves.push((Event::Up, 107, 300));
+            p.after_touches = Some((
+                1,
+                match case {
+                    "touch" => interruptions()[0],
+                    "different" => |p| p.tap_frame = Some(|_| video_picture(255)),
+                    "gap" => |p| p.tap_frame = Some(|_| TapFrame::Missing),
+                    _ => |p| {
+                        p.tap_frame = Some(|p| {
+                            video_picture(if p.times[0].elapsed() < Duration::from_millis(300) {
+                                255
+                            } else {
+                                0
+                            })
+                        })
+                    },
+                },
+            ));
+        }
+        let mut events = control.events();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+        assert!(at(&phone).times[1].elapsed() < Duration::from_millis(100));
+        sleep(Duration::from_secs(1)).await;
+        let state = if case == "restored" {
+            State::NoChange
+        } else {
+            State::Seen
+        };
+        assert_eq!(
+            states(&told(&mut events).await, report.input),
+            [State::Queued, State::Sent, state],
+            "{case}"
+        );
+        assert_eq!(at(&phone).captures, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_layout_notification_can_precede_but_not_interrupt_the_result() {
+    for during in [false, true] {
+        let (phone, control, how) = pending_keypad().await;
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        {
+            let mut p = at(&phone);
+            write_display(&mut p);
+            p.heard.as_ref().unwrap().log.changed(false);
+            if during {
+                p.during_tree = Some(|p| p.heard.as_ref().unwrap().log.changed(false));
+            }
+        }
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                ..how
+            })
+            .await;
+        if during {
+            assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+        } else {
+            assert_eq!(
+                result
+                    .unwrap()
+                    .elements
+                    .last()
+                    .unwrap()
+                    .identifier
+                    .as_deref(),
+                Some("StandardInputView;value:6912")
+            );
+        }
+        assert_eq!(at(&phone).tree_requests, 2);
+    }
 }
 
 #[tokio::test(start_paused = true)]

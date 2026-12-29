@@ -26,6 +26,7 @@ pub(super) struct Snapshot {
     keep_out: Vec<String>,
     began: Instant,
     video: Option<(Scene, Changes)>,
+    frame: Option<seen::FrameMark>,
     pub(super) tree: Tree,
 }
 
@@ -92,17 +93,55 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
+    pub(super) fn remember_result(
+        &mut self,
+        how: &Read,
+        read: &Glance,
+        began: Instant,
+        frame: Option<seen::FrameMark>,
+    ) {
+        let Some(quick) = &read.quick else { return };
+        if !read.tree.is_known_screen()
+            || public_copy(&read.tree).is_none()
+            || read.tree.app != quick.app
+            || read.tree.elements.len() != quick.elements.len()
+            || read
+                .tree
+                .elements
+                .iter()
+                .zip(&quick.elements)
+                .any(|(full, short)| {
+                    full.kind != short.kind
+                        || full.name != short.name
+                        || short.value.is_some() && full.value != short.value
+                })
+        {
+            return;
+        }
+        let key = Read {
+            quick: true,
+            is_result: false,
+            ..how.clone()
+        };
+        let view = self.reading_view.clone();
+        if let Some(mut snapshot) = self.remember_map(&key, quick, view, began, frame) {
+            // Never authorize a tap with a result the caller did not receive.
+            snapshot.tree.told = read.tree.told.clone();
+            self.reader.state.ax = Some(snapshot);
+        }
+    }
+
     /// The listener can finish its first process list while AX is reading.
     /// Require a heartbeat before the dump and an uninterrupted generation
     /// from submission through reconciliation, with the same foreground.
     pub(super) fn reconciled_during_read(
         &mut self,
-        start: crate::control::FrontRevision,
+        start: &crate::control::FrontRevision,
         before: &Front,
     ) -> Option<View> {
         // Only a first publication can qualify. A previous baseline lost
         // to a touch, switch or gap needs fresh evidence after that event.
-        if !matches!(before, Front::App(_))
+        if !matches!(before, Front::App(_) | Front::Home)
             || start.screen.is_some()
             || start.last.is_some()
             || start.gaps != 0
@@ -115,9 +154,34 @@ impl<C: Connect> Worker<C> {
         if now.first_beat?.0 > self.earliest_dump? {
             return None;
         }
-        self.monitored().filter(|view| {
-            view.front == *before && view.source == start.source && view.layout == start.changes
+        self.monitored_screen().filter(|view| {
+            view.front == *before
+                && view.source == start.source
+                && view.layout == start.changes
+                && view.app_changes == start.app_changes
         })
+    }
+
+    pub(super) async fn first_view_after_read(
+        &mut self,
+        start: &crate::control::FrontRevision,
+        before: &Front,
+    ) -> Option<View> {
+        let now = self.device.as_ref()?.front_revision()?;
+        if now.first_beat?.0 > self.earliest_dump?
+            || now.source != start.source
+            || now.changes != start.changes
+            || now.gaps != 0
+            || start.last.is_some()
+        {
+            return None;
+        }
+        if now.last.is_none()
+            && let Some(mut fronts) = self.device.as_mut()?.fronts()
+        {
+            let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
+        }
+        self.reconciled_during_read(start, before)
     }
 
     /// The first text read starts the listener itself. Its first heartbeat
@@ -153,15 +217,28 @@ impl<C: Connect> Worker<C> {
         view: Option<View>,
         began: Instant,
     ) -> Option<Snapshot> {
+        self.remember_map(how, tree, view, began, None)
+    }
+
+    fn remember_map(
+        &mut self,
+        how: &Read,
+        tree: &Tree,
+        view: Option<View>,
+        began: Instant,
+        frame: Option<seen::FrameMark>,
+    ) -> Option<Snapshot> {
         let view = match view {
             Some(view) if self.monitored_screen().as_ref() == Some(&view) => view,
             None if tree.front == Some(Front::Home) => self.initial_home()?,
             _ => return None,
         };
-        if !eligible(how)
-            || tree.front.as_ref() != Some(&view.front)
-            || !tree.is_known_screen()
-            || self.is_flickering()
+        if !eligible(how) || tree.front.as_ref() != Some(&view.front) || !tree.is_known_screen() {
+            return None;
+        }
+        let frame = frame.filter(|_| tree.screen.orientation == Some(Orientation::Portrait));
+        if frame.is_some() && self.calculator_frame() != frame
+            || frame.is_none() && self.is_flickering()
         {
             return None;
         }
@@ -182,16 +259,25 @@ impl<C: Connect> Worker<C> {
             keep_out: how.keep_out.clone(),
             began,
             video,
+            frame,
             tree: public_copy(tree)?,
         })
     }
 
     fn view_is_current(&mut self, cached: &Snapshot) -> bool {
-        if self.look_after.is_some() || self.is_flickering() {
+        if self.look_after.is_some() || self.monitored_screen().as_ref() != Some(&cached.view) {
             return false;
         }
-        let now = self.monitored_screen();
-        now.as_ref() == Some(&cached.view) && self.same_video(Some(cached.began), &cached.video)
+        // Before the first contact an uninterrupted decoder and identical
+        // app pixels can cover a pulsing status bar or a pending sender
+        // report. Across inputs always require the original dated span.
+        if cached.frame.is_some() && self.last_input.is_none_or(|at| at < cached.began) {
+            return cached.began.elapsed() <= self.limits.seen
+                && self.calculator_frame() == cached.frame
+                && self.same_video(None, &cached.video)
+                && self.monitored_screen().as_ref() == Some(&cached.view);
+        }
+        !self.is_flickering() && self.same_video(Some(cached.began), &cached.video)
     }
 
     /// A fresh selection needs an unchanged scene through permission.
@@ -250,12 +336,21 @@ impl<C: Connect> Worker<C> {
         }
         let mut shown = self
             .fit_to_tap(
-                (cached.tree, Some(cached.view.front), None),
-                (cached.began, cached.video.map(|(_, changes)| changes)),
+                (cached.tree.clone(), Some(cached.view.front.clone()), None),
+                (
+                    cached.began,
+                    cached.video.as_ref().map(|(_, changes)| changes.clone()),
+                ),
                 expect,
             )
             .ok()?;
         shown.monitored = true;
+        // Revalidate the delivered map through permission and the actual
+        // first down. Subsequent points belong to the preflighted row.
+        self.button = Some(Button {
+            screen: cached,
+            id: None,
+        });
         Some(shown)
     }
 
@@ -272,7 +367,17 @@ impl<C: Connect> Worker<C> {
         // complete Calculator pad can change keys between consecutive taps.
         let tree = &button.screen.tree;
         let picked = choose(pick, tree, None).ok()?;
-        if !reusable(tree, &picked) {
+        // Clear may silently become All Clear after a contact. It can
+        // consume a delivered map once, never a previous tap's candidate.
+        let clear = button.id.is_none()
+            && button.screen.delivered()
+            && button.screen.began.elapsed() <= self.limits.seen
+            && crate::elements::can_clear_once(tree, &picked)
+            && !tree
+                .elements
+                .iter()
+                .any(|e| !e.withheld.is_empty() || e.value_status == tree::ValueStatus::Withheld);
+        if !clear && !reusable(tree, &picked) {
             return None;
         }
         if let Some(previous) = &button.id
@@ -330,9 +435,10 @@ impl<C: Connect> Worker<C> {
         }
         let began = Instant::now();
         let view = self.monitored_screen();
+        let frame = self.calculator_frame();
         let (tree, front) = self.read_shown(fresh, None, None).await?;
         let view = view.or_else(|| self.reading_view.take());
-        self.reader.state.ax = self.remember_view(&key, &tree, view, began);
+        self.reader.state.ax = self.remember_map(&key, &tree, view, began, frame);
         Ok((tree, front))
     }
 }
@@ -515,15 +621,19 @@ async fn an_initial_app_list_can_finish_during_the_first_dump() {
     worker.device = Some(device);
     sleep(Duration::from_millis(500)).await;
     worker.earliest_dump = Some(on - Duration::from_millis(1));
-    assert!(worker.reconciled_during_read(start.clone(), &app).is_none());
+    assert!(worker.reconciled_during_read(&start, &app).is_none());
     worker.earliest_dump = Some(Instant::now());
-    assert!(worker.reconciled_during_read(start.clone(), &app).is_some());
+    assert!(worker.reconciled_during_read(&start, &app).is_some());
     let mut changed = start.clone();
     changed.changes += 1;
-    assert!(worker.reconciled_during_read(changed, &app).is_none());
+    assert!(worker.reconciled_during_read(&changed, &app).is_none());
     let mut lost = start.clone();
     lost.last = Some(Arc::new(app.clone()));
-    assert!(worker.reconciled_during_read(lost, &app).is_none());
-    assert!(worker.reconciled_during_read(start, &Front::Home).is_none());
+    assert!(worker.reconciled_during_read(&lost, &app).is_none());
+    assert!(
+        worker
+            .reconciled_during_read(&start, &Front::Home)
+            .is_none()
+    );
     worker.device.as_mut().unwrap().release().await;
 }
