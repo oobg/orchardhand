@@ -1365,6 +1365,101 @@ mod touch_boundaries {
         replace_after_read(true).await;
     }
 
+    async fn pick_after_video_settles(missing: bool) {
+        use crate::{
+            control::{TapRead, tree::Read},
+            elements::{Lists, Wanted, with_hint},
+        };
+        use std::sync::atomic::AtomicBool;
+
+        for replace in [false, true] {
+            let phone = Fake::default();
+            let control = connected(&phone).await;
+            let mut menu = elements(true);
+            menu.elements.truncate(1);
+            menu.elements[0].name = Some("Recipes".into());
+            phone.shows(menu.clone());
+            let how = Read {
+                reader: "agent".into(),
+                quick: true,
+                ..Read::default()
+            };
+            let tree = control.inspect_tree(how.clone()).await.unwrap();
+            let mut lists = Lists::default();
+            let list = lists.add(&tree, "").unwrap();
+            tree.told.set();
+            let (named, _, layout) = lists.resolve(&list.screen, 1).unwrap();
+            assert_eq!(named.name, "Recipes");
+            let tap = TapRead {
+                how,
+                seen: named.screen.clone(),
+                expect: Some(Expect::App(TARGET.into())),
+                press: Press::Once,
+                wait: Wait::Sent,
+            };
+
+            // No still video for the first scan. Arming makes it available
+            // for the next one, which still says Recipes.
+            if missing {
+                phone.hide_changes();
+            } else {
+                phone.state().screen.send_replace(Scene::default());
+            }
+            let reread = Arc::new(AtomicBool::new(false));
+            let read = reread.clone();
+            let device = phone.clone();
+            phone.before_input(move || {
+                device.state().without_changes = false;
+                device.stops_moving();
+                device.after_reading(move || read.store(true, Ordering::SeqCst));
+            });
+            // The last permission check runs after selection, before down.
+            let device = phone.clone();
+            menu.elements[0].name = Some("Delete".into());
+            let guarded = control.asking_first(move || {
+                assert!(reread.load(Ordering::SeqCst));
+                if replace {
+                    device.shows(menu.clone());
+                    device.stops_moving();
+                }
+                Ok(())
+            });
+            let (key, lookup, _) = with_hint(Wanted::Named(named));
+            let report = guarded
+                .tap_with_hint(tap, key, Some(layout), move |tree, hint| {
+                    lookup.choose(tree, hint)
+                })
+                .await;
+            if replace {
+                assert_eq!(
+                    phone.state().tree.as_ref().unwrap().elements[0]
+                        .name
+                        .as_deref(),
+                    Some("Delete")
+                );
+                assert_eq!(touches(&phone), (0, 0), "missing: {missing}");
+                assert_eq!(
+                    (report.outcome, report.reason),
+                    (Outcome::NotSent, Some(Reason::Interrupted))
+                );
+            } else {
+                assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+                assert_eq!(touches(&phone), (1, 1));
+            }
+            assert!(control.close().await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_starts_while_arming() {
+        pick_after_video_settles(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_numbered_tap_watches_video_that_stops_moving_while_arming() {
+        pick_after_video_settles(false).await;
+    }
+
     async fn permit_deadline(expire: Option<usize>) {
         let phone = Fake::default();
         let control = connected(&phone).await;

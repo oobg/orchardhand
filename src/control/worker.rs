@@ -3684,7 +3684,7 @@ impl<C: Connect> Worker<C> {
                 } else {
                     None
                 },
-                video: device.changes().filter(|rx| rx.borrow().is_still),
+                video: None,
             });
         }
         let mut shown = self.read_to_tap(&how, &mut expect).await?;
@@ -3998,6 +3998,13 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Shown, Reason> {
         let changes = self.device.as_mut().and_then(Device::changes);
         let changes = changes.filter(|changes| changes.borrow().is_still);
+        // Arming can start the stream or let it settle. Keep the first
+        // still reading's receiver through every later scan and finger down.
+        if let Some(watch) = &mut self.choice_watch
+            && watch.video.is_none()
+        {
+            watch.video.clone_from(&changes);
+        }
         let began = Instant::now();
         let read = self
             .read_tree(how.clone(), opening.zip(expect.as_ref()))
