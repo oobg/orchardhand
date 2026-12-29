@@ -257,8 +257,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         tapped: Option<&Tapped>,
     ) -> Result<Option<RawTree>, Reason> {
-        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
-        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(false);
+        let reading = self.start_reading(false)?;
         let tree = self.wait_for_tree(reading).await?;
         if let (Some(tapped), Some(tree)) = (tapped, &tree)
             && let Err(reason) = tapped.check(tree)
@@ -712,13 +711,6 @@ impl<C: Connect> Worker<C> {
             }
             self.hold(NOTICE).await?;
         }
-    }
-
-    /// The kind and the value come early, the identifiers later. With `quick`, nobody waits
-    /// for those.
-    fn start_reading(&mut self, quick: bool) -> Result<TreeReading, Reason> {
-        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
-        Ok(self.device.as_mut().ok_or_else(lost)?.read_tree(quick))
     }
 
     /// Reads again while the phone gives an empty screen.

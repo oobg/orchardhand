@@ -245,8 +245,11 @@ screen 1f0c22ab-1 | app "Notes" | 390x844 pt | orientation=? | complete | 2 elem
 - The rules for protected apps and for the app switcher are the same as for pictures. Of a screen that keeps moving, text
   has what two readings in a row had in common.
 - On a monitored connection, repeating a quick read can return the same complete screen with a new screen number
-  and the original capture time. There is no age limit while the monitor stays healthy and the screen stays unchanged.
-  Fields, keyboard keys, changes reported by the phone and gaps in monitoring rule out reuse.
+  and the original capture time. Read-only searches and waits can use this same map. Each agent has its own
+  screen numbers, and reuse requires the same reader and protection rules. Reusing the map makes no
+  new request for the process list. If a search or wait needs a new map, it checks the foreground
+  again after the reading. Fields, keyboard keys, changes reported by the phone and gaps in monitoring
+  rule out reuse.
   A repeated screen can include `withheld` markers. The hidden text stays out of memory used for repeats.
   Use `--ids` for a new reading with a direct foreground check.
 - **Quick reads and single taps by name trust the live app monitor by default.** The first connection, a reconnect,
@@ -1249,7 +1252,20 @@ refuses it on cellular data.
 - It ends after 30 minutes without a command, or with `ohand stop`. `ohand events` and `ohand state` do not keep it
   running. When the connection is lost for good, it ends sooner, and the next command connects again.
 - Nothing starts it when the computer starts.
-- It remembers the last picture. A new process starts without one.
+- One reader handles screen text and images for commands and MCP tools. It keeps the latest eligible map,
+  picture and capture information in memory. It keeps picture bytes only after the app and permission
+  checks pass. A new process starts without them. Asking for a picture still takes a new one, and
+  a background update never counts as your having looked.
+- With a live app monitor, a change of app or the end of input can trigger one quick text update after
+  the screen settles and the monitor confirms the foreground app. A different AX app name on an
+  unchanged monitor blocks the reading. While idle, the reader checks for missed changes every
+  two minutes. These updates take no screenshots and yield immediately to incoming commands.
+- During a batch, repeated taps or typing, automatic updates wait. Checks needed for the requested
+  action still run, including checks for a local touch, app changes, a locked screen and protected apps.
+  The [notification area limits](#tap-by-name) still apply. Automatic reads stop on a lock, in a
+  protected app, during a vault login or when the owner takes control. If the process list shows a lock
+  or a protected app, updates stay off until the foreground changes. A heartbeat from the previous
+  app cannot restart them.
 - Commands wait for each other. After 3 seconds, one that waits says why, for example that the iPhone has to be unlocked.
   After 60 seconds it is given up with `busy`, and nothing was sent. `ohand key lock` goes on waiting.
 - Ctrl-C on a command stops its input and lifts the finger. The result is `unknown` then. While the command still

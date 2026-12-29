@@ -21,8 +21,8 @@ use super::{
     Fault, Field, Fingers, Front, Fronts, Gate, Gesture, Go, Halt, Input, Job, Key, KeyPress,
     KnownApps, Launch, Limits, Link, Listing, Look, MAX_FINGERS, MOST_SCREENS, Method, Moves,
     Outcome, Permit, Pick, Power, Powering, Press, Reason, Report, SCREENS_KEPT, Scene, Scroll,
-    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading, Turn,
-    Type, Typed, Wait,
+    Scrolled, Shot, ShotId, Swipe, Tap, TapRead, Target, Ticket, Touch, Tracks, TreeReading,
+    TreeUse, Turn, Type, Typed, Wait,
     event::{Evidence, Hub, Kind as EventKind, State, Track},
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
@@ -233,6 +233,7 @@ mod checking;
 mod password;
 mod practice;
 mod quick;
+mod reader;
 mod rotation;
 mod row;
 mod slide;
@@ -240,22 +241,9 @@ mod snapshot;
 mod told;
 mod typing;
 
+pub(super) use reader::Images;
+use reader::Reader;
 use told::Guard;
-
-/// A reading that goes on while the worker does other things.
-struct Pending {
-    number: u64,
-    front: Front,
-    began: Instant,
-    asked_at: SystemTime,
-    task: JoinHandle<Result<RawScreen, Fault>>,
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
 
 /// A question about the app in front that goes on while touches go out. When
 /// nobody waits any more it still runs to its end, because cutting it off costs
@@ -522,16 +510,11 @@ pub(super) struct Worker<C: Connect> {
     versions_tried: Option<Instant>,
     practice: practice::Practice,
 
-    /// Counts readings. A mark or ticket from another reading is never accepted.
-    readings: u64,
+    reader: Box<Reader>,
     direct_answers: std::sync::Weak<super::FrontLog>,
-    latest: Option<Screen>,
-    pending: Option<Pending>,
     /// The names of the last screens that callers got, what was in front and what they
     /// said.
     screens: VecDeque<Known>,
-    sample: Option<Sample>,
-    snapshot: Option<snapshot::Snapshot>,
     opened: Option<snapshot::Opening>,
     reading_view: Option<snapshot::View>,
     earliest_dump: Option<Instant>,
@@ -552,9 +535,6 @@ pub(super) struct Worker<C: Connect> {
     last_button: Option<(String, Front, tree::Place)>,
     /// The app on the screen the caller read last.
     last_app: Option<String>,
-    captures: u64,
-    /// The newest capture and when it was asked for.
-    shot: Option<rotation::Picture>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
     /// Whether Caps Lock changes the keyboard of this iPhone. `None` until it was
@@ -696,18 +676,12 @@ impl<C: Connect> Worker<C> {
             versions_at: None,
             versions_tried: None,
             practice: practice::Practice::default(),
-            readings: 0,
-            captures: 0,
-            shot: None,
+            reader: Box::default(),
             unreadable: false,
             caps_switches: None,
             careful: false,
             direct_answers: Default::default(),
-            latest: None,
-            pending: None,
             screens: VecDeque::new(),
-            sample: None,
-            snapshot: None,
             opened: None,
             reading_view: None,
             earliest_dump: None,
@@ -804,6 +778,7 @@ impl<C: Connect> Worker<C> {
             // Before anything that waits, which may have been asked for later.
             while let Ok(tx) = rests.try_recv() {
                 self.handed_over = true;
+                self.reader.stop();
                 let _ = tx.send(self.release().await);
             }
             if self.needs_another() {
@@ -833,11 +808,13 @@ impl<C: Connect> Worker<C> {
             if !self.shows && self.armed_at.is_none() {
                 observed = None;
             }
+            let refresh = self.reader_wake();
             tokio::select! {
                 biased;
                 () = closed(self.closing.clone()) => return,
                 Some(tx) = rests.recv() => {
                     self.handed_over = true;
+                    self.reader.stop();
                     let _ = tx.send(self.release().await);
                 }
                 job = jobs.recv() => {
@@ -847,6 +824,11 @@ impl<C: Connect> Worker<C> {
                 // Somebody begins or stops watching, which may be due earlier.
                 () = heard_of(&mut wanted) => {}
                 at = Box::pin(self.observe_turn(observed)) => observed = Some(at),
+                due = refresh => {
+                    if due {
+                        Box::pin(self.refresh_screen(jobs, rests)).await;
+                    }
+                }
                 () = sleep_until(wake) => {
                     if !Box::pin(self.maintain(jobs, rests)).await {
                         return;
@@ -949,8 +931,12 @@ impl<C: Connect> Worker<C> {
         {
             if self.film.as_ref().is_some_and(Film::is_wanted) {
                 Box::pin(self.show()).await;
-            } else {
-                self.release().await;
+            } else if self.release().await
+                && self.reader.is_following()
+                && !self.handed_over
+                && let Some(device) = &mut self.device
+            {
+                device.resume_screen_events();
             }
             return true;
         }
@@ -1001,7 +987,7 @@ impl<C: Connect> Worker<C> {
                     Some(tx) = rests.recv() => {
                         self.handed_over = true;
                         // Nothing is connected any more, and so no keyboard either.
-                        (self.has_keyboard, self.shot) = (false, None);
+                        (self.has_keyboard, self.reader.state.image) = (false, None);
                         let limit = self.limits.call;
                         let _ = tx.send(rest(&mut self.armed_at, &mut self.shows, &mut self.device, limit).await);
                     }
@@ -1045,8 +1031,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn forget_screen(&mut self) {
-        self.sample = None;
-        self.snapshot = None;
+        self.reader.forget();
         self.opened = None;
         self.reading_view = None;
         self.earliest_dump = None;
@@ -1056,9 +1041,6 @@ impl<C: Connect> Worker<C> {
         self.prepared_view = None;
         self.last_button = None;
         self.practice = practice::Practice::default();
-        self.latest = None;
-        self.shot = None;
-        self.pending = None;
         self.last_app = None;
         self.front = None;
         self.checking = None;
@@ -1171,7 +1153,7 @@ impl<C: Connect> Worker<C> {
     fn unplugged(&mut self) {
         self.caps_up = None;
         if std::mem::take(&mut self.has_keyboard) {
-            self.shot = None;
+            self.reader.state.image = None;
         }
     }
 
@@ -1204,6 +1186,7 @@ impl<C: Connect> Worker<C> {
                         self.tell_lost("the connection to the iPhone was lost");
                     }
                 }
+                self.reader.forget();
                 self.device = None;
                 (self.armed_at, self.shows) = (None, false);
                 self.unplugged();
@@ -1232,6 +1215,13 @@ impl<C: Connect> Worker<C> {
     async fn work(&mut self, job: Job) {
         let released = self.released.clone();
         let mut released = released.lock().await;
+        let input = job.ask.is_input();
+        self.reader.managed = job.refresh.is_some();
+        let mut read_screen = false;
+        let private = matches!(
+            job.ask,
+            Ask::Password(..) | Ask::PasswordField(..) | Ask::CheckPasswordField(..)
+        );
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
@@ -1267,7 +1257,7 @@ impl<C: Connect> Worker<C> {
             // Refused later if this does not work.
             self.lift_held().await;
         }
-        let sample = self.sample.take();
+        let sample = self.reader.sample.take();
         let sequence_end = self.sequence_end.take();
         self.prepared_view = None;
         self.pending_tap = None;
@@ -1278,31 +1268,51 @@ impl<C: Connect> Worker<C> {
         }
         if !matches!(
             job.ask,
-            Ask::Tree(_, None, _)
+            Ask::Tree(_, TreeUse::Screen | TreeUse::Inspect, _)
+                | Ask::Capture(..)
                 | Ask::Front(_)
                 | Ask::TapRead(..)
                 | Ask::TapRow(..)
                 | Ask::Batch(..)
         ) {
-            self.snapshot = None;
+            self.reader.state.ax = None;
         }
         match job.ask {
             Ask::Front(tx) => {
                 self.told = None;
                 let front = if self.news().is_some_and(|h| h.front == Front::Locked) {
                     self.button = None;
-                    self.snapshot = None;
+                    self.reader.state.ax = None;
                     Ok(Front::Locked)
-                } else if let Some(view) = self.monitored_screen() {
+                } else if !self.reader.checking_picture()
+                    && !self.reader.verify_front
+                    && let Some(view) = self.monitored_screen()
+                {
                     Ok(view.front)
                 } else {
-                    self.snapshot = None;
+                    self.reader.state.ax = None;
                     self.button = None;
                     let asked = Instant::now();
                     let front = self.ask_now(None).await;
                     self.told = front.as_ref().ok().map(|front| (front.clone(), asked));
                     front
                 };
+                if let Some(scope) = &job.refresh {
+                    let allowed = match (&front, (scope.rules)()) {
+                        (Ok(Front::Home), Some(_)) => true,
+                        (Ok(Front::App(id)), Some(ids)) => {
+                            !ids.iter().any(|blocked| blocked.eq_ignore_ascii_case(id))
+                        }
+                        _ => false,
+                    };
+                    if !allowed {
+                        if matches!(front, Ok(Front::Locked | Front::App(_))) {
+                            self.block_screen();
+                        } else {
+                            self.discard_screen();
+                        }
+                    }
+                }
                 let _ = tx.send(front.map_err(|e| self.why(Reason::Phone(e))));
             }
             Ask::FrontAndPower(tx) => {
@@ -1327,17 +1337,23 @@ impl<C: Connect> Worker<C> {
                 let look = self.look(ticket, wait).await.map_err(|e| self.why(e));
                 let _ = tx.send(look);
             }
-            Ask::Tree(how, check, tx) => {
-                self.trust_events = check.is_none() && snapshot::eligible(&how);
+            Ask::Tree(how, purpose, tx) => {
                 let read = how.clone();
+                let inspect = matches!(purpose, TreeUse::Inspect);
+                self.trust_events =
+                    !matches!(purpose, TreeUse::Check(_)) && snapshot::eligible(&how);
                 let began = Instant::now();
-                let reading = match (check, sequence_end) {
-                    (Some(check), _) => self.read_shown(how, None, Some(check)).await,
-                    (None, Some(end)) if how.is_result && !how.quick && !how.is_part => {
+                let reading = match (purpose, sequence_end) {
+                    (TreeUse::Check(check), _) => self.read_shown(how, None, Some(check)).await,
+                    (TreeUse::Inspect, _) if !how.is_result => self.read_view(how, true).await,
+                    (TreeUse::Screen, Some(end)) if how.is_result && !how.quick && !how.is_part => {
                         self.read_sequence_result(how, end).await
                     }
                     _ => self.read(how, sample).await,
                 };
+                if inspect && let Some(snapshot) = &mut self.reader.state.ax {
+                    snapshot.refreshed = true;
+                }
                 let tree = reading.map_err(|unread| match unread {
                     Unread::Refused(reason) => Unread::Refused(self.why(reason)),
                     unread => unread,
@@ -1353,6 +1369,7 @@ impl<C: Connect> Worker<C> {
                     self.keep(&tree, front, &read, began);
                     tree
                 });
+                read_screen = tree.as_ref().is_ok_and(Tree::has_ended);
                 let _ = tx.send(tree);
             }
             Ask::Capture(front, tx) => {
@@ -1362,6 +1379,7 @@ impl<C: Connect> Worker<C> {
                     (Ok(()), None) => self.capture(self.limits.capture).await,
                 };
                 let image = image.map_err(|e| self.why(e));
+                read_screen = image.is_ok();
                 let _ = tx.send(image);
             }
             Ask::Open(app, tx) => {
@@ -1386,7 +1404,7 @@ impl<C: Connect> Worker<C> {
                     && r.reason.is_none() && r.front_changed != Some(true) && !self.protected_seen)
                 {
                     self.button = None;
-                    self.snapshot = None;
+                    self.reader.state.ax = None;
                 }
                 self.finish(result, tx).await;
             }
@@ -1408,7 +1426,7 @@ impl<C: Connect> Worker<C> {
                 self.trust_events = snapshot::eligible(&row.how)
                     && matches!(&row.expect, Some(Expect::App(app)) if app == crate::elements::CALCULATOR);
                 Box::pin(self.tap_row(row, pick, tx)).await;
-                self.snapshot = None;
+                self.reader.state.ax = None;
             }
             Ask::SwipeRead(swipe, may_start, tx) => {
                 let result = self.swipe_read(swipe, may_start).await;
@@ -1477,7 +1495,7 @@ impl<C: Connect> Worker<C> {
                 self.tracks = tracks;
                 Box::pin(self.batch(batch, sequence, tx)).await;
                 self.button = None;
-                self.snapshot = None;
+                self.reader.state.ax = None;
             }
             Ask::CheckBatch(batch, looks, tx) => {
                 self.reached = Some(false);
@@ -1485,6 +1503,16 @@ impl<C: Connect> Worker<C> {
                 self.reached = None;
                 let _ = tx.send(report);
             }
+        }
+        // This is the only point where a burst can schedule a refresh.
+        // A batch calls start_input repeatedly, but leaves work only once.
+        if self.protected_seen {
+            self.block_screen();
+        }
+        if private {
+            self.reader.stop();
+        } else if read_screen || input && self.touched {
+            self.follow_screen(job.refresh, input);
         }
         let turn = self.turn.take();
         if self.touched || was_unsure && self.look_after.is_none() {
@@ -1527,7 +1555,7 @@ impl<C: Connect> Worker<C> {
     }
 
     fn invalidate_input(&mut self, at: Instant) {
-        self.snapshot = None;
+        self.reader.state.ax = None;
         self.opened = None;
         self.last_button = None;
         self.told = None;
@@ -1535,7 +1563,7 @@ impl<C: Connect> Worker<C> {
         self.answered = None;
         self.checking = None;
         self.input_at = Some(at);
-        self.shot = None;
+        self.reader.state.image = None;
         for known in &mut self.screens {
             known.is_used = true;
         }
@@ -1551,7 +1579,13 @@ impl<C: Connect> Worker<C> {
 
     /// Only the newest capture can still show what is on screen.
     fn name(&mut self, seen: Option<ShotId>) {
-        self.named = self.shot.filter(|shot| Some(shot.id) == seen);
+        self.named = self
+            .reader
+            .state
+            .image
+            .as_ref()
+            .filter(|image| Some(image.picture.id) == seen)
+            .map(|image| image.picture);
     }
 
     async fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
@@ -1609,8 +1643,8 @@ impl<C: Connect> Worker<C> {
 
     fn distrust(&mut self) {
         self.practice = practice::Practice::default();
-        self.look_after = Some(self.readings);
-        self.shot = None;
+        self.look_after = Some(self.reader.readings);
+        self.reader.state.image = None;
         self.outdate_screens();
     }
 
@@ -1798,7 +1832,7 @@ impl<C: Connect> Worker<C> {
             {
                 // A freshly read screen can match the last one already given to
                 // this reader. Never substitute the old tree or its foreground.
-                self.snapshot = None;
+                self.reader.state.ax = None;
                 let began = Instant::now();
                 let first = self.read_watched(&how).await?;
                 let same = sample.is_some_and(|old| {
@@ -1814,7 +1848,7 @@ impl<C: Connect> Worker<C> {
                 if self.unwatched()
                     && let Some(visible) = tree.public_sample(&how)
                 {
-                    self.sample = Some(Sample {
+                    self.reader.sample = Some(Sample {
                         visible,
                         told: tree.told.clone(),
                         at: Instant::now(),
@@ -1822,13 +1856,13 @@ impl<C: Connect> Worker<C> {
                 } else {
                     // The first AX request can have started the listener.
                     let view = self.reading_view.take();
-                    self.snapshot = self.remember_view(&how, &tree, view, began);
+                    self.reader.state.ax = self.remember_view(&how, &tree, view, began);
                 }
                 return Ok((tree, front));
             }
-            return self.read_view(&how).await;
+            return self.read_view(how, false).await;
         }
-        self.snapshot = None;
+        self.reader.state.ax = None;
         let begun = Instant::now();
         // Only a successful reading with a confirmed end can be superseded
         // by a change on video. A foreground veto may obscure a failed stop.
@@ -2016,7 +2050,18 @@ impl<C: Connect> Worker<C> {
         self.reading_view = None;
         let current = live.as_ref().map(|v| (v.front.clone(), Instant::now()));
         let opening = self.opening_answer();
-        let (before, began) = match current.or(known).or(just_seen).or(opening) {
+        // A direct veto outranks the monitor, even on an explicit retry.
+        let direct = if self.screen_blocked() {
+            let began = Instant::now();
+            let front = self.ask_now(None).await;
+            Some((
+                self.or_unclear(front, began).map_err(Unread::Refused)?,
+                began,
+            ))
+        } else {
+            None
+        };
+        let (before, began) = match direct.or(current).or(known).or(just_seen).or(opening) {
             Some(seen) => seen,
             None => {
                 let began = Instant::now();
@@ -2025,13 +2070,13 @@ impl<C: Connect> Worker<C> {
             }
         };
         if before == Front::Locked {
+            self.block_screen();
             return Err(Unread::Locked);
         }
         self.may_read(&before, is_open).map_err(Unread::Refused)?;
         let monitor = self.monitored_screen();
-        let lost = || Unread::Disconnected("not connected".into());
         let submitted = Instant::now();
-        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(how.quick);
+        let reading = self.start_reading(how.quick).map_err(Unread::Refused)?;
         let starting = (self.trust_events && monitor.is_none())
             .then(|| self.device.as_ref()?.front_revision())
             .flatten();
@@ -2059,15 +2104,26 @@ impl<C: Connect> Worker<C> {
         // An uninterrupted listener is the default for quick reads. A gap
         // or a change still needs a full check and invalidates this scan.
         let label = raw.app_mark();
-        let root_changed = monitor.as_ref().is_some_and(|old| {
-            self.app_label
-                .as_ref()
-                .is_some_and(|(source, changes, previous)| {
-                    (*source, *changes) == (old.source, old.app_changes) && *previous != label
-                })
-        });
+        let baseline = monitor.as_ref().and_then(|view| self.trusted_root(view));
+        let root_changed = baseline.is_some_and(|previous| previous != label);
+        if self.reader.managed && (root_changed || self.protected_root(&raw)) {
+            self.block_screen();
+            return Err(if raw.has_ended {
+                Unread::Refused(Reason::ScreenMoved)
+            } else {
+                Unread::CleanupUnconfirmed
+            });
+        }
+        // A new monitor generation has no trusted AX root yet. A veto from
+        // the reader also survives until an independent closing check.
+        // An inspection may share a full screen's cache key. When it
+        // actually reads AX it still needs the partial read's closing check.
+        let needs_list = (self.trust_events && how.is_part)
+            || self.reader.managed
+                && (self.reader.verify_front || monitor.is_some() && baseline.is_none());
         let mut unchanged = false;
         let after = if self.trust_events
+            && !needs_list
             && !how.is_result
             && !root_changed
             && monitor.is_some()
@@ -2086,6 +2142,7 @@ impl<C: Connect> Worker<C> {
         };
         let said = self.said_since(watched, source);
         if after == Front::Locked {
+            self.block_screen();
             return Err(Unread::Locked);
         }
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
@@ -2112,8 +2169,11 @@ impl<C: Connect> Worker<C> {
             }
             // A sequence result has the same coverage plus a direct
             // closing answer, even on a device with no video.
-            unchanged |= sequence_result && live.as_ref() == Some(&old);
+            unchanged |= (sequence_result || needs_list) && live.as_ref() == Some(&old);
             unchanged &= old.layout == new.layout;
+            if needs_list {
+                self.reader.verify_front = false;
+            }
             self.reading_view = unchanged.then_some(new);
             self.app_label = Some((old.source, old.app_changes, label));
         }
@@ -2138,56 +2198,6 @@ impl<C: Connect> Worker<C> {
             Front::Hidden => Err(Reason::AppHidden),
             _ => Err(Reason::NotInFront(front.clone())),
         }
-    }
-
-    async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
-        self.may_show()?;
-        let asked = Instant::now();
-        let way = self.orientation_now().await;
-        let mut image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
-        if !is_whole_png(&image) {
-            return Err(Reason::Phone(Fault::Failed(
-                "the iPhone sent a broken image".into(),
-            )));
-        }
-        if let Some(film) = &self.film {
-            film.has_size_of(&image);
-        }
-        if self.orientation_now().await != way {
-            self.shot = None;
-            return Err(Reason::ScreenMoved);
-        }
-        use super::picture;
-        if let (Some(direction), Some((w, h))) = (way, picture::size(&image)) {
-            if direction.is_landscape() && w < h {
-                image = tokio::task::spawn_blocking(move || picture::display(&image, direction))
-                    .await
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| {
-                        Reason::Phone(Fault::Failed("the picture could not be turned".into()))
-                    })?;
-            } else if direction == Orientation::Portrait && w > h {
-                return Err(Reason::ScreenMoved);
-            }
-        }
-        let aspect = picture::size(&image)
-            .filter(|(w, h)| *w > 0 && *h > 0)
-            .map(|(w, h)| f64::from(h) / f64::from(w));
-        self.look_after = None;
-        self.captures += 1;
-        let id = ShotId(self.captures);
-        self.shot = Some(rotation::Picture {
-            id,
-            asked,
-            way,
-            aspect,
-        });
-        Ok(Shot {
-            id,
-            orientation: way,
-            png: image,
-        })
     }
 
     /// A picture for the caller. With apps to keep out of, only one that certainly
@@ -2362,7 +2372,7 @@ impl<C: Connect> Worker<C> {
     /// A picture was dropped, so it did not show anyone what an input did.
     fn unsee(&mut self, look_after: Option<u64>) {
         self.look_after = look_after;
-        self.shot = None;
+        self.reader.state.image = None;
     }
 
     /// Whether a picture that was just taken shows what was in front before it.
@@ -2406,94 +2416,20 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    async fn begin_reading(&mut self) -> Result<Pending, Reason> {
-        self.may_show()?;
-        let began = Instant::now();
-        let front = self.front_or_unclear().await?;
-        let device = self
-            .device
-            .as_mut()
-            .ok_or_else(|| Reason::Phone(Fault::Lost("not connected".into())))?;
-        self.readings += 1;
-        Ok(Pending {
-            number: self.readings,
-            front,
-            began,
-            asked_at: SystemTime::now(),
-            task: tokio::spawn(device.read()),
-        })
-    }
-
-    /// `None` when the phone is still answering after `wait`.
-    async fn finish_reading(
-        &mut self,
-        pending: &mut Pending,
-        wait: Duration,
-    ) -> Result<Option<Screen>, Reason> {
-        let over = over(self.turn.clone(), self.closing.clone());
-        let result = tokio::select! {
-            biased;
-            () = over => return Err(self.why(Reason::Interrupted)),
-            result = timeout(wait, &mut pending.task) => result,
-        };
-        let Ok(result) = result else {
-            return Ok(None);
-        };
-        let result = result.unwrap_or_else(|e| Err(Fault::Failed(e.to_string())));
-        self.note(&result);
-        self.unreadable = matches!(result, Err(Fault::Unsupported));
-        let raw = result.map_err(Reason::NoScreen)?;
-        if !raw.is_sound() {
-            let fault = Fault::Failed("the iPhone sent a broken list of elements".into());
-            return Err(Reason::NoScreen(fault));
-        }
-        let after = self.front_after(&pending.front, pending.began).await?;
-        let kept_out = |front: &&Front| self.allowed(front).is_err();
-        let front = if let Some(front) = [&pending.front, &after].into_iter().find(kept_out) {
-            // Either may have been read.
-            front.clone()
-        } else if after == pending.front {
-            after
-        } else {
-            Front::Unclear("the app changed during the reading".into())
-        };
-        // With apps to keep out of, nobody gets to know what one of them may show.
-        let is_unclear = matches!(front, Front::Unclear(_)) && !self.keep_out.is_empty();
-        let is_private = is_unclear || self.allowed(&front).is_err();
-        Ok(Some(Screen {
-            reading: pending.number,
-            front,
-            size: raw.size,
-            elements: raw.elements.into_iter().filter(|_| !is_private).collect(),
-            covered: raw.covered.filter(|_| !is_private),
-            asked_at: pending.asked_at,
-        }))
-    }
-
-    fn remember(&mut self, screen: &Screen) {
-        if self
-            .latest
-            .as_ref()
-            .is_none_or(|l| l.reading < screen.reading)
-        {
-            self.latest = Some(screen.clone());
-        }
-    }
-
     /// The caller's own look at the screen, the only thing that sets the
     /// expected app and that allows input again after an unknown outcome.
     async fn look(&mut self, ticket: Option<Ticket>, wait: Duration) -> Result<Look, Reason> {
         let wait = wait.min(self.limits.action);
         let mut pending = match ticket {
             None => self.begin_reading().await?,
-            Some(t) => match self.pending.take_if(|p| p.number == t.0) {
+            Some(t) => match self.reader.pending.take_if(|p| p.number == t.0) {
                 Some(pending) => pending,
                 None => return Err(Reason::Invalid("that reading is not waiting".into())),
             },
         };
         let Some(mut screen) = self.finish_reading(&mut pending, wait).await? else {
             let ticket = Ticket(pending.number);
-            self.pending = Some(pending);
+            self.reader.pending = Some(pending);
             return Ok(Look::Pending(ticket));
         };
         for _ in 0..2 {
@@ -2507,6 +2443,8 @@ impl<C: Connect> Worker<C> {
             }
         }
         let outdated = self
+            .reader
+            .state
             .latest
             .as_ref()
             .is_some_and(|l| l.reading > screen.reading);
@@ -3200,7 +3138,12 @@ impl<C: Connect> Worker<C> {
         let _ = self
             .hold(latest.saturating_duration_since(Instant::now()))
             .await;
-        let taken = self.shot.map(|shot| shot.asked);
+        let taken = self
+            .reader
+            .state
+            .image
+            .as_ref()
+            .map(|image| image.picture.asked);
         let changed = self.scene().and_then(|scene| scene.changed);
         // However late: an earlier change may have come in time, and only the last
         // one is known.
@@ -3590,7 +3533,9 @@ impl<C: Connect> Worker<C> {
         let mut expect = tap.expect;
         self.keep_out = how.keep_out.clone();
         let previous = self.button.take().or_else(|| {
-            self.snapshot
+            self.reader
+                .state
+                .ax
                 .take()
                 .filter(snapshot::Snapshot::delivered)
                 .map(|screen| snapshot::Button { screen, id: None })
@@ -4171,6 +4116,8 @@ impl<C: Connect> Worker<C> {
         // A mark names an element of the newest screen. Read again and make sure
         // that the same thing is still in the same place.
         let old = self
+            .reader
+            .state
             .latest
             .as_ref()
             .filter(|latest| latest.find(selector) == [mark])
@@ -4604,10 +4551,7 @@ impl<C: Connect> Worker<C> {
     async fn keyboard_on_screen(&mut self) -> Result<Option<Layout>, Reason> {
         self.show_keyboard().await;
         self.still_wanted()?;
-        let Some(device) = self.device.as_mut() else {
-            return Err(Reason::Phone(Fault::Lost("not connected".into())));
-        };
-        let reading = timeout(self.limits.read, device.read_tree(true));
+        let reading = timeout(self.limits.read, self.start_reading(true)?);
         let over = over(self.turn.clone(), self.closing.clone());
         tokio::select! {
             biased;

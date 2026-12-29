@@ -92,6 +92,14 @@ pub fn batch_time() -> Duration {
     Limits::default().batch
 }
 
+/// A partial read used for an action still needs fresh data.
+#[derive(Clone, Copy, PartialEq)]
+enum Query {
+    Screen,
+    Partial,
+    Inspect,
+}
+
 /// The last picture that was handed out.
 #[derive(Clone)]
 struct Seen {
@@ -405,6 +413,13 @@ impl Session {
         say: Say<'_>,
     ) -> Answer {
         self.rules.asked_at(asked);
+        let (rules, memory) = (self.rules.clone(), self.switcher.clone());
+        self.control = self.control.synchronizing(READER, move || {
+            if memory.is_open() || memory.watch.is_leaving() {
+                return None;
+            }
+            Some(rules.permit().ok()?.protected())
+        });
         let pauses = self.rules.arrive().ok();
         if self.pauses != pauses {
             // The owner may have used the iPhone meanwhile.
@@ -551,13 +566,13 @@ impl Session {
                         is_result: sequence,
                         ..Read::default()
                     };
-                    tell_after(&mut answer, self.read_tree(how, timer).await);
+                    tell_after(&mut answer, self.read_tree(how, Query::Screen, timer).await);
                 }
                 Ok(answer)
             }
             Request::Keys { row, show } => self.keys(row, *show, false, timer).await,
             Request::CheckScreen => {
-                let (front, tree) = self.tree(false, true, timer).await?;
+                let (front, tree) = self.tree(false, Query::Partial, timer).await?;
                 if !matches!(front, Front::App(_))
                     || !tree.complete
                     || !tree.warnings.is_empty()
@@ -947,7 +962,12 @@ impl Session {
         part: &Part,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(ids, !json && *part != Part::All, timer).await?;
+        let query = if json || *part == Part::All {
+            Query::Screen
+        } else {
+            Query::Inspect
+        };
+        let (front, tree) = self.tree(ids, query, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.text = Some(if json {
@@ -1370,7 +1390,7 @@ impl Session {
     /// names on it.
     async fn check(&mut self, json: bool, timer: &mut Timer) -> Result<Answer, Why> {
         // Only what is wrong comes back.
-        let (front, tree) = self.tree(false, true, timer).await?;
+        let (front, tree) = self.tree(false, Query::Partial, timer).await?;
         if front == Front::Home {
             return Err(Why::new(
                 Code::NotInFront,
@@ -1397,18 +1417,23 @@ impl Session {
     async fn tree(
         &mut self,
         ids: bool,
-        is_part: bool,
+        query: Query,
         timer: &mut Timer,
     ) -> Result<(Front, Tree), Why> {
         let how = Read {
             quick: !ids,
-            is_part,
+            is_part: query != Query::Screen,
             ..Read::default()
         };
-        self.read_tree(how, timer).await
+        self.read_tree(how, query, timer).await
     }
 
-    async fn read_tree(&mut self, how: Read, timer: &mut Timer) -> Result<(Front, Tree), Why> {
+    async fn read_tree(
+        &mut self,
+        how: Read,
+        query: Query,
+        timer: &mut Timer,
+    ) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         // The reading itself makes sure of the app in front, but knows no app switcher.
         self.allowed(&Front::Home)?;
@@ -1419,7 +1444,13 @@ impl Session {
         };
         let control = self.control.clone();
         let asked = self.switcher.asks();
-        let reading = self.watched(control.read_tree(how));
+        let reading = self.watched(async {
+            if query == Query::Inspect {
+                control.inspect_tree(how).await
+            } else {
+                control.read_tree(how).await
+            }
+        });
         let (tree, stopped) = timer.time("read", reading).await;
         if let Some(why) = stopped {
             return Err(why);
@@ -1464,6 +1495,7 @@ impl Session {
                 "the app in front changed while the picture was taken",
             ));
         }
+        self.control.accept_image(&shot);
         let name = format!("{}-{}", self.id, shot.id.0);
         answer.app = name_of(&after);
         answer.capture = Some(name.clone());
@@ -1781,12 +1813,12 @@ impl Session {
     }
 
     async fn glance(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(false, true, timer).await?;
+        let (front, tree) = self.tree(false, Query::Inspect, timer).await?;
         glance_at(&front, &tree, named)
     }
 
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
-        let (front, tree) = self.tree(false, true, timer).await?;
+        let (front, tree) = self.tree(false, Query::Partial, timer).await?;
         let app = name_of(&front).ok_or_else(|| Why::from(&Unclear::NoApp))?;
         tree.screen.direction().map_err(|r| Why::from(&r))?;
         let found = elements::spot(&tree, &app, named);
@@ -1804,7 +1836,7 @@ impl Session {
         by: (f64, f64),
         timer: &mut Timer,
     ) -> Result<(f64, f64), Why> {
-        let (front, tree) = self.tree(false, true, timer).await?;
+        let (front, tree) = self.tree(false, Query::Partial, timer).await?;
         if front != Front::App(spot.app.clone()) {
             return Err(Why::new(Code::WrongApp, OTHER_APP));
         }
@@ -1824,7 +1856,7 @@ impl Session {
 
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
         // Most of the screen is left out.
-        let (front, tree) = self.tree(false, true, timer).await?;
+        let (front, tree) = self.tree(false, Query::Inspect, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
         answer.app = name_of(&front);
         answer.list = Some(self.lists.add(&tree, goal).map_err(|why| Why::from(&why))?);
@@ -2003,7 +2035,7 @@ impl Session {
 
     /// It only informs, so the outcome stays the same.
     async fn read_after(&mut self, answer: &mut Answer, timer: &mut Timer) {
-        let after = self.tree(false, false, timer).await;
+        let after = self.tree(false, Query::Screen, timer).await;
         tell_after(answer, after);
     }
 

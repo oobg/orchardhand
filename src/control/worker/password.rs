@@ -72,8 +72,7 @@ impl<C: Connect> Worker<C> {
     }
 
     async fn read_for_password(&mut self, quick: bool) -> Result<RawTree, Reason> {
-        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
-        let reading = self.device.as_mut().ok_or_else(lost)?.read_tree(quick);
+        let reading = self.start_reading(quick)?;
         let tree = self.wait_for_tree(reading).await?;
         tree.ok_or(Reason::KeyboardUnknown)
     }

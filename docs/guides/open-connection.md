@@ -67,6 +67,20 @@ See the [control module verification notes](../contributors/verification.md#rust
 With Developer Mode off, an iPhone does not say which app is in front. The module then refuses every touch, key and
 text. Turn Developer Mode on again.
 
+## Keeping the screen current
+
+The daemon uses `Control::synchronizing` with a reader identity and a callback that checks current
+access and returns the protected apps. Return `None` to stop automatic updates. Standalone
+`Control::start` clients opt in explicitly. A device wrapper should forward `resume_screen_events`
+so the monitor can continue after release of the input stream.
+
+Only a complete, sanitized map from the same monitored screen can be reused. Use
+`Control::inspect_tree` for read-only queries. Cache hits trust an uninterrupted monitor. On
+a miss, the inspection still checks the foreground after reading AX. A background map or a
+partial answer cannot stand in for delivery of a full screen. A request for identifiers or an
+image goes through the same reader and always asks the phone. See
+[the connection](../cli.md#the-connection).
+
 ## Foreground updates during typing
 
 For Rust devices, start `Device::fronts` before typing. Publish the verified
