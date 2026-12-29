@@ -252,6 +252,52 @@ async fn what_is_off_limits_counts_for_agents_and_commands() {
 }
 
 #[tokio::test]
+async fn choices_skip_excluded_points_and_pick_checks_new_zones() {
+    use crate::cli::zones::{Area, Zone, Zones};
+    let both = both(recipes("Recipes")).await;
+    let request = Request::Choices {
+        goal: "secret".into(),
+    };
+    let first = both.ask(request.clone()).await.list.unwrap();
+    assert_eq!(first.items[0].name, "Secret plan");
+    let middle = Zone {
+        app: APP.into(),
+        area: Area {
+            left: 0.4,
+            top: 0.4,
+            right: 0.6,
+            bottom: 0.6,
+            is_off_limits: true,
+        },
+    };
+    Zones::change(&both.dir, |zones| {
+        zones.add(&both.address, "middle", middle)
+    })
+    .unwrap();
+    let pick = Request::Pick {
+        screen: first.screen,
+        number: 1,
+        press: Press::Once,
+        look: true,
+        goal: None,
+    };
+    let refused = both.ask(pick).await;
+    assert_eq!(
+        (refused.outcome, code(&refused)),
+        (Ending::NotSent, "off_limits")
+    );
+    let listed = both.ask(request).await;
+    let text = crate::cli::describe(&listed);
+    let agent = choices(&both.server, "secret").await;
+    let agent = agent["content"][0]["text"].as_str().unwrap();
+    for shown in [text.as_str(), agent] {
+        assert!(shown.contains("\n1 \"Recipes\"\n"), "{shown}");
+        assert!(!shown.contains("Secret plan"), "{shown}");
+    }
+    both.server.assert_untouched();
+}
+
+#[tokio::test]
 async fn what_is_off_limits_counts_in_conditions_and_repeats() {
     use crate::cli::zones::{Area, Zone, Zones};
     let zone = |both: &Both| {

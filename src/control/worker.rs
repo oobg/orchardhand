@@ -3645,7 +3645,11 @@ impl<C: Connect> Worker<C> {
             {
                 return self.turned_reading(&how, shown).await;
             }
-            if shows != Some(shown.tree.shows()) {
+            if shows != Some(shown.tree.shows())
+                || pick
+                    .layout
+                    .is_some_and(|layout| layout != shown.tree.choice_layout())
+            {
                 return self.moved(&how, shown).await;
             }
         }
@@ -3756,7 +3760,7 @@ impl<C: Connect> Worker<C> {
                 } else {
                     None
                 };
-                let aim = if self.trust_events {
+                let aim = if self.trust_events || pick.layout.is_some() {
                     TapPoint::Direct(point)
                 } else {
                     TapPoint::Checked(point)
@@ -3798,6 +3802,12 @@ impl<C: Connect> Worker<C> {
             // retry that as an ordinary change in the list.
             if shown.tree.screen.orientation != self.direction {
                 return self.turned_reading(&how, shown).await;
+            }
+            if pick
+                .layout
+                .is_some_and(|layout| layout != shown.tree.choice_layout())
+            {
+                return self.moved(&how, shown).await;
             }
             // The same name in the same place may be a button of another dialog.
             // Compare again using the ordinary selector.

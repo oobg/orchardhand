@@ -1357,6 +1357,8 @@ type Select = dyn FnMut(&Tree, Option<usize>) -> Result<String, String> + Send;
 
 struct Pick {
     key: Option<u64>,
+    /// A numbered choice is tied to the layout the caller saw.
+    layout: Option<tree::ChoiceLayout>,
     select: Box<Select>,
 }
 
@@ -1364,6 +1366,7 @@ impl Pick {
     fn new(mut pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static) -> Self {
         Self {
             key: None,
+            layout: None,
             select: Box::new(move |tree, _| pick(tree)),
         }
     }
@@ -1464,7 +1467,7 @@ pub struct Swipe {
 /// A swipe that begins higher than this may be one from the top edge. No reading says how
 /// high the status bar is: 0.05 of the height on an iPhone 13 Pro Max, and more on those
 /// with a Dynamic Island.
-const TOP_EDGE: f64 = 0.08;
+pub(crate) const TOP_EDGE: f64 = 0.08;
 
 /// The same for the bottom edge. Without a Home button, the safe area there is 34 points
 /// high, which is up to 0.042 of the height. Where such a swipe has to begin was not
@@ -2705,12 +2708,14 @@ impl Control {
         &self,
         tap: TapRead,
         key: Option<u64>,
+        layout: Option<tree::ChoiceLayout>,
         select: impl FnMut(&Tree, Option<usize>) -> Result<String, String> + Send + 'static,
     ) -> Report {
         self.tap_chosen(
             tap,
             Pick {
                 key,
+                layout,
                 select: Box::new(select),
             },
         )

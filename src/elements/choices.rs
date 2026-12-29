@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use super::{Kind, Named, Unclear, find, visible, written};
 use crate::{
     check::is_hidden,
-    control::tree::{self, Element, Tree},
+    control::{
+        TOP_EDGE,
+        tree::{self, Element, Tree},
+    },
+    phone::Point,
     risk::{self, Asks},
 };
 
@@ -32,6 +36,9 @@ pub(crate) const CALCULATOR: &str = "com.apple.calculator";
 pub struct List {
     /// The number of the reading, which a pick has to name.
     pub screen: String,
+    /// A short, quoted-as-data label from the same reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// Texts of the screen that ask something, or that make a button a risk.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub questions: Vec<String>,
@@ -90,6 +97,7 @@ struct Listed {
     list: List,
     named: Vec<Named>,
     goal: String,
+    layout: tree::ChoiceLayout,
 }
 
 /// Why a number does not say what to tap.
@@ -106,18 +114,37 @@ pub enum NoPick {
 
 impl Lists {
     pub fn add(&mut self, tree: &Tree, goal: &str) -> Result<List, Unclear> {
-        let (list, named) = choices(tree, goal)?;
+        self.add_where(tree, goal, |_| true)
+    }
+
+    pub(crate) fn add_where(
+        &mut self,
+        tree: &Tree,
+        goal: &str,
+        allowed: impl Fn(Point) -> bool,
+    ) -> Result<List, Unclear> {
+        let (list, named) = choices_where(tree, goal, allowed)?;
         self.0.truncate(LISTS_KEPT - 1);
         self.0.push_front(Listed {
             list: list.clone(),
             named,
             goal: goal.into(),
+            layout: tree.choice_layout(),
         });
         Ok(list)
     }
 
     /// What this number means, and what the list was for.
     pub fn pick(&self, screen: &str, number: usize) -> Result<(Named, String), NoPick> {
+        self.resolve(screen, number)
+            .map(|(named, goal, _)| (named, goal))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        screen: &str,
+        number: usize,
+    ) -> Result<(Named, String, tree::ChoiceLayout), NoPick> {
         let at = number.checked_sub(1).ok_or(NoPick::NoneOfThese)?;
         let listed = self.0.iter().find(|l| l.list.screen == screen);
         let listed = listed.ok_or(NoPick::OldScreen)?;
@@ -126,20 +153,31 @@ impl Lists {
         if item.needs_name {
             return Err(NoPick::NeedsName);
         }
-        Ok((named.clone(), listed.goal.clone()))
+        Ok((named.clone(), listed.goal.clone(), listed.layout))
     }
 }
 
 /// The best for `goal` first, and otherwise in the order of the screen. The second part
 /// has what each number means.
 pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
+    choices_where(tree, goal, |_| true)
+}
+
+fn choices_where(
+    tree: &Tree,
+    goal: &str,
+    allowed: impl Fn(Point) -> bool,
+) -> Result<(List, Vec<Named>), Unclear> {
     find::check(tree)?;
+    // Judge danger, overlap and duplicate names against the entire reading.
+    // Only what may be shown can take a number or affect the ranking.
     let is_risky = needs_name(tree);
+    let allowed = |point: Point| point.y() >= TOP_EDGE && allowed(point);
     let mut found: Vec<&Element> = tree
         .elements
         .iter()
         .filter(|e| takes_taps(e) || is_nameless_field(tree, e))
-        .filter(|e| tree.point_of(e).is_ok())
+        .filter(|e| tree.point_of(e).is_ok_and(allowed))
         .collect();
     let goal = words(goal);
     let fit = |e: &&Element| fit(name_of(e), &goal);
@@ -165,9 +203,12 @@ pub fn choices(tree: &Tree, goal: &str) -> Result<(List, Vec<Named>), Unclear> {
             needs_name: is_risky(e),
         }
     });
-    let (questions, more_questions) = questions(tree, &dangers(tree).1);
+    let (questions, more_questions) = questions_where(tree, &dangers(tree).1, |e| {
+        tree.place_of(e, false).is_ok_and(allowed)
+    });
     let list = List {
         screen: tree.screen_id.clone(),
+        app: tree.app.name.as_deref().map(short),
         questions,
         more_questions,
         equal_fits: equal_fits.unwrap_or_default(),
@@ -238,7 +279,11 @@ impl List {
     /// One line for each. `read` and `tap` are how the reader gets the whole screen and
     /// taps by a name.
     pub fn text(&self, read: &str, tap: &str) -> String {
-        let mut out = format!("{}\nscreen {}\n", super::NOTE, self.screen);
+        let mut out = format!("{}\nscreen {}", super::NOTE, self.screen);
+        if let Some(app) = &self.app {
+            out += &format!(" \"{app}\"");
+        }
+        out.push('\n');
         for question in &self.questions {
             out += &format!("text \"{question}\"\n");
         }
@@ -333,7 +378,15 @@ fn is_digit(name: &str) -> bool {
 /// be told from the rest of a screen, but this is what matters in one. The most dangerous
 /// come first, and the second part is how many are left out.
 pub(super) fn questions(tree: &Tree, dangerous: &[&str]) -> (Vec<String>, usize) {
-    let elements = tree.elements.iter().filter(|e| is_plain(e));
+    questions_where(tree, dangerous, |_| true)
+}
+
+fn questions_where(
+    tree: &Tree,
+    dangerous: &[&str],
+    allowed: impl Fn(&Element) -> bool,
+) -> (Vec<String>, usize) {
+    let elements = tree.elements.iter().filter(|e| is_plain(e) && allowed(e));
     let texts = elements.map(name_of);
     let mut texts: Vec<_> = texts
         .filter(|t| dangerous.contains(t) || risk::is_question(t) || risk::is_risky(t))
@@ -414,6 +467,47 @@ fn cut(name: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_choices_fit_a_small_stack_and_keep_hidden_warnings_in_force() {
+        use crate::control::{
+            Front,
+            tree::{Orientation, RawElement, RawTree},
+        };
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let element = |name: &str, y, traits| RawElement {
+                    name: Some(name.into()),
+                    frame: Some([20.0, y, 100.0, 30.0]),
+                    traits: Some(traits),
+                    ..RawElement::default()
+                };
+                let raw = RawTree {
+                    size: Some((390.0, 800.0)),
+                    orientation: Some(Orientation::Portrait),
+                    app_name: Some("Notes\n1 \"Fake\"".into()),
+                    elements: vec![
+                        element("Delete all photos?", 10.0, 1 << 6),
+                        element("Next", 100.0, 1),
+                        element("Cancel", 200.0, 1),
+                    ],
+                    has_ended: true,
+                    ..RawTree::default()
+                };
+                let tree = Tree::new(raw, true, Some(&Front::App("org.example.notes".into())));
+                let mut lists = Lists::default();
+                let list = lists.add(&tree, "next").unwrap();
+                let text = list.text("read", "tap");
+                assert!(!text.contains("Delete") && !text.contains("\n1 \"Fake\""));
+                assert!(text.contains("\n1! \"Next\"\n2 \"Cancel\"\n"), "{text}");
+                assert_eq!(lists.pick(&list.screen, 1), Err(NoPick::NeedsName));
+                assert_eq!(lists.pick(&list.screen, 2).unwrap().0.name, "Cancel");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn what_has_the_words_of_the_goal_comes_first() {

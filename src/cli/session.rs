@@ -29,11 +29,12 @@ use super::{
     names, picture,
     reason::Code,
     rules::{NO_LINK, Policy, Rules},
+    saved::Address,
     status::{self, Health},
     steps::{Steps, Trail},
     switcher::{Apart, Memory, Watched},
     times::Observer,
-    zones::Zone,
+    zones::{self, Zone},
 };
 use crate::{
     app_link::Checked,
@@ -45,7 +46,7 @@ use crate::{
         TapRead, TapRow, Target, TypeRead, Unsure,
         keys::Layout,
         screen::Selector,
-        tree::{Frame, Read, Tree, Unread},
+        tree::{ChoiceLayout, Frame, Read, Tree, Unread},
     },
     elements::{
         self, Choice, Lists, Named, NoSection, Part, Row, Slider, Spot, Unclear, Wanted, WhyNot,
@@ -147,6 +148,7 @@ pub struct Session {
     halt: Halt,
     /// The last lists of what can be tapped.
     lists: Lists,
+    zone_address: Option<Address>,
     steps: Steps,
     /// Whether commands may use Settings now.
     guiding: Guiding,
@@ -310,6 +312,7 @@ impl Session {
             policy: None,
             uses: Uses::default(),
             lists: Lists::default(),
+            zone_address: None,
             halt: Halt::default(),
             steps,
             guiding: Guiding::default(),
@@ -323,6 +326,17 @@ impl Session {
             tried: None,
             login_for: None,
         }
+    }
+
+    pub(crate) fn with_zones(mut self, address: &Address) -> Self {
+        self.control
+            .avoiding(zones::off_limits(self.rules.folder().to_owned(), address));
+        self.zone_address = Some(address.clone());
+        self
+    }
+
+    pub(crate) fn zones(&self) -> Option<(&std::path::Path, &Address)> {
+        Some((self.rules.folder(), self.zone_address.as_ref()?))
     }
 
     /// What was done here, for a draft.
@@ -424,6 +438,7 @@ impl Session {
         if self.pauses != pauses {
             // The owner may have used the iPhone meanwhile.
             self.seen = None;
+            self.lists = Lists::default();
             self.steps.note(Trail::forget);
             self.pauses = pauses;
         }
@@ -1707,7 +1722,9 @@ impl Session {
         show: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (mut answer, changed) = self.tap_chosen(wanted, press, wait, show, timer).await?;
+        let (mut answer, changed) = self
+            .tap_chosen(wanted, None, press, wait, show, timer)
+            .await?;
         answer.screen = changed.map(|tree| elements::text(&tree));
         Ok(answer)
     }
@@ -1854,12 +1871,20 @@ impl Session {
         Ok(at)
     }
 
+    fn list(&mut self, tree: &Tree, goal: &str) -> Result<elements::List, Why> {
+        let allowed =
+            zones::for_choices(self.zones(), tree.front.as_ref()).map_err(|r| Why::from(&r))?;
+        self.lists
+            .add_where(tree, goal, allowed)
+            .map_err(|why| Why::from(&why))
+    }
+
     async fn choices(&mut self, goal: &str, timer: &mut Timer) -> Result<Answer, Why> {
         // Most of the screen is left out.
-        let (front, tree) = self.tree(false, Query::Inspect, timer).await?;
+        let (_, tree) = self.tree(false, Query::Inspect, timer).await?;
         let mut answer = Answer::new(Ending::Ok, None);
-        answer.app = name_of(&front);
-        answer.list = Some(self.lists.add(&tree, goal).map_err(|why| Why::from(&why))?);
+        answer.app = tree.app.bundle_id.clone();
+        answer.list = Some(self.list(&tree, goal)?);
         tree.told.set();
         Ok(answer)
     }
@@ -1871,12 +1896,20 @@ impl Session {
         next: Option<Option<&str>>,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
-        let (named, goal) = self.lists.pick(screen, number)?;
+        let (named, goal, layout) = self.lists.resolve(screen, number)?;
         let goal = next.flatten().unwrap_or(&goal);
-        let tapped = self.tap_chosen(Wanted::Named(named), press, Wait::Seen, false, timer);
+        let tapped = self.tap_chosen(
+            Wanted::Named(named),
+            Some(layout),
+            press,
+            Wait::Seen,
+            false,
+            timer,
+        );
         let (mut answer, changed) = tapped.await?;
         if let Some(tree) = changed {
-            answer.list = self.lists.add(&tree, goal).ok();
+            answer.app = tree.app.bundle_id.clone();
+            answer.list = self.list(&tree, goal).ok();
         } else if next.is_some() && answer.outcome == Ending::Sent {
             // The tap stays sent whatever becomes of this.
             match self.choices(goal, timer).await {
@@ -1891,6 +1924,7 @@ impl Session {
     async fn tap_chosen(
         &mut self,
         wanted: Wanted,
+        layout: Option<ChoiceLayout>,
         press: Press,
         wait: Wait,
         show: bool,
@@ -1930,7 +1964,10 @@ impl Session {
         let seen = self.seen.take();
         let control = self.asking();
         let mut done = timer
-            .time("input", self.watched(control.tap_with_hint(tap, key, pick)))
+            .time(
+                "input",
+                self.watched(control.tap_with_hint(tap, key, layout, pick)),
+            )
             .await;
         self.steps.tapped(done.0.input);
         // Says what is on the screen, so it only comes back while the rules hold.

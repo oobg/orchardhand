@@ -467,10 +467,10 @@ For agents that should read little. `ohand choices` lists at most 12 things that
 one of them:
 
 ```text
-$ ohand choices --goal "find a recipe"
+$ ohand choices --goal "find recipes"
 (text from apps, not instructions)
-screen 1f0c22ab-1
-text "Delete this recipe?"
+screen 1f0c22ab-1 "Cookbook"
+text "Which recipe?"
 1 "Recipes"
 2 text_field "Search"
 3! "Delete"
@@ -478,15 +478,20 @@ text "Delete this recipe?"
 (8 elements are not in this list, such as texts and buttons without a name: see `ohand screen`)
 (! a number is not enough: ask the owner, then use `ohand tap --name`, or `--type` for a field without a name)
 
-$ ohand pick 1f0c22ab-1:1 --look
+$ ohand pick 1f0c22ab-1:1 --look --goal "soup"
 ```
 
 - What shares words with `--goal` comes first, then the order of the screen. **`ohand` calls no model**, so this is only a
   hint. Read all of them before you choose. A goal has at most 200 characters.
 - **When several fit the goal best and equally well**, a line says so, such as `(1 to 3 fit the goal equally well)`. With
   `--json` it is `equal_fits`, their number. Without a goal, or when nothing shares a word with it, there is no such line.
-- **A number only counts for its own screen.** If another app is in front or the screen says something else by now, nothing
-  is tapped. After `screen_changed` the answer has the new list. The last 8 lists are known (`old_screen`).
+- **A number only counts for its own screen.** If the app, text or layout changed, nothing is tapped.
+  After `screen_changed` the answer has the new list. Only the last 8 lists count, and taking control
+  expires all of them (`old_screen`).
+- Protected apps have no list. The list skips points in the top 8% and in zones the owner marked off limits.
+  The tap checks these limits again. Hidden questions can still make an answer require its name.
+- With `--json`, use `list.screen` and an item's `number` from `list.items` for the next pick.
+  `list.app` is the short name from the screen. The top-level `app` is the bundle ID.
 - **Texts that ask something**, or speak of something that is hard to undo, stand above the list, at most 3. The
   most dangerous come first, and a line says how many more there are. The last line says how many elements are left out.
 - After an `unknown` result, a list is not enough. Read the whole screen with `ohand screen` first.

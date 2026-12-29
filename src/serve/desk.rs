@@ -68,9 +68,9 @@ use crate::{
         Method, Outcome, Press, Reason, Report, Scroll, Shot, ShotId, SwipeRead, Tap, TapRead,
         Target, Type, TypeRead, Wait, event,
         keys::{Layout, Verdict},
-        tree::{Read, Told, Tree, Unread},
+        tree::{ChoiceLayout, Read, Told, Tree, Unread},
     },
-    elements::{self, Lists, Named, NoPick, NoSection, Part, Unclear},
+    elements::{self, Lists, Named, NoPick, NoSection, Part},
     guide,
     phone::Point,
     vault::{OnePassword, Vault},
@@ -593,6 +593,7 @@ fn text_look(tree: &Tree) -> Option<u64> {
 /// Something that an agent chose from what it read.
 struct Chosen {
     named: Named,
+    layout: Option<ChoiceLayout>,
     press: Press,
     /// What a short list is for, if the screen changed before the tap. Without one, the
     /// answer has everything.
@@ -1626,6 +1627,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
         self.captures.clear();
         self.tasks.clear();
         self.looks.clear();
+        self.lists.clear();
         self.guiding.end();
         // Without a connection nothing can be held down.
         let released = match &self.control {
@@ -1757,6 +1759,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             looks: &mut self.looks,
             looked: &mut self.looked,
             lists: &mut self.lists,
+            zones: self.session.as_ref().and_then(Session::zones),
             readers: &mut self.readers,
             must_look: &self.must_look,
             guiding: &self.guiding,
@@ -1949,12 +1952,11 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             let control = Control::start(phone, self.limits.clone());
             self._hearing = Some(self.guiding.follow(&self.switcher.memory));
             self.session = self.home.take().map(|(folder, address)| {
-                control.avoiding(zones::off_limits(folder.clone(), &address));
                 // Agents and commands use the same connection, so this hears both.
                 let observer = calls.observer().clone();
                 tokio::spawn(times::follow(
                     folder.clone(),
-                    address,
+                    address.clone(),
                     observer,
                     control.events(),
                 ));
@@ -1968,6 +1970,7 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
                     self.steps.clone(),
                 )
                 .with_vault(self.vault.clone())
+                .with_zones(&address)
                 .guiding_with(self.guiding.clone())
                 .agreeing_within(AGREEING)
                 .ending_after(self.limits.last_letter)
@@ -2077,6 +2080,7 @@ struct Hands<'a> {
     looks: &'a mut HashMap<String, Look>,
     looked: &'a mut HashMap<String, u64>,
     lists: &'a mut HashMap<String, Lists>,
+    zones: Option<(&'a std::path::Path, &'a Address)>,
     readers: &'a mut HashSet<String>,
     must_look: &'a HashSet<String>,
     guiding: &'a Guiding,
@@ -2337,11 +2341,9 @@ impl Hands<'_> {
 
     async fn choices(&mut self, run: &Run<'_>, goal: &str) -> Result<Text, String> {
         // Most of the screen is left out.
-        let (front, tree) = self.tree(run, false, true).await?;
+        let (front, tree) = self.tree_of(run, false, true, None).await?;
         self.saw(run, &tree);
-        let list = self.list(run, &tree, goal);
-        list.map(|list| list.of(&front))
-            .map_err(|why| why.to_string())
+        self.list(run, &tree, goal).map(|list| list.of(&front))
     }
 
     /// The agent gets this reading, or a part of it.
@@ -2353,9 +2355,14 @@ impl Hands<'_> {
     }
 
     /// Only this agent can use its numbers.
-    fn list(&mut self, run: &Run<'_>, tree: &Tree, goal: &str) -> Result<Text, Unclear> {
+    fn list(&mut self, run: &Run<'_>, tree: &Tree, goal: &str) -> Result<Text, String> {
+        let allowed =
+            zones::for_choices(self.zones, tree.front.as_ref()).map_err(|why| explain(&why))?;
         let lists = self.lists.entry(run.caller.connection.clone());
-        let list = lists.or_default().add(tree, goal)?;
+        let list = lists
+            .or_default()
+            .add_where(tree, goal, allowed)
+            .map_err(|why| why.to_string())?;
         run.told.replace(Some(tree.told.clone()));
         Ok(Text {
             text: list.text(
@@ -2372,9 +2379,11 @@ impl Hands<'_> {
         run: &Run<'_>,
         screen: &str,
         number: usize,
-    ) -> Result<(Named, String), String> {
+    ) -> Result<(Named, String, ChoiceLayout), String> {
         let lists = self.lists.get(&run.caller.connection);
-        let picked = lists.map_or(Err(NoPick::OldScreen), |lists| lists.pick(screen, number));
+        let picked = lists.map_or(Err(NoPick::OldScreen), |lists| {
+            lists.resolve(screen, number)
+        });
         picked.map_err(|none| {
             match none {
                 NoPick::NoneOfThese => NONE_OF_THESE,
@@ -2399,7 +2408,11 @@ impl Hands<'_> {
         if let Some(launched) = self.clock.launched().filter(|_| is_opened) {
             sleep_until(launched + OPENING).await;
         }
-        let (front, tree) = match self.tree(run, false, goal.is_some()).await {
+        let reading = match goal {
+            Some(_) => self.tree_of(run, false, true, None).await,
+            None => self.tree(run, false, false).await,
+        };
+        let (front, tree) = match reading {
             // Not to try the action again.
             Err(why) if why == CHANGED_WHILE_READING => return Err(OTHER_APP.into()),
             read => read?,
@@ -2410,7 +2423,7 @@ impl Hands<'_> {
         let looks = run.before.get().text.zip(self.saw(run, &tree));
         let is_same = looks.map(|(before, now)| before == now);
         if let Some(goal) = goal {
-            let list = self.list(run, &tree, goal).map_err(|why| why.to_string())?;
+            let list = self.list(run, &tree, goal)?;
             return Ok((list.of(&front), is_same));
         }
         let text = elements::text_for_agent(&tree);
@@ -2736,6 +2749,7 @@ impl Hands<'_> {
         let chosen = match run.order.clone() {
             Order::TapNamed { named, press, .. } => Some(Chosen {
                 named,
+                layout: None,
                 press,
                 again: match &then {
                     Then::Choices(goal) => Some(goal.clone().unwrap_or_default()),
@@ -2748,13 +2762,14 @@ impl Hands<'_> {
                 press,
                 ..
             } => {
-                let (named, before) = self.picked(run, &screen, number)?;
+                let (named, before, layout) = self.picked(run, &screen, number)?;
                 let goal = match &mut then {
                     Then::Choices(goal) => goal.get_or_insert(before).clone(),
                     _ => before,
                 };
                 Some(Chosen {
                     named,
+                    layout: Some(layout),
                     press,
                     again: Some(goal),
                 })
@@ -2785,7 +2800,7 @@ impl Hands<'_> {
         };
         let (front, in_guided) = match opened {
             Some(_) => self.front_to_leave(run).await?,
-            None if chosen.is_some() || matches!(run.order, Order::ScrollRead { .. }) => {
+            None if matches!(run.order, Order::TapNamed { .. } | Order::ScrollRead { .. }) => {
                 let (front, app) = self.front_to_guide(run, false).await?;
                 guided = app;
                 (front, false)
@@ -2886,6 +2901,7 @@ impl Hands<'_> {
                 _,
                 Some(Chosen {
                     named,
+                    layout,
                     press,
                     again,
                 }),
@@ -2920,7 +2936,7 @@ impl Hands<'_> {
                     steps.note(|trail| trail.aims(app.clone(), named));
                     Ok(picked)
                 };
-                let mut report = control.tap_with_hint(tap, key, pick).await;
+                let mut report = control.tap_with_hint(tap, key, layout, pick).await;
                 // When nothing was tapped, it can come with a newer reading.
                 let newer = report.tree.as_ref().filter(|_| is_guided);
                 if is_typing.load(Ordering::Relaxed) || newer.is_some_and(guide::is_typing) {
@@ -2949,9 +2965,12 @@ impl Hands<'_> {
                     },
                     (_, Some(tree)) => {
                         let tree = if is_guided { guide::told(&tree) } else { tree };
-                        let list = again.and_then(|goal| self.list(run, &tree, &goal).ok());
-                        let text = match list {
-                            Some(list) => list.text,
+                        let text = match again {
+                            Some(_) if is_guided => GUIDED.into(),
+                            Some(goal) => self
+                                .list(run, &tree, &goal)
+                                .map(|list| list.text)
+                                .unwrap_or_else(|why| why),
                             None => {
                                 run.told.replace(Some(tree.told.clone()));
                                 elements::text_for_agent(&tree)

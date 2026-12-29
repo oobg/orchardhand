@@ -174,7 +174,8 @@ For agents that should read little:
 `"answer": "choices"` also works for a tap by name or at a point, and in `iphone_open_app`, `iphone_scroll` and `iphone_enter_text`.
 
 The [rules of `ohand choices` and `ohand pick`](cli.md#short-choices) apply. A number marked with `!` is refused. If the
-screen says something else by then, nothing is tapped, and the answer has a new list. Each agent can only use the numbers
+screen text or layout changes, nothing is tapped, and the answer has a new list. Protected apps have no short list.
+The top 8% and the owner's off-limits zones are left out. Each agent can only use the numbers
 that it got itself. A list does not count as having looked at the screen, so after the owner had control the agent reads
 the whole screen first.
 

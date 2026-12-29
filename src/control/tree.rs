@@ -1413,6 +1413,10 @@ impl Element {
 #[derive(Clone, PartialEq)]
 pub(super) struct Says(pub(super) Option<Orientation>, Vec<u64>);
 
+/// Only compared in this process, never sent with the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChoiceLayout(u64);
+
 /// What the text fields of a screen hold, also where callers do not get it. It is only kept
 /// in memory, and there is no text in it.
 #[derive(Clone)]
@@ -1727,13 +1731,23 @@ impl Tree {
         self.screen.width?.to_bits().hash(&mut state);
         self.screen.height?.to_bits().hash(&mut state);
         for e in &self.elements {
-            let frame = e
-                .frame
-                .map(|f| [f.x, f.y, f.width, f.height].map(f64::to_bits));
-            let tap = e.tap.map(|p| [p.x, p.y].map(f64::to_bits));
-            (e.says, e.enabled, e.focused, frame, tap).hash(&mut state);
+            (e.says, e.geometry()).hash(&mut state);
         }
         Some(state.finish())
+    }
+
+    /// The positions and public state that a numbered list was based on.
+    /// Unlike `layout`, this must not depend on any withheld value.
+    pub(crate) fn choice_layout(&self) -> ChoiceLayout {
+        use std::hash::{Hash, Hasher};
+        let mut state = KEY.build_hasher();
+        self.app.name.hash(&mut state);
+        self.screen.width.map(f64::to_bits).hash(&mut state);
+        self.screen.height.map(f64::to_bits).hash(&mut state);
+        for e in &self.elements {
+            (e.on, e.geometry()).hash(&mut state);
+        }
+        ChoiceLayout(state.finish())
     }
 
     /// The same for what callers get, so that no answer depends on the rest.
@@ -1778,7 +1792,7 @@ impl Tree {
     }
 
     /// Focus needs the same screen coordinates, but nothing is pressed through an overlay.
-    pub(super) fn place_of(&self, element: &Element, touching: bool) -> Result<Point, Reason> {
+    pub(crate) fn place_of(&self, element: &Element, touching: bool) -> Result<Point, Reason> {
         let tap = element.tap.ok_or(Reason::OffScreen)?;
         let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
             return Err(Reason::OffScreen);
@@ -2000,6 +2014,14 @@ impl Tree {
 }
 
 impl Element {
+    fn geometry(&self) -> impl std::hash::Hash {
+        let frame = self
+            .frame
+            .map(|f| [f.x, f.y, f.width, f.height].map(f64::to_bits));
+        let tap = self.tap.map(|p| [p.x, p.y].map(f64::to_bits));
+        (self.enabled, self.focused, frame, tap)
+    }
+
     /// All of its text, but for a time or a percentage that goes on by itself.
     fn shown(&self) -> (u64, Option<&str>) {
         let says = sealed(self.kind, self.name.as_deref(), self.value.as_deref());

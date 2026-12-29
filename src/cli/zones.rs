@@ -15,7 +15,7 @@ use super::{
     saved::{self, Address},
 };
 use crate::{
-    control::{Expect, Reason},
+    control::{Expect, Front, Reason},
     elements::Bounds,
     phone::{Error, Point, Result},
 };
@@ -218,6 +218,21 @@ impl Zones {
         })
     }
 
+    fn excluded<'a>(
+        &'a self,
+        address: &'a Address,
+        front: Option<&'a Expect>,
+    ) -> impl Iterator<Item = &'a Area> {
+        let is_there = move |id: &str| match front {
+            Some(Expect::App(app)) => id.eq_ignore_ascii_case(app),
+            Some(Expect::Home) => false,
+            None => true,
+        };
+        self.list(address)
+            .filter(move |(id, _, area)| area.is_off_limits && is_there(id))
+            .map(|(_, _, area)| area)
+    }
+
     /// The same, for a tap that has to be in one of them.
     pub fn bounds(&self, address: &Address, name: &str) -> Result<Vec<Bounds>> {
         let zones = self.named(address, name)?.into_iter();
@@ -260,6 +275,36 @@ pub fn left_behind(dir: &Path, before: &Address, now: &Address) -> Vec<String> {
         .collect()
 }
 
+fn for_input(dir: &Path) -> std::result::Result<Zones, Reason> {
+    // Agents of the server hear this too, so it does not say where the file is.
+    Zones::load(dir).map_err(|_| {
+        Reason::Refused(
+            "the owner's zones cannot be read, so nothing is touched. `ohand zone list` says why"
+                .into(),
+        )
+    })
+}
+
+/// Read the owner's zones once for the whole list. Every down checks them again.
+pub(crate) fn for_choices(
+    phone: Option<(&Path, &Address)>,
+    front: Option<&Front>,
+) -> std::result::Result<impl Fn(Point) -> bool + use<>, Reason> {
+    let front = match front {
+        Some(Front::App(id)) => Some(Expect::App(id.clone())),
+        Some(Front::Home) => Some(Expect::Home),
+        _ => None,
+    };
+    let areas = match phone {
+        Some((dir, address)) => for_input(dir)?
+            .excluded(address, front.as_ref())
+            .copied()
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(move |point| !areas.iter().any(|area| area.is_touched(&[point])))
+}
+
 /// For [`crate::control::Control::avoiding`]. Reads the zones again every time, so that a new
 /// one counts at once. Nothing is touched while they cannot be read.
 pub fn off_limits(
@@ -268,22 +313,11 @@ pub fn off_limits(
 ) -> impl Fn(Option<&Expect>, &[Point]) -> std::result::Result<(), Reason> + Send + Sync + 'static {
     let address = address.clone();
     move |front, way| {
-        // Agents of the server hear this too, so it does not say where the file is.
-        let zones = Zones::load(&dir).map_err(|_| {
-            Reason::Refused(
-                "the owner's zones cannot be read, so nothing is touched. `ohand zone list` says why"
-                    .into(),
-            )
-        })?;
-        let is_there = |id: &str| match front {
-            Some(Expect::App(app)) => id.eq_ignore_ascii_case(app),
-            Some(Expect::Home) => false,
-            None => true,
-        };
-        let is_touched = |(id, _, area): (&str, &str, &Area)| {
-            area.is_off_limits && is_there(id) && area.is_touched(way)
-        };
-        match zones.list(&address).any(is_touched) {
+        let zones = for_input(&dir)?;
+        match zones
+            .excluded(&address, front)
+            .any(|area| area.is_touched(way))
+        {
             true => Err(Reason::OffLimits),
             false => Ok(()),
         }

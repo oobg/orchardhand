@@ -44,7 +44,6 @@ use super::{
     times, versions,
     way::{self, Kind},
     wire::{self, Client, FromKeeper, Listener, Server, ToKeeper},
-    zones,
 };
 use crate::{
     control::{
@@ -236,9 +235,9 @@ async fn keep_all<C: Connect>(
     let mut listener = Listener::open(dir)?;
     let rules = Rules::in_folder(dir.to_owned());
     let services = connect.services();
-    let session = Session::start(connect, Limits::default(), rules.clone()).with_vault(vault);
-    let off_limits = zones::off_limits(dir.to_owned(), &address);
-    session.control().avoiding(off_limits);
+    let session = Session::start(connect, Limits::default(), rules.clone())
+        .with_vault(vault)
+        .with_zones(&address);
     // Apart from what stops an input. Ends when this returns.
     let stop = CancellationToken::new();
     let logins = Logins::default();
