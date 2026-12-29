@@ -146,6 +146,15 @@ const WORDS: &[(&str, &str, &str)] = &[
     // What was last seen on the screen.
     ("front_home", "Home Screen", "홈 화면"),
     ("front_switcher", "App switcher", "앱 전환 화면"),
+    ("control_center", "Control Center", "제어 센터"),
+    ("notification_center", "Notification Center", "알림 센터"),
+    ("system_alert", "an alert", "시스템 알림"),
+    ("siri", "Siri", "시리"),
+    (
+        "covered_by",
+        "{name}, covered by {cover}",
+        "{name}, {cover}에 가려짐",
+    ),
     ("front_locked", "Locked", "잠김"),
     (
         "front_hidden",

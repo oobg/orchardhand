@@ -438,6 +438,8 @@ async fn a_landscape_grid_follows_the_picture_and_expires_on_a_half_turn() {
         on.phone.at().tree = Some(RawTree {
             size: Some((844.0, 390.0)),
             orientation: Some(way),
+            app_name: Some("Notes".into()),
+            has_ended: true,
             ..RawTree::default()
         });
         let look = "grid screen --image FILE --size 10";

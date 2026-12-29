@@ -2494,7 +2494,7 @@ impl Hands<'_> {
         is_part: bool,
         guided: Option<&str>,
     ) -> Result<(Front, Tree), String> {
-        // The reading itself makes sure of the app in front, but knows no app switcher.
+        // The switcher can still be open after a restart or a partial reading.
         if self.switcher.is_open() || self.switcher.memory.watch.is_leaving() {
             let before = match guided {
                 Some(_) => self.front_there(run).await?.0,
@@ -2527,14 +2527,10 @@ impl Hands<'_> {
             ),
         };
         let asked = self.switcher.memory.asks();
-        let tree = if is_part
+        let inspect = is_part
             && guided.is_none()
-            && matches!(run.order, Order::Read { .. } | Order::Choices { .. })
-        {
-            self.phone.inspect_tree(how).await
-        } else {
-            self.phone.read_tree(how).await
-        };
+            && matches!(run.order, Order::Read { .. } | Order::Choices { .. });
+        let (tree, cover) = self.phone.read_for_state(how, inspect).await;
         if tree.is_ok() {
             // Only now the control module has heard of them.
             self.readers.retain(|reader| !gone.contains(reader));
@@ -2549,10 +2545,13 @@ impl Hands<'_> {
                     self.guiding.saw(front);
                 }
                 // What is in front now says more.
-                match guided {
+                let front = match guided {
                     Some(_) => self.front_there(run).await?.0,
                     None => self.front(run).await?,
                 };
+                if guided.is_none() {
+                    self.switcher.memory.was_refused(cover, &front, asked);
+                }
                 return Err(match &reason {
                     Reason::ScreenMoved | Reason::KeptOut(_) | Reason::NotInFront(_) => {
                         CHANGED_WHILE_READING.into()
@@ -2686,6 +2685,7 @@ impl Hands<'_> {
         if let Ok(shot) = gone {
             *self.latest = shot.map(|shot| shot.id);
             self.switcher.memory.is_gone();
+            self.switcher.under = None;
         }
     }
 

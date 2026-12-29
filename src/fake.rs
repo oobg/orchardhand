@@ -414,6 +414,22 @@ impl Fake {
         });
     }
 
+    /// A live listener with an initial process list and layout.
+    #[cfg(test)]
+    pub fn monitors_screen(&self) {
+        self.tells();
+        self.tell();
+        self.state().log.reconciled();
+    }
+
+    /// Only the layout changes. iOS still names the app underneath.
+    #[cfg(test)]
+    pub fn covers_app(&self, tree: RawTree) {
+        let mut state = self.state();
+        state.tree = Some(tree);
+        state.log.changed(false);
+    }
+
     fn tell(&self) {
         let state = self.state();
         let Some(heard) = &state.heard else {

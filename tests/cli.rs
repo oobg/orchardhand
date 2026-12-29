@@ -99,6 +99,23 @@ async fn an_input_relies_on_the_last_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_point_is_refused_when_ios_asks_over_the_app_in_the_picture() {
+    let (phone, folder) = with_keypad();
+    let mut session = start(&phone, &folder);
+    for press in [Press::Once, Press::Twice] {
+        assert_eq!(ask(&mut session, Request::Screen).await.outcome, Ending::Ok);
+        let mut alert = keypad();
+        alert.app_name = Some(String::new());
+        alert.elements[0].name = Some("Don’t Allow".into());
+        alert.elements[2].name = Some("Allow".into());
+        phone.at().tree = Some(alert);
+        assert_refused(&ask(&mut session, pressing(press)).await, "covered");
+        assert_eq!(phone.taps(), 0);
+        assert_eq!(phone.at().front, Front::App(APP.into()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_second_tap_on_another_screen_is_refused() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let mut session = start(&phone, &folder);
@@ -1757,7 +1774,9 @@ async fn while_apps_are_protected_the_list_of_open_apps_is_not_read_out() {
             assert!(answer.text.is_none(), "{answer:?}");
             assert_eq!(answer.reason.unwrap().code.as_str(), "app_switcher");
         }
-        // Something else of iOS, such as an alert, has to be told.
+        // Only after leaving the list can a blank root show another iOS screen.
+        phone.at().covers_after = Some(Duration::from_millis(300));
+        assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
         phone.at().tree = Some(unnamed.clone());
         let answer = ask(&mut session, READ).await;
         assert!(answer.text.unwrap().contains("Save"));
@@ -1767,6 +1786,55 @@ async fn while_apps_are_protected_the_list_of_open_apps_is_not_read_out() {
     phone.at().tree = Some(list);
     let answer = ask(&mut session, READ).await;
     assert!(answer.text.unwrap().contains("Save"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_list_without_card_traits_stays_private_until_a_confirmed_exit() {
+    let (phone, folder) = with_keypad();
+    folder.protect(false, &[BANK]);
+    let mut session = start(&phone, &folder);
+    let mut cards = keypad();
+    cards.app_name = Some(" ".into());
+    cards.elements[0].traits = Some(1 << 62);
+    cards.elements[0].name = Some("Private card".into());
+    cards.elements[0].identifier = Some("private-card-id".into());
+    phone.at().tree = Some(cards.clone());
+    let first = ask(&mut session, READ).await;
+    assert_eq!(first.reason.unwrap().code, "app_switcher");
+    assert!(first.text.is_none());
+
+    cards.has_gaps = true;
+    cards.has_ids = true;
+    cards.elements[0].traits = None;
+    phone.at().tree = Some(cards);
+    let reads = phone.at().trees;
+    for session in [&mut session, &mut start(&phone, &folder)] {
+        for (json, ids) in [(false, false), (true, false), (false, true), (true, true)] {
+            let request = Request::Read {
+                json,
+                ids,
+                part: Part::All,
+            };
+            let answer = ask(session, request).await;
+            assert_eq!(answer.reason.as_ref().unwrap().code, "app_switcher");
+            assert!(answer.text.is_none() && answer.list.is_none());
+            let output = serde_json::to_string(&answer).unwrap();
+            assert!(!output.contains("Private card") && !output.contains("private-card-id"));
+        }
+    }
+    assert_eq!(phone.at().trees, reads);
+    // A launch reply alone is not evidence that the cards went away.
+    phone.at().covers_after = None;
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert_eq!(
+        ask(&mut session, READ).await.reason.unwrap().code,
+        "app_switcher"
+    );
+    assert_eq!(phone.at().trees, reads);
+    phone.at().covers_after = Some(Duration::from_millis(300));
+    phone.at().tree = Some(keypad());
+    assert_eq!(ask(&mut session, open(APP)).await.outcome, Ending::Sent);
+    assert_eq!(ask(&mut session, READ).await.outcome, Ending::Ok);
 }
 
 /// Two things are called "7", a button and a text below it.

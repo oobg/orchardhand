@@ -98,7 +98,8 @@ On 2026-12-26, in a field with several lines on a web page in Safari that has no
 name in another way (8 of 8). Both ways show as an empty name, so it was an empty one and none at all, in an order that was not
 noted. Its kind, left edge and width stayed the same.
 
-**No value was found that tells about Control Center.** So input is only sent when the reading of the screen says that nothing covers it, or when the caller names the newest capture, taken within 60 seconds, after looking at it.
+The process list alone cannot detect Control Center. On iOS 27.2.1 it also named the app under a notification
+permission prompt. The accessibility reading had a blank app name for both notification and location prompts.
 
 Why spaces get lost is not known. We assume that the notice about the changed keyboard swallows them while it is shown.
 
@@ -115,7 +116,7 @@ These are not stated as facts until they are confirmed on a real iPhone.
 |---|---|
 | Korean key combinations that are not in the checked sentences also behave like the model in `keys.rs` | Other letters can go in |
 | On other iPhones too, only the three system screens above are always reported as in front | The app in front is not known, so no input is sent |
-| Control Center does not open within 60 seconds after a capture | If it is open, a switch can be pressed |
+| Nothing opens over the app after the last cover check without a layout or app notification | A tap can reach a switch or a permission prompt |
 | A capture also shows Notification Center, a lock screen that is unlocked but still shown, and the lock screen of an iPhone without a passcode. None of the three was tested | Input can be sent because it looks like the app behind it or the Home Screen |
 | `LookupImage` returns the signature when an image is mounted | It tries to mount an image that is already there, and fails |
 | The other times in `Limits`, and the scroll distance | It can be slow or move too little |
@@ -138,6 +139,12 @@ The values below are our own choice and were not measured on a real iPhone.
 | 8 short taps per capture on an iPhone that does not tell the app in front | Just enough to press a number pad on the same screen. The limit of 30 seconds stays |
 
 ### Quick taps in a row
+
+For a point in an app that relies on a capture, the worker now requests a quick AX dump before arming.
+It checks for a visible app name, a confirmed end and a still-valid capture. It discards the dump.
+Consecutive single point taps share that check. The listener can veto a later down on a layout change
+without another dump. A change that the listener misses can still go unnoticed. This check does not apply
+to Home, whose own AX name can be blank, or to devices that already report coverage in the screen reading.
 
 On a real iPhone, one check of the app in front took 1.5 to 2.0 seconds, so waiting at every tap made 6 taps take 14 seconds. So when steps that each tap a point once follow each other, only the first tap waits for the answer before it and the last one for the answer after it. In between, the checks run at the same time as the taps.
 

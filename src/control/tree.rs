@@ -1043,10 +1043,85 @@ fn is_qwerty(keys: &[(char, Option<[f64; 4]>)]) -> bool {
 /// What a reading says about the screen as a whole, without anything that is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Surface {
-    /// See [`Tree::is_of_an_app`].
-    pub is_of_an_app: bool,
+    /// None for an app. A blank root alone cannot distinguish Home from a cover.
+    pub overlay: Option<Overlay>,
     /// `None` when the reading may have left it out.
     pub keyboard: Option<Keys>,
+}
+
+/// A hint for state only. Input and redaction use the root and card trait
+/// directly, even on a partial or contradictory reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overlay {
+    System,
+    ControlCenter,
+    NotificationCenter,
+    Alert,
+    Siri,
+    AppSwitcher,
+}
+
+/// Use the same evidence in a raw dump and in a reading cleared for delivery.
+/// A notification can mention any of these names. Ignore ordinary text,
+/// button titles, app icons and individual controls that can be customized.
+fn overlay<'a>(
+    root: Option<&str>,
+    cards: bool,
+    complete: bool,
+    elements: impl Iterator<Item = (Kind, Option<&'a str>, Option<&'a str>)>,
+) -> Option<Overlay> {
+    if names_an_app(root) {
+        return None;
+    }
+    if cards {
+        return Some(Overlay::AppSwitcher);
+    }
+    if !complete || root.is_none() {
+        return Some(Overlay::System);
+    }
+    let mut found = None;
+    let mut note = |what| {
+        found = match found {
+            Some(old) if old != what => Some(Overlay::System),
+            _ => Some(what),
+        };
+    };
+    let (mut allow, mut deny) = (false, false);
+    for (kind, name, id) in elements {
+        let name = name.unwrap_or_default().trim();
+        if matches!(kind, Kind::Unknown | Kind::Heading) {
+            match id {
+                Some("ControlCenter") => note(Overlay::ControlCenter),
+                Some("NotificationCenter") => note(Overlay::NotificationCenter),
+                Some("SystemAlert") => note(Overlay::Alert),
+                Some("Siri") => note(Overlay::Siri),
+                _ => {}
+            }
+        }
+        if kind == Kind::Heading {
+            match name {
+                "Control Center" | "제어 센터" => note(Overlay::ControlCenter),
+                "Notification Center" | "알림 센터" => note(Overlay::NotificationCenter),
+                "Siri" | "시리" => note(Overlay::Siri),
+                _ => {}
+            }
+        } else if kind == Kind::Button {
+            match name {
+                "Allow"
+                | "Allow Once"
+                | "Allow While Using App"
+                | "허용"
+                | "한 번 허용"
+                | "앱을 사용하는 동안 허용" => allow = true,
+                "Don’t Allow" | "Don't Allow" | "허용 안 함" => deny = true,
+                _ => {}
+            }
+        }
+    }
+    if allow && deny {
+        note(Overlay::Alert);
+    }
+    Some(found.unwrap_or(Overlay::System))
 }
 
 /// The keyboard on the screen.
@@ -1060,6 +1135,35 @@ pub(crate) enum Keys {
 }
 
 impl RawTree {
+    pub(super) fn is_of_an_app(&self) -> bool {
+        names_an_app(self.app_name.as_deref())
+    }
+
+    /// Check the whole dump before any truncation or filtering of cards.
+    pub(crate) fn is_app_list(&self) -> bool {
+        !self.is_of_an_app()
+            && self
+                .elements
+                .iter()
+                .any(|e| e.traits.unwrap_or_default() & CARD != 0)
+    }
+
+    /// May be used without keeping any text, keyboard or orientation.
+    pub(super) fn overlay(&self) -> Option<Overlay> {
+        overlay(
+            self.app_name.as_deref(),
+            self.is_app_list(),
+            self.has_ended && !self.has_gaps && self.elements.len() <= MOST_ELEMENTS,
+            self.elements.iter().map(|e| {
+                (
+                    Kind::of(e.traits.unwrap_or_default()),
+                    e.name.as_deref(),
+                    e.identifier.as_deref(),
+                )
+            }),
+        )
+    }
+
     /// `None` when it has nothing, as some readings do for no known reason.
     pub(crate) fn surface(&self) -> Option<Surface> {
         if self.elements.is_empty() {
@@ -1071,7 +1175,7 @@ impl RawTree {
             false => (!self.has_gaps).then_some(Keys::None),
         };
         Some(Surface {
-            is_of_an_app: names_an_app(self.app_name.as_deref()),
+            overlay: self.overlay(),
             keyboard,
         })
     }
@@ -1105,7 +1209,14 @@ impl Tree {
             (None, None) => has_all.then_some(Keys::None),
         };
         Some(Surface {
-            is_of_an_app: self.is_of_an_app(),
+            overlay: overlay(
+                self.app.name.as_deref(),
+                self.is_app_list(),
+                self.has_ended() && has_all,
+                self.elements
+                    .iter()
+                    .map(|e| (e.kind, e.name.as_deref(), e.identifier.as_deref())),
+            ),
             keyboard,
         })
     }
@@ -3044,6 +3155,57 @@ mod tests {
     const BUTTON: u32 = 0;
     const KEY: u32 = 5;
     const FIELD: u32 = 18;
+
+    #[test]
+    fn only_explicit_system_signs_name_a_cover() {
+        let heading = |name| element(&[16], Some(name), None);
+        let button = |name| element(&[BUTTON], Some(name), None);
+        let container = |id: &str| RawElement {
+            identifier: Some(id.into()),
+            ..element(&[PLAIN], None, None)
+        };
+        let check = |raw: RawTree, expected| {
+            let surface = raw.surface().unwrap();
+            let tree = Tree::new(raw, false, None);
+            assert_eq!(surface.overlay, expected);
+            assert_eq!(tree.surface().unwrap(), surface);
+        };
+        use Overlay::*;
+        for (elements, expected) in [
+            (vec![heading("제어 센터")], ControlCenter),
+            (vec![container("ControlCenter")], ControlCenter),
+            (vec![heading("Notification Center")], NotificationCenter),
+            (vec![container("NotificationCenter")], NotificationCenter),
+            (vec![heading("Siri")], Siri),
+            (vec![container("Siri")], Siri),
+            (vec![container("SystemAlert")], Alert),
+            (vec![button("Allow Once"), button("Don’t Allow")], Alert),
+            (vec![button("허용 안 함"), button("허용")], Alert),
+            (vec![element(&[62], Some("Private"), None)], AppSwitcher),
+            (vec![button("Siri"), button("Allow")], System),
+            (vec![element(&[6], Some("Control Center"), None)], System),
+            (vec![container("SiriSuggestions")], System),
+            (
+                vec![heading("알림 센터"), container("ControlCenter")],
+                System,
+            ),
+            (
+                vec![heading("Siri"), button("Allow"), button("Don't Allow")],
+                System,
+            ),
+        ] {
+            let mut dump = raw(elements);
+            check(dump.clone(), None);
+            dump.app_name = Some(" ".into());
+            check(dump, Some(expected));
+        }
+        let mut partial = raw(vec![heading("Siri")]);
+        partial.app_name = None;
+        check(partial.clone(), Some(System));
+        partial.app_name = Some(String::new());
+        partial.has_gaps = true;
+        check(partial, Some(System));
+    }
 
     /// Whether the last of these can be tapped on the screen of an iPhone 13 Pro Max.
     fn taps_last(elements: Vec<RawElement>) -> Result<(), Reason> {

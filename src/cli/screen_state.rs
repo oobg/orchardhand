@@ -21,7 +21,7 @@ use super::{
 use crate::control::{
     Changes, Front, Fronts, Scene,
     keys::Layout,
-    tree::{Keys, Orientation, Surface},
+    tree::{Keys, Orientation, Overlay, Surface},
 };
 
 /// It changes when a field changes its meaning.
@@ -80,7 +80,11 @@ pub enum Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cover {
-    /// Something of iOS, such as Control Center. Nobody can tell which.
+    ControlCenter,
+    NotificationCenter,
+    Alert,
+    Siri,
+    /// Something of iOS, without enough evidence to say which.
     System,
     Unknown,
 }
@@ -218,7 +222,11 @@ impl ScreenState {
         };
         let cover = match self.covered_by {
             None => "no",
-            Some(Cover::System) => "yes, by something of iOS such as Control Center",
+            Some(Cover::ControlCenter) => "yes, by Control Center",
+            Some(Cover::NotificationCenter) => "yes, by Notification Center",
+            Some(Cover::Alert) => "yes, by an alert",
+            Some(Cover::Siri) => "yes, by Siri",
+            Some(Cover::System) => "yes, by something of iOS",
             Some(Cover::Unknown) => UNKNOWN,
         };
         let keyboard = match self.keyboard {
@@ -439,7 +447,7 @@ impl Shown {
         }
         let mut inner = self.changing();
         let has_drawn = inner.sent.is_none_or(|sent| sent + DRAWS <= asked.at);
-        if surface.is_of_an_app && has_drawn {
+        if surface.overlay.is_none() && has_drawn {
             inner.switcher = None;
         }
         if inner.read.is_none_or(|(_, at)| at.at <= asked.at) {
@@ -448,6 +456,16 @@ impl Shown {
                 inner.turned = turned.map(|way| (way, asked));
             }
         }
+    }
+
+    /// A refused reading may identify a cover. Nothing else from it is
+    /// retained, even the keyboard or orientation.
+    pub(crate) fn saw_cover(&self, cover: Overlay, asked: When) {
+        let surface = Surface {
+            overlay: Some(cover),
+            keyboard: None,
+        };
+        self.was_read(surface, None, asked);
     }
 
     /// A direction alone says nothing about the keyboard or system overlays.
@@ -605,7 +623,7 @@ impl Inner {
             }
         };
         if let Some((front, asked)) = known {
-            let is_system = read.is_some_and(|(surface, _)| !surface.is_of_an_app);
+            let overlay = read.and_then(|(surface, _)| surface.overlay);
             let switcher = self.switcher.as_ref().filter(|_| !has_left);
             let is_opened = switcher.is_some_and(|s| {
                 let opened = s.opened;
@@ -614,7 +632,12 @@ impl Inner {
             state.place = match front {
                 Front::Locked => Place::Locked,
                 Front::Hidden | Front::Unclear(_) => Place::Unknown,
-                Front::App(_) if is_system && is_opened => Place::AppSwitcher,
+                Front::App(_) | Front::Home if overlay == Some(Overlay::AppSwitcher) => {
+                    Place::AppSwitcher
+                }
+                Front::App(_) if overlay == Some(Overlay::System) && is_opened => {
+                    Place::AppSwitcher
+                }
                 Front::App(_) | Front::Home if switcher.is_some() => Place::Unknown,
                 Front::App(_) => Place::App,
                 Front::Home => Place::Home,
@@ -625,13 +648,34 @@ impl Inner {
             }
             if let (Place::App, Front::App(id)) = (state.place, front) {
                 state.app = Some(id.clone());
-                if let Some((surface, at)) = read {
-                    state.covered_by = (!surface.is_of_an_app).then_some(Cover::System);
+            }
+            if let Some((surface, at)) = read
+                && matches!(front, Front::App(_) | Front::Home)
+            {
+                state.covered_by = match surface.overlay {
+                    Some(Overlay::ControlCenter) => Some(Cover::ControlCenter),
+                    Some(Overlay::NotificationCenter) => Some(Cover::NotificationCenter),
+                    Some(Overlay::Alert) => Some(Cover::Alert),
+                    Some(Overlay::Siri) => Some(Cover::Siri),
+                    Some(Overlay::System) if state.place == Place::App => Some(Cover::System),
+                    None if state.place == Place::App => None,
+                    _ => Some(Cover::Unknown),
+                };
+                if state.covered_by != Some(Cover::Unknown) || state.place == Place::AppSwitcher {
                     uses(at);
                 }
             }
-            if let (Place::AppSwitcher, Some((_, at))) = (state.place, read) {
-                uses(at);
+            // Some permission prompts have their own foreground process.
+            // It identifies the question without identifying the app below.
+            if front.asks().is_some()
+                && is_after(self.sent, *asked)
+                && policy.protected().is_empty()
+            {
+                state.covered_by = match overlay {
+                    None | Some(Overlay::System | Overlay::Alert) => Some(Cover::Alert),
+                    _ => Some(Cover::System),
+                };
+                uses(*asked);
             }
         }
         let is_hidden = match known {
@@ -705,11 +749,11 @@ mod tests {
     const NOTES: &str = "com.example.notes";
     const BANK: &str = "com.example.bank";
     const APP: Surface = Surface {
-        is_of_an_app: true,
+        overlay: None,
         keyboard: Some(Keys::None),
     };
     const SYSTEM: Surface = Surface {
-        is_of_an_app: false,
+        overlay: Some(Overlay::System),
         ..APP
     };
 
@@ -1006,8 +1050,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_app_switcher_is_named_only_when_it_was_opened_and_seen() {
-        // Opened by hand, it cannot be told from Control Center.
+    async fn a_prompt_process_can_identify_an_alert_without_naming_the_app() {
+        let shown = Owned::new(&[]);
+        let prompt = Front::asked(crate::control::Asks::Location);
+        shown.is_in_front(&prompt, shown.asks());
+        let state = now(&shown);
+        assert_eq!(state.place, Place::Unknown);
+        assert_eq!(state.covered_by, Some(Cover::Alert));
+        assert!(state.text().contains("an alert"));
+        sleep(Duration::from_secs(1)).await;
+        shown.sending();
+        assert_eq!(now(&shown).covered_by, Some(Cover::Unknown));
+        shown.protects(&[BANK]);
+        shown.is_in_front(&prompt, shown.asks());
+        assert_eq!(now(&shown), ScreenState::nothing(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cards_identify_the_switcher_over_an_app_or_home_without_a_button_press() {
+        let shown = Owned::new(&[]);
+        for front in [app(NOTES), Front::Home] {
+            look(
+                &shown,
+                &front,
+                Surface {
+                    overlay: Some(Overlay::AppSwitcher),
+                    ..SYSTEM
+                },
+            );
+            let state = now(&shown);
+            assert_eq!((state.place, state.app), (Place::AppSwitcher, None));
+            assert_eq!(state.covered_by, Some(Cover::Unknown));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blank_root_alone_only_identifies_a_switcher_we_opened() {
         let shown = Owned::new(&[]);
         look(&shown, &app(NOTES), SYSTEM);
         assert_eq!(now(&shown).place, Place::App);

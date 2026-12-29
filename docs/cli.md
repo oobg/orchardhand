@@ -57,6 +57,12 @@ sent and the reason is `screen_changed`. To tap several times quickly, use `run`
 `key`, `type` or `open`, a new picture is needed. Use `--capture <NAME>` when
 someone else may have taken a picture in between.
 
+Before tapping a point in an app, `ohand` also checks the app name in a quick accessibility reading.
+A missing or blank name stops the tap (`covered`), even if the iPhone still names the app underneath a permission
+question. If the check fails, nothing is tapped. A row of consecutive single point taps in `run` shares one check.
+A reported layout change stops the row. A prompt that appears after the check without a notification can still
+receive a tap. Leave the screen alone during the run.
+
 `swipe up` moves the finger up, so it shows what is further down. `swipe X1 Y1 X2 Y2` drags from one point to another in
 half a second, or in `--time SECONDS`. With `--hold SECONDS` the finger rests at the first point before it moves, which is
 how icons and the rows of some lists are moved. Both together last up to 10 seconds. `ohand grid swipe` has the same
@@ -105,6 +111,10 @@ switcher can show protected apps, so there is no picture of it and no input unti
 `ohand stop`. `home` is enough only if an app was in front before, because nothing else shows that the button worked.
 The first picture then comes after 2 seconds or more, once the screen has changed and is still. If it never changes,
 open another app.
+
+The same protection applies when a reading finds cards after you opened the switcher by hand. With a protected
+app configured, `screen` keeps refusing the list, including with `--json` or `--ids`. Missing card markings in
+a later reading do not show that you left the switcher.
 
 Two presses of the Home button that follow each other soon open the app switcher. So `ohand` leaves at least one second
 between them, also between commands and agents. After every new connection the first press waits too, because another

@@ -2131,6 +2131,10 @@ enum TreeUse {
     Check(CheckPair),
 }
 
+/// A changed AX root can veto a reading and still identify a system cover.
+/// The caller must independently confirm the same allowed foreground first.
+pub(crate) type TreeReply = (Result<Tree, Unread>, Option<(Front, tree::Overlay)>);
+
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
     FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
@@ -2143,7 +2147,7 @@ enum Ask {
         oneshot::Sender<Result<Look, Reason>>,
     ),
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
-    Tree(Read, TreeUse, oneshot::Sender<Result<Tree, Unread>>),
+    Tree(Read, TreeUse, oneshot::Sender<TreeReply>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
@@ -2619,18 +2623,29 @@ impl Control {
         check: Option<CheckPair>,
     ) -> Result<Tree, Unread> {
         let purpose = check.map_or(TreeUse::Screen, TreeUse::Check);
-        self.ask(|tx| Ask::Tree(how, purpose, tx))
-            .await
-            .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
+        self.ask_tree(how, purpose).await.0
     }
 
     /// Inspect a part of a public screen, such as a named value or a list
     /// of choices. A subsequent action still has to check its own target.
-    pub async fn inspect_tree(&self, mut how: Read) -> Result<Tree, Unread> {
-        how.is_part = true;
-        self.ask(|tx| Ask::Tree(how, TreeUse::Inspect, tx))
+    pub async fn inspect_tree(&self, how: Read) -> Result<Tree, Unread> {
+        self.read_for_state(how, true).await.0
+    }
+
+    pub(crate) async fn read_for_state(&self, mut how: Read, inspect: bool) -> TreeReply {
+        let purpose = if inspect {
+            how.is_part = true;
+            TreeUse::Inspect
+        } else {
+            TreeUse::Screen
+        };
+        self.ask_tree(how, purpose).await
+    }
+
+    async fn ask_tree(&self, how: Read, purpose: TreeUse) -> TreeReply {
+        self.ask(|tx| Ask::Tree(how, purpose, tx))
             .await
-            .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
+            .unwrap_or_else(|(_, why)| (Err(Unread::Refused(why)), None))
     }
 
     /// The screen as a complete PNG.

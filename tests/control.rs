@@ -5582,14 +5582,87 @@ async fn quick_taps_do_not_wait_for_slow_answers() {
     let control = start(&phone);
     control.front().await.unwrap();
     at(&phone).front_delay = Duration::from_millis(1100);
+    at(&phone).during_tree = Some(|p| assert!(p.events.is_empty(), "AX before the first point"));
     let report = control.batch(many_points(&phone, &control, 6).await).await;
     assert_eq!((report.done.len(), report.stopped), (6, None));
     assert!(report.done.iter().all(|r| r.outcome == Outcome::Sent));
     assert!(report.screen.is_some());
     let p = at(&phone);
     assert_eq!(p.events.len(), 12);
+    assert_eq!(p.tree_requests, 1, "one AX check for all six points");
     let time = *p.times.last().unwrap() - p.times[0];
     assert!(time < Duration::from_millis(3000), "{time:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_permission_prompt_can_veto_a_picture_while_the_app_stays_in_front() {
+    for root in [None, Some(""), Some(" "), Some("\u{200b}")] {
+        for count in [1, 6] {
+            let phone = unreadable();
+            let control = start(&phone);
+            let batch = many_points(&phone, &control, count).await;
+            tree_of(&mut at(&phone)).app_name = root.map(str::to_owned);
+            let report = control.batch(batch).await;
+            assert_eq!(
+                stop(&report),
+                (0, Outcome::NotSent, Reason::CoveredBySystem)
+            );
+            assert_eq!(at(&phone).tree_requests, 1);
+            assert_eq!(downs(&phone), 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overlay_event_between_points_stops_the_run_without_polling() {
+    let phone = unreadable();
+    telling(&phone);
+    let control = start(&phone);
+    let batch = many_points(&phone, &control, 6).await;
+    at(&phone).after_touches = Some((1, |p| {
+        tree_of(p).app_name = Some(String::new());
+        p.heard.as_ref().unwrap().log.changed(false);
+    }));
+    let report = control.batch(batch).await;
+    assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Interrupted));
+    assert_eq!(downs(&phone), 1);
+    assert_eq!(at(&phone).tree_requests, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_can_expire_during_the_cover_check() {
+    let phone = unreadable();
+    let control = start(&phone);
+    let seen = Some(control.capture().await.unwrap().id);
+    sleep(Duration::from_secs(59)).await;
+    at(&phone).slow_read = Some(SlowRead {
+        number: 1,
+        quick: true,
+        elapsed: Duration::from_secs(2),
+        no_data: false,
+    });
+    let report = control.tap(Tap { seen, ..middle() }).await;
+    assert_eq!(report.reason, Some(Reason::MayBeCovered));
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert_eq!(downs(&phone), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_cover_check_cannot_authorize_a_point() {
+    for unavailable in [false, true] {
+        let phone = unreadable();
+        let control = start(&phone);
+        let seen = Some(control.capture().await.unwrap().id);
+        if unavailable {
+            at(&phone).tree = Err(Unread::NoData(Duration::from_secs(1)));
+        } else {
+            at(&phone).endless = 1;
+        }
+        let report = control.tap(Tap { seen, ..middle() }).await;
+        assert_eq!(report.outcome, Outcome::NotSent);
+        assert!(matches!(report.reason, Some(Reason::NoScreen(_))));
+        assert_eq!(downs(&phone), 0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -6473,8 +6546,13 @@ async fn getting_ready_and_the_check_of_the_app_share_the_time() {
     let began = Instant::now();
     assert_eq!(control.batch(before).await.stopped, None);
     let down = at(&phone).times[0] - began;
-    // The reading that is not possible takes 800 ms with its question.
-    assert!(down < Duration::from_millis(1850), "{down:?}");
+    // The unsupported reading and its question take 800 ms. The one AX
+    // cover check precedes the two operations that should overlap.
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert!(
+        down < Duration::from_millis(1850) + at(&phone).read_delay,
+        "{down:?}"
+    );
 
     // An answer that was too long on its way is not enough.
     let phone = self::phone();
@@ -8071,6 +8149,8 @@ async fn text_of_result(moves: &[(Event, u64, u64)], reading: u64) -> [u64; 2] {
     assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
     assert!(report.capture.is_none());
     assert_eq!(at(&phone).captures, 1);
+    let before_result = at(&phone).trees_read;
+    assert_eq!(before_result, 1, "the point's cover check");
     at(&phone).read_delay = Duration::from_millis(reading);
     let how = Read {
         is_result: true,
@@ -8080,7 +8160,7 @@ async fn text_of_result(moves: &[(Event, u64, u64)], reading: u64) -> [u64; 2] {
     let p = at(&phone);
     let lifted = p.events.iter().rposition(|e| *e == Event::Up).unwrap();
     let ended = (Instant::now() - p.times[lifted]).as_millis() as u64;
-    [p.trees_read as u64, ended]
+    [(p.trees_read - before_result) as u64, ended]
 }
 
 #[tokio::test(start_paused = true)]
@@ -8147,6 +8227,8 @@ async fn a_late_change_does_not_hide_that_the_result_came_before_it() {
 #[tokio::test(start_paused = true)]
 async fn an_old_picture_is_not_given_out_when_the_new_one_fails() {
     let phone = unreadable();
+    // Keep the motion and the failed picture timed from the tap.
+    at(&phone).read_delay = Duration::ZERO;
     at(&phone).front_delay = Duration::from_millis(5);
     at(&phone).moves = vec![(Event::Up, 120, 220), (Event::Up, 700, 900)];
     let control = start(&phone);
@@ -12283,6 +12365,17 @@ async fn a_text_follows_a_tap_as_soon_as_its_field_has_the_keyboard() {
         assert_eq!((&typed.before, &typed.after), (&None, &None));
         assert_eq!((taps(&phone), backspaces(&phone)), (1, 0));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_field_reading_also_vetoes_a_tap_on_a_permission_question() {
+    let (phone, control, seen) = before_a_text(message(""), 0).await;
+    tree_of(&mut at(&phone)).app_name = Some(String::new());
+    let batch = seen_steps(seen, [point(), enter("a", Field::Focused)]);
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 0, &Reason::CoveredBySystem);
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert_eq!(downs(&phone), 0);
 }
 
 #[tokio::test(start_paused = true)]

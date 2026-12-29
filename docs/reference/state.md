@@ -45,20 +45,29 @@ What nobody knows is `unknown`. `null` means that there is none.
 | `age_ms` | milliseconds, `unknown` | How long ago that was. `unknown` when `app` is `hidden` |
 | `place` | `app`, `home`, `app_switcher`, `locked`, `unknown` | What is in front |
 | `app` | bundle ID, `hidden`, `unknown`, null | `hidden` when you protect it, or when a protected app could be on the screen |
-| `covered_by` | `system`, `unknown`, null | Whether something of iOS is on top of the app, such as Control Center or Notification Center |
+| `covered_by` | `control_center`, `notification_center`, `alert`, `siri`, `system`, `unknown`, null | What iOS shows over the app. `alert` includes permission questions |
 | `keyboard` | `korean`, `english`, `other`, `unknown`, null | The keyboard on the screen. `other` is for example one for numbers |
 | `orientation` | `portrait`, `landscape_left`, `landscape_right`, `upside_down`, `unknown` | Which way the screen was turned. `unknown` when `app` is `hidden` |
 | `sure` | boolean | `true` when the screen was watched ever since, did not change, and nothing was sent. `false` when `app` is `hidden` |
 | `reason` | object or null | Why nothing is said, for example `taken_over` while you have control. The exit code is 1 then |
 
-- **`system` does not say which.** Control Center, Notification Center, an app switcher that you opened by hand and a
-  question of iOS for a permission look the same so far.
-- `covered_by` and `keyboard` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
-  `unknown` until the next one. On the Home Screen, `covered_by` is always `unknown`.
+- `system` means something covers the app but the reading cannot identify it. A blank app name alone is common to
+  several iOS screens. A specific name needs an explicit heading, a container identifier or a pair of permission
+  buttons. A customized Control Center, a different language or conflicting signs can leave the answer at `system`.
+  `ohand screen --ids` can supply identifiers that a quick reading leaves out.
+- `covered_by` and `keyboard` normally need a reading of the screen, such as `ohand screen` without `--image`.
+  After an input they are `unknown` until the next check. On the Home Screen, a blank name alone leaves
+  `covered_by` at `unknown`. With no protected apps, a foreground process for a permission question can also
+  identify an `alert` while `place` remains `unknown`.
+- On a watched screen, a system overlay can change the accessibility root while the iPhone keeps naming the
+  same app. `ohand screen` still refuses the changed reading with `app_changed`. If a fresh check confirms
+  the same allowed app, `state` can report the cover without showing text from that reading.
 - `orientation` can also come from taking a picture, checking an input or seeing movement settle in an open video.
   The last answer can be old. Input checks the direction again.
-- `app_switcher` needs a reading too, and only counts when `ohand` opened it. Until it is surely gone, `place` can be
-  `unknown`.
+- When a reading finds app cards, `place` is `app_switcher` and `app` is null, even if you opened it by hand.
+  With any protected app, `ohand screen` refuses the list with `app_switcher`. Only that refusal can tell state
+  about the list. No card text, keyboard or orientation comes from the refused reading. The block survives
+  a restart and incomplete readings. Open an app and wait for the screen to change and settle.
 - A keyboard from another company may not be noticed.
 - Only what `ohand` saw since you last gave control back or changed the protected apps is said. Before the next look,
   nothing is known.
@@ -81,5 +90,6 @@ It does not count as a look. A tap, a scroll or a text still needs a new picture
 so the line can be old. It is empty while you have control. A screen reader only reads it when the app changes or something
 covers it and that stays so for 3 seconds, not every second.
 
-**How it was tested:** `ohand state` and `--watch` only with a pretend iPhone. On a real one with iOS 27.2.1, a reading looked like
-`system` while iOS asked for the permission for notifications, and for the location. Other alerts were not tried.
+**Device coverage.** On iOS 27.2.1, notification and location permission prompts had blank app names.
+The card trait was seen on an iPhone 13. The specific cover names and the refusal after opening the switcher by
+hand have only been tested with a pretend iPhone.

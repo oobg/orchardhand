@@ -274,7 +274,7 @@ pub const MORE: &[More] = &[
         notes: &[
             "Only a hint from what other commands read, `age_ms` ago. Look at the screen before you rely on it.",
             "What nobody knows is `unknown`. Null means that there is none, for example no keyboard. An app that the owner protects is `hidden`.",
-            "`covered_by` is `system` when something of iOS such as Control Center is on top of the app. Nobody can tell which.",
+            "`covered_by` can name `control_center`, `notification_center`, `alert` or `siri`. Otherwise a cover is `system`. The list of open apps has `place` set to `app_switcher`.",
             "--watch does not ask the iPhone either. It only tells what other commands find out.",
         ],
         examples: &[

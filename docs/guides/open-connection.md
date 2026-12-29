@@ -37,8 +37,9 @@ the next line. Any other word, such as `help`, prints all commands.
 
 ## Look before each input
 
-A real iPhone does not say when Control Center covers an app. So the module sends a touch or key only if you name a
-capture (`seen`):
+The foreground app can stay the same under Control Center or a permission prompt. For point taps, name a capture
+in `seen`. On an iPhone, a quick accessibility reading also checks for a blank app name before the tap or the
+first tap in a row. A blank name or a failed check stops the tap.
 
 - It has to be the newest capture and at most 60 seconds old.
 - It is good for one request. To tap several times on one screen, use a [batch](batches.md).

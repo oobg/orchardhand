@@ -162,7 +162,10 @@ async fn refuses_a_batch_that_cannot_work_as_a_whole() {
 async fn a_protected_app_ends_a_batch_and_stays_unseen() {
     let server = start(Fake::default()).await;
     let capture = server.look().await;
-    server.phone.show_during_look(app_in_front(VAULT));
+    let phone = server.phone.clone();
+    server
+        .phone
+        .during_input(move || phone.show_during_look(app_in_front(VAULT)));
     let steps = json!([tap(0.1), act("picture"), tap(0.2)]);
     let batch = json!({ "steps": steps, "capture": capture });
     let answer = result(server.call("iphone_batch", batch)).await;
@@ -179,7 +182,10 @@ async fn a_protected_app_ends_a_batch_and_stays_unseen() {
     // Not at the end either.
     server.phone.show(app_in_front(APP));
     let capture = server.look().await;
-    server.phone.show_during_look(app_in_front(VAULT));
+    let phone = server.phone.clone();
+    server
+        .phone
+        .during_input(move || phone.show_during_look(app_in_front(VAULT)));
     let batch = json!({ "steps": [tap(0.1)], "capture": capture });
     let answer = result(server.call("iphone_batch", batch)).await;
     assert_eq!(images(&answer), 0, "{answer}");

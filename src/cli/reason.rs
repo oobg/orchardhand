@@ -147,8 +147,8 @@ codes! {
         "The iPhone answered too slowly."
         "Look with `ohand screen --image now.png`, then repeat the command.";
     ScreenUnreadable "screen_unreadable"
-        "It is not known which keyboard is on the screen."
-        "Look at the picture and add --keyboard korean or --keyboard english.";
+        "The screen could not be checked for a cover or a keyboard."
+        "Check with `ohand screen`. For typing, look at the keyboard and add --keyboard korean or --keyboard english.";
     NoField "no_field"
         "No text field has the cursor and the keyboard on the screen."
         "Tap the field, then look with `ohand screen --image now.png`.";
@@ -213,8 +213,8 @@ codes! {
         "The iPhone did not say which way its screen is turned."
         "Read the screen again once the iPhone confirms its direction.";
     Covered "covered"
-        "It is the Home Screen, or something like Control Center covers the app. Nothing there is tapped by its name."
-        "Open the app with `ohand open`, or look at a picture and tap a point: `ohand screen --image now.png`.";
+        "It is the Home Screen, or something like Control Center or a permission prompt covers the app."
+        "Ask the owner to handle any prompt on the iPhone, then check the screen again with `ohand screen`.";
     ServiceMissing "service_missing"
         "The iPhone does not offer its screen as text. This happens when Developer Mode is off."
         "Look at a picture instead: `ohand screen --image now.png`.";

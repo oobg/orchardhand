@@ -294,9 +294,14 @@ impl<C: Connect> Worker<C> {
         if is_later {
             self.until_drawn(Instant::now() + BEFORE_CAPTURE).await?;
         }
+        // This full reading also checks the cover for the tap before typing.
+        self.watch_point();
         let reading = self.start_reading(false)?;
         match self.wait_for_filled(reading).await? {
-            Some(tree) if !tree.elements.is_empty() => tree.field_at(point),
+            Some(tree) if !tree.elements.is_empty() => {
+                self.check_point_root(&tree)?;
+                tree.field_at(point)
+            }
             _ => Err(Reason::KeyboardUnknown),
         }
     }
