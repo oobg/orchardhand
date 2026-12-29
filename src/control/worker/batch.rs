@@ -9,9 +9,12 @@ use crate::control::{
 };
 
 /// The listener may not even have a channel when the first finger goes down.
+#[derive(Clone)]
 pub(super) struct TapEvents {
     source: Option<u64>,
     app_changes: u64,
+    // The first published foreground does not increment app_changes.
+    had_front: bool,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
 }
@@ -21,8 +24,16 @@ impl TapEvents {
         Self {
             source: revision.map(|r| r.source),
             app_changes: revision.map_or(0, |r| r.app_changes),
-            layout: fixed.then(|| revision.map_or(0, |r| r.changes)),
+            had_front: revision.is_some_and(|r| r.last.is_some()),
+            layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
         }
+    }
+
+    /// The launch itself can start the listener. Bind it before the gate for
+    /// the first tap, keeping the counters from before the launch.
+    pub(super) fn launched(mut self, revision: Option<&FrontRevision>) -> Self {
+        self.source = self.source.or_else(|| revision.map(|r| r.source));
+        self
     }
 
     /// A listener that appears mid-contact can join only with a clean log.
@@ -37,6 +48,37 @@ impl TapEvents {
         }
         *self = now;
         Ok(())
+    }
+
+    /// Only before selecting the first row after an explicit launch. A matching
+    /// arrival can finish late, but cannot erase another event in the same log.
+    /// Return whether a separate layout invalidation requires a fresh reading.
+    pub(super) fn opening(
+        &mut self,
+        revision: Option<&FrontRevision>,
+        expect: &Expect,
+    ) -> Result<bool, Reason> {
+        let now = Self::new(revision, true);
+        if self.source.is_some() && self.source != now.source {
+            return Err(Reason::Interrupted);
+        }
+        if let Some(rev) = revision
+            && (rev.unclear
+                || (!self.had_front && rev.different != 0)
+                || rev
+                    .last
+                    .as_deref()
+                    .is_some_and(|f| *f != Front::Home && !is_expected(f, expect))
+                || (rev.app_changes != self.app_changes
+                    && !rev.arrivals.as_ref().is_some_and(|(since, app)| {
+                        *since <= self.app_changes && is_expected(app, expect)
+                    })))
+        {
+            return Err(Reason::Interrupted);
+        }
+        let moved = self.layout != now.layout;
+        *self = now;
+        Ok(moved)
     }
 }
 
@@ -487,7 +529,8 @@ impl<C: Connect> Worker<C> {
                             .await?;
                     }
                     let expect = run.expect()?;
-                    self.ready_sequence(&batch.steps[i..], expect).await
+                    self.ready_sequence(&batch.steps[i..], expect, first == 1)
+                        .await
                 }
                 .await;
                 match ready {
@@ -1980,4 +2023,84 @@ fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
         clear: *clear,
         submit: *submit,
     })
+}
+
+#[test]
+fn an_app_transition_needs_a_known_start_and_no_intervening_return() {
+    use crate::control::FrontLog;
+    let previous = Front::App("example.previous".into());
+    let target = Front::App("example.target".into());
+    let expect = Expect::App("example.target".into());
+    for case in ["known", "unseen", "returned", "other"] {
+        let log = FrontLog::default();
+        if case != "unseen" {
+            log.record(&previous);
+        }
+        let mut events = TapEvents::new(Some(&log.revision()), true);
+        if case == "unseen" {
+            // A first publication has no change counter of its own.
+            log.record(&previous);
+        }
+        log.answered(Some(&target));
+        match case {
+            "returned" => log.answered(Some(&previous)),
+            "other" => log.answered(Some(&Front::App("example.other".into()))),
+            _ => {}
+        }
+        log.arrived("example.target");
+        log.record(&target);
+        log.reconciled();
+        assert_eq!(
+            events.opening(Some(&log.revision()), &expect).is_ok(),
+            case == "known",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn only_arrivals_of_the_opened_app_can_join_the_initial_scan() {
+    use crate::control::FrontLog;
+    let app = Front::App("example.calculator".into());
+    let expect = Expect::App("example.calculator".into());
+    for case in [
+        "initial",
+        "touch",
+        "other",
+        "gap",
+        "lock",
+        "home",
+        "unidentified",
+    ] {
+        let log = FrontLog::default();
+        let mut events = TapEvents::new(None, true);
+        // The first direct answer precedes the listener's first list.
+        log.answered(Some(&app));
+        assert_eq!(events.opening(Some(&log.revision()), &expect), Ok(false));
+        log.answered(Some(&app));
+        assert_eq!(events.update(Some(&log.revision())), Ok(()));
+        match case {
+            "touch" => log.changed(true),
+            "other" => log.answered(Some(&Front::App("other".into()))),
+            "gap" => log.gap(),
+            "lock" => log.answered(Some(&Front::Locked)),
+            "home" => log.answered(Some(&Front::Home)),
+            "unidentified" => log.answered(None),
+            _ => {}
+        }
+        log.arrived("example.calculator");
+        log.record(&app);
+        log.reconciled();
+        assert_eq!(
+            events.opening(Some(&log.revision()), &expect).is_ok(),
+            case == "initial",
+            "{case}"
+        );
+        // Once the row is fixed even another arrival of this app vetoes it.
+        log.arrived("example.calculator");
+        assert_eq!(
+            events.update(Some(&log.revision())),
+            Err(Reason::Interrupted)
+        );
+    }
 }

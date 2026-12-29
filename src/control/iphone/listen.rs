@@ -606,11 +606,18 @@ impl<A: Ask> Session<'_, A> {
             }
             return;
         }
-        self.log.changed(true);
+        let change = message.arguments.first().and_then(|a| change_from(a));
+        match change
+            .as_ref()
+            .and_then(|c| c.shown.as_ref()?.bundle_id.as_deref())
+        {
+            Some(id) => self.log.arrived(id),
+            _ => self.log.changed(true),
+        }
         self.changes += 1;
         self.last_change = Instant::now();
         self.moving_since.get_or_insert(self.last_change);
-        match message.arguments.first().and_then(|a| change_from(a)) {
+        match change {
             Some(change) => {
                 // An input can have seen a different keyboard, even before our first list.
                 if !self.passive

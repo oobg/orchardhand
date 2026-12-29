@@ -9,13 +9,6 @@ pub(super) struct Button {
     pub id: Option<String>,
 }
 
-/// A launch confirmation may start one AX scan, never authorize a touch.
-pub(super) struct Opening {
-    front: Front,
-    asked: Instant,
-    revision: Option<(u64, u64)>,
-}
-
 #[derive(Clone, PartialEq)]
 pub(super) struct View {
     pub source: u64,
@@ -98,47 +91,6 @@ pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
 }
 
 impl<C: Connect> Worker<C> {
-    fn revision(&self) -> Option<(u64, u64)> {
-        let rev = self.device.as_ref()?.front_revision()?;
-        Some((rev.source, rev.changes))
-    }
-
-    pub(super) fn note_opening(&mut self, front: &Front) {
-        if let Some((seen, asked)) = &self.front
-            && seen == front
-            && self.last_input.is_some_and(|last| *asked >= last)
-        {
-            self.opened = Some(Opening {
-                front: front.clone(),
-                asked: *asked,
-                revision: self.revision(),
-            });
-        }
-    }
-
-    pub(super) fn opening_answer(&mut self) -> Option<(Front, Instant)> {
-        let opened = self.opened.take()?;
-        if !self.trust_events
-            || self.look_after.is_some()
-            || opened.asked.elapsed() > WHILE_OPENING
-            || opened.revision != self.revision()
-            || self
-                .news()
-                .is_some_and(|h| h.front != opened.front || h.moving_since.is_some())
-            || self.device.as_ref()?.front_revision().is_some_and(|rev| {
-                rev.unclear
-                    || rev.provisional
-                    || rev
-                        .last
-                        .as_deref()
-                        .is_some_and(|last| last != &opened.front)
-            })
-        {
-            return None;
-        }
-        Some((opened.front, opened.asked))
-    }
-
     /// The listener can finish its first process list while AX is reading.
     /// Require a heartbeat before the dump and an uninterrupted generation
     /// from submission through reconciliation, with the same foreground.

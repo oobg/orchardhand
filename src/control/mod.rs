@@ -420,6 +420,9 @@ pub struct FrontRevision {
     screen: Option<u64>,
     changes: u64,
     app_changes: u64,
+    // Only consecutive, positively identified arrivals of this one app.
+    // A touch, departure, lock or gap ends the run even if the app returns.
+    arrivals: Option<(u64, Arc<Front>)>,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -435,6 +438,26 @@ pub struct FrontRevision {
     unclear: bool,
 }
 
+impl FrontRevision {
+    fn invalidate(&mut self, arrival: Option<&Front>) {
+        match arrival {
+            Some(front @ Front::App(_)) => {
+                if !self
+                    .arrivals
+                    .as_ref()
+                    .is_some_and(|(_, app)| **app == *front)
+                {
+                    self.arrivals = Some((self.app_changes, Arc::new(front.clone())));
+                }
+            }
+            _ => self.arrivals = None,
+        }
+        self.changes += 1;
+        self.app_changes += 1;
+        self.screen = None;
+    }
+}
+
 /// A fresh log belongs to exactly one notification channel.
 #[derive(Clone)]
 pub struct FrontLog(std::sync::Arc<std::sync::Mutex<FrontRevision>>);
@@ -448,6 +471,7 @@ impl Default for FrontLog {
             screen: None,
             changes: 0,
             app_changes: 0,
+            arrivals: None,
             last: None,
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
@@ -478,9 +502,41 @@ impl FrontLog {
     /// Invalidate the layout even when a change leaves the same app in front.
     pub fn changed(&self, app: bool) {
         let mut revision = self.0.lock().unwrap();
-        revision.changes += 1;
-        revision.app_changes += u64::from(app);
-        revision.screen = revision.screen.filter(|_| !app).map(|_| revision.changes);
+        if app {
+            revision.invalidate(None);
+        } else {
+            revision.changes += 1;
+            revision.screen = revision.screen.map(|_| revision.changes);
+        }
+    }
+
+    /// An arrival invalidates snapshots even before the full list is available.
+    fn arrived(&self, app: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .invalidate(Some(&Front::App(app.into())));
+    }
+
+    // A direct question can disprove the listener but cannot publish news.
+    // Before its first list, repeated answers about the same app are not
+    // additional switches. Retain contradictory answers in the history.
+    fn answered(&self, answer: Option<&Front>) {
+        let mut rev = self.0.lock().unwrap();
+        let arrival = rev.arrivals.as_ref().map(|(_, app)| app.as_ref());
+        match (rev.last.as_deref(), answer) {
+            (Some(last), Some(front))
+                if last == front && arrival.is_some_and(|app| app != front) =>
+            {
+                rev.invalidate(None)
+            }
+            (Some(last), Some(front)) if last == front => (),
+            (None, Some(front)) if arrival.unwrap_or(&Front::Home) == front => (),
+            (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {
+                rev.invalidate(Some(front))
+            }
+            _ => rev.invalidate(None),
+        }
     }
 
     /// Call inside the watch write, including when returning to the same app.
@@ -494,9 +550,8 @@ impl FrontLog {
         revision.provisional = provisional;
         let unclear = matches!(front, Front::Unclear(_));
         if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
-            revision.changes += 1;
-            revision.app_changes += 1;
-            revision.screen = None;
+            let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
+            revision.invalidate(from_screen.then_some(front));
         }
         if unclear && !revision.unclear {
             revision.doubts += 1;
