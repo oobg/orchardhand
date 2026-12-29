@@ -3470,7 +3470,7 @@ impl<C: Connect> Worker<C> {
             _ => (Touch::Move(point), pause),
         };
         let path: Vec<_> = path.iter().enumerate().map(touch).collect();
-        self.follow_path(expect, &path).await
+        self.follow_path(expect, &path, &mut None).await
     }
 
     async fn send_tap(
@@ -3478,12 +3478,13 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         aim: TapPoint,
         hold: Duration,
+        baseline: &mut Option<seen::Baseline>,
     ) -> Result<(), Reason> {
         // A banner can be missing from the tree, with or without a listener.
         if matches!(aim, TapPoint::Direct(p) if p.y() < super::TOP_EDGE) {
             return Err(Reason::OffLimits);
         }
-        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)])
+        self.follow_path(expect, &[(Touch::Down(aim.point()), hold)], baseline)
             .await
     }
 
@@ -3573,6 +3574,7 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         path: &[(Touch, Duration)],
+        baseline: &mut Option<seen::Baseline>,
     ) -> Result<(), Reason> {
         let mut last = path[0].0;
         // The callbacks below can outlast a listener or an entire app switch.
@@ -3612,8 +3614,13 @@ impl<C: Connect> Worker<C> {
             }
             self.check_down(expect, before.as_ref(), legacy.as_ref())?;
             self.goes_out()?;
-            if self.device.is_none() {
+            let Some(device) = self.device.as_mut() else {
                 return Err(Reason::Phone(Fault::Lost("not connected".into())));
+            };
+            // Permission and even the first poll can delay contact. Only
+            // sample after both, before the final stop and deadline checks.
+            if let Some(before) = baseline.take() {
+                *baseline = before.at_down(device);
             }
             // Read the closing watch before the last lock-free stop checks.
             if *self.closing.borrow() || self.turn.as_ref().is_some_and(|turn| turn.is_over()) {
@@ -3943,7 +3950,7 @@ impl<C: Connect> Worker<C> {
         let clear = act == Act::Press
             && self.trust_events
             && self.tracks.batch.is_none()
-            && crate::elements::calculator_clear(&shown.tree, &picked);
+            && crate::elements::can_clear_once(&shown.tree, &picked);
         if clear
             && shown.monitored
             && view.is_some()
@@ -4437,15 +4444,15 @@ impl<C: Connect> Worker<C> {
             track.begin(Some(expect), Some(aim.point()));
         }
         let watched = self.watch(before);
-        let baseline = baseline.and_then(|frame| frame.at_down(&watched, self.device.as_ref()?));
+        let mut baseline = baseline.filter(|frame| frame.covers(&watched));
         let hold = match press {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,
         };
-        self.send_tap(expect, aim, hold).await?;
+        self.send_tap(expect, aim, hold, &mut baseline).await?;
         if press == Press::Twice {
             self.may_tap_again(expect, &watched).await?;
-            self.send_tap(expect, aim, hold).await?;
+            self.send_tap(expect, aim, hold, &mut None).await?;
         }
         let after = if after == After::Once
             && self.prepared_view.is_some()
@@ -4640,7 +4647,7 @@ impl<C: Connect> Worker<C> {
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
-        self.follow_path(&expect, &path).await?;
+        self.follow_path(&expect, &path, &mut None).await?;
         self.aftermath(&expect, before.as_ref(), after).await
     }
 

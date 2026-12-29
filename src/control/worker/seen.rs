@@ -23,18 +23,24 @@ enum Pixels {
 }
 
 impl Baseline {
-    pub(super) fn at_down(mut self, watch: &Watched, device: &impl Device) -> Option<Self> {
-        let now = watch.changes.as_ref()?;
-        if !watch.is_clear || !self.stream.same_channel(now) || self.stream.has_changed().ok()? {
+    pub(super) fn covers(&self, watch: &Watched) -> bool {
+        watch.is_clear
+            && watch
+                .changes
+                .as_ref()
+                .is_some_and(|now| self.stream.same_channel(now))
+    }
+
+    pub(super) fn at_down(mut self, device: &mut impl Device) -> Option<Self> {
+        let now = device.changes()?;
+        if !self.stream.same_channel(&now) {
             return None;
         }
-        // Orientation and any mandatory second scan can take seconds. Pick up
-        // the latest picture here without adding any work on the phone.
         if let Pixels::Video(frame) = &mut self.pixels {
             let scene = *now.borrow();
             *frame = current(device, scene)?;
         }
-        Some(self)
+        (!self.stream.has_changed().ok()?).then_some(self)
     }
 }
 
@@ -50,18 +56,38 @@ fn current(device: &impl Device, scene: Scene) -> Option<TapFrame> {
 // HEVC is lossy. Compare small local runs in every plane so a changed
 // digit cannot disappear in an average over a mostly stationary screen.
 fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
+    let (x, y, width, height) = a.crop;
     if a.crop != b.crop
         || a.chroma_format_idc != b.chroma_format_idc
         || a.bit_depth_luma != b.bit_depth_luma
         || a.bit_depth_chroma != b.bit_depth_chroma
-        || a.width() == 0
-        || a.height() == 0
+        || width == 0
+        || height == 0
+        || width > a.width().saturating_sub(x)
+        || height > a.height().saturating_sub(y)
     {
         return false;
     }
-    let whole = way.is_landscape() && a.width() < a.height();
+    let whole = way.is_landscape() && width < height;
     for (i, (left, right)) in a.planes.iter().zip(&b.planes).enumerate() {
-        if left.width != right.width || left.height != right.height {
+        // The conformance window is in luma samples. The coded planes
+        // include padding, and chroma may be subsampled in either axis.
+        let (dx, dy) = match (i, a.chroma_format_idc) {
+            (0, _) | (_, 3) => (1, 1),
+            (_, 0) => continue,
+            (_, 1) => (2, 2),
+            (_, 2) => (2, 1),
+            _ => return false,
+        };
+        let columns = x / dx..(x + width).div_ceil(dx);
+        let mut rows = y / dy..(y + height).div_ceil(dy);
+        if columns.end > left.width.min(right.width) || rows.end > left.height.min(right.height) {
+            return false;
+        }
+        if !whole {
+            rows.start += (rows.len() as f64 * crate::control::TOP_EDGE).ceil() as usize;
+        }
+        if rows.is_empty() {
             return false;
         }
         let depth = if i == 0 {
@@ -73,13 +99,9 @@ fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
             return false;
         }
         let shift = depth - 8;
-        let top = if whole {
-            0
-        } else {
-            (left.height as f64 * crate::control::TOP_EDGE).ceil() as usize
-        };
-        for y in top..left.height {
-            let (left, right) = (left.row(y), right.row(y));
+        for y in rows {
+            let left = &left.row(y)[columns.clone()];
+            let right = &right.row(y)[columns.clone()];
             if left == right {
                 continue;
             }
@@ -99,6 +121,42 @@ fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+#[test]
+fn a_video_comparison_uses_only_the_display_crop_on_every_plane() {
+    let way = Orientation::Portrait;
+    let mut plain = Picture::new(32, 64, 1, 8, 8);
+    plain.crop = (0, 0, 32, 62);
+    let mut drawn = plain.clone();
+    drawn.planes[0].row_mut(62).fill(255);
+    drawn.planes[0].row_mut(63).fill(255);
+    assert!(similar(&plain, &drawn, way));
+    drawn.planes[0].row_mut(61)[31] = 255;
+    assert!(!similar(&plain, &drawn, way));
+    assert!(similar(&plain, &Picture::new(32, 62, 1, 8, 8), way));
+    for crop in [(0, 0, 0, 62), (1, 0, 32, 62), (0, usize::MAX, 32, 62)] {
+        drawn.crop = crop;
+        assert!(!similar(&drawn, &drawn, way));
+    }
+
+    for (format, sx, sy) in [(1, 2, 2), (2, 2, 1), (3, 1, 1)] {
+        let mut plain = Picture::new(40, 72, format, 8, 8);
+        plain.crop = (4, 6, 32, 60);
+        for (i, dx, dy) in [(0, 1, 1), (1, sx, sy), (2, sx, sy)] {
+            let mut drawn = plain.clone();
+            let plane = &mut drawn.planes[i];
+            plane.row_mut(40 / dy)[4 / dx - 1] = 255;
+            plane.row_mut(40 / dy)[36 / dx] = 255;
+            plane.row_mut(66 / dy).fill(255);
+            plane.row_mut(6 / dy).fill(255); // The clock starts inside the crop.
+            assert!(similar(&plain, &drawn, way), "{format} plane {i}");
+            assert!(!similar(&plain, &drawn, Orientation::LandscapeRight));
+            drawn.planes[i].row_mut(66 / dy - 1)[36 / dx - 1] = 255;
+            assert!(!similar(&plain, &drawn, way), "{format} plane {i}");
+        }
+    }
 }
 
 #[cfg(test)]

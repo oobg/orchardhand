@@ -196,8 +196,9 @@ and after the screen has settled for 300 ms. In three runs on an iPhone 13 Pro M
 separate screenshot hit its one-second deadline and a tap on “모두 지우기” at zero returned `seen`.
 The new comparison uses the existing RTP assembler and the Apache-2.0 licensed `rusty_h265` decoder
 in memory. It keeps a bounded queue and skips the comparison if decoding falls behind, if the reference
-chain breaks or if either frame is at least 150 ms old. It compares local differences in brightness and
-color, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
+chain breaks or if either frame is at least 150 ms old. The worker samples the latest frame after
+permission, when it dispatches the first touch. It compares brightness and color only inside the
+display crop of each plane, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
 and still need verification on hardware. Neither a frame nor a match permits an input.
 
 Seen on one real iPhone (2026-12-24, Calculator): a still screen also sends about 60 frames per second, of 646 to 657 bytes each. After a tap, frames of more than 1000 bytes came.

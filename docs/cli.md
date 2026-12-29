@@ -389,7 +389,8 @@ orientation and permission again before touching. Fields, risky choices and ordi
 Only a complete, unambiguous Calculator keypad can reuse different arithmetic keys. A single tap on
 Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and English clear keys
 can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
-there is no field or dangerous prompt. The clear key can change its name between taps.
+there is no field or dangerous prompt. The clear key can change its name from C to AC without a
+layout event, so each tap needs a fresh reading even when the app has another display name.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 

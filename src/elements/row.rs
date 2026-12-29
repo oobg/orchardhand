@@ -44,12 +44,16 @@ pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
             .any(|(key, names)| key != "clear" && is_called(element, names))
 }
 
-/// On this pad, "모두 지우기" neither submits a form nor deletes data.
-/// C can turn into AC, so this is only for a new scan, never for reuse.
+/// C can turn into AC without a listener event. Never reuse its location,
+/// even when the app's display name or the rest of the keypad is unfamiliar.
 pub(crate) fn calculator_clear(tree: &Tree, element: &Element) -> bool {
-    tree.app.bundle_id.as_deref() == Some(CALCULATOR)
+    tree.app.bundle_id.as_deref() == Some(CALCULATOR) && is_called(element, &PAD.keys["clear"])
+}
+
+/// Only a fresh, unambiguous reading can dispense with the second scan.
+pub(crate) fn can_clear_once(tree: &Tree, element: &Element) -> bool {
+    calculator_clear(tree, element)
         && matches!(tree.app.name.as_deref(), Some("계산기" | "Calculator"))
-        && is_called(element, &PAD.keys["clear"])
         && element.value.as_deref().is_none_or(str::is_empty)
         && element.value_status != crate::control::tree::ValueStatus::Withheld
         && element.withheld.is_empty()

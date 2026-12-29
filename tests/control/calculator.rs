@@ -150,6 +150,60 @@ fn video_picture(digit: u16) -> TapFrame {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_video_baseline_must_still_be_current_after_permission() {
+    let ms = Duration::from_millis;
+    for case in ["expired", "replaced", "restored"] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.moves.push((Event::Up, 107, 300));
+            p.during_orientation = Some(|p| {
+                p.video_until = Some(Instant::now() - Duration::from_millis(145));
+            });
+            p.tap_frame = Some(|p| {
+                let mut frame = video_picture(0);
+                if let Some(last) = p.video_until
+                    && let TapFrame::Current { came, .. } = &mut frame
+                {
+                    *came = last;
+                }
+                frame
+            });
+            p.after_touches = Some((
+                1,
+                if case == "restored" {
+                    |p| p.tap_frame = Some(|_| video_picture(255))
+                } else {
+                    |p| p.tap_frame = Some(|_| video_picture(0))
+                },
+            ));
+        }
+        let device = phone.clone();
+        let guarded = control.asking_first(move || {
+            assert_eq!(at(&device).video_until.unwrap().elapsed(), ms(145));
+            advance_during_call(ms(10));
+            if case != "expired" {
+                // The display changed while permission was pending.
+                at(&device).tap_frame = Some(|_| video_picture(255));
+            }
+            Ok(())
+        });
+        let report = guarded.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{report:?}");
+        let expected = if case == "restored" {
+            Change::Same
+        } else {
+            Change::Changed
+        };
+        assert_eq!(report.change, expected, "{case}");
+        let p = at(&phone);
+        assert_eq!((p.captures, p.downs.len()), (0, 1));
+        assert_eq!(p.times[0] - p.video_until.unwrap(), ms(155));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_named_clear_uses_current_video_when_capture_takes_three_seconds() {
     let ms = Duration::from_millis;
     for case in [
@@ -297,25 +351,29 @@ async fn a_named_clear_uses_one_fresh_scan_only_on_an_unambiguous_pad() {
 
 #[tokio::test(start_paused = true)]
 async fn a_clear_button_is_not_a_reusable_digit_when_its_name_can_change() {
-    let (phone, control, tap) = clear_key().await;
-    let set = |name: &str| {
-        let mut p = at(&phone);
-        let clear = tree_of(&mut p).elements.last_mut().unwrap();
-        clear.name = Some(name.into());
-        clear.traits = Some(1);
-    };
-    let pick = || elements::picker(Wanted::Named(Named::only("C".into(), None))).0;
-    set("C");
-    assert_eq!(
-        control.tap_read(tap.clone(), pick()).await.outcome,
-        Outcome::Sent
-    );
-    set("AC");
-    assert_eq!(
-        control.tap_read(tap, pick()).await.outcome,
-        Outcome::NotSent
-    );
-    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    for app in ["Calculator", "Calculatrice"] {
+        let (phone, control, tap) = clear_key().await;
+        tree_of(&mut at(&phone)).app_name = Some(app.into());
+        let set = |name: &str| {
+            let mut p = at(&phone);
+            let clear = tree_of(&mut p).elements.last_mut().unwrap();
+            clear.name = Some(name.into());
+            clear.traits = Some(1);
+        };
+        let pick = || elements::picker(Wanted::Named(Named::only("C".into(), None))).0;
+        set("C");
+        assert_eq!(
+            control.tap_read(tap.clone(), pick()).await.outcome,
+            Outcome::Sent
+        );
+        let reads = at(&phone).trees_read;
+        set("AC");
+        let report = control.tap_read(tap, pick()).await;
+        assert_eq!(report.outcome, Outcome::NotSent, "{app}: {report:?}");
+        let p = at(&phone);
+        assert!(p.trees_read > reads);
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
