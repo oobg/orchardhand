@@ -417,6 +417,59 @@ async fn a_named_clear_still_checks_the_strip_turns_and_interruptions() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_early_clear_flash_can_prove_restoration_but_not_delivery_or_change() {
+    for case in ["same", "digit", "missing", "touch", "later"] {
+        let (phone, control, tap) = clear_key().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.tap_frame = Some(|_| video_picture(0));
+            // The first spike starts before the 100 ms attribution window.
+            p.moves.push((Event::Down, 75, 210));
+            if case == "later" {
+                p.moves.push((Event::Down, 350, 510));
+            }
+            p.after_touches = Some((
+                1,
+                match case {
+                    "digit" | "later" => |p| p.tap_frame = Some(|_| video_picture(255)),
+                    "missing" => |p| p.tap_frame = Some(|_| TapFrame::Missing),
+                    "touch" => interruptions()[0],
+                    _ => |_| {},
+                },
+            ));
+        }
+        let mut events = control.events();
+        let report = control.tap_read(tap, clear_picker()).await;
+        assert_eq!(report.outcome, Outcome::Sent, "{case}");
+        let mut expected = vec![State::Queued, State::Sent];
+        let change = match case {
+            "same" => {
+                expected.push(State::NoChange);
+                Change::Same
+            }
+            "later" => {
+                expected.push(State::Seen);
+                Change::Changed
+            }
+            _ => Change::NotCompared,
+        };
+        assert_eq!(report.change, change, "{case}");
+        assert_eq!(
+            states(&told(&mut events).await, report.input),
+            expected,
+            "{case}"
+        );
+        let p = at(&phone);
+        assert_eq!(
+            (p.trees_read, p.orientation_requests, p.captures),
+            (1, 1, 0)
+        );
+        assert_eq!(p.events, [Event::Down, Event::Up]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_named_clear_compares_highlights_accepted_just_after_lift() {
     let ms = Duration::from_millis;
     for delay in [60, 75, 90] {

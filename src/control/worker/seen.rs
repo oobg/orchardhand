@@ -280,8 +280,8 @@ impl<C: Connect> Worker<C> {
             if delivered.ok()? != before.app {
                 return None;
             }
-            // The motion already qualified relative to finger down. Measuring
-            // from lift again would discard a fast response to the same tap.
+            // Compare from the observed spike, even when it was too early
+            // to attribute. Only a return to the same pixels can explain it.
             self.until_drawn_since(Some(changed), until).await.ok()?;
             let (scene, now) = self.watched_still()?;
             if !now.same_channel(&before.stream) || Instant::now() >= until {

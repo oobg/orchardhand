@@ -435,10 +435,12 @@ pub struct FrontRevision {
     // can authorize reuse. Ordinary foreground watches leave this unset.
     screen: Option<u64>,
     changes: u64,
+    keyboard_changes: u64,
     app_changes: u64,
     // The last app generation that a matching field and a fresh direct
     // answer cannot explain. Reconciliation must never erase a veto.
     last_interruption: u64,
+    interruption: Interruption,
     // The first publication and a first direct Home answer both matter
     // to a launch, even when neither invalidates a screen.
     foreground_events: u64,
@@ -471,6 +473,31 @@ enum Publication {
     Provisional,
     List,
     Cached,
+}
+
+// Only fixed categories may reach call timings. Never include a process,
+// the contents of an AX field or the text of an unclear foreground.
+#[derive(Clone, Copy)]
+enum Interruption {
+    App,
+    List,
+    Touch,
+    Lock,
+    Listener,
+    Focus,
+}
+
+impl Interruption {
+    fn timing(self) -> &'static str {
+        match self {
+            Self::App => "typing interrupted by app",
+            Self::List => "typing interrupted by unclear foreground",
+            Self::Touch => "typing interrupted by possible touch",
+            Self::Lock => "typing interrupted by lock",
+            Self::Listener => "typing interrupted by listener",
+            Self::Focus => "typing interrupted by focus or layout",
+        }
+    }
 }
 
 impl FrontRevision {
@@ -526,18 +553,29 @@ impl FrontRevision {
 
     fn invalidate(&mut self, arrival: Option<&Front>) {
         self.note_arrival(arrival);
-        self.interrupt();
+        self.interrupt(match arrival {
+            Some(Front::Locked) => Interruption::Lock,
+            None if self.last.as_deref() == Some(&Front::Locked) => Interruption::Lock,
+            Some(Front::Unclear(_) | Front::Hidden) => Interruption::List,
+            _ => Interruption::App,
+        });
     }
 
-    fn interrupt(&mut self) {
+    fn interrupt(&mut self, why: Interruption) {
         self.invalidate_screen();
         self.last_interruption = self.app_changes;
+        self.interruption = why;
     }
 
     fn invalidate_screen(&mut self) {
         self.changes += 1;
         self.app_changes += 1;
         self.screen = None;
+    }
+
+    fn layout_changed(&mut self) {
+        self.changes += 1;
+        self.screen = self.screen.map(|_| self.changes);
     }
 }
 
@@ -553,8 +591,10 @@ impl Default for FrontLog {
             first_beat: None,
             screen: None,
             changes: 0,
+            keyboard_changes: 0,
             app_changes: 0,
             last_interruption: 0,
+            interruption: Interruption::App,
             foreground_events: 0,
             transitions: Arc::default(),
             last: None,
@@ -590,9 +630,22 @@ impl FrontLog {
         if app {
             revision.invalidate(None);
         } else {
-            revision.changes += 1;
-            revision.screen = revision.screen.map(|_| revision.changes);
+            revision.layout_changed();
         }
+    }
+
+    /// An identified system keyboard can move a field during arming.
+    /// Preserve the app history, including any earlier interruption.
+    pub fn keyboard_changed(&self) {
+        let mut rev = self.0.lock().unwrap();
+        rev.layout_changed();
+        rev.keyboard_changes += 1;
+    }
+
+    fn interrupted(&self, why: Interruption) {
+        let mut rev = self.0.lock().unwrap();
+        rev.note(None);
+        rev.interrupt(why);
     }
 
     // A known non-app process can invalidate the screen while the
@@ -621,7 +674,7 @@ impl FrontLog {
     fn background(&self, front: Front, before_list: bool) {
         let mut rev = self.0.lock().unwrap();
         rev.note(Some(AppState::Background(front)));
-        rev.interrupt();
+        rev.interrupt(Interruption::App);
         if before_list {
             rev.gaps += 1;
         }
@@ -651,7 +704,14 @@ impl FrontLog {
             (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {
                 rev.invalidate(Some(front))
             }
-            _ => rev.invalidate(None),
+            (_, Some(Front::Locked)) => {
+                rev.note(None);
+                rev.interrupt(Interruption::Lock);
+            }
+            _ => {
+                rev.note(None);
+                rev.interrupt(Interruption::List);
+            }
         }
     }
 
@@ -703,8 +763,10 @@ impl FrontLog {
     // A departure without a baseline cannot be attributed to a specific app.
     // It invalidates this span without publishing a fabricated foreground.
     fn gap(&self) {
-        self.changed(true);
-        self.0.lock().unwrap().gaps += 1;
+        let mut rev = self.0.lock().unwrap();
+        rev.note(None);
+        rev.interrupt(Interruption::Listener);
+        rev.gaps += 1;
     }
 
     pub fn revision(&self) -> FrontRevision {

@@ -138,6 +138,8 @@ enum After {
     Change,
     /// Only at the app in front. The next step of a batch looks for itself.
     Front,
+    /// Check the foreground directly before reading the newly focused field.
+    BeforeText,
     Once,
     /// Until it is still, but without a picture.
     Drawn,
@@ -337,7 +339,7 @@ struct BatchWatch {
 /// What the screen was doing when a finger went down.
 struct Watched {
     changes: Option<Changes>,
-    /// Ask the worker for a comparison only after attributable motion.
+    /// Even a spike too early to attribute can settle back to the original pixels.
     compare: Option<oneshot::Sender<(Instant, oneshot::Sender<bool>)>>,
     down: Instant,
     /// It was still, and no earlier tap can be the cause of a change from now on.
@@ -3155,32 +3157,40 @@ impl<C: Connect> Worker<C> {
             let mut is_same = false;
             if let Some(mut changes) = watched.changes.filter(|_| watched.is_clear) {
                 let down = watched.down;
-                let change = changes.wait_for(|s| s.changed.is_some_and(|at| at >= down));
-                let changed = timeout(limit, change)
-                    .await
-                    .map(|scene| scene.ok().and_then(|scene| scene.changed));
-                match changed {
-                    Ok(at) => {
-                        let last = (*last_down.borrow()).unwrap_or(down);
-                        // Not faster than the phone can answer, and too early for
-                        // a tap after this one.
-                        let is_mine =
-                            |at| at >= down + soonest && (last == down || at < last + trip);
-                        if let Some(at) = at
-                            && is_mine(at)
-                        {
-                            if let Some(compare) = watched.compare {
-                                let (reply, same) = oneshot::channel();
-                                if compare.send((at, reply)).is_ok() {
-                                    is_same = same.await.unwrap_or(false);
-                                }
-                            }
-                            if !is_same {
-                                return track.seen(Evidence::Stream);
-                            }
+                // A highlight can start before the first round trip. It cannot
+                // prove delivery. Keep watching for later attributable motion,
+                // then let a named tap compare the settled frames on timeout.
+                let mut early = None;
+                let change = changes.wait_for(|scene| {
+                    let Some(at) = scene.changed.filter(|at| *at >= down) else {
+                        return false;
+                    };
+                    if watched.compare.is_some() && at < down + soonest {
+                        early = Some(at);
+                        return false;
+                    }
+                    true
+                });
+                let at = match timeout(limit, change).await {
+                    Ok(scene) => scene.ok().and_then(|scene| scene.changed),
+                    Err(_) => {
+                        is_same = early.is_none();
+                        early
+                    }
+                };
+                let last = (*last_down.borrow()).unwrap_or(down);
+                if let Some(at) = at
+                    && (last == down || at < last + trip)
+                {
+                    if let Some(compare) = watched.compare {
+                        let (reply, same) = oneshot::channel();
+                        if compare.send((at, reply)).is_ok() {
+                            is_same = same.await.unwrap_or(false);
                         }
                     }
-                    Err(_) => is_same = true,
+                    if !is_same && at >= down + soonest {
+                        return track.seen(Evidence::Stream);
+                    }
                 }
             }
             if let Some(mut answer) = answer {
@@ -3393,7 +3403,13 @@ impl<C: Connect> Worker<C> {
         self.guard = None;
         let settle = after.is_shown();
         let sent = Instant::now();
-        let front = if after == After::Front
+        let front = if after == After::BeforeText && self.prepared_view.is_some() {
+            // A heartbeat can still be reporting the pre-tap list while
+            // the keyboard opens. Keep the original listener history too.
+            let front = ask!(self, self.limits.call, ask_front()).map_err(Reason::Phone)?;
+            self.saw(front.clone(), sent);
+            front
+        } else if after == After::Front
             && self.prepared_view.is_some()
             && self.monitored() == self.prepared_view
         {
@@ -3406,7 +3422,7 @@ impl<C: Connect> Worker<C> {
         let mut report = Report::new(Outcome::Sent, None);
         let mut pictured = None;
         let look = match after {
-            After::Front => None,
+            After::Front | After::BeforeText => None,
             _ => self.read_settled(settle, false).await,
         };
         if let Some((screen, settled)) = look {
@@ -3797,7 +3813,7 @@ impl<C: Connect> Worker<C> {
         self.is_settled()?;
         check_press(tap.press)?;
         let after = if act == Act::BeforeText {
-            After::Front
+            After::BeforeText
         } else {
             after_tap(tap.wait)
         };

@@ -1238,7 +1238,7 @@ impl Device for IPhone {
             }
             // Never keep a screen across a missed beat, even if a direct
             // question later finds the same app.
-            log.changed(true);
+            log.interrupted(super::Interruption::Listener);
             questions.ask(|q| Box::pin(q.front())).await
         })
     }
@@ -1758,12 +1758,24 @@ impl Shown {
         }
     }
 
-    fn is_system_ui(&self) -> bool {
+    fn is_input_ui(&self) -> bool {
         match self.bundle_id.as_deref() {
-            None => SYSTEM_SCREENS.contains(&self.name.as_str()),
-            Some("com.apple.InputUI" | "com.apple.AccessibilityUIServer") => true,
-            Some(_) => draws_widgets(self),
+            Some(id) => id.eq_ignore_ascii_case("com.apple.InputUI"),
+            None => self.name == "InputUI",
         }
+    }
+
+    fn is_system_ui(&self) -> bool {
+        // Bundle IDs, including the ones in displayID notifications, are
+        // case insensitive. A different bundle always wins over the name.
+        self.is_input_ui()
+            || match self.bundle_id.as_deref() {
+                Some(id) => {
+                    id.eq_ignore_ascii_case("com.apple.AccessibilityUIServer")
+                        || draws_widgets(self)
+                }
+                None => self.name == "AccessibilityUIServer",
+            }
     }
 
     /// Only what the name makes certain. The process of a question whether an app may use

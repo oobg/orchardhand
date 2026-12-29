@@ -12975,8 +12975,8 @@ fn monitored_address(text: &str) -> (Shared, Control, Batch) {
     (phone, control, batch)
 }
 
-// Replay the iPhone 13 Pro Max timings up to the first key. The foreground
-// list and the keyboard connection run alongside the third AX reading.
+// Replay the iPhone 13 Pro Max timings up to the first key. After lift
+// ask directly. The next list and keyboard connection overlap the third scan.
 fn slow_address(text: &str) -> (Shared, Control, Batch) {
     let (phone, control, batch) = monitored_address(text);
     {
@@ -12987,7 +12987,6 @@ fn slow_address(text: &str) -> (Shared, Control, Batch) {
         p.read_delay = ms(1510);
         p.front_delay = ms(961);
         p.orientation_delay = ms(506);
-        p.monitor_delay = ms(246);
         p.release_delay = ms(908);
         p.during_tree = Some(|p| p.read_delay = Duration::from_millis(3234));
         p.during_second_tree = Some(|p| {
@@ -13024,6 +13023,107 @@ fn cached_change(p: &Phone) {
     );
     tell(heard, p.front.clone());
     heard.log.reconciled();
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_verifies_the_editor_after_a_change_during_tap_delivery() {
+    for text in ["example.com", "안녕Hello"] {
+        for pause in [false, true] {
+            let (phone, control, mut batch) = slow_address(text);
+            if pause {
+                batch
+                    .steps
+                    .insert(1, Step::Pause(Duration::from_millis(100)));
+            }
+            at(&phone).after_touches = Some((1, |p| {
+                show_page(p);
+                cached_change(p);
+            }));
+            let report = control.batch(batch).await;
+            assert_eq!(report.stopped, None, "pause={pause}");
+            assert_eq!(written(&phone), text);
+            assert_eq!(taps(&phone), 1);
+            assert_eq!(
+                report.done.last().unwrap().typed.as_ref().unwrap().verdict,
+                Verdict::Exact
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_preserves_a_veto_during_the_first_focus_scan_without_logging_details() {
+    let list: Then = |p| tell(p.heard.as_ref().unwrap(), Front::Unclear("private".into()));
+    let app: Then = |p| tell(p.heard.as_ref().unwrap(), Front::App(APP.into()));
+    let protected: Then = |p| tell(p.heard.as_ref().unwrap(), Front::App(BANK.into()));
+    let lock: Then = |p| tell(p.heard.as_ref().unwrap(), Front::Locked);
+    for (event, note) in [
+        (list, "typing interrupted by unclear foreground"),
+        (app, "typing interrupted by app"),
+        (protected, "typing interrupted by app"),
+        (lock, "typing interrupted by lock"),
+    ] {
+        let (phone, control, batch) = slow_address("example.com");
+        at(&phone).slow_read = Some(SlowRead {
+            number: 2,
+            quick: false,
+            elapsed: Duration::from_millis(4445),
+            no_data: false,
+        });
+        at(&phone).during_later_tree = Some((2, event));
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+        let p = at(&phone);
+        assert_eq!((p.trees_read, p.times_armed), (2, 1));
+        assert_eq!(p.notes, [note]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_switch_during_tap_delivery_prevents_the_first_focus_scan() {
+    let (phone, control, batch) = monitored_address("example.com");
+    at(&phone).after_touches = Some((1, |p| {
+        show_page(p);
+        p.front = Front::App(BANK.into());
+    }));
+    let report = control.batch(batch).await;
+    assert!(report.stopped.is_some());
+    assert!(key_downs(&phone).is_empty());
+    assert_eq!(at(&phone).trees_read, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_rechecks_an_input_ui_change_without_an_app_transition() {
+    for (text, secure) in [("example.com", false), ("안녕Hello", false), ("7", true)] {
+        let (phone, control, batch) = slow_address(text);
+        at(&phone).slow_read = Some(SlowRead {
+            number: 3,
+            quick: false,
+            elapsed: Duration::from_millis(200),
+            no_data: false,
+        });
+        let change: Then = |p| {
+            assert_eq!(p.trees_read, 3);
+            p.heard.as_ref().unwrap().log.keyboard_changed();
+        };
+        *at(&phone).at_arm.back_mut().unwrap() = if secure {
+            |p| {
+                p.heard.as_ref().unwrap().log.keyboard_changed();
+                p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+            }
+        } else {
+            change
+        };
+        let report = control.batch(batch).await;
+        if secure {
+            assert_no_key(&phone, &report, 1, &Reason::SecureField);
+            assert_eq!(at(&phone).trees_read, 4);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(written(&phone), text);
+            assert_eq!(at(&phone).trees_read, if text.is_ascii() { 5 } else { 7 });
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -13074,6 +13174,7 @@ async fn safari_cannot_ignore_a_focus_notification_after_the_last_reading() {
         assert!(at(&phone).during_orientation.is_none());
         assert_eq!(key_downs(&phone).len(), 0);
         assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+        assert_eq!(at(&phone).notes, ["typing interrupted by focus or layout"]);
     }
     let (phone, control, batch) = slow_address("7");
     let copy = phone.clone();
@@ -13129,7 +13230,7 @@ async fn safari_stops_if_the_replacement_reading_is_already_stale() {
 
 #[tokio::test(start_paused = true)]
 async fn safari_keeps_the_address_through_keyboard_preparation() {
-    for (text, lists, reads) in [("example.com", 4, 4), ("안녕Hello", 7, 6)] {
+    for (text, lists, reads) in [("example.com", 5, 4), ("안녕Hello", 8, 6)] {
         for (protect, retry, changed) in [
             (true, false, false),
             (true, false, true),
@@ -13159,7 +13260,7 @@ async fn safari_keeps_the_address_through_keyboard_preparation() {
             let first = key_downs(&phone)[0] - start;
             // Only the scan requested after the change can authorize a
             // key. Missing IDs share that scan and the same direct check.
-            let expected = Duration::from_millis(if text.is_ascii() { 12194 } else { 12594 })
+            let expected = Duration::from_millis(if text.is_ascii() { 12909 } else { 13309 })
                 + Duration::from_millis(if changed { 3201 } else { 0 });
             assert!(
                 first.abs_diff(expected) < Duration::from_millis(25),
@@ -13168,7 +13269,7 @@ async fn safari_keeps_the_address_through_keyboard_preparation() {
             let p = at(&phone);
             assert!(p.at_arm.is_empty());
             assert_eq!(p.orientation_requests, if text.is_ascii() { 2 } else { 3 });
-            assert_eq!(p.monitor_checks, 1);
+            assert_eq!(p.monitor_checks, 0);
             assert_eq!(p.questions, lists);
             assert_eq!(p.trees_read, reads + usize::from(changed));
             println!(
@@ -13228,7 +13329,7 @@ async fn safari_keyboard_preparation_cannot_hide_an_interruption() {
 
 #[tokio::test(start_paused = true)]
 async fn safari_monitored_tap_and_type() {
-    for (text, lists, reads) in [("example.com", 4, 4), ("안녕Hello", 7, 6)] {
+    for (text, lists, reads) in [("example.com", 5, 4), ("안녕Hello", 8, 6)] {
         let (phone, control, batch) = monitored_address(text);
         let began = Instant::now();
         let report = control.batch(batch).await;
@@ -13242,11 +13343,11 @@ async fn safari_monitored_tap_and_type() {
             p.trees_read,
             p.monitor_checks
         );
-        // One direct check for the tap. Each keyboard connection has its
+        // Direct checks surround the tap. Each keyboard connection has its
         // own check, a renewal after the slow scan and a check before down.
         assert_eq!(
             (p.questions, p.trees_read, p.monitor_checks),
-            (lists, reads, 1)
+            (lists, reads, 0)
         );
     }
 }

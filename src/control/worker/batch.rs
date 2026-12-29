@@ -1322,7 +1322,9 @@ impl<C: Connect> Worker<C> {
                 let mut initial = self.text_start();
                 let result = async {
                     if let Some((_, Some(view))) = &tapped {
-                        initial.after_tap(view)?;
+                        initial
+                            .after_tap(view)
+                            .map_err(|why| self.typing_interrupted(why))?;
                     }
                     if run.sent && field == Field::Read {
                         self.wait_for_keyboard(&expect, request.method).await?;
