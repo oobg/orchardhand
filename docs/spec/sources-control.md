@@ -423,9 +423,19 @@ that same Home Screen (SpringBoard) or permitted app before naming the requested
 the order of both against the pre-launch observation, including the first publication even though it does
 not invalidate a snapshot. If the launch answer precedes the notification and the listener still names
 the permitted starting app, the worker waits up to the settling limit before the first scan, keeping
-the same channel and history. Once the target arrives, only repeats of that target can follow.
+the same channel and history. Once the target arrives, every subsequent foreground must name it.
 A new list naming the starting screen again counts as a return even if the listener last published it
 provisionally. A heartbeat repeating a cached screen supplies no new foreground evidence.
+A direct answer naming Home before the first publication still counts in the launch history.
+It stops a launch from another app, even if the only notification so far was that app leaving.
+The answer alone cannot establish a monitor baseline.
+A process notification can also name an app that is not in front. The listener keeps its identity
+without publishing it as an arrival. The starting screen's departure can arrive late, even during
+the first scan. The requested app may report a background state before it first comes to the front.
+A departure of that app after its arrival
+stops the row. SpringBoard has the same identity in a list and a notification, even if only its
+name or bundle ID is present. The system UI and widget processes excluded from the foreground
+list can still invalidate the layout. The launch check fails if its bounded history is incomplete.
 A touch, lock, gap, unknown departure, different app or return to the starting screen still stops the row.
 The worker checks again after orientation so the listener can finish adopting the closing list.
 If the launch animation left no proof of stillness, or a layout event arrived, one more scan before contact
@@ -446,10 +456,18 @@ process list arrives. A layout event stops the row without another direction or 
 An unreported half turn can send the remaining presses to the old positions. The preset compares direction
 and key positions at the end and reports an uncertain result if they differ. A turn and return can be missed.
 
+For the initial keypad scan, a managed reader needs an independent closing list when the monitor
+has no trusted AX root yet. A question before the scan cannot detect an unreported switch during it.
+Once the reader knows the root, the same reconciled monitor can cover a quick scan on its own.
+
 For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
-opening app check.
-A direct question closes the scan under protection rules. If the result changes during the scan or cleanup
-is unconfirmed, the worker refuses the result without starting another scan.
+opening app check. A direct question closes the scan under protection rules. With that listener the
+worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
+Overlapping highlights may still be moving then. The worker can use the complete result if the same
+monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
+the scan. Missing identifiers or elements rule out a moving result even when the protected-app
+list is empty. Without that evidence, motion still prevents handing out the text. Unconfirmed cleanup
+always fails. Even a refused result replaces the scheduled post-input refresh.
 
 The result must also have the AX app name from the screen that supplied the points. A process-local hash
 allows this comparison without keeping the name. A different root vetoes the reading even if both app
@@ -469,6 +487,14 @@ at each lift. One 1,662 ms scan supplies all ten positions. The first down to la
 with 50 ms of contact and 40 ms between contacts. Delivery brings that to 910 ms. The final reading takes
 3,609 ms including one 2,359 ms identifier scan and one 1,000 ms foreground question. These are simulated
 times. The new path still needs measurement on the phone.
+
+In `the_last_highlight_can_outlive_the_start_of_the_identifier_scan`, the ten contacts span 1,100 ms.
+The 148 ms delivery check leaves 152 ms of the 300 ms drawing interval. The single 2,393 ms AX scan
+and the 1,011 ms closing list return the identifier for 6,912 at 3,704 ms after lift. Previously,
+the worker waited for a new movement after lift even though the highlight was already in progress.
+That left 852 ms after delivery before AX, and a moving start invalidated the reading. The overdue
+background refresh could then start and be canceled by the command's check after refusal.
+These are simulated timings. The device call log does not identify individual process notifications.
 
 The paused-clock test `a_late_launch_and_listener_finish_before_the_first_down` starts at Home. With a
 1,637 ms or 1,041 ms launch confirmation, the first down comes at 5,688 ms or 5,169 ms respectively.

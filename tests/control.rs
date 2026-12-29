@@ -85,6 +85,7 @@ struct Phone {
     /// How often it was asked what is in front.
     questions: usize,
     monitor_checks: usize,
+    monitor_delay: Duration,
     /// The phone tells on its own what is in front.
     heard: Option<Publisher>,
     revision_delay: Option<Duration>,
@@ -651,9 +652,13 @@ impl Device for Line {
         if at(&phone).heard.is_none() {
             return self.ask_front();
         }
-        at(&phone).monitor_checks += 1;
+        let delay = {
+            let mut p = at(&phone);
+            p.monitor_checks += 1;
+            p.monitor_delay
+        };
         Box::pin(async move {
-            sleep(Duration::from_millis(50)).await;
+            sleep(delay).await;
             let p = at(&phone);
             // The monitor can miss a switch. Only ask_front can see the
             // independent process list when its report is stale.
@@ -1098,6 +1103,7 @@ fn phone() -> Shared {
         lags: None,
         questions: 0,
         monitor_checks: 0,
+        monitor_delay: Duration::from_millis(50),
         heard: None,
         revision_delay: None,
         down_yields: 0,

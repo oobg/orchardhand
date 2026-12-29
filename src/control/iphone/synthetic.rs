@@ -120,6 +120,9 @@ impl Phone {
     pub fn answer_home(&self) {
         self.0.state.lock().unwrap().app = None;
     }
+    pub fn answer_calculator(&self) {
+        self.0.state.lock().unwrap().app = Some(CALC);
+    }
     pub fn answer_private(&self) {
         self.0.state.lock().unwrap().app = Some(SECRET);
     }

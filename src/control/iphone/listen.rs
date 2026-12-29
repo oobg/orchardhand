@@ -34,7 +34,7 @@ const CHANGED: &str = "hostAppStateChanged:";
 pub(super) const SIGN: &str = "deviceApiVersion";
 /// The value of `state` for an app in front, as seen on a phone.
 const IN_FRONT: i64 = 8;
-const HOME_SCREEN: &str = "com.apple.springboard";
+pub(super) const HOME_SCREEN: &str = "com.apple.springboard";
 const WEB_PAGES: &str = "com.apple.WebKit.";
 const LARGEST_GREETING: usize = 1 << 16;
 
@@ -607,19 +607,6 @@ impl<A: Ask> Session<'_, A> {
             return;
         }
         let change = message.arguments.first().and_then(|a| change_from(a));
-        // A process list calls SpringBoard Home. Use the same identity for
-        // notifications, including those that precede the very first list.
-        let arrival = change
-            .as_ref()
-            .and_then(|c| c.shown.as_ref()?.bundle_id.as_deref())
-            .map(|id| match id {
-                HOME_SCREEN => Front::Home,
-                _ => Front::App(id.into()),
-            });
-        match &arrival {
-            Some(front) => self.log.arrived(front),
-            _ => self.log.changed(true),
-        }
         self.changes += 1;
         self.last_change = Instant::now();
         self.moving_since.get_or_insert(self.last_change);
@@ -631,13 +618,40 @@ impl<A: Ask> Session<'_, A> {
                 {
                     self.ask.emoji_keyboard(KeyboardOrder::next(), update);
                 }
-                let Some(shown) = &mut self.shown else {
-                    // An arrival can contradict the target. It cannot prove the
-                    // full foreground, so leave Heard empty until the list.
-                    match arrival {
-                        Some(front) => self.log.observe(&front, Publication::Provisional),
-                        None => self.log.gap(),
+                let pending = self.shown.is_none();
+                // Some departures carry just the PID. An existing list
+                // can identify that process, never a new arrival at its PID.
+                let process = if !change.in_front
+                    && change.app.bundle_id.is_none()
+                    && change.app.name.is_empty()
+                {
+                    self.shown
+                        .as_ref()
+                        .and_then(|list| list.get(&change.process))
+                        .unwrap_or(&change.app)
+                } else {
+                    &change.app
+                };
+                // Use the same identity as a list. System surfaces can
+                // change the layout but are not separate foreground apps.
+                if process.is_system_ui() {
+                    self.log.changed(false);
+                } else if let Some(front) = process.front() {
+                    if change.in_front {
+                        self.log.arrived(&front);
+                        if pending {
+                            self.log.observe(&front, Publication::Provisional);
+                        }
+                    } else {
+                        self.log.background(front, pending);
                     }
+                } else if pending {
+                    self.log.gap();
+                } else {
+                    self.log.changed(true);
+                }
+                let Some(shown) = &mut self.shown else {
+                    // A notification alone can never authorize input.
                     return;
                 };
                 change.apply(shown);
@@ -645,6 +659,8 @@ impl<A: Ask> Session<'_, A> {
             None => {
                 if self.shown.is_none() {
                     self.log.gap();
+                } else {
+                    self.log.changed(true);
                 }
                 self.shown = None;
             }
@@ -684,38 +700,43 @@ impl<A: Ask> Session<'_, A> {
 #[derive(Debug, PartialEq)]
 struct Change {
     process: i64,
-    /// `None` when it is not in front any more.
-    shown: Option<Shown>,
+    in_front: bool,
+    app: Shown,
 }
 
 impl Change {
     fn keyboard(&self) -> Option<EmojiUpdate> {
-        match &self.shown {
-            Some(app) if app.is_emoji_keyboard() => Some(EmojiUpdate::Opened(self.process)),
+        if self.in_front {
+            self.app
+                .is_emoji_keyboard()
+                .then_some(EmojiUpdate::Opened(self.process))
+        } else {
             // Only the shared set knows whether this process was a keyboard.
-            None => Some(EmojiUpdate::Left(self.process)),
-            _ => None,
+            Some(EmojiUpdate::Left(self.process))
         }
     }
 
     fn apply(self, all: &mut HashMap<i64, Shown>) {
-        match self.shown {
-            // The Home Screen is always there, behind any app.
-            Some(new) if new.bundle_id.as_deref() == Some(HOME_SCREEN) => {}
-            None if is_home(all.get(&self.process)) => {}
-            // The list has better names.
-            Some(new) => {
-                all.entry(self.process).or_insert(new);
+        // SpringBoard stays in the list behind any app. Prefer the list's
+        // names when a notification repeats a process that is already there.
+        if self.in_front {
+            if !self.app.is_home() {
+                all.entry(self.process).or_insert(self.app);
             }
-            None => {
-                all.remove(&self.process);
-            }
+        } else if !all.get(&self.process).is_some_and(Shown::is_home) {
+            all.remove(&self.process);
         }
     }
 }
 
-fn is_home(shown: Option<&Shown>) -> bool {
-    shown.is_some_and(|s| s.name == super::HOME_SCREEN)
+impl Shown {
+    fn front(&self) -> Option<Front> {
+        if self.is_home() {
+            Some(Front::Home)
+        } else {
+            self.bundle_id.clone().map(Front::App)
+        }
+    }
 }
 
 fn change_from(argument: &[u8]) -> Option<Change> {
@@ -725,12 +746,6 @@ fn change_from(argument: &[u8]) -> Option<Change> {
     let about = root.entry("Value").unwrap_or(root);
     let process = about.entry("pid")?.number()?;
     let state = about.entry("state")?.number()?;
-    if state != IN_FRONT {
-        return Some(Change {
-            process,
-            shown: None,
-        });
-    }
     let text = |key| about.entry(key).and_then(Item::text);
     let bundle_id = text("displayID").filter(|id| !id.is_empty());
     let program = text("execName").and_then(|path| path.rsplit('/').next());
@@ -738,11 +753,12 @@ fn change_from(argument: &[u8]) -> Option<Change> {
     let last = bundle_id.and_then(|id| id.rsplit('.').next());
     Some(Change {
         process,
-        shown: Some(Shown {
+        in_front: state == IN_FRONT,
+        app: Shown {
             name: program.or(last).unwrap_or_default().into(),
             bundle_id: bundle_id.map(Into::into),
             is_page: bundle_id.is_some_and(|id| id.starts_with(WEB_PAGES)),
-        }),
+        },
     })
 }
 

@@ -19,7 +19,7 @@ pub mod watching;
 mod worker;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt,
     future::Future,
     pin::Pin,
@@ -420,8 +420,12 @@ pub struct FrontRevision {
     screen: Option<u64>,
     changes: u64,
     app_changes: u64,
-    // A launch can explain at most two consecutive foregrounds, in order.
-    arrivals: Option<Arrivals>,
+    // The first publication and a first direct Home answer both matter
+    // to a launch, even when neither invalidates a screen.
+    foreground_events: u64,
+    // Runs of process notifications, including states that do not put an
+    // app in front. A lost prefix makes a launch unprovable.
+    transitions: Arc<VecDeque<(u64, AppState)>>,
     // The first definite value may already be covered by unclear news.
     last: Option<std::sync::Arc<Front>>,
     source: u64,
@@ -437,11 +441,10 @@ pub struct FrontRevision {
     unclear: bool,
 }
 
-#[derive(Clone)]
-struct Arrivals {
-    since: u64,
-    front: Arc<Front>,
-    previous: Option<(u64, Arc<Front>)>,
+#[derive(Clone, PartialEq)]
+enum AppState {
+    Foreground(Front),
+    Background(Front),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -452,40 +455,62 @@ enum Publication {
 }
 
 impl FrontRevision {
-    // The first publication does not invalidate a screen. It still matters
-    // to a launch that started before this listener had a process list.
-    fn foreground_events(&self) -> u64 {
-        self.app_changes + u64::from(self.last.is_some())
+    // Even an identified departure cannot establish which app stayed.
+    fn needs_first_list(&self) -> bool {
+        self.provisional || (self.gaps != 0 && self.observed == 0)
     }
 
     // A direct answer can move ahead of the last published foreground.
     fn contradicts_arrival(&self, front: &Front) -> bool {
-        self.arrivals
-            .as_ref()
-            .is_some_and(|run| *run.front != *front)
+        self.arrival().is_some_and(|last| last != front)
+    }
+
+    fn arrival(&self) -> Option<&Front> {
+        self.transitions
+            .iter()
+            .rev()
+            .find_map(|(_, state)| match state {
+                AppState::Foreground(front) => Some(front),
+                AppState::Background(_) => None,
+            })
+    }
+
+    fn note(&mut self, state: Option<AppState>) {
+        let since = self.foreground_events;
+        self.foreground_events += 1;
+        let Some(state) = state else {
+            Arc::make_mut(&mut self.transitions).clear();
+            return;
+        };
+        if self
+            .transitions
+            .back()
+            .is_some_and(|(_, old)| *old == state)
+        {
+            return;
+        }
+        let runs = Arc::make_mut(&mut self.transitions);
+        if runs.len() == 8 {
+            runs.pop_front();
+        }
+        runs.push_back((since, state));
     }
 
     fn note_arrival(&mut self, arrival: Option<&Front>) {
-        match arrival {
+        self.note(match arrival {
             Some(front @ (Front::App(_) | Front::Home)) => {
-                if !self
-                    .arrivals
-                    .as_ref()
-                    .is_some_and(|run| *run.front == *front)
-                {
-                    self.arrivals = Some(Arrivals {
-                        since: self.foreground_events(),
-                        front: Arc::new(front.clone()),
-                        previous: self.arrivals.take().map(|run| (run.since, run.front)),
-                    });
-                }
+                Some(AppState::Foreground(front.clone()))
             }
-            _ => self.arrivals = None,
-        }
+            _ => None,
+        });
     }
 
     fn invalidate(&mut self, arrival: Option<&Front>) {
         self.note_arrival(arrival);
+        self.invalidate_screen();
+    }
+
+    fn invalidate_screen(&mut self) {
         self.changes += 1;
         self.app_changes += 1;
         self.screen = None;
@@ -505,7 +530,8 @@ impl Default for FrontLog {
             screen: None,
             changes: 0,
             app_changes: 0,
-            arrivals: None,
+            foreground_events: 0,
+            transitions: Arc::default(),
             last: None,
             source: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             observed: 0,
@@ -549,18 +575,38 @@ impl FrontLog {
         self.0.lock().unwrap().invalidate(Some(front));
     }
 
+    // This invalidates input just like any other departure. Only a launch
+    // can account for the process, and it cannot use this as an arrival.
+    fn background(&self, front: Front, before_list: bool) {
+        let mut rev = self.0.lock().unwrap();
+        rev.note(Some(AppState::Background(front)));
+        rev.invalidate_screen();
+        if before_list {
+            rev.gaps += 1;
+        }
+    }
+
     // A direct question can disprove the listener but cannot publish news.
     // Before its first list, repeated answers about the same app are not
     // additional switches. Retain contradictory answers in the history.
     fn answered(&self, answer: Option<&Front>) {
         let mut rev = self.0.lock().unwrap();
-        let arrival = rev.arrivals.as_ref().map(|run| run.front.as_ref());
+        let latest = match rev.transitions.back() {
+            Some((_, AppState::Foreground(front))) => Some(front),
+            _ => None,
+        };
         match (rev.last.as_deref(), answer) {
             (Some(last), Some(front)) if last == front && rev.contradicts_arrival(front) => {
                 rev.invalidate(None)
             }
             (Some(last), Some(front)) if last == front => (),
-            (None, Some(front)) if arrival.unwrap_or(&Front::Home) == front => (),
+            (None, Some(front)) if latest == Some(front) => (),
+            // Home is evidence even before the first list. Preserve a
+            // pristine Home snapshot candidate without publishing a view.
+            (None, Some(front @ Front::Home)) if rev.app_changes == 0 => {
+                rev.note_arrival(Some(front))
+            }
+            (None, Some(front @ Front::Home)) => rev.invalidate(Some(front)),
             (None | Some(Front::Home | Front::App(_)), Some(front @ Front::App(_))) => {
                 rev.invalidate(Some(front))
             }

@@ -1674,14 +1674,14 @@ fn front_among<'a>(
     in_front: impl IntoIterator<Item = &'a Shown>,
     system_screens: &[String],
 ) -> Front {
-    let (home, others): (Vec<_>, Vec<_>) =
-        in_front.into_iter().partition(|p| p.name == HOME_SCREEN);
+    let (home, others): (Vec<_>, Vec<_>) = in_front.into_iter().partition(|p| p.is_home());
     if home.is_empty() {
         return Front::Unclear("the Home Screen is not running".into());
     }
     let (pages, mut apps): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| p.is_page);
     apps.retain(|p| {
-        !system_screens.contains(&p.name) && !p.is_emoji_keyboard() && !draws_widgets(p)
+        let extra = !SYSTEM_SCREENS.contains(&p.name.as_str()) && system_screens.contains(&p.name);
+        !extra && !p.is_system_ui() && !p.is_emoji_keyboard()
     });
     // The app under it is in front as well.
     if let Some(asks) = apps.iter().find_map(|p| p.asks()) {
@@ -1702,7 +1702,8 @@ fn front_among<'a>(
 /// Seen as in front on a Home Screen with a widget, along with what is really there.
 fn draws_widgets(p: &Shown) -> bool {
     let id = p.bundle_id.as_deref();
-    id.is_some_and(|id| id.starts_with(WIDGETS))
+    id.and_then(|id| id.strip_prefix(WIDGETS))
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
 }
 
 /// iOS draws web pages in processes of its own, which it marks along with the app
@@ -1716,6 +1717,23 @@ fn shows_web_pages(p: &Dictionary) -> bool {
 }
 
 impl Shown {
+    // A list may omit SpringBoard's ID. A notification may omit its
+    // executable name. Never let a namesake override a different bundle.
+    fn is_home(&self) -> bool {
+        match &self.bundle_id {
+            Some(id) => id.eq_ignore_ascii_case(listen::HOME_SCREEN),
+            None => self.name == HOME_SCREEN,
+        }
+    }
+
+    fn is_system_ui(&self) -> bool {
+        match self.bundle_id.as_deref() {
+            None => SYSTEM_SCREENS.contains(&self.name.as_str()),
+            Some("com.apple.InputUI" | "com.apple.AccessibilityUIServer") => true,
+            Some(_) => draws_widgets(self),
+        }
+    }
+
     /// Only what the name makes certain. The process of a question whether an app may use
     /// the location was seen on iOS 27.2.1.
     fn asks(&self) -> Option<Asks> {
@@ -1980,6 +1998,35 @@ mod tests {
             ]
         );
         assert_eq!(processes_in_front(&[process("a", "", None)]), None);
+    }
+
+    #[test]
+    fn the_home_process_can_have_only_a_name_or_only_a_bundle_id() {
+        let app = process("Calculator", "com.apple.calculator", Some(true));
+        for home in [
+            process("SpringBoard", "", Some(true)),
+            process("", "com.apple.springboard", Some(true)),
+        ] {
+            assert_eq!(
+                front_of(std::slice::from_ref(&home), Some(false), &[]),
+                Front::Home
+            );
+            assert_eq!(
+                front_of(&[home.clone(), app.clone()], Some(false), &[]),
+                Front::App("com.apple.calculator".into())
+            );
+            for name in ["SpringBoard", "InputUI", "AccessibilityUIServer"] {
+                let other = process(name, "example.bank", Some(true));
+                assert_eq!(
+                    front_of(
+                        &[home.clone(), other],
+                        Some(false),
+                        &SYSTEM_SCREENS.map(String::from)
+                    ),
+                    Front::App("example.bank".into())
+                );
+            }
+        }
     }
 
     #[test]

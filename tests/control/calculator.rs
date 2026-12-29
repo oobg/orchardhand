@@ -357,6 +357,105 @@ fn calculator_arrives(p: &mut Phone) {
     tell(p.heard.as_ref().unwrap(), p.front.clone());
 }
 
+// The listener can already be watching Home. In that case there is no
+// pre-launch wire question, and an old invalidation is outside this run.
+#[tokio::test(start_paused = true)]
+async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
+    use orchardhand::cli::calls::{Calls, Measured};
+
+    let ms = Duration::from_millis;
+    for case in ["ready", "touch", "lock", "bank", "other", "top"] {
+        let phone = watched();
+        let calls = Calls::default();
+        let control = Control::start(
+            Measured::new(Fake(phone.clone()), calls.clone()),
+            Limits {
+                tap_hold: ms(74),
+                ..Limits::default()
+            },
+        );
+        let mut previous = launch(APP);
+        previous.ready = true;
+        assert_eq!(control.open(previous).await.outcome, Outcome::Sent);
+        telling_after(&phone, Duration::from_millis(1400));
+        {
+            let mut p = at(&phone);
+            p.front = Front::Home;
+            let heard = p.heard.as_ref().unwrap();
+            heard.log.changed(true);
+            tell(heard, Front::Home);
+            heard.log.reconciled();
+            show_keys(&mut p);
+            if case == "top" {
+                tree_of(&mut p).elements[1].frame = Some([100., 10., 80., 80.]);
+            }
+            p.questions = 0;
+            p.front_delay = Duration::from_millis(1117);
+            p.launch_reply_delay = Duration::from_millis(250);
+            p.after_touches = Some((SUM.len(), last_highlight));
+        }
+        let listener = async {
+            sleep(Duration::from_millis(1350)).await;
+            let mut p = at(&phone);
+            assert_eq!(p.questions, 1);
+            assert_eq!(p.launched, [APP, CALC]);
+            let [touch, lock, bank] = interruptions();
+            match case {
+                "touch" => touch(&mut p),
+                "lock" => lock(&mut p),
+                "bank" => bank(&mut p),
+                "other" => tell(p.heard.as_ref().unwrap(), Front::App(WEB.into())),
+                _ => {}
+            }
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        };
+        let (report, ()) = tokio::join!(control.tap_sequence(open_sum()), listener);
+        if case == "ready" {
+            assert_eq!(report.done.len(), SUM.len() + 1, "{:?}", report.stopped);
+            check_sum(&at(&phone));
+            assert_eq!(at(&phone).tree_requests, 1);
+            let up = *at(&phone).times.last().unwrap();
+            assert_eq!(up - at(&phone).times[0], ms(1100));
+            calls.clear();
+            let result = control
+                .read_tree(Read {
+                    is_result: true,
+                    ..keep_out(BANK)
+                })
+                .await
+                .unwrap();
+            let scans: Vec<_> = calls
+                .since(up)
+                .into_iter()
+                .filter(|call| call.call == "read elements")
+                .collect();
+            assert_eq!(scans.len(), 1);
+            assert_eq!(scans[0].at_ms, 300);
+            assert!(result.complete);
+            assert_eq!(
+                result.elements.last().unwrap().identifier.as_deref(),
+                Some("StandardInputView;value:6912")
+            );
+            assert_eq!(at(&phone).tree_requests, 2);
+        } else {
+            let p = at(&phone);
+            assert!(p.downs.is_empty(), "{case}");
+            if case == "top" {
+                assert_eq!(stop(&report).2, Reason::OffLimits);
+            } else {
+                assert_eq!(
+                    stop(&report),
+                    (1, Outcome::NotSent, Reason::Interrupted),
+                    "{case}"
+                );
+                assert_eq!((p.questions, p.tree_requests), (1, 0));
+            }
+        }
+    }
+}
+
 fn launching_phone() -> Shared {
     let phone = watched();
     {
@@ -948,7 +1047,7 @@ async fn a_cached_key_cannot_tap_the_notification_area() {
 
 // The same video signal as a transition. There are no coordinates in
 // Scene, and a changing display and key highlights can overlap for a row.
-fn update_display(p: &mut Phone) {
+fn write_display(p: &mut Phone) {
     let n = p.downs.len();
     let value = if n == SUM.len() { 6912 } else { n };
     let tree = tree_of(p);
@@ -960,6 +1059,11 @@ fn update_display(p: &mut Phone) {
         traits: Some(1 << 33),
         ..RawElement::default()
     });
+}
+
+fn update_display(p: &mut Phone) {
+    write_display(p);
+    let n = p.downs.len();
     p.stream.as_ref().unwrap().send_replace(Scene {
         is_still: n == SUM.len(),
         changed: Some(Instant::now()),
@@ -980,6 +1084,273 @@ fn update_display(p: &mut Phone) {
     } else {
         p.after_touches = Some((n + 1, update_display));
     }
+}
+
+fn last_highlight(p: &mut Phone) {
+    write_display(p);
+    p.stream.as_ref().unwrap().send_replace(Scene {
+        changed: Some(p.times[0]),
+        ..Scene::default()
+    });
+}
+
+// The last highlight overlaps the previous contacts and fades during AX.
+// Use a managed reader so an overdue post-input refresh is visible too.
+#[tokio::test(start_paused = true)]
+async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
+    use orchardhand::cli::calls::{Calls, Measured};
+
+    let ms = Duration::from_millis;
+    let phone = watched();
+    let calls = Calls::default();
+    let how = keep_out(BANK);
+    let control = Control::start(
+        Measured::new(Fake(phone.clone()), calls.clone()),
+        Limits {
+            tap_hold: ms(74),
+            ..Limits::default()
+        },
+    )
+    .synchronizing(&how.reader, || Some(vec![BANK.into()]));
+    {
+        let mut p = at(&phone);
+        p.front = Front::App(CALC.into());
+        show_keys(&mut p);
+        p.front_delay = ms(922);
+        p.arm_delay = ms(71);
+        p.read_delay = ms(1685);
+        p.orientation_delay = ms(565);
+        p.after_touches = Some((SUM.len(), |p| {
+            last_highlight(p);
+            p.monitor_delay = Duration::from_millis(148);
+        }));
+    }
+    let began = Instant::now();
+    assert_eq!(control.front().await.unwrap(), Front::App(CALC.into()));
+    telling(&phone);
+    sleep(ms(1)).await;
+    {
+        let mut p = at(&phone);
+        p.heard.as_ref().unwrap().log.reconciled();
+        p.front_delay = ms(1005);
+    }
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len(), "{:?}", report.stopped);
+    let up = {
+        let mut p = at(&phone);
+        check_sum(&p);
+        assert_eq!(p.tree_requests, 1);
+        p.read_delay = ms(2393);
+        p.front_delay = ms(1011);
+        p.during_tree = Some(flicker);
+        *p.times.last().unwrap()
+    };
+    let result = control
+        .read_tree(Read {
+            is_result: true,
+            ..how
+        })
+        .await;
+    if result.is_err() {
+        // As in the CLI, ask where the refusal happened.
+        let _ = control.front().await;
+    }
+    let timeline = calls.since(began);
+    assert_eq!(up - at(&phone).times[0], ms(1100));
+    assert_eq!(began.elapsed() - (up - began), ms(300 + 2393 + 1011));
+    let result = result.unwrap();
+    assert_eq!(
+        result.elements.last().unwrap().identifier.as_deref(),
+        Some("StandardInputView;value:6912")
+    );
+    let scans: Vec<_> = timeline
+        .iter()
+        .filter(|c| c.call == "read elements")
+        .collect();
+    assert_eq!(scans.len(), 2);
+    assert_eq!(scans[1].ms, 2393);
+    assert_eq!(
+        u128::from(scans[1].at_ms),
+        (up - began + ms(300)).as_millis()
+    );
+    assert_eq!(timeline.last().unwrap().call, "app in front");
+    assert_eq!(timeline.last().unwrap().ms, 1011);
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_results_need_a_complete_tree_even_without_protected_apps() {
+    for protected in [false, true] {
+        for case in [
+            "complete",
+            "missing identifiers",
+            "missing elements",
+            "moves during AX",
+        ] {
+            let (phone, control, mut how) = keypad().await;
+            if !protected {
+                how.keep_out.clear();
+            }
+            {
+                let mut p = at(&phone);
+                p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+                let display: Then = if case == "moves during AX" {
+                    write_display
+                } else {
+                    last_highlight
+                };
+                p.after_touches = Some((SUM.len(), display));
+            }
+            let report = sequence(&control, how.clone(), true).await;
+            assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+            at(&phone).during_tree = match case {
+                "missing identifiers" => Some(|p| tree_of(p).has_ids = false),
+                "missing elements" => Some(|p| tree_of(p).has_gaps = true),
+                "moves during AX" => Some(|p| {
+                    tree_of(p).has_gaps = true;
+                    flicker(p);
+                }),
+                _ => None,
+            };
+            let result = control
+                .read_tree(Read {
+                    quick: false,
+                    is_result: true,
+                    ..how
+                })
+                .await;
+            if case == "complete" {
+                let tree = result.unwrap();
+                assert!(tree.complete);
+                assert_eq!(
+                    tree.elements.last().unwrap().identifier.as_deref(),
+                    Some("StandardInputView;value:6912")
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(Unread::Refused(Reason::KeptChanging))),
+                    "{case}, protected={protected}"
+                );
+            }
+            let p = at(&phone);
+            assert_eq!(p.tree_requests, 2);
+            check_sum(&p);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_uninitialized_video_is_not_a_key_highlight() {
+    let (phone, control, how) = keypad().await;
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    {
+        let mut p = at(&phone);
+        write_display(&mut p);
+        p.stream.as_ref().unwrap().send_replace(Scene::default());
+    }
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await;
+    assert!(matches!(result, Err(Unread::Refused(Reason::KeptChanging))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_layout_notification_after_the_row_does_not_move_the_fresh_result() {
+    let (phone, control, how) = keypad().await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    {
+        let mut p = at(&phone);
+        write_display(&mut p);
+        p.heard.as_ref().unwrap().log.changed(false);
+    }
+    let tree = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tree.elements.last().unwrap().identifier.as_deref(),
+        Some("StandardInputView;value:6912")
+    );
+    assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_highlight_cannot_hide_a_visit_to_another_app_or_interrupted_reading() {
+    let [touch, lock, bank] = interruptions();
+    let changes: [Then; 8] = [
+        touch,
+        lock,
+        bank,
+        |p| {
+            let heard = p.heard.as_ref().unwrap();
+            tell(heard, Front::App(WEB.into()));
+            tell(heard, p.front.clone());
+            heard.log.reconciled();
+        },
+        |p| p.front = Front::App(BANK.into()),
+        |p| p.heard = None,
+        |p| tree_of(p).app_name = Some("Other".into()),
+        |p| tree_of(p).has_ids = false,
+    ];
+    for (case, change) in changes.into_iter().enumerate() {
+        let (phone, control, how) = keypad().await;
+        {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.after_touches = Some((SUM.len(), last_highlight));
+        }
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len());
+        at(&phone).during_tree = Some(change);
+        let result = control
+            .read_tree(Read {
+                quick: false,
+                is_result: true,
+                ..how
+            })
+            .await;
+        assert!(result.is_err(), "case {case}");
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, 2);
+        check_sum(&p);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_result_does_not_start_an_overdue_background_scan() {
+    let (phone, control, how) = keypad().await;
+    let control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+    at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    {
+        let mut p = at(&phone);
+        tree_of(&mut p).has_ids = false;
+        p.during_tree = Some(flicker);
+    }
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await;
+    assert!(matches!(result, Err(Unread::Refused(Reason::KeptChanging))));
+    let _ = control.front().await;
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(at(&phone).tree_requests, 2);
 }
 
 #[tokio::test(start_paused = true)]

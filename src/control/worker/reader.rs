@@ -127,6 +127,14 @@ impl Drop for Pending {
 }
 
 impl Reader {
+    // The explicit result scan takes the place of the post-input refresh,
+    // including when it fails. Keep the subscription and any direct veto.
+    pub(super) fn defer_refresh(&mut self) {
+        if let Some(due) = self.plan.as_mut().and_then(|plan| plan.due.as_mut()) {
+            *due = Instant::now() + IDLE;
+        }
+    }
+
     pub(super) fn is_following(&self) -> bool {
         self.plan.is_some()
     }

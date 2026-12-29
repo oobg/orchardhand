@@ -14,8 +14,10 @@ pub(super) struct TapEvents {
     source: Option<u64>,
     app_changes: u64,
     foreground_events: u64,
-    // Only for the first check after launch, never for a selected row.
+    // After confirmation only a delayed departure of the origin can join
+    // the launch. Once the row is selected, update permits neither.
     origin: Option<Front>,
+    confirmed: bool,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
 }
@@ -25,8 +27,9 @@ impl TapEvents {
         Self {
             source: revision.map(|r| r.source),
             app_changes: revision.map_or(0, |r| r.app_changes),
-            foreground_events: revision.map_or(0, FrontRevision::foreground_events),
+            foreground_events: revision.map_or(0, |r| r.foreground_events),
             origin: None,
+            confirmed: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
         }
     }
@@ -62,23 +65,35 @@ impl TapEvents {
         Ok(())
     }
 
-    // The listener can publish the known starting screen for the first time
-    // while the launch is in flight. Every event since launch must be covered
-    // by that prefix and the target. A third run or a gap breaks the chain.
+    // A non-foreground state of the app being started is not an arrival.
+    // After the first arrival, leaving that app or seeing Home again is a
+    // veto even if a later notification or direct answer names it again.
     fn covers_launch(&self, rev: &FrontRevision, expect: &Expect) -> bool {
-        if self.foreground_events == rev.foreground_events() {
+        use crate::control::AppState;
+        if self.foreground_events == rev.foreground_events {
             return true;
         }
-        let Some(run) = &rev.arrivals else {
+        let runs = &rev.transitions;
+        let Some(start) = runs
+            .iter()
+            .rposition(|(at, _)| *at <= self.foreground_events)
+        else {
+            // A touch, gap, unknown process or discarded prefix.
             return false;
         };
-        if run.since <= self.foreground_events {
-            return is_expected(&run.front, expect) || self.origin.as_ref() == Some(&run.front);
+        let mut arrived = self.confirmed;
+        for (_, state) in runs.range(start..) {
+            match state {
+                AppState::Foreground(front) if is_expected(front, expect) => arrived = true,
+                AppState::Foreground(front) if !arrived && self.origin.as_ref() == Some(front) => {}
+                AppState::Background(front)
+                    if !is_expected(front, expect) && self.origin.as_ref() == Some(front) => {}
+                AppState::Background(front)
+                    if !arrived && self.origin.is_some() && is_expected(front, expect) => {}
+                _ => return false,
+            }
         }
-        is_expected(&run.front, expect)
-            && run.previous.as_ref().is_some_and(|(since, front)| {
-                *since <= self.foreground_events && self.origin.as_ref() == Some(front)
-            })
+        true
     }
 
     /// Only before selecting the first row after an explicit launch. A matching
@@ -112,7 +127,7 @@ impl TapEvents {
                 && *last != Front::Home
                 && !is_expected(last, expect)
             {
-                if self.origin.as_ref() != Some(last) {
+                if self.confirmed || self.origin.as_ref() != Some(last) {
                     return Err(Reason::Interrupted);
                 }
                 self.source = Some(rev.source);
@@ -120,7 +135,11 @@ impl TapEvents {
             }
         }
         let moved = self.layout != now.layout;
-        *self = now;
+        *self = Self {
+            origin: self.origin.take(),
+            confirmed: true,
+            ..now
+        };
         Ok(Some(moved))
     }
 }
@@ -2072,6 +2091,204 @@ fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
         clear: *clear,
         submit: *submit,
     })
+}
+
+// Drive the actual DTX listener. A fake that just publishes Home and then
+// Calculator cannot represent the other states of those same processes.
+#[tokio::test(start_paused = true)]
+async fn launch_from_home_covers_only_the_expected_process_notifications() {
+    use crate::control::iphone::synthetic::{CALC, Phone, SECRET};
+    const HOME: &str = "com.apple.springboard";
+    let ms = Duration::from_millis;
+    let expect = Expect::App(CALC.into());
+    let mut failures = Vec::new();
+    for warm in [false, true] {
+        for case in [
+            "home leaves",
+            "pid only",
+            "starting",
+            "widget",
+            "system",
+            "combined",
+            "unknown",
+            "other",
+            "left",
+            "return",
+            "protected",
+            "gap",
+        ] {
+            let mut phone = Phone::new(None);
+            let mut device = phone.connect(&|_| {}).await.unwrap();
+            if warm {
+                device.resume_screen_events();
+                let mut heard = device.fronts().unwrap();
+                heard.wait_for(Option::is_some).await.unwrap();
+                assert_eq!(heard.borrow().as_ref().unwrap().front, Front::Home);
+            } else {
+                sleep(ms(1003)).await;
+                assert_eq!(device.ask_front().await, Ok(Front::Home));
+            }
+            let start = device.front_revision();
+            let events = TapEvents::before_launch(start.as_ref(), Some(Front::Home));
+            sleep(ms(if warm { 250 } else { 411 })).await;
+            if !warm {
+                device.resume_screen_events();
+                sleep(ms(10)).await;
+                assert!(device.fronts().unwrap().borrow().is_none());
+            }
+            assert_eq!(phone.counts().on, 1);
+            match case {
+                "home leaves" => {
+                    phone.change(1, HOME, 4);
+                    if !warm {
+                        sleep(ms(2)).await;
+                        let rev = device.front_revision().unwrap();
+                        assert!(rev.needs_first_list());
+                        assert!(rev.last.is_none());
+                    }
+                }
+                "pid only" => phone.change(1, "", 4),
+                "starting" => phone.change(3, CALC, 4),
+                "widget" => phone.change(5, "com.apple.chrono.WidgetRenderer-Default", 4),
+                "system" => phone.change(6, "com.apple.InputUI", 8),
+                "combined" => {
+                    phone.change(1, HOME, 4);
+                    phone.change(3, CALC, 4);
+                    phone.change(6, "com.apple.InputUI", 8);
+                }
+                "unknown" => phone.change(7, "", 4),
+                "other" => phone.change(7, "example.other", 4),
+                "protected" => {
+                    phone.change(7, SECRET, 8);
+                    phone.change(7, SECRET, 4);
+                }
+                _ => {}
+            }
+            phone.change(3, CALC, 8);
+            match case {
+                "left" => phone.change(3, CALC, 4),
+                "return" => phone.change(1, HOME, 8),
+                "gap" => phone.change(9, "", 8),
+                _ => {}
+            }
+            phone.change(3, CALC, 8);
+            let confirmation = if warm { 1117 } else { 1241 };
+            let elapsed = if !warm && case == "home leaves" { 2 } else { 0 };
+            sleep(ms(confirmation - elapsed)).await;
+            phone.answer_calculator();
+            assert_eq!(device.ask_front().await, Ok(Front::App(CALC.into())));
+            assert_eq!(phone.counts().asks, if warm { 1 } else { 2 });
+            let rev = device.front_revision().unwrap();
+            let mut events = events.launched(Some(&rev));
+            let ready = events.opening(Some(&rev), &expect);
+            let covered = (case == "pid only" && warm)
+                || matches!(
+                    case,
+                    "home leaves" | "starting" | "widget" | "system" | "combined"
+                );
+            if ready.is_ok() != covered {
+                failures.push((case, warm, ready));
+            }
+            device.release().await;
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+// A direct question can see Home between two process notifications even
+// when the listener has yet to publish its first foreground.
+#[tokio::test(start_paused = true)]
+async fn a_direct_home_answer_before_the_first_list_cannot_hide_a_detour() {
+    use crate::control::iphone::synthetic::{CALC, OTHER, Phone};
+
+    let ms = Duration::from_millis;
+    let expect = Expect::App(CALC.into());
+    for (from_home, departure, via_home) in [
+        (false, true, false),
+        (true, true, true),
+        (false, true, true),
+        (false, false, true),
+    ] {
+        let mut phone = Phone::new((!from_home).then_some(OTHER));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        let origin = device.ask_front().await.unwrap();
+        let events = TapEvents::before_launch(device.front_revision().as_ref(), Some(origin));
+        sleep(ms(1)).await;
+        device.resume_screen_events();
+        sleep(ms(10)).await;
+        if departure {
+            if from_home {
+                phone.change(1, "com.apple.springboard", 4);
+            } else {
+                phone.change(3, OTHER, 4);
+            }
+            sleep(ms(2)).await;
+            assert!(device.front_revision().unwrap().needs_first_list());
+        }
+        if via_home {
+            phone.answer_home();
+            for _ in 0..2 {
+                assert_eq!(device.ask_front().await, Ok(Front::Home));
+            }
+        }
+        let before = device.front_revision().unwrap();
+        assert!(before.last.is_none() && before.screen.is_none());
+        assert!(device.fronts().unwrap().borrow().is_none());
+        phone.change(4, CALC, 8);
+        sleep(ms(2)).await;
+        phone.answer_calculator();
+        assert_eq!(device.ask_front().await, Ok(Front::App(CALC.into())));
+        let rev = device.front_revision().unwrap();
+        let mut events = events.launched(Some(&rev));
+        let allowed = from_home || !via_home;
+        assert_eq!(
+            events.opening(Some(&rev), &expect),
+            if allowed {
+                Ok(false)
+            } else {
+                Err(Reason::Interrupted)
+            },
+            "home={from_home}, departure={departure}, via_home={via_home}"
+        );
+        device.release().await;
+    }
+}
+
+#[test]
+fn a_late_departure_of_the_origin_is_only_covered_until_selection() {
+    use crate::control::FrontLog;
+    let target = Front::App("example.target".into());
+    let expect = Expect::App("example.target".into());
+    for origin in [
+        Front::Home,
+        Front::App("example.previous".into()),
+        target.clone(),
+    ] {
+        let log = FrontLog::default();
+        log.record(&origin);
+        let mut events = TapEvents::before_launch(Some(&log.revision()), Some(origin.clone()));
+        log.arrived(&target);
+        log.record(&target);
+        log.reconciled();
+        assert_eq!(events.opening(Some(&log.revision()), &expect), Ok(false));
+        log.background(origin.clone(), false);
+        assert_eq!(
+            events.clone().update(Some(&log.revision())),
+            Err(Reason::Interrupted)
+        );
+        assert_eq!(
+            events.opening(Some(&log.revision()), &expect).is_ok(),
+            origin != target
+        );
+        if origin != target {
+            log.arrived(&origin);
+            log.arrived(&target);
+            assert_eq!(
+                events.opening(Some(&log.revision()), &expect),
+                Err(Reason::Interrupted)
+            );
+        }
+    }
 }
 
 #[test]
