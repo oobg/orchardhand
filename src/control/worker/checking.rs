@@ -294,6 +294,27 @@ impl<C: Connect> Worker<C> {
         Ok(tree)
     }
 
+    /// Never copy an identifier across readings. Only the new full tree
+    /// can authorize a key or confirm the text.
+    pub(super) async fn retry_field_ids(
+        &mut self,
+        tree: &RawTree,
+        before: &FocusedField,
+    ) -> Result<RawTree, Reason> {
+        tree.check_id_retry(before)?;
+        self.go_on()?;
+        let reading = self.start_reading(false)?;
+        let again = self
+            .wait_for_tree(reading)
+            .await?
+            .ok_or(Reason::FieldUnclear)?;
+        again.check_id_retry(before)?;
+        if !again.has_ids {
+            return Err(Reason::FieldUnclear);
+        }
+        Ok(again)
+    }
+
     /// The field that a tap on this point gives the keyboard to. After an input, `is_later`,
     /// its page may still be on the way.
     pub(super) async fn field_to_tap(
@@ -323,10 +344,24 @@ impl<C: Connect> Worker<C> {
         &mut self,
         expect: &Expect,
         wanted: &FocusedField,
+        span: &mut typing::Continuity,
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         // A different field can have the same name and value. Check its identifier
         // (including one that only now says it takes a password) as the keyboard connects.
-        let (known, tree) = self.arm_and_read(expect).await?;
+        let (mut known, mut tree) = self.arm_and_read(expect).await?;
+        if let Some(raw) = &tree
+            && !raw.has_ids
+            && wanted.has_identifier()
+        {
+            tree = Some(self.retry_field_ids(raw, wanted).await?);
+            // The arming answer predates the retry. A direct check catches
+            // a silent switch, while the log remembers a touch even after
+            // the same app has been confirmed again. Keep both checks for down.
+            span.recheck_front = true;
+            self.check_history(span, expect)?;
+            known = Instant::now();
+            self.ask_for(expect).await?;
+        }
         let missing = match tree
             .ok_or(Reason::NoField)
             .and_then(|t| t.after_arming(wanted))
@@ -360,6 +395,7 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         wanted: &FocusedField,
         first: &First,
+        span: &mut typing::Continuity,
     ) -> Result<Armed, Reason> {
         let (known, tree) = self.arm_and_read(expect).await?;
         let rest = tree.as_ref().map(RawTree::whole_rest);
@@ -390,7 +426,7 @@ impl<C: Connect> Worker<C> {
             let moved = self.moved(&first.how, shown).await?;
             return Ok(Armed::Moved(Box::new(moved)));
         }
-        let (known, field) = self.arm_for(expect, wanted).await?;
+        let (known, field) = self.arm_for(expect, wanted, span).await?;
         Ok(Armed::Ready(known, field))
     }
 
@@ -734,12 +770,21 @@ impl<C: Connect> Worker<C> {
         let mut same: Option<(String, Instant)> = None;
         let mut is_another = false;
         let mut retry_missing_value = is_end && !field.has_identifier();
+        let mut retry_ids = field.has_identifier();
         loop {
             let started = Instant::now();
             // A new identifier can be the only sign of a password field, even
             // when the previous field had none and the text matches exactly.
             let reading = self.start_reading(false)?;
-            let tree = self.wait_for_tree(reading).await?;
+            let mut tree = self.wait_for_tree(reading).await?;
+            if let Some(raw) = &tree
+                && !raw.has_ids
+                && !raw.elements.is_empty()
+                && retry_ids
+            {
+                retry_ids = false;
+                tree = Some(self.retry_field_ids(raw, field).await?);
+            }
             let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
             let has_ids = tree.as_ref().is_some_and(|t| t.has_ids);
             let has_gaps = tree.as_ref().is_some_and(|t| t.has_gaps);

@@ -173,8 +173,8 @@ pub(super) struct FocusedField {
     identifier: Option<String>,
     /// Left edge and width. The rest moves with the keyboard and with the text.
     across: Option<[f64; 2]>,
-    /// Upper edge.
-    top: Option<f64>,
+    /// Upper edge and height.
+    vertical: Option<[f64; 2]>,
     pub(super) value: String,
     /// Whether the phone gave an empty string, before interpreting hints.
     /// None when it gave no value at all.
@@ -225,7 +225,7 @@ impl Tapped {
             name: element.name.clone(),
             identifier: element.identifier.clone(),
             across: element.frame.map(|frame| [frame.x, frame.width]),
-            top: element.frame.map(|frame| frame.y),
+            vertical: element.frame.map(|frame| [frame.y, frame.height]),
             value: String::new(),
             was_empty: None,
             is_hint: false,
@@ -439,8 +439,9 @@ impl FocusedField {
         let (Some([x, _]), Some([old, _])) = (self.across, other.across) else {
             return false;
         };
-        self.top.is_some()
-            && self.top == other.top
+        let top = |field: &Self| field.vertical.map(|[y, _]| y);
+        top(self).is_some()
+            && top(self) == top(other)
             && x == old
             && self.is_nameless()
             && other.is_nameless()
@@ -569,7 +570,7 @@ impl FocusedField {
             name: field.name,
             identifier: field.identifier,
             across: field.frame.map(|[x, _, width, _]| [x, width]),
-            top: field.frame.map(|[_, y, ..]| y),
+            vertical: field.frame.map(|[_, y, _, height]| [y, height]),
             is_odd: field.is_odd,
             is_only_one: false,
             alone: false,
@@ -822,6 +823,42 @@ impl RawTree {
     pub(super) fn ready_field(self) -> Result<(FocusedField, Option<Layout>), Reason> {
         let keyboard = self.keyboard();
         self.input_field(true).map(|field| (field, keyboard))
+    }
+
+    /// Only a complete, stationary, uniquely focused field warrants another
+    /// reading when AX omitted every identifier. Check the retry just as strictly.
+    pub(super) fn check_id_retry(&self, before: &FocusedField) -> Result<(), Reason> {
+        let now = match self.focus() {
+            Focus::Password => return Err(Reason::SecureField),
+            Focus::Unclear => return Err(Reason::FieldUnclear),
+            Focus::Field(now) => now,
+        };
+        let valid = |axis: Option<[f64; 2]>| {
+            axis.is_some_and(|[at, size]| at.is_finite() && size.is_finite() && size > 0.0)
+        };
+        if !before.has_identifier()
+            || !before.alone
+            || !now.alone
+            || before.is_nameless()
+            || before.is_for_a_secret() != Some(false)
+            || now.is_for_a_secret() != Some(false)
+            || !valid(before.across)
+            || !valid(before.vertical)
+        {
+            return Err(Reason::FieldUnclear);
+        }
+        if now.app != before.app
+            || now.kind != before.kind
+            || now.is_web != before.is_web
+            || now.name != before.name
+            || now.across != before.across
+            || now.vertical != before.vertical
+            || (self.has_ids && now.identifier != before.identifier)
+            || (!self.has_ids && self.elements.iter().any(|e| e.identifier.is_some()))
+        {
+            return Err(Reason::FieldChanged);
+        }
+        Ok(())
     }
 
     /// Connecting our keyboard hides the on-screen keys and can move the cursor.

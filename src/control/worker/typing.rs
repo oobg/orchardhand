@@ -277,6 +277,8 @@ impl<C: Connect> Worker<C> {
         } else {
             FOR_SHORTCUTS
         };
+        // A silent departure during a slow field scan can end while
+        // orientation is being checked. Renew an expired answer first.
         let known = match known.filter(|known| known.elapsed() <= fresh) {
             Some(known) => known,
             None => {
@@ -453,7 +455,7 @@ impl<C: Connect> Worker<C> {
             {
                 self.check_latest_source(state)?;
                 // A permit callback can also publish a change to the history.
-                if state.stop_on_doubt {
+                if state.stop_on_doubt || state.recheck_front {
                     self.check_continuity(
                         state,
                         &mut proof,
@@ -609,7 +611,11 @@ impl<C: Connect> Worker<C> {
         Ok(())
     }
 
-    fn check_history(&mut self, state: &mut Continuity, expect: &Expect) -> Result<(), Reason> {
+    pub(super) fn check_history(
+        &mut self,
+        state: &mut Continuity,
+        expect: &Expect,
+    ) -> Result<(), Reason> {
         self.still_wanted()?;
         if state.connection != self.connection.load(Ordering::Acquire) {
             return Err(Reason::Interrupted);
@@ -664,6 +670,7 @@ impl<C: Connect> Worker<C> {
             (Some(old), Some(now)) => {
                 if old.source != now.source
                     || old.gaps != now.gaps
+                    || state.recheck_front && old.app_changes != now.app_changes
                     || now.different > old.observed
                     || (now.observed > old.observed
                         && now
@@ -679,6 +686,7 @@ impl<C: Connect> Worker<C> {
             // history then belongs to this request.
             (None, Some(now)) if !state.started && state.legacy.is_none() => {
                 if now.gaps > 0
+                    || state.recheck_front && now.app_changes > 0
                     || now.different > 0
                     || now
                         .last
@@ -895,6 +903,19 @@ pub(super) struct Continuity {
     started: bool,
     closed: bool,
     pending: bool,
+}
+
+impl Continuity {
+    /// Focus and the keyboard can change the layout. A possible owner
+    /// touch or a trip to another app breaks the link to the named tap.
+    pub(super) fn after_tap(&mut self, view: &snapshot::View) -> Result<(), Reason> {
+        let now = self.revision.as_ref().ok_or(Reason::Interrupted)?;
+        if now.source != view.source || now.app_changes != view.app_changes {
+            return Err(Reason::Interrupted);
+        }
+        self.recheck_front = true;
+        Ok(())
+    }
 }
 
 /// Which keys certainly went to the right app.

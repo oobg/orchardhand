@@ -382,6 +382,19 @@ The native address bar must be the only input field from the tap through the las
 
 A foreground query started while connecting the keyboard can miss an app switch during the field read. The worker asks the phone directly again before the first key, even if the listener still reports Safari.
 
+With a reconciled listener, the named tap can use one full scan even without video. The scan still ends with a direct foreground check. The listener checks delivery after lift and tracks touches and app changes through typing. If the arming answer expires during a scan, the worker asks directly before checking orientation. This can catch a switch to a protected app even if Safari returns during the orientation check. The worker still checks for later switches just before key down.
+
+The simulation in `safari_monitored_tap_and_type` uses a paused clock, a 1.1 second foreground query and a 2.3 second AX scan. The new times include a separate 50 ms monitor check after lift.
+
+| Named tap on `주소` followed by | Foreground queries, before → after | AX scans, before → after | Simulated seconds, before → after |
+| --- | --- | --- | --- |
+| `example.com` | 8 → 4 | 5 → 4 | 20.77 → 14.12 |
+| `안녕Hello` | 11 → 7 | 7 → 6 | 30.275 → 23.625 |
+
+If a full scan omits every identifier after the field has been identified, the worker can request one more full scan. Both scans must show the same app root and a single focused, nonsecure field with the same name, kind, web status and exact frame. Only the retry with the original identifier can confirm the field. A conflicting identifier, a second omission or a password field stops input.
+
+When connecting the keyboard requires this retry, the worker checks the listener history for touches and app changes and asks the phone directly which app is in front. It repeats both checks before the first key, even when the caller has no protected apps.
+
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 
 The final reading always requests identifiers. Even when the starting field had no identifier and the text matches exactly, a new identifier can reveal a different field or a password field. If the phone omits the final value for a field without an identifier, the worker retries once and checks the identifiers again.
