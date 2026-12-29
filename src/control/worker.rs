@@ -238,6 +238,7 @@ mod quick;
 mod reader;
 mod rotation;
 mod row;
+mod seen;
 mod slide;
 mod snapshot;
 mod told;
@@ -336,6 +337,8 @@ struct BatchWatch {
 /// What the screen was doing when a finger went down.
 struct Watched {
     changes: Option<Changes>,
+    /// Ask the worker for a comparison only after attributable motion.
+    compare: Option<oneshot::Sender<oneshot::Sender<bool>>>,
     down: Instant,
     /// It was still, and no earlier tap can be the cause of a change from now on.
     is_clear: bool,
@@ -3088,6 +3091,7 @@ impl<C: Connect> Worker<C> {
         }
         Watched {
             changes: None,
+            compare: None,
             down,
             is_clear: false,
         }
@@ -3119,6 +3123,7 @@ impl<C: Connect> Worker<C> {
         }
         Watched {
             changes,
+            compare: None,
             down,
             is_clear,
         }
@@ -3147,16 +3152,26 @@ impl<C: Connect> Worker<C> {
             if let Some(mut changes) = watched.changes.filter(|_| watched.is_clear) {
                 let down = watched.down;
                 let change = changes.wait_for(|s| s.changed.is_some_and(|at| at >= down));
-                match timeout(limit, change).await {
-                    Ok(scene) => {
-                        let at = scene.ok().and_then(|scene| scene.changed);
+                let changed = timeout(limit, change)
+                    .await
+                    .map(|scene| scene.ok().and_then(|scene| scene.changed));
+                match changed {
+                    Ok(at) => {
                         let last = (*last_down.borrow()).unwrap_or(down);
                         // Not faster than the phone can answer, and too early for
                         // a tap after this one.
                         let is_mine =
                             |at| at >= down + soonest && (last == down || at < last + trip);
                         if at.is_some_and(is_mine) {
-                            return track.seen(Evidence::Stream);
+                            if let Some(compare) = watched.compare {
+                                let (reply, same) = oneshot::channel();
+                                if compare.send(reply).is_ok() {
+                                    is_same = same.await.unwrap_or(false);
+                                }
+                            }
+                            if !is_same {
+                                return track.seen(Evidence::Stream);
+                            }
                         }
                     }
                     Err(_) => is_same = true,
@@ -3180,7 +3195,12 @@ impl<C: Connect> Worker<C> {
     }
 
     /// A tap that comes back before the app in front was checked again.
-    async fn follow_alone(&mut self, watched: Watched, after: After) -> Result<Report, Reason> {
+    async fn follow_alone(
+        &mut self,
+        mut watched: Watched,
+        after: After,
+        before: Option<seen::Baseline>,
+    ) -> Result<Report, Reason> {
         self.guard = None;
         let source = self.front_source();
         let asked = Instant::now();
@@ -3212,14 +3232,26 @@ impl<C: Connect> Worker<C> {
             tx.send_replace(Some(answer));
         });
         self.checking = (!delivery_only).then(|| (asked, source, answer.clone()));
-        let mut following = self.follow(watched, Some(answer));
+        let compare = before.map(|before| {
+            let (tx, request) = oneshot::channel();
+            watched.compare = Some(tx);
+            (before, request)
+        });
+        let mut following = self.follow(watched, Some(answer.clone()));
         let mut report = Report::new(Outcome::Sent, None);
         if let (After::Change, Some(following)) = (after, &mut following) {
             let over = over(self.turn.clone(), self.closing.clone());
             tokio::select! {
                 biased;
                 () = over => return Ok(report),
-                _ = following => {}
+                () = async {
+                    if let Some((before, request)) = compare
+                        && let Ok(reply) = request.await
+                    {
+                        let _ = reply.send(Box::pin(self.restored(before, answer)).await);
+                    }
+                    let _ = following.await;
+                } => {}
             }
             match self.track.as_ref().map(|t| t.state()) {
                 Some(State::Seen) => report.change = Change::Changed,
@@ -3698,7 +3730,7 @@ impl<C: Connect> Worker<C> {
             self.check_point_cover(&expect, before.as_ref()).await?;
         }
         self.get_ready(&expect, tap.press, None).await?;
-        self.press_at(&expect, point, tap.press, before.as_ref(), after)
+        self.press_at(&expect, point, tap.press, before.as_ref(), after, None)
             .await
     }
 
@@ -3799,6 +3831,7 @@ impl<C: Connect> Worker<C> {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
                 self.pin_direction(button.screen.tree.screen.orientation)?;
                 self.button = Some(button);
+                let before = Box::pin(self.baseline(after, &view.front, point)).await;
                 if let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, None)
                     .await?
@@ -3807,7 +3840,14 @@ impl<C: Connect> Worker<C> {
                 }
                 self.basis = Some(Basis::Tree);
                 let report = self
-                    .press_at(&expect, TapPoint::Direct(point), tap.press, None, after)
+                    .press_at(
+                        &expect,
+                        TapPoint::Direct(point),
+                        tap.press,
+                        None,
+                        after,
+                        before,
+                    )
                     .await?;
                 if self.tracks.batch.is_none() && self.requires_direct() {
                     self.last_button = Some((how.reader.clone(), view.front.clone(), place));
@@ -3887,6 +3927,13 @@ impl<C: Connect> Worker<C> {
         }
         // The tap could still be on another number than the one that was read.
         let is_read_twice = match act {
+            Act::Press
+                if self.trust_events
+                    && self.tracks.batch.is_none()
+                    && crate::elements::calculator_clear(&shown.tree, &picked) =>
+            {
+                false
+            }
             Act::Press | Act::BeforeText => is_read_twice(&shown.tree, &picked, view.is_some()),
             Act::Slide(_) => false,
             Act::Focus => true,
@@ -3917,6 +3964,14 @@ impl<C: Connect> Worker<C> {
             };
             // Not for dragging a slider.
             let said = shown.said.take().filter(|_| path.is_none());
+            let before = if let Some(point) = aim
+                && act == Act::Press
+                && (readings > 1 || !is_read_twice)
+            {
+                Box::pin(self.baseline(after, &shown.front, point)).await
+            } else {
+                None
+            };
             if aim.is_some()
                 && let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, said.as_ref())
@@ -3962,7 +4017,9 @@ impl<C: Connect> Worker<C> {
                 } else {
                     TapPoint::Checked(point)
                 };
-                let result = self.press_at(&expect, aim, tap.press, None, after).await;
+                let result = self
+                    .press_at(&expect, aim, tap.press, None, after, before)
+                    .await;
                 self.button = candidate;
                 if matches!(&result, Ok(report) if report.outcome == Outcome::Sent
                     && report.reason.is_none() && report.front_changed != Some(true))
@@ -4329,11 +4386,13 @@ impl<C: Connect> Worker<C> {
         press: Press,
         before: Option<&Screen>,
         after: After,
+        baseline: Option<seen::Baseline>,
     ) -> Result<Report, Reason> {
         if let Some(track) = &self.track {
             track.begin(Some(expect), Some(aim.point()));
         }
         let watched = self.watch(before);
+        let baseline = baseline.filter(|frame| frame.still_current(&watched));
         let hold = match press {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,
@@ -4352,7 +4411,7 @@ impl<C: Connect> Worker<C> {
             after
         };
         let mut report = if matches!(after, After::Nothing | After::Change) {
-            self.follow_alone(watched, after).await?
+            self.follow_alone(watched, after, baseline).await?
         } else {
             self.follow(watched, None);
             self.aftermath(expect, before, after).await?

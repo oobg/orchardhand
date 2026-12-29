@@ -81,6 +81,89 @@ fn tapped(phone: &Fake) -> Vec<(usize, usize)> {
     downs.collect()
 }
 
+async fn tap_clear(folder: &Folder) -> Value {
+    let out = run(
+        folder,
+        &[
+            "tap",
+            "--name",
+            "모두 지우기",
+            "--type",
+            "key",
+            "--wait",
+            "seen",
+            "--timing",
+            "--json",
+        ],
+    )
+    .await;
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{answer}");
+    answer
+}
+
+fn calculator() -> Fake {
+    let phone = Fake::new();
+    let mut page = keypad(KOREAN);
+    page.elements[1].traits = Some(KEY);
+    phone.at().tree = Some(page);
+    phone.at().front = Front::App(CALC.into());
+    phone
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_named_clear_reads_and_checks_orientation_once() {
+    let (phone, folder) = (calculator(), Folder::new());
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let answer = tap_clear(&folder).await;
+    let calls = answer["calls"].as_array().unwrap();
+    let count = |name: &str| calls.iter().filter(|c| c["call"] == name).count();
+    assert_eq!((count("read elements"), count("ask orientation")), (1, 1));
+    assert_eq!(tapped(&phone), [(0, 1)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_clear_ignores_a_highlight_that_fades_but_sees_a_changed_display() {
+    // One pixel for the status bar, one for the result, one for the key label.
+    let frame = |status, digit, key| {
+        let mut data = [0; 100];
+        data[0] = status;
+        data[25] = digit;
+        data[41] = key;
+        let mut png = Vec::new();
+        let mut writer = png::Encoder::new(&mut png, 5, 20).write_header().unwrap();
+        writer.write_image_data(&data).unwrap();
+        writer.finish().unwrap();
+        png
+    };
+    for (digit, key, state) in [(0, 0, "no_change"), (1, 0, "seen"), (0, 1, "seen")] {
+        let (phone, folder) = (calculator(), Folder::new());
+        // This fake has video but no foreground listener.
+        folder.protect(false, &[]);
+        let _keeping = keep(&folder, &phone, LONG).await;
+        phone.at().reacts = false;
+        phone.at().picture = frame(0, 0, 0);
+        let later = phone.clone();
+        phone.at().on_lift = Some(Box::new(move |_| {
+            let later = later.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                later.at().plays();
+                later.at().picture = frame(0, 0, 255);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                later.at().picture = frame(1, digit, key);
+                later.at().stops_moving();
+            });
+        }));
+        for _ in 0..if state == "no_change" { 2 } else { 1 } {
+            let answer = tap_clear(&folder).await;
+            assert_eq!(answer["state"], state, "{answer}");
+            assert!(answer["capture"].is_null());
+        }
+        phone.at().on_lift = None;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn taps_opens_once_and_reads_the_result_without_a_picture() {
     for names in [ENGLISH, KOREAN] {

@@ -351,7 +351,7 @@ question, the name of an app or typed text.
 | `queued` | Accepted. Nothing has gone out |
 | `sent` | Touch and lift went out. The app may still have ignored them |
 | `seen` | A still screen changed after the tap. Something else may have changed it |
-| `no_change` | The screen was watched and stayed still. The tap may still have worked |
+| `no_change` | The screen stayed still or the [app looked the same after motion stopped](../cli.md#fast-taps). The tap may still have worked |
 | `not_sent` | Nothing went out. Trying again is safe |
 | `unknown` | It may have arrived. Look at the screen, and do not repeat it |
 

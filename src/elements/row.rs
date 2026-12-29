@@ -44,6 +44,19 @@ pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
             .any(|(key, names)| key != "clear" && is_called(element, names))
 }
 
+/// On this pad, "모두 지우기" neither submits a form nor deletes data.
+/// C can turn into AC, so this is only for a new scan, never for reuse.
+pub(crate) fn calculator_clear(tree: &Tree, element: &Element) -> bool {
+    tree.app.bundle_id.as_deref() == Some(CALCULATOR)
+        && is_called(element, &PAD.keys["clear"])
+        && element.value.is_none()
+        && element.value_status != crate::control::tree::ValueStatus::Withheld
+        && element.withheld.is_empty()
+        && only(tree, &PAD.keys["clear"]).is_some_and(|key| key.id == element.id)
+        && arithmetic_pad(tree)
+        && super::choices::dangers(tree).1.is_empty()
+}
+
 /// The mode key and Clear can occur alongside the arithmetic keys, but
 /// must not themselves become reusable targets.
 pub(crate) fn calculator_extra(tree: &Tree, element: &Element) -> bool {

@@ -83,6 +83,7 @@ impl Snapshot {
 pub(super) fn reusable(tree: &Tree, picked: &tree::Element) -> bool {
     (picked.kind == tree::Kind::Button || crate::elements::calculator_key(tree, picked))
         && picked.name.is_some()
+        && !crate::elements::calculator_clear(tree, picked)
         && !is_read_twice(tree, picked, true)
         && !tree
             .elements
