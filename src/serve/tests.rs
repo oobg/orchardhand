@@ -3827,6 +3827,8 @@ async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     let server = start(Fake::default()).await;
     let mut tree = RawTree {
         orientation: Some(Orientation::Portrait),
+        // The identifier reading completed, so the unchanged value can be compared.
+        has_ids: true,
         has_ended: true,
         ..RawTree::default()
     };

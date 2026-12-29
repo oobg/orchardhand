@@ -714,18 +714,20 @@ impl<C: Connect> Worker<C> {
         let until = Instant::now() + APPEARS;
         let mut same: Option<(String, Instant)> = None;
         let mut is_another = false;
-        // Any check that can authorize more keys, including a deletion, needs identifiers.
-        let mut quick = is_end && !field.has_identifier();
+        let mut retry_missing_value = is_end && !field.has_identifier();
         loop {
             let started = Instant::now();
-            let reading = self.start_reading(quick)?;
+            // A new identifier can be the only sign of a password field, even
+            // when the previous field had none and the text matches exactly.
+            let reading = self.start_reading(false)?;
             let tree = self.wait_for_tree(reading).await?;
             let ambiguous = tree.as_ref().is_some_and(|t| t.is_ambiguous_after(field));
-            let incomplete = tree.as_ref().is_some_and(|t| !t.has_ids || t.has_gaps);
+            let has_ids = tree.as_ref().is_some_and(|t| t.has_ids);
+            let has_gaps = tree.as_ref().is_some_and(|t| t.has_gaps);
             match tree.map(RawTree::focus) {
                 Some(Focus::Password) => return Err(Reason::SecureField),
                 _ if ambiguous => return Err(Reason::FieldChanged),
-                Some(Focus::Field(_)) if !quick && incomplete => return Err(Reason::FieldUnclear),
+                Some(Focus::Field(_)) if has_gaps => return Err(Reason::FieldUnclear),
                 Some(Focus::Field(now)) => {
                     if !now.may_have_moved_from(field)
                         && !now.is_as_nameless_as(field)
@@ -734,18 +736,24 @@ impl<C: Connect> Worker<C> {
                         return Err(Reason::FieldChanged);
                     }
                     let is_same = now.is_same_field(field) || now.is_only_one_like(field);
+                    if !has_ids {
+                        // A standalone input without a starting value can only
+                        // be reported as unconfirmed. It cannot authorize a key.
+                        if is_end && field.lacks_value() && !field.has_identifier() && is_same {
+                            return Ok(None);
+                        }
+                        return Err(Reason::FieldUnclear);
+                    }
                     is_another = !is_same && !is_ours(&now);
                     if now.lacks_value() {
-                        // Withholding from the caller does not hide the raw value here.
-                        // If the phone itself omitted it, try the full reading once.
-                        if !quick {
+                        if !retry_missing_value {
                             return if is_another {
                                 Err(Reason::FieldChanged)
                             } else {
                                 Ok(None)
                             };
                         }
-                        quick = false;
+                        retry_missing_value = false;
                         same = None;
                     } else if !is_another && is_done(&now.value) {
                         return Ok(Some(now.value));

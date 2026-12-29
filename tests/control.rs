@@ -506,6 +506,8 @@ struct Page {
     omits_value: bool,
     /// Only the reading with identifiers carries the value.
     quick_omits_value: bool,
+    /// The phone can also omit the value on a single full reading.
+    omit_value_at: Option<usize>,
     done: String,
     /// The first key replaces or deletes it.
     selected: String,
@@ -802,7 +804,7 @@ impl Device for Line {
                     true => {
                         let shown = p.page.as_ref().map(|page| {
                             let mut field = page.element(p.keyboard);
-                            if quick && page.quick_omits_value {
+                            if quick && page.quick_omits_value || page.omit_value_at == Some(read) {
                                 field.value = None;
                             }
                             field
@@ -2794,12 +2796,56 @@ async fn a_full_read_after_a_keyboard_switch_can_reveal_a_secure_field() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_new_identifier_on_the_final_read_overrules_an_exact_value() {
+    let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+    let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
+    let incomplete: Then = |p| tree_of(p).has_ids = false;
+    for (change, why) in [
+        (secret, Reason::SecureField),
+        (other, Reason::FieldChanged),
+        (incomplete, Reason::FieldUnclear),
+    ] {
+        let page = Page {
+            identifier: None,
+            quick_omits_value: false,
+            ..address()
+        };
+        let (phone, control, batch) = safari_bar(true, page).await;
+        at(&phone).during_later_tree = Some((4, change));
+        let report = control.batch(batch).await;
+        assert_eq!(written(&phone), "서울");
+        assert_eq!(at(&phone).trees_read, 4);
+        assert_eq!(stop(&report), (1, Outcome::Unknown, why));
+        assert!(report.stopped.unwrap().report.typed.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_without_an_identifier_can_still_be_confirmed_in_four_readings() {
+    for quick_omits_value in [false, true] {
+        let page = Page {
+            identifier: None,
+            quick_omits_value,
+            ..address()
+        };
+        let (phone, control, batch) = safari_bar(true, page).await;
+        let report = control.batch(batch).await;
+        assert_eq!(report.stopped, None);
+        assert_eq!(
+            report.done[1].typed.as_ref().unwrap().verdict,
+            Verdict::Exact
+        );
+        assert_eq!(at(&phone).trees_read, 4);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_retry_for_a_missing_value_must_check_the_new_identifier() {
     let secret: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
     let other: Then = |p| p.page.as_mut().unwrap().identifier = Some("other".into());
     for (change, why) in [(secret, Reason::SecureField), (other, Reason::FieldChanged)] {
         let page = Page {
-            quick_omits_value: true,
+            omit_value_at: Some(4),
             identifier: None,
             ..address()
         };
@@ -8356,7 +8402,7 @@ async fn one_monitored_keystroke_needs_no_speculative_list_behind_the_arm_check(
     // The listener can prove delivery by the time the final reading arrives.
     at(&phone).slow_read = Some(SlowRead {
         number: trees + 3,
-        quick: true,
+        quick: false,
         elapsed: Duration::from_millis(2100),
         no_data: false,
     });
@@ -12709,7 +12755,7 @@ async fn a_missing_value_is_checked_again_and_never_treated_as_an_empty_field() 
     for missing in [false, true] {
         let page = Page {
             identifier: None,
-            quick_omits_value: true,
+            omit_value_at: Some(4),
             ..address()
         };
         let (phone, control, mut batch) = safari_bar(true, page).await;
@@ -13997,7 +14043,7 @@ async fn a_slow_check_after_typing_never_repeats_the_text() {
         let (phone, control, typed) = before_a_text_by_reading(true).await;
         at(&phone).slow_read = Some(SlowRead {
             number: 4,
-            quick: true,
+            quick: false,
             elapsed: Duration::from_millis(8034),
             no_data,
         });
