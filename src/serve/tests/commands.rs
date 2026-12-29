@@ -1880,6 +1880,36 @@ async fn a_command_that_leaves_stops_its_input() {
 }
 
 #[tokio::test]
+async fn only_one_command_gets_the_relay_notice_for_each_server_session() {
+    for _ in 0..2 {
+        let both = both(Fake::default()).await;
+        let notice = |address| ToKeeper::RelayNotice {
+            version: wire::VERSION.into(),
+            address,
+        };
+        let mut elsewhere = both.address.clone();
+        elsewhere.port += 1;
+        assert!(matches!(
+            both.hears(&notice(elsewhere)).await,
+            FromKeeper::Refused(_)
+        ));
+        let here = notice(both.address.clone());
+        let (one, two) = tokio::join!(both.hears(&here), both.hears(&here));
+        assert!(matches!(
+            (one, two),
+            (
+                FromKeeper::RelayNotice(true),
+                FromKeeper::RelayNotice(false)
+            ) | (
+                FromKeeper::RelayNotice(false),
+                FromKeeper::RelayNotice(true)
+            )
+        ));
+        assert!(both.logged().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn what_the_server_cannot_do_is_refused_at_once_and_says_why() {
     let both = both(Fake::default()).await;
     let work = |version: &str, address: Address| ToKeeper::Work {

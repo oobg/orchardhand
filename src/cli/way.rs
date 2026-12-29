@@ -33,9 +33,8 @@ const LONGEST_NAME: usize = 63;
 /// For whoever waits long. Tailscale begins with a relay and looks for a direct way
 /// then, so this is not worth a word at once:
 /// <https://tailscale.com/docs/reference/connection-types>
-pub const THROUGH_RELAY: &str = "The iPhone is reached through a Tailscale relay, so this can be \
-    slow. It may be faster with the iPhone on the same Wi-Fi as this computer, or when the \
-    firewall lets UDP of Tailscale through.";
+pub const THROUGH_RELAY: &str = "The connection through a Tailscale relay can be slow. Try putting \
+    the iPhone and this computer on the same Wi-Fi.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,13 +153,18 @@ pub struct Iphone {
 }
 
 pub async fn tailnet() -> Tailnet {
+    iphones(None).await
+}
+
+/// For `use`, check the requested name before dropping peers with no IPv4 address.
+pub(super) async fn iphones(wanted: Option<&str>) -> Tailnet {
     match ask_any(LIMIT_ONCE).await {
         Err(Failure::Stop) => Tailnet::Unclear,
-        result => read_iphones(result.ok()),
+        result => read_iphones(result.ok(), wanted),
     }
 }
 
-fn read_iphones(status: Option<Status>) -> Tailnet {
+fn read_iphones(status: Option<Status>, wanted: Option<&str>) -> Tailnet {
     let Some(status) = status else {
         return Tailnet::Unknown;
     };
@@ -169,25 +173,31 @@ fn read_iphones(status: Option<Status>) -> Tailnet {
     }
     let owner = status.this.and_then(|this| this.owner);
     let peers = status.peers.unwrap_or_default();
-    let mut iphones: Vec<Iphone> = peers
-        .into_values()
-        .filter(|peer| peer.system == "iOS")
-        .filter_map(|peer| {
-            let address = peer.addresses.into_iter().flatten().find(IpAddr::is_ipv4)?;
-            let name = peer.name.split('.').next().unwrap_or_default();
-            let name = shown(name);
-            Some(Iphone {
-                name: if name.is_empty() {
-                    address.to_string()
-                } else {
-                    name
-                },
-                address,
-                online: peer.online != Some(false),
-                is_own: owner.is_none() || peer.owner == owner,
-            })
-        })
-        .collect();
+    let mut iphones = Vec::new();
+    for peer in peers.into_values().filter(|peer| peer.system == "iOS") {
+        let short = peer.name.split('.').next().unwrap_or_default();
+        let name = shown(short);
+        let mut addresses = peer.addresses.into_iter().flatten().filter(IpAddr::is_ipv4);
+        let address = addresses.next();
+        // Neither a name changed for display nor an incomplete namesake can
+        // establish a unique match. Never choose between two IPv4 addresses.
+        if wanted.is_some_and(|wanted| name.eq_ignore_ascii_case(wanted))
+            && (short != name || address.is_none() || addresses.next().is_some())
+        {
+            return Tailnet::Unclear;
+        }
+        let Some(address) = address else { continue };
+        iphones.push(Iphone {
+            name: if name.is_empty() {
+                address.to_string()
+            } else {
+                name
+            },
+            address,
+            online: peer.online != Some(false),
+            is_own: owner.is_none() || peer.owner == owner,
+        });
+    }
     iphones.sort_by_key(|iphone| iphone.address);
     Tailnet::On(iphones)
 }
@@ -797,7 +807,7 @@ mod tests {
             is_own,
         };
         assert_eq!(
-            read_iphones(serde_json::from_value(said).ok()),
+            read_iphones(serde_json::from_value(said).ok(), None),
             Tailnet::On(vec![
                 iphone(1, true, true),
                 iphone(2, false, true),
@@ -805,16 +815,36 @@ mod tests {
             ])
         );
         assert_eq!(
-            read_iphones(serde_json::from_slice(b"{}").ok()),
+            read_iphones(serde_json::from_slice(b"{}").ok(), None),
             Tailnet::Unknown
         );
         for state in ["Stopped", "NeedsLogin", "Starting"] {
             let said = json!({"BackendState": state, "Self": null, "Peer": null});
             assert_eq!(
-                read_iphones(serde_json::from_value(said).ok()),
+                read_iphones(serde_json::from_value(said).ok(), None),
                 Tailnet::Off
             );
         }
+    }
+
+    #[test]
+    fn a_name_can_only_choose_one_unmodified_entry_with_one_ipv4_address() {
+        let read = |short: &str, addresses: serde_json::Value| {
+            let said = json!({"BackendState": "Running", "Peer": {
+                "a": {"OS": "iOS", "DNSName": format!("{short}.example.ts.net."),
+                      "TailscaleIPs": addresses}
+            }});
+            read_iphones(serde_json::from_value(said).ok(), Some("MINE"))
+        };
+        let address = json!(["100.64.0.1"]);
+        assert!(matches!(read("mine", address.clone()), Tailnet::On(_)));
+        assert_eq!(read("mine\u{200b}", address), Tailnet::Unclear);
+        assert_eq!(read("mine", json!(["fd7a:115c:a1e0::1"])), Tailnet::Unclear);
+        assert_eq!(
+            read("mine", json!(["100.64.0.1", "100.64.0.2"])),
+            Tailnet::Unclear
+        );
+        assert_eq!(read("other", json!(null)), Tailnet::On(Vec::new()));
     }
 
     #[test]

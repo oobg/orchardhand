@@ -271,6 +271,7 @@ async fn keep_all<C: Connect>(
         watching: AtomicUsize::new(0),
         awaiting: AtomicUsize::new(0),
         noted: AtomicU32::new(0),
+        relay_noted: AtomicBool::new(false),
         working: AtomicUsize::new(0),
         patience,
         sending: AtomicUsize::new(0),
@@ -380,6 +381,8 @@ struct Keeper {
     awaiting: AtomicUsize,
     /// The failure in a row that was remembered last.
     noted: AtomicU32,
+    /// Shared by all the commands using this connection, even in different processes.
+    relay_noted: AtomicBool,
     /// How many clients wait for the answer to a request.
     working: AtomicUsize,
     /// How long a request waits for the others before it is given up.
@@ -562,7 +565,10 @@ impl Keeper {
             return self.make_way(client).await;
         };
         // Nothing on the iPhone is used for that, so it may not keep the connection open.
-        if matches!(message, ToKeeper::State { .. }) {
+        if matches!(
+            message,
+            ToKeeper::State { .. } | ToKeeper::RelayNotice { .. }
+        ) {
             return self.answer(client, message).await;
         }
         if matches!(message, ToKeeper::Follow { .. } | ToKeeper::Await { .. }) {
@@ -593,11 +599,15 @@ impl Keeper {
             | ToKeeper::Await { address, .. }
             | ToKeeper::Net { address, .. }
             | ToKeeper::Check { address, .. }
+            | ToKeeper::RelayNotice { address, .. }
                 if address != self.address =>
             {
                 FromKeeper::OtherIphone
             }
             ToKeeper::Check { .. } => FromKeeper::Described(self.describe().await),
+            ToKeeper::RelayNotice { .. } => {
+                FromKeeper::RelayNotice(!self.relay_noted.swap(true, Ordering::Relaxed))
+            }
             ToKeeper::State { .. } => FromKeeper::State(Box::new(self.screen.state(&self.rules))),
             ToKeeper::Follow { .. } => {
                 return tell_states(&self.screen, &self.rules, &self.logins, client).await;
@@ -1051,7 +1061,7 @@ async fn until_it_ended(dir: &Path) {
 
 /// Passes a request on, and starts the background process if there is none. `began`
 /// hears when the request has its turn. If the answer takes long and the iPhone is
-/// behind a relay, `say` hears that once.
+/// behind a relay, `say` hears that once per session.
 pub async fn ask(
     dir: &Path,
     address: &Address,
@@ -1120,17 +1130,27 @@ async fn ask_and_wait(
         began();
     };
     let slow = async {
-        loop {
-            let since = *quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        let quiet_since = || *quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = loop {
+            let since = quiet_since();
             match since.map(|since| since + SLOW) {
-                Some(until) if until <= Instant::now() => break,
+                Some(until) if until <= Instant::now() => break since,
                 Some(until) => sleep_until(until).await,
                 None => sleep(WATCH).await,
             }
-        }
-        // Tailscale here knows nothing of what is behind a proxy.
-        if address.proxy.is_none() && way::find(address.host).await.kind == Some(Kind::Relay) {
-            say(way::THROUGH_RELAY);
+        };
+        // The iPhone may have asked to be unlocked while Tailscale was answering.
+        if address.proxy.is_none()
+            && way::find(address.host).await.kind == Some(Kind::Relay)
+            && quiet_since() == since
+        {
+            let notice = ToKeeper::RelayNotice {
+                version: wire::VERSION.into(),
+                address: address.clone(),
+            };
+            if let Ok(Some(FromKeeper::RelayNotice(true))) = recall(dir, &notice).await {
+                say(way::THROUGH_RELAY);
+            }
         }
         std::future::pending::<()>().await
     };

@@ -35,9 +35,12 @@ ohand devices
 whole identifier or the iPhone's address. A proxy that was saved for an address stays in use for it, until you save it
 again with `--direct`.
 
-The name is the one that Tailscale shows for the iPhone, without the part after the first dot. `use` looks it up once, in
-Tailscale on this computer, and saves the address. If several devices have the name, it asks you which one. Without a
-terminal it saves nothing then, and you give the address.
+For example, `ohand use my-iphone --pairing-file ~/iphone.plist` looks up the name in Tailscale on this computer.
+Give the whole name before the first dot. Uppercase and lowercase letters count as the same. A number on its own
+is a device name. Only the address is saved, so a later name change does not switch phones.
+
+If no iPhone matches, or several do, `use` leaves the saved iPhone alone. Offline and shared devices count too.
+Check the name in Tailscale or give the iPhone's Tailscale IPv4 address directly. That skips the lookup.
 
 ## Look, then act
 
