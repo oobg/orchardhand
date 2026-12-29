@@ -321,6 +321,10 @@ pub trait Device: Send + 'static {
     /// Tells when the screen changes, for as long as the phone is ready for input.
     /// `None` when it cannot. It may miss a change, and it never says what changed.
     fn changes(&mut self) -> Option<Changes>;
+    /// Most recent decoded picture from the input stream. Never start a capture here.
+    fn tap_frame(&self) -> TapFrame {
+        TapFrame::Unsupported
+    }
     /// Start and latest frame of the current uninterrupted video stream.
     /// Only local evidence counts. A retained scene alone cannot establish this.
     fn video_span(&self) -> Option<(Instant, Instant)> {
@@ -404,6 +408,18 @@ impl Scene {
 }
 
 pub type Changes = watch::Receiver<Scene>;
+
+/// Local comparison only. A missing frame on a video device must not start a slow RPC.
+#[derive(Clone)]
+pub enum TapFrame {
+    Unsupported,
+    Missing,
+    Current {
+        came: Instant,
+        generation: u64,
+        picture: Arc<rusty_h265::Picture>,
+    },
+}
 
 type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
 

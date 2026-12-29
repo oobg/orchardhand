@@ -1147,17 +1147,20 @@ impl IPhone {
                 return Ok(());
             }
             // The first sender report for this session can already be queued
-            // when wait_until_live returns.
+            // when wait_for_video returns.
             let requested = Instant::now();
             match Box::pin(media::start(&mut self.adapter, &self.rsd)).await {
                 Ok(mut stream) => {
-                    stream.wait_until_live().await;
+                    stream.wait_for_video().await;
                     self.stream = Some(LiveStream::keep(
                         stream,
                         requested,
                         self.film.clone(),
                         self.quiet.subscribe(),
                     ));
+                    // Drain and decode during the existing warm-up. Otherwise
+                    // the first key frame sits behind a burst of queued video.
+                    sleep(media::INPUT_DELAY).await;
                 }
                 Err(e) => {
                     #[cfg(test)]
@@ -1446,6 +1449,20 @@ impl Device for IPhone {
         self.stream.as_ref()?.video_span()
     }
 
+    fn tap_frame(&self) -> super::TapFrame {
+        let sample = || {
+            let stream = self.stream.as_ref()?;
+            if !stream.is_live() || self.film.is_paused() {
+                return None;
+            }
+            let current = stream.frames.borrow();
+            let frames = current.as_ref()?;
+            frames.has_changed().ok()?;
+            Some(frames.borrow().clone())
+        };
+        sample().unwrap_or(super::TapFrame::Missing)
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.stream.as_ref().map(|s| s.changes.subscribe())
     }
@@ -1549,6 +1566,7 @@ struct Reception {
 /// frames to whoever watches.
 struct LiveStream {
     stop: oneshot::Sender<()>,
+    frames: video::Current,
     reception: Arc<watch::Sender<Reception>>,
     is_flickering: Arc<AtomicBool>,
     changes: Arc<watch::Sender<Scene>>,
@@ -1557,7 +1575,7 @@ struct LiveStream {
 
 impl LiveStream {
     fn keep(
-        stream: media::Stream,
+        mut stream: media::Stream,
         requested: Instant,
         film: Film,
         quiet: watch::Receiver<Quiet>,
@@ -1573,9 +1591,10 @@ impl LiveStream {
         let changed = changes.clone();
         let is_flickering = Arc::new(AtomicBool::new(false));
         let flickers = is_flickering.clone();
+        let mut reel = Reel::new(film, stream.id);
+        let frames = reel.for_taps();
         let task = tokio::spawn(async move {
             let mut motion = Motion::default();
-            let mut reel = Reel::new(film, stream.id);
             reel.requested = Some(requested);
             loop {
                 tokio::select! {
@@ -1615,6 +1634,7 @@ impl LiveStream {
         });
         Self {
             stop,
+            frames,
             reception,
             changes,
             is_flickering,

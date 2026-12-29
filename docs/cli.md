@@ -386,8 +386,10 @@ ohand tap --type search_field
 The default tap by name takes no picture. A repeat can reuse the same button while the listener reports no change to the app
 or layout. Video gaps and movement rule out reuse, even in Calculator. The daemon checks the selection, overlap,
 orientation and permission again before touching. Fields, risky choices and ordinary numeric targets still need new readings.
-Only a complete, unambiguous Calculator keypad can reuse different arithmetic keys. On that keypad a single
-tap on Clear or All Clear can use one fresh reading. The key can change its name between taps.
+Only a complete, unambiguous Calculator keypad can reuse different arithmetic keys. A single tap on
+Clear or All Clear in Apple Calculator can use one fresh reading. The Korean and English clear keys
+can qualify even when an operator has an unfamiliar name, provided all ten digits are unambiguous and
+there is no field or dangerous prompt. The clear key can change its name between taps.
 A possible local touch, a lock or app change, a listener gap or owner takeover invalidates the reading.
 If a field replaces the last button at the same point, read the screen and choose again.
 
@@ -535,9 +537,10 @@ answer can only say `sent`. None of this proves what the tap did.
 
 For a single tap by name without `--screen`, `--wait seen` can compare the app before the tap and after the
 motion stops. If only a button lit up and faded, the answer is `no_change`. The comparison ignores the top
-8% where the clock and sharing indicator can move. It uses temporary pictures, which are never saved or
-used for another input. With protected apps, this needs uninterrupted monitoring of the app in front.
-If the comparison is unavailable or takes too long, the stream alone can count a flash as a change.
+8% where the clock and sharing indicator can move. It compares recent frames of the existing iPhone
+video stream in memory. It never saves them or uses them to authorize input. With protected apps, this
+needs uninterrupted monitoring of the app in front. If frames are missing, stale or too slow to decode,
+a flash can still count as a change. Video compression can hide very small differences.
 
 - `--wait sent` comes back as soon as the tap left this computer.
 - `--image after.png` waits until the screen is still and saves a picture, which takes longest.

@@ -714,6 +714,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.video_span()
     }
 
+    fn tap_frame(&self) -> crate::control::TapFrame {
+        self.inner.tap_frame()
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
     }

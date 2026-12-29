@@ -189,7 +189,16 @@ If the expected app was seen in front within the last 60 seconds, the app in fro
 
 Each tap gives one object whenever its state changes (`Control::events`). `sent` means that touch and lift were sent, not that the app received them.
 
-`seen` rests on the screen stream that is already open for the tap. According to `display_stream/rtp.rs` and `hevc.rs` in idevice, the iPhone sends HEVC over unencrypted RTP. The video is not decoded. Only the bytes of each frame are counted.
+`seen` rests on the screen stream that is already open for the tap. According to `display_stream/rtp.rs` and `hevc.rs` in idevice, the iPhone sends HEVC over unencrypted RTP. The motion detector counts the bytes of each frame.
+
+For a single named tap with `--wait seen`, the worker can also compare the app pixels just before contact
+and after the screen has settled for 300 ms. In three runs on an iPhone 13 Pro Max with iOS 27, the
+separate screenshot hit its one-second deadline and a tap on “모두 지우기” at zero returned `seen`.
+The new comparison uses the existing RTP assembler and the Apache-2.0 licensed `rusty_h265` decoder
+in memory. It keeps a bounded queue and skips the comparison if decoding falls behind, if the reference
+chain breaks or if either frame is at least 150 ms old. It compares local differences in brightness and
+color, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
+and still need verification on hardware. Neither a frame nor a match permits an input.
 
 Seen on one real iPhone (2026-12-24, Calculator): a still screen also sends about 60 frames per second, of 646 to 657 bytes each. After a tap, frames of more than 1000 bytes came.
 

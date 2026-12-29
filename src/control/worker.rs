@@ -437,6 +437,8 @@ struct Shown {
     arrived: Instant,
     /// Only of a screen that was still when it began.
     changes: Option<Changes>,
+    /// The input stream had not yet established its first still scene.
+    starting: Option<Changes>,
     said: Option<told::Said>,
 }
 
@@ -3938,14 +3940,27 @@ impl<C: Connect> Worker<C> {
             });
         }
         // The tap could still be on another number than the one that was read.
+        let clear = act == Act::Press
+            && self.trust_events
+            && self.tracks.batch.is_none()
+            && crate::elements::calculator_clear(&shown.tree, &picked);
+        if clear
+            && shown.monitored
+            && view.is_some()
+            && let Some(starting) = shown.starting.take()
+            && let Some((scene, live)) = self.watched_still()
+            && starting.same_channel(&live)
+            && scene.changed.is_none()
+            && scene
+                .settled
+                .is_some_and(|at| at >= shown.began && at <= shown.arrived)
+        {
+            // Only the first settle, never a move followed by a settle.
+            // The reconciled listener covered the complete fresh scan.
+            shown.changes = Some(starting);
+        }
         let is_read_twice = match act {
-            Act::Press
-                if self.trust_events
-                    && self.tracks.batch.is_none()
-                    && crate::elements::calculator_clear(&shown.tree, &picked) =>
-            {
-                false
-            }
+            Act::Press if clear => false,
             Act::Press | Act::BeforeText => is_read_twice(&shown.tree, &picked, view.is_some()),
             Act::Slide(_) => false,
             Act::Focus => true,
@@ -4208,6 +4223,10 @@ impl<C: Connect> Worker<C> {
         opening: Option<&batch::TapEvents>,
     ) -> Result<Shown, Reason> {
         let changes = self.device.as_mut().and_then(Device::changes);
+        let starting = changes
+            .as_ref()
+            .filter(|c| *c.borrow() == Scene::default())
+            .cloned();
         let changes = changes.filter(|changes| changes.borrow().is_still);
         // Arming can start the stream or let it settle. Keep the first
         // still reading's receiver through every later scan and finger down.
@@ -4227,6 +4246,7 @@ impl<C: Connect> Worker<C> {
             expect,
         )?;
         shown.monitored = observation.unchanged && shown.tree.is_known_screen();
+        shown.starting = starting;
         Ok(shown)
     }
 
@@ -4258,6 +4278,7 @@ impl<C: Connect> Worker<C> {
         }
         Ok(Shown {
             monitored: false,
+            starting: None,
             tree,
             front,
             began,
@@ -4416,7 +4437,7 @@ impl<C: Connect> Worker<C> {
             track.begin(Some(expect), Some(aim.point()));
         }
         let watched = self.watch(before);
-        let baseline = baseline.filter(|frame| frame.still_current(&watched));
+        let baseline = baseline.and_then(|frame| frame.at_down(&watched, self.device.as_ref()?));
         let hold = match press {
             Press::Long(time) => time,
             Press::Once | Press::Twice => self.limits.tap_hold,

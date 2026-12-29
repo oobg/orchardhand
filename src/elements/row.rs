@@ -48,13 +48,22 @@ pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
 /// C can turn into AC, so this is only for a new scan, never for reuse.
 pub(crate) fn calculator_clear(tree: &Tree, element: &Element) -> bool {
     tree.app.bundle_id.as_deref() == Some(CALCULATOR)
+        && matches!(tree.app.name.as_deref(), Some("계산기" | "Calculator"))
         && is_called(element, &PAD.keys["clear"])
-        && element.value.is_none()
+        && element.value.as_deref().is_none_or(str::is_empty)
         && element.value_status != crate::control::tree::ValueStatus::Withheld
         && element.withheld.is_empty()
         && only(tree, &PAD.keys["clear"]).is_some_and(|key| key.id == element.id)
-        && arithmetic_pad(tree)
+        && (arithmetic_pad(tree) || localized_clear_pad(tree, element))
         && super::choices::dangers(tree).1.is_empty()
+}
+
+// A fresh Clear key needs no mapping from operator symbols to spoken
+// names. Keep the stricter full mapping for buttons and reusable keys.
+fn localized_clear_pad(tree: &Tree, element: &Element) -> bool {
+    element.kind == crate::control::tree::Kind::Key
+        && !tree.elements.iter().any(|e| e.kind.is_field())
+        && ('0'..='9').all(|digit| only(tree, &PAD.keys[&digit.to_string()]).is_some())
 }
 
 /// The mode key and Clear can occur alongside the arithmetic keys, but

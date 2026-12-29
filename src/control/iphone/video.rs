@@ -1,4 +1,4 @@
-//! Puts the packets of the screen stream together to whole frames, without decoding them.
+//! Reassembles the screen stream for viewers and the local feedback decoder.
 //!
 //! HEVC over RTP, as RFC 7798 describes it. When a packet is lost, nothing is handed out
 //! until the next key frame, because every frame builds on the one before.
@@ -10,6 +10,9 @@ use tokio::time::Instant;
 
 use super::motion::VIDEO;
 use crate::control::watching::{Film, VideoFrame};
+
+mod decode;
+pub(super) use decode::Current;
 
 /// Of the timestamps in a second. RFC 7798 says 90,000, but an iPhone with iOS 27.2.1
 /// used this. So nothing is dated until its reports confirm it.
@@ -50,6 +53,7 @@ fn kind_of(byte: u8) -> u8 {
 
 pub struct Reel {
     film: Film,
+    decoder: Option<decode::Decode>,
     /// Who asks, see [`crate::media::Stream::id`].
     id: u32,
     clock: Clock,
@@ -76,6 +80,7 @@ impl Reel {
     pub fn new(film: Film, id: u32) -> Self {
         Self {
             film,
+            decoder: None,
             id,
             clock: Clock::default(),
             requested: None,
@@ -92,9 +97,12 @@ impl Reel {
         }
     }
 
+    pub(super) fn for_taps(&mut self) -> Current {
+        self.decoder.get_or_insert_default().subscribe()
+    }
+
     /// Take a packet. Gives what to send back, a request for a key frame, but only when
-    /// it `may_ask`. Without anybody who watches, it only remembers how to decode the
-    /// video.
+    /// it `may_ask`. A tap never asks for one while waiting for feedback.
     pub fn take(&mut self, datagram: &[u8], now: Instant, may_ask: bool) -> Option<Vec<u8>> {
         if is_rtcp(datagram) {
             let report = Report::parse(datagram)?;
@@ -110,7 +118,10 @@ impl Reel {
         if self.sender.replace(packet.ssrc) != Some(packet.ssrc) {
             self.clock = Clock::default();
             self.dated = None;
+            self.parameters = Parameters::default();
             self.starts_anew();
+            // The first frame may already carry everything we need.
+            self.wants_key = self.film.is_watched();
         }
         let made = self.clock.made(packet.timestamp, now);
         self.dated = made.and_then(|estimate| {
@@ -127,7 +138,7 @@ impl Reel {
         // Also when the frame around them is not whole, like the very first one. They may
         // come only once.
         self.parameters.note(packet.payload);
-        if !self.film.is_watched() {
+        if self.film.is_paused() || self.decoder.is_none() && !self.film.is_watched() {
             self.starts_anew();
             self.wants_key = false;
             return None;
@@ -175,6 +186,9 @@ impl Reel {
     }
 
     fn breaks(&mut self) {
+        if let Some(decoder) = &mut self.decoder {
+            decoder.reset();
+        }
         self.is_broken = true;
         self.wants_key = true;
     }
@@ -182,8 +196,10 @@ impl Reel {
     fn add(&mut self, piece: Piece) {
         let is_new = |frame: &Frame| frame.timestamp != piece.timestamp;
         if self.frame.as_ref().is_none_or(is_new) {
-            // Without an earlier frame, nobody knows if this is the first packet.
-            let is_whole = self.frame.is_some();
+            // The first packet saved at stream startup can itself begin
+            // the sequence with a delimiter or video parameter set.
+            let is_whole =
+                self.frame.is_some() || self.decoder.is_some() && begins_sequence(&piece.payload);
             if let Some(frame) = self.frame.take() {
                 self.finish(frame);
             }
@@ -215,6 +231,7 @@ impl Reel {
         }
         let is_key = frame.is_key();
         if self.is_broken && !is_key {
+            self.wants_key = true;
             return;
         }
         let mut data = Vec::with_capacity(frame.bytes + 256);
@@ -236,12 +253,18 @@ impl Reel {
                 data.extend(unit);
             }
         }
-        self.film.show(VideoFrame {
+        let video = VideoFrame {
             is_key,
             data: data.into(),
             made: frame.made,
             came: frame.came,
-        });
+        };
+        if let Some(decoder) = &mut self.decoder
+            && !decoder.offer(&video)
+        {
+            self.wants_key = true;
+        }
+        self.film.show(video);
     }
 
     fn request(&mut self, sender: u32, now: Instant) -> Option<Vec<u8>> {
@@ -260,6 +283,14 @@ impl Reel {
             self.requests,
         ))
     }
+}
+
+fn begins_sequence(payload: &[u8]) -> bool {
+    let first = match payload.first().map(|&b| kind_of(b)) {
+        Some(SEVERAL) => payload.get(4),
+        _ => payload.first(),
+    };
+    first.is_some_and(|&b| matches!(kind_of(b), 32 | 35))
 }
 
 /// What the sender of the video says about its clocks (RFC 3550, 6.4.1).
@@ -654,6 +685,44 @@ mod tests {
 
     fn plain(mark: u8) -> (bool, Vec<u8>) {
         (false, joined(&[&[PLAIN << 1, 1, mark]]))
+    }
+
+    #[tokio::test]
+    async fn the_input_stream_decodes_without_a_viewer_and_drops_the_picture_on_a_gap() {
+        use crate::control::TapFrame;
+
+        let (mut phone, film) = Phone::new();
+        let current = phone.reel.for_taps();
+        let first = phone.now;
+        let light = include_bytes!("../../serve/view/pretend-light.h265");
+        let dark = include_bytes!("../../serve/view/pretend-dark.h265");
+        for data in [light.as_slice(), dark.as_slice(), light.as_slice()] {
+            for unit in rusty_h265::nal::split_annex_b(data) {
+                phone.sends(unit);
+            }
+            phone.next_frame();
+        }
+        let mut frames = current.borrow().clone().unwrap();
+        let next = frames.wait_for(|v| matches!(v, TapFrame::Current { .. }));
+        let frame = tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .unwrap()
+            .unwrap();
+        let TapFrame::Current { picture, came, .. } = &*frame else {
+            unreachable!()
+        };
+        assert!(picture.width() > 0 && picture.height() > 0);
+        assert_eq!(*came, first);
+        drop(frame);
+        assert!(!film.is_watched());
+        assert_eq!(phone.asked, 0);
+        phone.is_busy = true;
+        phone.number = phone.number.wrapping_add(1);
+        for _ in 0..10 {
+            phone.plain(1);
+        }
+        assert!(current.borrow().is_none());
+        assert_eq!(phone.asked, 0);
     }
 
     #[test]

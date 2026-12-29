@@ -18,7 +18,7 @@ IS_LICENSE = re.compile(r"(?i)^((un)?licen[sc]e|copying|notice|copyright)(?!.*\.
 # They come without the text. Same author and license as idevice.
 LIKE_IDEVICE = {"idevice", "ns-keyed-archive", "plist-macro"}
 # They come without the text, and choose or offer the Apache License.
-APACHE = re.compile(r"cms|sigstore-(bundle|crypto|merkle|rekor|trust-root|tsa|types|verify)")
+APACHE = re.compile(r"cms|rusty_h265-accel|sigstore-(bundle|crypto|merkle|rekor|trust-root|tsa|types|verify)")
 # They have the text only in the comment at the top of their code.
 IN_CODE = {"qrcodegen"}
 # Only used while OpenSSL is built, or not at all.

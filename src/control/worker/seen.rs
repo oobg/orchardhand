@@ -3,27 +3,118 @@
 //! A sample is never a Shot, never authorizes input and never leaves this job.
 
 use super::*;
+use crate::control::TapFrame;
+use rusty_h265::Picture;
 use std::{
     hash::{BuildHasher, RandomState},
     sync::LazyLock,
 };
 
 pub(super) struct Baseline {
-    pixels: u64,
+    pixels: Pixels,
     stream: Changes,
     app: Front,
     listener: Option<(u64, u64)>,
 }
 
+enum Pixels {
+    Png(u64),
+    Video(TapFrame),
+}
+
 impl Baseline {
-    pub(super) fn still_current(&self, watch: &Watched) -> bool {
-        watch.is_clear
-            && matches!(self.stream.has_changed(), Ok(false))
-            && watch
-                .changes
-                .as_ref()
-                .is_some_and(|now| self.stream.same_channel(now))
+    pub(super) fn at_down(mut self, watch: &Watched, device: &impl Device) -> Option<Self> {
+        let now = watch.changes.as_ref()?;
+        if !watch.is_clear || !self.stream.same_channel(now) || self.stream.has_changed().ok()? {
+            return None;
+        }
+        // Orientation and any mandatory second scan can take seconds. Pick up
+        // the latest picture here without adding any work on the phone.
+        if let Pixels::Video(frame) = &mut self.pixels {
+            let scene = *now.borrow();
+            *frame = current(device, scene)?;
+        }
+        Some(self)
     }
+}
+
+fn current(device: &impl Device, scene: Scene) -> Option<TapFrame> {
+    let frame = device.tap_frame();
+    let TapFrame::Current { came, .. } = frame else {
+        return None;
+    };
+    let age = Instant::now().checked_duration_since(came)?;
+    (age < Duration::from_millis(150) && Some(came) >= scene.last_moved()).then_some(frame)
+}
+
+// HEVC is lossy. Compare small local runs in every plane so a changed
+// digit cannot disappear in an average over a mostly stationary screen.
+fn similar(a: &Picture, b: &Picture, way: Orientation) -> bool {
+    if a.crop != b.crop
+        || a.chroma_format_idc != b.chroma_format_idc
+        || a.bit_depth_luma != b.bit_depth_luma
+        || a.bit_depth_chroma != b.bit_depth_chroma
+        || a.width() == 0
+        || a.height() == 0
+    {
+        return false;
+    }
+    let whole = way.is_landscape() && a.width() < a.height();
+    for (i, (left, right)) in a.planes.iter().zip(&b.planes).enumerate() {
+        if left.width != right.width || left.height != right.height {
+            return false;
+        }
+        let depth = if i == 0 {
+            a.bit_depth_luma
+        } else {
+            a.bit_depth_chroma
+        };
+        if !(8..=12).contains(&depth) {
+            return false;
+        }
+        let shift = depth - 8;
+        let top = if whole {
+            0
+        } else {
+            (left.height as f64 * crate::control::TOP_EDGE).ceil() as usize
+        };
+        for y in top..left.height {
+            let (left, right) = (left.row(y), right.row(y));
+            if left == right {
+                continue;
+            }
+            for (a, b) in left.chunks(8).zip(right.chunks(8)) {
+                let mut sum = 0;
+                for (x, y) in a.iter().zip(b) {
+                    let delta = x.abs_diff(*y) >> shift;
+                    if delta > 48 {
+                        return false;
+                    }
+                    sum += delta;
+                }
+                if usize::from(sum) > 8 * a.len() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn a_video_comparison_ignores_the_clock_and_compression_noise_but_sees_local_changes() {
+    let plain = Picture::new(32, 64, 1, 8, 8);
+    let mut drawn = plain.clone();
+    drawn.planes[0].row_mut(0).fill(255);
+    drawn.planes[0].row_mut(40).fill(3);
+    assert!(similar(&plain, &drawn, Orientation::Portrait));
+    assert!(!similar(&plain, &drawn, Orientation::LandscapeRight));
+    drawn.planes[1].row_mut(10)[..8].fill(16);
+    assert!(!similar(&plain, &drawn, Orientation::Portrait));
+    drawn.planes[1].row_mut(10).fill(0);
+    drawn.planes[0].row_mut(40)[3] = 255;
+    assert!(!similar(&plain, &drawn, Orientation::Portrait));
 }
 
 fn pixels(png: Vec<u8>, way: Orientation) -> Option<u64> {
@@ -63,7 +154,7 @@ impl<C: Connect> Worker<C> {
             && self.device.as_mut().and_then(Device::fronts).is_none()
     }
 
-    async fn app_pixels(&mut self, app: &Front, listener: Option<(u64, u64)>) -> Option<u64> {
+    async fn captured_pixels(&mut self, app: &Front, listener: Option<(u64, u64)>) -> Option<u64> {
         self.same_app(app, listener).then_some(())?;
         let (scene, stream) = self.watched_still()?;
         // A missed sample alone isn't evidence of a missed input.
@@ -106,7 +197,11 @@ impl<C: Connect> Worker<C> {
             return None;
         }
         let listener = self.monitored().map(|v| (v.source, v.app_changes));
-        let pixels = self.app_pixels(app, listener).await?;
+        self.same_app(app, listener).then_some(())?;
+        let pixels = match self.device.as_ref()?.tap_frame() {
+            TapFrame::Unsupported => Pixels::Png(self.captured_pixels(app, listener).await?),
+            _ => Pixels::Video(TapFrame::Missing),
+        };
         Some(Baseline {
             pixels,
             stream,
@@ -130,12 +225,45 @@ impl<C: Connect> Worker<C> {
             // The motion already qualified relative to finger down. Measuring
             // from lift again would discard a fast response to the same tap.
             self.until_drawn_since(Some(changed), until).await.ok()?;
-            let (_, now) = self.watched_still()?;
+            let (scene, now) = self.watched_still()?;
             if !now.same_channel(&before.stream) || Instant::now() >= until {
                 return None;
             }
-            self.app_pixels(&before.app, before.listener).await
+            let same = match before.pixels {
+                Pixels::Png(old) => {
+                    self.captured_pixels(&before.app, before.listener).await? == old
+                }
+                Pixels::Video(TapFrame::Current {
+                    generation,
+                    picture: old,
+                    ..
+                }) => {
+                    self.same_app(&before.app, before.listener).then_some(())?;
+                    let TapFrame::Current {
+                        generation: next,
+                        picture,
+                        came,
+                    } = current(self.device.as_ref()?, scene)?
+                    else {
+                        return None;
+                    };
+                    if generation != next || came <= changed {
+                        return None;
+                    }
+                    let way = self.direction?;
+                    tokio::task::spawn_blocking(move || similar(&old, &picture, way))
+                        .await
+                        .ok()?
+                }
+                Pixels::Video(_) => return None,
+            };
+            let (_, live) = self.watched_still()?;
+            Some(
+                same && now.same_channel(&live)
+                    && !now.has_changed().ok()?
+                    && self.same_app(&before.app, before.listener),
+            )
         };
-        tokio::time::timeout_at(until, compare).await.ok().flatten() == Some(before.pixels)
+        tokio::time::timeout_at(until, compare).await.ok().flatten() == Some(true)
     }
 }

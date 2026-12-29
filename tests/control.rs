@@ -200,6 +200,7 @@ struct Phone {
     emoji_keyboard: bool,
     /// Tells when the screen changes, this long after a finger lifts.
     stream: Option<Arc<watch::Sender<Scene>>>,
+    tap_frame: Option<fn(&Phone) -> orchardhand::control::TapFrame>,
     video_since: Option<Instant>,
     video_until: Option<Instant>,
     change_delay: Option<Duration>,
@@ -996,6 +997,14 @@ impl Device for Line {
         Some((phone.video_since?, phone.video_until?))
     }
 
+    fn tap_frame(&self) -> orchardhand::control::TapFrame {
+        let p = at(&self.0);
+        p.tap_frame
+            .map_or(orchardhand::control::TapFrame::Unsupported, |sample| {
+                sample(&p)
+            })
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         let p = self.0.lock().unwrap();
         p.stream.as_ref().map(|s| s.subscribe())
@@ -1213,6 +1222,7 @@ fn phone() -> Shared {
         flickers: false,
         moves: Vec::new(),
         picture_delay: Duration::ZERO,
+        tap_frame: None,
         pictured: Vec::new(),
         broken: None,
         deaf: false,
