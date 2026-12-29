@@ -186,6 +186,7 @@ struct Phone {
     orientation_requests: usize,
     orientation_open: Duration,
     orientation_delay: Duration,
+    during_orientation: Option<Then>,
     /// Getting ready takes this long.
     arm_delay: Duration,
     emoji_keyboard: bool,
@@ -756,6 +757,10 @@ impl Device for Line {
                 .map_or(Some(Orientation::Portrait), |tree| tree.orientation);
             let delay = at(&phone).orientation_delay;
             sleep(delay).await;
+            let mut p = at(&phone);
+            if let Some(change) = p.during_orientation.take() {
+                change(&mut p);
+            }
             answer
         })
     }
@@ -1190,6 +1195,7 @@ fn phone() -> Shared {
         orientation_requests: 0,
         orientation_open: Duration::ZERO,
         orientation_delay: Duration::ZERO,
+        during_orientation: None,
         arm_delay: Duration::ZERO,
         emoji_keyboard: false,
         stream: Some(Arc::new(watch::Sender::new(STILL))),
@@ -12904,7 +12910,7 @@ fn monitored_address(text: &str) -> (Shared, Control, Batch) {
 
 #[tokio::test(start_paused = true)]
 async fn safari_monitored_tap_and_type() {
-    for (text, lists, reads) in [("example.com", 3, 4), ("안녕Hello", 5, 6)] {
+    for (text, lists, reads) in [("example.com", 4, 4), ("안녕Hello", 7, 6)] {
         let (phone, control, batch) = monitored_address(text);
         let began = Instant::now();
         let report = control.batch(batch).await;
@@ -12918,8 +12924,8 @@ async fn safari_monitored_tap_and_type() {
             p.trees_read,
             p.monitor_checks
         );
-        // One direct check for the tap. Each keyboard connection has
-        // its own check, then one after the field scan before key down.
+        // One direct check for the tap. Each keyboard connection has its
+        // own check, a renewal after the slow scan and a check before down.
         assert_eq!(
             (p.questions, p.trees_read, p.monitor_checks),
             (lists, reads, 1)
@@ -13011,6 +13017,76 @@ async fn safari_monitored_typing_stops_on_touch_lock_or_departure() {
     }));
     let report = control.batch(batch).await;
     assert_no_key(&phone, &report, 2, &Reason::Interrupted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_checks_expired_arming_before_orientation_can_hide_a_departure() {
+    let (phone, control, batch) = monitored_address("7");
+    at(&phone).slow_read = Some(SlowRead {
+        number: 3,
+        quick: false,
+        elapsed: Duration::from_millis(3300),
+        no_data: false,
+    });
+    // The listener keeps reporting Safari. By the last check before key
+    // down, the phone would be back in Safari with a different editor.
+    at(&phone).during_later_tree = Some((3, |p| {
+        p.front = Front::App(BANK.into());
+        p.during_orientation = Some(|p| {
+            p.front = Front::App(SAFARI.into());
+            p.page.as_mut().unwrap().identifier = Some("login_pin".into());
+        });
+    }));
+    let report = control.batch(batch).await;
+    assert_no_key(
+        &phone,
+        &report,
+        1,
+        &Reason::KeptOut(Front::App(BANK.into())),
+    );
+    assert!(at(&phone).during_orientation.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn focused_id_retry_checks_the_app_and_touch_history_before_any_key() {
+    let lock: Then = |p| p.front = Front::Locked;
+    let leave: Then = |p| p.front = Front::App(SAFARI.into());
+    let touch: Then = |p| {
+        let log = &p.heard.as_ref().unwrap().log;
+        log.changed(true);
+        log.reconciled();
+    };
+    let wrong = |actual| Reason::WrongApp {
+        expected: here().unwrap(),
+        actual,
+    };
+    for (change, why, protect) in [
+        (lock, wrong(Front::Locked), false),
+        (leave, wrong(Front::App(SAFARI.into())), false),
+        (touch, Reason::Interrupted, true),
+    ] {
+        let phone = phone();
+        telling_as(&phone, Front::App(APP.into()));
+        {
+            let mut p = at(&phone);
+            p.heard.as_ref().unwrap().log.reconciled();
+            p.page = Some(Page {
+                identifier: Some("editor".into()),
+                ..message("")
+            });
+            p.keyboard = Some(Layout::English);
+            p.omit_ids_at = Some(2);
+            p.during_later_tree = Some((3, change));
+        }
+        let mut batch = steps([enter("7", Field::Focused)]);
+        batch.show = false;
+        if protect {
+            batch.keep_out.push(BANK.into());
+        }
+        let report = start(&phone).batch(batch).await;
+        assert_eq!(at(&phone).trees_read, 3);
+        assert_no_key(&phone, &report, 0, &why);
+    }
 }
 
 #[tokio::test(start_paused = true)]

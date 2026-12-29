@@ -4968,25 +4968,27 @@ impl<C: Connect> Worker<C> {
         let editor = focused.as_ref().filter(|field| field.safari_editor);
         let mut span = self.text_continuity(initial)?;
         span.recheck_front |= editor.is_some();
-        let mut continuity = Some(span);
         let tries_switch = focused.is_some()
             && is_in_batch
             && planned.has_switch()
             && self.caps_switches.is_none();
         let (known, mut field) = match (&focused, &first) {
             // The whole screen is compared before any key, and Caps Lock is one.
-            (Some(wanted), Some(first)) => match self.arm_on_same(&expect, wanted, first).await? {
-                Armed::Ready(known, field) => (known, field),
-                Armed::Moved(report) => return Ok(*report),
-            },
+            (Some(wanted), Some(first)) => {
+                match self.arm_on_same(&expect, wanted, first, &mut span).await? {
+                    Armed::Ready(known, field) => (known, field),
+                    Armed::Moved(report) => return Ok(*report),
+                }
+            }
             (Some(wanted), None) if matches!(request.method, Method::Paste | Method::Multiline) => {
                 self.arm_and_recheck(&expect, wanted).await?
             }
             // Nobody else has seen where the letters go.
-            (Some(wanted), None) => self.arm_for(&expect, wanted).await?,
+            (Some(wanted), None) => self.arm_for(&expect, wanted, &mut span).await?,
             (None, _) if has_keys => self.arm_and_look(&expect).await?,
             (None, _) => (self.arm_keys(&expect).await?, None),
         };
+        let mut continuity = Some(span);
         let mut known = Some(known);
         // A single run of keys can be reported as unconfirmed. A batch, a clear
         // or a submission needs a known starting value before it can go ahead.
@@ -5013,13 +5015,14 @@ impl<C: Connect> Worker<C> {
             if self.caps_switches.is_none() {
                 return Err(Reason::KeyboardUnknown);
             }
+            let span = continuity.as_mut().ok_or(Reason::Interrupted)?;
             let (now, there) = match &first {
-                Some(first) => match self.arm_on_same(&expect, wanted, first).await? {
+                Some(first) => match self.arm_on_same(&expect, wanted, first, span).await? {
                     Armed::Ready(known, field) => (known, field),
                     // No letter went out, but the keyboard may be another one now.
                     Armed::Moved(_) => return Err(Reason::Moved),
                 },
-                None => self.arm_for(&expect, wanted).await?,
+                None => self.arm_for(&expect, wanted, span).await?,
             };
             (known, field) = (Some(now), there);
             planned = Planned::new(&request.text, up, request.method)?;
