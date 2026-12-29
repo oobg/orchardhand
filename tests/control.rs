@@ -8165,6 +8165,49 @@ async fn monitored_typing_checks_the_field_and_the_process_list() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn one_monitored_keystroke_needs_no_speculative_list_behind_the_arm_check() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    telling(&phone);
+    sleep(Duration::from_millis(1)).await;
+    at(&phone).heard.as_ref().unwrap().log.reconciled();
+    at(&phone).front_delay = Duration::from_millis(1000);
+    at(&phone).read_delay = Duration::from_millis(150);
+    control.read_tree(Read::default()).await.unwrap();
+    let before = at(&phone).questions;
+    let trees = at(&phone).trees_read;
+    // The listener can prove delivery by the time the final reading arrives.
+    at(&phone).slow_read = Some(SlowRead {
+        number: trees + 3,
+        quick: true,
+        elapsed: Duration::from_millis(2100),
+        no_data: false,
+    });
+    let request = Type {
+        field: Field::Focused,
+        seen: Some(seen),
+        // A lowercase letter would require a preceding Shift as well.
+        ..typing("7")
+    };
+    let report = control.type_text_and(request, Wait::Checked).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(written(&phone), "7");
+    assert_eq!(at(&phone).questions - before, 1);
+    assert_eq!(at(&phone).trees_read - trees, 3);
+    assert_eq!(key_downs(&phone).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exact_layout_probe_can_also_verify_the_whole_text() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::Korean).await;
+    let report = control.type_text(vouched("ab", Layout::Korean, seen)).await;
+    assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+    assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+    assert_eq!(written(&phone), "ab");
+    assert_eq!(caps_presses(&phone), 1);
+    assert_eq!(at(&phone).trees_read, 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_protected_event_blocks_even_a_same_named_app_before_another_read() {
     for repeat in [false, true] {
         let phone = watched();
@@ -10069,6 +10112,57 @@ async fn late_news_never_lets_a_picture_of_another_app_out() {
 }
 
 // --- Tapping what was just read ----------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn a_front_change_cannot_hide_a_failed_stop_and_start_another_result_scan() {
+    let phone = watched();
+    let control = start(&phone);
+    at(&phone).during_tree = Some(|p| {
+        tree_of(p).has_ended = false;
+        p.front = Front::Home;
+        flicker(p);
+    });
+    at(&phone).during_second_tree = Some(|p| tree_of(p).has_ended = true);
+    let how = Read {
+        is_result: true,
+        ..keep_out(BANK)
+    };
+    let first = control.read_tree(how.clone()).await;
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert_eq!(first.unwrap_err(), Unread::CleanupUnconfirmed);
+    let next = control.read_tree(how).await.unwrap();
+    assert!(next.warnings.is_empty());
+    assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_stop_cannot_supply_a_screen_id_or_trigger_another_result_scan() {
+    let phone = watched();
+    let control = start(&phone);
+    at(&phone).during_tree = Some(|p| {
+        tree_of(p).has_ended = false;
+        flicker(p);
+    });
+    let how = Read {
+        is_result: true,
+        ..Read::default()
+    };
+    let tree = control.read_tree(how).await.unwrap();
+    assert!(tree.warnings.contains(&"cleanup_unconfirmed"));
+    assert_eq!(at(&phone).tree_requests, 1);
+    tree_of(&mut at(&phone)).has_ended = true;
+    let tap = TapRead {
+        seen: Some(tree.screen_id),
+        ..reading()
+    };
+    let report = control.tap_read(tap, first).await;
+    assert_eq!(
+        (report.outcome, report.reason),
+        (Outcome::NotSent, Some(Reason::OldMark))
+    );
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert_eq!(taps(&phone), 0);
+}
 
 #[tokio::test(start_paused = true)]
 async fn after_a_reading_without_an_end_a_new_connection_reads_again_once() {
@@ -13910,6 +14004,32 @@ mod unconfirmed_stop {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_timed_out_field_read_cannot_retry_or_send_a_key() {
+        for number in [1, 2] {
+            let (phone, control, _) = on_a_page(message(""), Layout::English).await;
+            at(&phone).slow_read = Some(SlowRead {
+                number,
+                quick: number == 2,
+                elapsed: Limits::default().call + Duration::from_secs(1),
+                no_data: false,
+            });
+            let text = || Type {
+                field: Field::Focused,
+                ..typing("7")
+            };
+            let report = control.type_text(text()).await;
+            assert_not_sent(&report, &phone);
+            assert_eq!(report.reason, Some(reason()));
+            assert_eq!(at(&phone).tree_requests, number);
+            assert!(!at(&phone).has_keys);
+            let next = control.type_text(text()).await;
+            assert_eq!(next.outcome, Outcome::Sent);
+            assert_eq!(key_downs(&phone).len(), 1);
+            assert_eq!(written(&phone), "7");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn neither_field_selection_nor_arming_can_allow_a_key() {
         for fail in failures() {
             for n in [2, 1] {
@@ -14084,6 +14204,30 @@ mod unconfirmed_stop {
             assert!(!at(&phone).armed);
             stopped(&phone, 3);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_final_read_cannot_replay_text_or_block_a_later_tap_or_text() {
+        let (phone, control, _) = on_a_page(message(""), Layout::English).await;
+        at(&phone).during_later_tree = Some((3, |p| tree_of(p).has_ended = false));
+        let request = |text| Type {
+            field: Field::Focused,
+            ..typing(text)
+        };
+        let sent = control.type_text_and(request("7"), Wait::Checked).await;
+        assert_eq!((sent.outcome, sent.reason), (Outcome::Sent, Some(reason())));
+        assert_eq!(sent.typed.unwrap().verdict, Verdict::NotCompared);
+        stopped(&phone, 3);
+        // The next authorized request gets a new AX socket on the same tunnel.
+        tree_of(&mut at(&phone)).has_ended = true;
+        let tap = control.tap_read(reading(), first).await;
+        assert_eq!((tap.outcome, tap.reason), (Outcome::Sent, None));
+        let next = control.type_text_and(request("8"), Wait::Checked).await;
+        assert_eq!(next.outcome, Outcome::Sent, "{:?}", next.reason);
+        assert_eq!(next.typed.unwrap().verdict, Verdict::Exact);
+        assert_eq!(written(&phone), "78");
+        assert_eq!((taps(&phone), key_downs(&phone).len()), (1, 2));
+        assert_eq!(at(&phone).connected_at.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

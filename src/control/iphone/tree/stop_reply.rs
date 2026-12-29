@@ -76,23 +76,73 @@ async fn a_fast_dump_still_allows_the_full_stop_deadline_and_returns_on_reply() 
         }
         assert_eq!(reading.await.unwrap().has_ended, confirmed);
         assert_eq!(began.elapsed(), Duration::from_millis(expected_ms));
-        assert_eq!(turns.are_stuck(), !confirmed);
-        if confirmed {
-            // A second request on this tunnel must be allowed to start.
-            let (ours, mut peer) = tokio::io::duplex(1 << 16);
-            let next = begin(async { Ok(ours) }, async { true }, turns, true);
-            let mut inbox = Inbox::default();
-            for id in [1, 2] {
-                assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
-            }
-            peer.write_all(&data).await.unwrap();
-            let off = inbox.next(&mut peer).await.unwrap().unwrap();
-            let now = Instant::now();
-            peer.write_all(&off.acknowledgement()).await.unwrap();
-            assert!(next.await.unwrap().has_ended);
-            assert!(now.elapsed().is_zero());
+        assert!(!turns.are_stuck());
+        assert!(inbox.next(&mut peer).await.unwrap().is_none());
+        fresh_read(turns).await;
+    }
+}
+
+async fn fresh_read(turns: Turns) {
+    let (ours, mut peer) = tokio::io::duplex(1 << 16);
+    let next = begin(async { Ok(ours) }, async { true }, turns.clone(), true);
+    let mut inbox = Inbox::default();
+    for id in [1, 2] {
+        assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+    }
+    let data = dtx::call(
+        2,
+        SCREEN,
+        Value::Data(tests::screen_of(true, Some("new"))),
+        false,
+    );
+    peer.write_all(&data).await.unwrap();
+    let off = inbox.next(&mut peer).await.unwrap().unwrap();
+    assert_eq!(off.id, LAST_CALL);
+    let now = Instant::now();
+    peer.write_all(&off.acknowledgement()).await.unwrap();
+    let tree = next.await.unwrap();
+    assert_eq!(tree.elements[0].identifier.as_deref(), Some("new"));
+    assert!(tree.has_ended && !turns.are_stuck());
+    assert!(now.elapsed().is_zero());
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_dump_and_a_stalled_shutdown_fail_closed_without_holding_the_next_turn() {
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Poll},
+    };
+    struct Blocked(Arc<AtomicBool>);
+    impl AsyncWrite for Blocked {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.0.store(true, Ordering::SeqCst);
+            Poll::Pending
         }
     }
+    let turns = Turns::default();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (ours, _peer) = tokio::io::duplex(4096);
+    let stream = tokio::io::join(ours, Blocked(shutdown.clone()));
+    let began = Instant::now();
+    let reading = begin(async { Ok(stream) }, async { true }, turns.clone(), true);
+    let result = timeout(ANSWER + END + Duration::from_secs(1), reading)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(Unread::CleanupUnconfirmed)));
+    assert!(shutdown.load(Ordering::SeqCst));
+    assert!(began.elapsed() >= ANSWER + END);
+    fresh_read(turns).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -105,6 +155,7 @@ async fn only_complete_replies_confirm_a_stop() {
     let (one, two) = rest.split_at(40);
     let mut unexpected = vec![];
     for (name, bytes) in [
+        ("refusal before EOF", altered(&whole, 32, 4)),
         ("invocation", altered(&whole, 32, 2)),
         ("unknown kind", altered(&whole, 32, 99)),
         ("last only", two.to_vec()),
@@ -187,7 +238,6 @@ async fn a_close_alone_is_not_a_reply() {
         in_pieces(&answer, 2)[..72].to_vec(),
         altered(&answer, 16, 9),
         altered(&answer, 20, 0),
-        altered(&answer, 32, 4),
     ] {
         assert_eq!(exchange(&bytes).await, End::HungUp);
     }
@@ -198,7 +248,7 @@ async fn a_close_alone_is_not_a_reply() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_malformed_stop_header_blocks_the_next_read_even_if_the_peer_closes() {
+async fn a_malformed_stop_header_invalidates_only_its_own_reading_even_on_eof() {
     let header = altered(&reply().await[..32], 8, 0);
     let (ours, mut peer) = tokio::io::duplex(4096);
     let turns = Turns::default();
@@ -213,10 +263,9 @@ async fn a_malformed_stop_header_blocks_the_next_read_even_if_the_peer_closes() 
     peer.write_all(&header).await.unwrap();
     peer.shutdown().await.unwrap();
     assert!(!reading.await.unwrap().has_ended);
-    assert!(turns.are_stuck());
-    let never = async { panic!("unexpected open") };
-    let next = begin::<tokio::io::DuplexStream>(never, async { true }, turns, true);
-    assert!(matches!(next.await, Err(Unread::CleanupUnconfirmed)));
+    assert!(!turns.are_stuck());
+    assert!(inbox.next(&mut peer).await.unwrap().is_none());
+    fresh_read(turns).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -253,8 +302,9 @@ async fn only_a_live_tunnel_distinguishes_a_service_close_from_a_lost_connection
             peer.shutdown().await.unwrap();
             let raw = reading.await.unwrap();
             assert_eq!(raw.has_ended, ended);
-            assert_eq!(turns.are_stuck(), !ended);
+            assert_eq!(turns.are_stuck(), !live && !ended);
             assert!(inbox.next(&mut peer).await.unwrap().is_none());
+            fresh_read(turns).await;
         }
     }
 }
@@ -281,6 +331,8 @@ async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
     for (kind, on_empty, on_partial) in [
         (io::ErrorKind::UnexpectedEof, End::HungUp, End::HungUp),
         (io::ErrorKind::ConnectionReset, End::HungUp, End::Unknown),
+        (io::ErrorKind::BrokenPipe, End::HungUp, End::Unknown),
+        (io::ErrorKind::Other, End::Unknown, End::Unknown),
         (io::ErrorKind::TimedOut, End::Unknown, End::Unknown),
     ] {
         for (bytes, expected) in [
@@ -298,6 +350,34 @@ async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
 
 /// A stop response is already arriving when another message needs a reply.
 /// Closing the peer after delivering the message makes that write fail.
+#[tokio::test(start_paused = true)]
+async fn a_broken_notification_write_does_not_drop_a_complete_stop_already_in_flight() {
+    let split = in_pieces(&reply().await, 2);
+    let note = dtx::call(5, SCREEN, true, true);
+    for boundary in [0, 32, 72] {
+        let (ours, mut peer) = tokio::io::duplex(8192);
+        let reading = begin(
+            async { Ok(ours) },
+            std::future::pending(),
+            Turns::default(),
+            true,
+        );
+        let screen = dtx::call(2, SCREEN, Value::Data(tests::screen_of(false, None)), false);
+        peer.write_all(&screen).await.unwrap();
+        let mut inbox = Inbox::default();
+        for id in [1, 2, LAST_CALL] {
+            assert_eq!(inbox.next(&mut peer).await.unwrap().unwrap().id, id);
+        }
+        let (before, after) = split.split_at(boundary);
+        peer.write_all(&[before, &note, after].concat())
+            .await
+            .unwrap();
+        drop(peer);
+        let tree = timeout(END, reading).await.unwrap().unwrap();
+        assert!(tree.has_ended);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_notification_write_cannot_finish_a_partial_reply() {
     let split = in_pieces(&reply().await, 2);
@@ -323,12 +403,8 @@ async fn a_failed_notification_write_cannot_finish_a_partial_reply() {
             drop(peer);
             let raw = reading.await.unwrap();
             assert_eq!(raw.has_ended, live && !pending);
-            assert_eq!(turns.are_stuck(), !raw.has_ended);
-            if !raw.has_ended {
-                let never = async { panic!("unexpected open") };
-                let next = begin::<tokio::io::DuplexStream>(never, async { true }, turns, true);
-                assert!(matches!(next.await, Err(Unread::CleanupUnconfirmed)));
-            }
+            assert_eq!(turns.are_stuck(), !live);
+            fresh_read(turns).await;
         }
     }
 }

@@ -474,6 +474,7 @@ impl<C: Connect> Worker<C> {
         let text = keys::compose(text);
         let mut rest = planned.strokes.clone();
         let mut end = planned.end;
+        let mut verified = None;
         if self.caps_switches.is_none()
             && let Some((first, until)) = planned.first_letters()
         {
@@ -489,6 +490,12 @@ impl<C: Connect> Worker<C> {
                 Some(keys::Switched::Yes) => {
                     self.caps_switches = Some(true);
                     rest.drain(..until);
+                    // A short switch probe may have sent and verified the
+                    // entire text. Never reuse an intermediate or settling value.
+                    if rest.is_empty() && so_far == text && keys::holds(&field.value, &value, &text)
+                    {
+                        verified = Some(value);
+                    }
                 }
                 Some(keys::Switched::No(steps)) => {
                     let is_letter = |s: &&Stroke| **s != Stroke::SHIFT;
@@ -517,9 +524,12 @@ impl<C: Connect> Worker<C> {
             self.press_text(expect, &rest, known.take(), continuity)
                 .await?;
         }
-        let seen = match self.wait_for_text(field, &text, true).await {
-            Err(Reason::NoScreen(_)) => return Ok((None, end)),
-            result => result?,
+        let seen = match verified {
+            Some(value) => Some(value),
+            None => match self.wait_for_text(field, &text, true).await {
+                Err(Reason::NoScreen(_)) => return Ok((None, end)),
+                result => result?,
+            },
         };
         let seen = seen.as_deref();
         let Some(value) = seen.and_then(|value| field.compared(value, &text)) else {
@@ -752,7 +762,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Option<RawTree>, Reason> {
         match result {
             Some(Ok(tree)) if tree.has_ended => return Ok(Some(tree)),
-            Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}
+            // When our wait expires the service can still be stopping.
+            // Only a completed read can report a retryable missing field.
+            None | Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}
             // The original read error may have hidden a failed stop.
             _ if self.device.as_ref().is_some_and(Device::is_reading_stuck) => {}
             _ => return Ok(None),

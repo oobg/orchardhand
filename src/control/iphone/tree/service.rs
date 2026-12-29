@@ -8,6 +8,7 @@ use idevice::tcp::handle::AdapterHandle;
 use tokio::{io::AsyncReadExt, task::JoinSet};
 
 const IDLE: Duration = Duration::from_secs(30);
+const CLOSE: Duration = Duration::from_millis(100);
 
 pub struct Service<S = super::super::Socket>(Arc<Mutex<Option<Standby<S>>>>);
 
@@ -73,8 +74,7 @@ impl Service {
             async move {
                 // Local adapter operation, with no device round trip. A
                 // timeout cannot prove that the phone closed the service.
-                let port = timeout(Duration::from_millis(100), adapter.bind_udp(0)).await;
-                matches!(port, Ok(Ok(_)))
+                super::super::probe_tunnel(adapter, Duration::from_millis(100)).await == Some(true)
             }
         };
         self.request(open, is_alive, turns.clone(), quick)
@@ -100,10 +100,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
             if caller.is_closed() || state.closed {
                 return;
             }
-            if state.left_running {
-                let _ = caller.send(Err(Unread::CleanupUnconfirmed));
-                return;
-            }
             let idle = match slot.upgrade() {
                 Some(slot) => slot.lock().await.take(),
                 None => None,
@@ -124,10 +120,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                         opened = open() => match opened {
                             Ok(stream) => stream,
                             Err(why) => {
-                                let _ = caller.send(Err(if is_alive().await {
-                                    why
-                                } else {
+                                state.tunnel_lost = !is_alive().await;
+                                let _ = caller.send(Err(if state.tunnel_lost {
                                     Unread::Disconnected(why.to_string())
+                                } else {
+                                    why
                                 }));
                                 return;
                             }
@@ -135,30 +132,33 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Service<S> {
                     },
                 };
                 let (result, end) = session(&mut stream, &mut caller, quick).await;
-                // A socket that has carried a start can never go on standby.
+                // Request a FIN even on cancellation, malformed data or silence.
+                // A local shutdown is not a stop ACK. Drop both halves before
+                // probing or allowing another START, even if shutdown hangs.
+                if end != End::Confirmed {
+                    let _ = timeout(CLOSE, stream.shutdown()).await;
+                }
                 drop(stream);
-                // A complete reply already proves that the connection worked.
-                let live = end != End::HungUp && result.is_ok() || is_alive().await;
-                state.left_running = end == End::Unknown || end == End::HungUp && !live;
-                if preconnected
-                    && result.is_err()
-                    && live
-                    && !state.left_running
-                    && !caller.is_closed()
-                {
+                let live = end == End::Confirmed && result.is_ok() || is_alive().await;
+                state.tunnel_lost = !live;
+                let ended = end == End::Confirmed || end == End::HungUp && live;
+                if preconnected && result.is_err() && live && ended && !caller.is_closed() {
                     // Only repeat a read, once. No input has been sent.
                     continue;
                 }
                 let result = match result {
                     Ok(mut tree) => {
-                        tree.has_ended = !state.left_running;
+                        tree.has_ended = ended;
                         Ok(tree)
                     }
+                    // No tree can carry the warning. Fail this request closed,
+                    // without disabling the next authorized reading.
+                    Err(_) if !ended => Err(Unread::CleanupUnconfirmed),
                     Err(why) if !live => Err(Unread::Disconnected(why.to_string())),
                     Err(why) => Err(why),
                 };
                 if result.is_ok()
-                    && !state.left_running
+                    && ended
                     && !caller.is_closed()
                     && let Some(slot) = slot.upgrade()
                 {

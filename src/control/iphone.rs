@@ -1012,11 +1012,25 @@ fn power_of(all: &Value) -> Power {
     }
 }
 
+/// The adapter can allocate the port after the caller stops waiting. Let
+/// the bind finish in its own task and drop the handle there to close it.
+async fn wait_for_port<T>(
+    wait: Duration,
+    bind: impl Future<Output = std::io::Result<T>> + Send + 'static,
+) -> Option<bool> {
+    let probe = tokio::spawn(async move { bind.await.is_ok() });
+    timeout(wait, probe).await.ok()?.ok()
+}
+
 /// Asking for a local port does not involve the phone; it only fails when the
 /// tunnel's own task has ended.
+async fn probe_tunnel(adapter: AdapterHandle, wait: Duration) -> Option<bool> {
+    wait_for_port(wait, async move { adapter.bind_udp(0).await }).await
+}
+
 async fn fault(adapter: &AdapterHandle, error: IdeviceError) -> Fault {
-    let port = timeout(Duration::from_secs(1), adapter.bind_udp(0)).await;
-    fault_from(&error, !matches!(port, Ok(Err(_))))
+    let live = probe_tunnel(adapter.clone(), Duration::from_secs(1)).await;
+    fault_from(&error, live != Some(false))
 }
 
 /// Which way the screen is turned. `None` when the phone does not say.
@@ -1313,7 +1327,7 @@ impl Device for IPhone {
         self.turns.close().await;
         // Everything above was only told to the task that sends it. That does one thing
         // after the other, so its next answer shows that all of it has gone out.
-        let _ = timeout(GONE_OUT, self.adapter.bind_udp(0)).await;
+        let _ = probe_tunnel(self.adapter.clone(), GONE_OUT).await;
     }
 
     /// Inputs do not use the elements of a real screen yet. [`Device::read_tree`]
@@ -1820,6 +1834,36 @@ mod tests {
             icons = Value::Array(vec![icons]);
         }
         assert_eq!(found(&icons), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_tunnel_probe_releases_its_port_while_the_tunnel_stays_open() {
+        // Stall the adapter in a write until after the probe's deadline.
+        let (ours, mut theirs) = duplex(1);
+        let adapter = Adapter::new(Box::new(ours), HERE.into(), THERE.into()).to_async_handle();
+        let sender = adapter.bind_udp(1234).await.unwrap();
+        let send = tokio::spawn(async move { sender.send_to(1235, vec![0]).await });
+        let mut packet = [0; 40 + 8 + 1];
+        theirs.read_exact(&mut packet[..1]).await.unwrap();
+        let (claimed, received) = oneshot::channel();
+        let owner = adapter.clone();
+        let bind = async move {
+            let port = Arc::new(owner.bind_udp(0).await?);
+            claimed.send(Arc::downgrade(&port)).unwrap();
+            Ok(port)
+        };
+        let wait = Duration::from_millis(100);
+        let began = Instant::now();
+        assert_eq!(wait_for_port(wait, bind).await, None);
+        assert_eq!(began.elapsed(), wait);
+        theirs.read_exact(&mut packet[1..]).await.unwrap();
+        send.await.unwrap().unwrap();
+        let port = timeout(wait, received)
+            .await
+            .unwrap()
+            .expect("late port was abandoned");
+        assert!(port.upgrade().is_none());
+        assert_eq!(probe_tunnel(adapter, wait).await, Some(true));
     }
 
     #[tokio::test]

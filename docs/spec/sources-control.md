@@ -349,7 +349,7 @@ If only the process that draws web pages is in front and no app, the answer is u
 
 Made from the [reading protocol](screen-reading-protocol.md) and the [format](screen-tree-format.md) only. The connection is opened with the public API of idevice. DTX messages and the archive format (NSKeyedArchiver) are read by our own code, following the protocol.
 
-- Only one reading runs at a time on one iPhone. If the caller stops waiting, the message to end the reading is still sent. If the end is not confirmed, a warning is left and nothing more is read.
+- Only one reading runs at a time on one iPhone. If the caller stops waiting, the message to end the reading is still sent. An unconfirmed stop ends the operation with a warning or error. The reader closes the service socket before another request can start on a fresh socket.
 - It waits at most 8 seconds for data. For identifiers it normally waits 3 seconds from the request. A slow first screen gets up to 2 more seconds from its arrival, within those 8 seconds.
 - With protected apps (`keep_out`), the worker checks the app before and after reading. An observed departure and return invalidate a reading even when the same app is back. A transition the phone never reports can still be missed.
 - The value of a password field (trait bit 24) and of elements of an unknown type is hidden. Bit 24 was only confirmed on web pages.
@@ -358,6 +358,8 @@ Made from the [reading protocol](screen-reading-protocol.md) and the [format](sc
 ### How often it asks the phone
 
 A direct `app in front` check asks for the running processes and the lock state in parallel. The process service sends the whole list. Ordinary checks validate the whole reply but copy only foreground entries. Other questions on the same connection can queue behind a list. There is no fixed one-second pause.
+
+Typing into a focused field checks its identifiers and keyboard, checks the cursor again while connecting the keyboard and reads back the result. A single monitored keystroke keeps the direct app check before the key and the delivery check afterward. It skips a speculative process list while pressing and releasing the key. When a keyboard switch probe types the entire request and confirms the exact addition, that reading also serves as the final comparison.
 
 Without video, a quick read with protected apps needs only one complete scan when a reconciled listener covers it from start to finish with the same foreground and layout. A changed accessibility root still triggers a direct check. Without this evidence the worker compares readings and keeps what they have in common. Without a listener, between consecutive scans of one screen request, the direct answer that ended one can also start the next. It must have just arrived, within 100 ms, and still meet the age limit for starting a reading. A fresh question still follows each scan.
 

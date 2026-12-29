@@ -1246,6 +1246,8 @@ After `ohand take` the code is `taken_over`. It was `paused` before.
 `--timing` shows how long each part took, on standard error. Calls can overlap. For example, `read elements` can
 include time spent getting the keyboard ready. An extra line can say `element identifiers missing`, `no element data`,
 `element stop unconfirmed` or `element read failed`. These lines describe the reading and add no request to the phone.
+After `element stop unconfirmed`, the next reading uses a fresh screen service connection. Check the field with
+`ohand screen` before typing again. Keys may already have reached the iPhone.
 With `--image -` the picture is the only thing on standard
 output, and the result goes to standard error.
 

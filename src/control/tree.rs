@@ -77,7 +77,7 @@ pub enum Unread {
     #[error("the connection dropped while reading: {0}")]
     Disconnected(String),
     #[error(
-        "the iPhone did not confirm that the last reading ended, so its screen is not read any more. If it feels slow, restart it. Then start this program again"
+        "the iPhone did not confirm that the last screen reading ended. Check the screen before repeating any input"
     )]
     CleanupUnconfirmed,
     #[error("{0}")]

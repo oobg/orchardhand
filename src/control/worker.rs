@@ -1289,7 +1289,11 @@ impl<C: Connect> Worker<C> {
                     unread => unread,
                 });
                 let tree = tree.map(|(tree, front)| {
-                    if !read.is_part && tree.has_all_elements() && front.is_some() {
+                    if !read.is_part
+                        && tree.has_ended()
+                        && tree.has_all_elements()
+                        && front.is_some()
+                    {
                         self.look_after = None;
                     }
                     self.keep(&tree, front, &read, began);
@@ -1683,13 +1687,18 @@ impl<C: Connect> Worker<C> {
         }
         self.snapshot = None;
         let begun = Instant::now();
-        let first = self.read_watched(&how).await;
+        // Only a successful reading with a confirmed end can be superseded
+        // by a change on video. A foreground veto may obscure a failed stop.
+        let first = self.read_watched(&how).await?;
+        if !first.tree.has_ended() {
+            return self.read_shown(how, Some(first), None).await;
+        }
         let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
         let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
         let _ = self.hold(left.unwrap_or_default()).await;
         let changed = self.scene().and_then(|scene| scene.changed);
         if changed < Some(begun) {
-            return self.read_shown(how, Some(first?), None).await;
+            return self.read_shown(how, Some(first), None).await;
         }
         let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
         drawn.map_err(Unread::Refused)?;
@@ -1748,8 +1757,7 @@ impl<C: Connect> Worker<C> {
                 return Err(Unread::Refused(Reason::KeptChanging));
             }
             if index + 1 < TEXT_READINGS && !now.tree.has_ended() {
-                // A second start on this connection is forbidden. Do not
-                // submit it merely to discover that cleanup failed.
+                // Never use an unconfirmed reading to start a comparison.
                 return Err(Unread::CleanupUnconfirmed);
             }
             // Between adjacent scans the direct answer just received is also
@@ -1927,19 +1935,24 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Locked);
         }
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
+        let moved = || {
+            if raw.has_ended {
+                Unread::Refused(Reason::ScreenMoved)
+            } else {
+                Unread::CleanupUnconfirmed
+            }
+        };
         if !is_open && after != before {
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(moved());
         }
         if let Some(old) = monitor {
-            let new = self
-                .monitored_screen()
-                .ok_or(Unread::Refused(Reason::ScreenMoved))?;
+            let new = self.monitored_screen().ok_or_else(moved)?;
             if old.source != new.source
                 || old.app_changes != new.app_changes
                 || old.front != before
                 || new.front != after
             {
-                return Err(Unread::Refused(Reason::ScreenMoved));
+                return Err(moved());
             }
             unchanged &= old.layout == new.layout;
             self.app_label = Some((old.source, old.app_changes, label));
@@ -3616,6 +3629,10 @@ impl<C: Connect> Worker<C> {
         self.settle_screens();
         self.screens
             .retain(|known| !how.gone.contains(&known.reader));
+        // A warning can be shown, but its screen ID must never authorize input.
+        if !tree.has_ended() {
+            return;
+        }
         if how.reader.is_empty() {
             // Nobody stands in between who could keep it back.
             tree.told.set();

@@ -13,6 +13,7 @@ enum Peer {
     SlowSecond,
     PartialStop,
     WrongStop,
+    SilentThird,
 }
 
 #[derive(Default)]
@@ -21,6 +22,7 @@ struct Counts {
     calls: Vec<u32>,
     used: Vec<usize>,
     probes: usize,
+    late_write_failed: bool,
 }
 
 #[derive(Default)]
@@ -55,7 +57,10 @@ impl Phone {
                 async { true }
             },
             self.turns.clone(),
-            matches!(peer, Peer::SlowSecond | Peer::PartialStop),
+            matches!(
+                peer,
+                Peer::SlowSecond | Peer::PartialStop | Peer::SilentThird
+            ),
         )
     }
 }
@@ -94,6 +99,14 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
                 Peer::WrongStop if connection == 2 => {
                     reply[16..20].copy_from_slice(&(LAST_CALL - 1).to_le_bytes());
                 }
+                Peer::SilentThird if connection == 3 => {
+                    stream.write_all(&reply[..40]).await.unwrap();
+                    tokio::time::sleep(END + Duration::from_millis(10)).await;
+                    reply.extend(data("old"));
+                    let failed = stream.write_all(&reply[40..]).await.is_err();
+                    log.lock().unwrap().late_write_failed = failed;
+                    return;
+                }
                 Peer::LateData => reply.extend(data("old")),
                 _ => {}
             }
@@ -112,12 +125,35 @@ async fn answer(mut stream: DuplexStream, peer: Peer, log: Arc<Log<Counts>>, con
             if matches!(peer, Peer::LosesSecond) && connection == 2 {
                 return;
             }
-            let name = if connection == 1 { "first" } else { "second" };
+            let name = match connection {
+                1 => "first",
+                4 => "fourth",
+                _ => "second",
+            };
             if stream.write_all(&data(name)).await.is_err() {
                 return;
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_third_stop_cannot_poison_or_supply_the_fourth_reading() {
+    let phone = Phone::default();
+    for ended in [true, true, false] {
+        let tree = phone.read(Peer::SilentThird).await.unwrap();
+        assert_eq!(tree.has_ended, ended);
+    }
+    assert!(!phone.turns.are_stuck());
+    assert_eq!(phone.counts.lock().unwrap().opens, 3);
+    let fourth = phone.read(Peer::SilentThird).await.unwrap();
+    assert!(fourth.has_ended);
+    assert_eq!(fourth.elements[0].identifier.as_deref(), Some("fourth"));
+    let counts = phone.counts.lock().unwrap();
+    assert!(counts.late_write_failed);
+    assert_eq!(counts.used, [1, 2, 3, 4]);
+    assert_eq!(counts.calls, [1, 2, 3].repeat(4));
+    assert_eq!(counts.probes, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -206,15 +242,14 @@ async fn a_broken_preconnection_retries_only_the_read_on_a_new_socket() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_mismatched_stop_prevents_the_next_preconnection_and_retry() {
+async fn a_mismatched_stop_prevents_prefetch_but_the_next_request_opens_a_fresh_socket() {
     let phone = Phone::default();
     assert!(phone.read(Peer::WrongStop).await.unwrap().has_ended);
     assert!(!phone.read(Peer::WrongStop).await.unwrap().has_ended);
-    assert_eq!(
-        phone.read(Peer::WrongStop).await.unwrap_err(),
-        Unread::CleanupUnconfirmed
-    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(phone.counts.lock().unwrap().opens, 2);
+    assert!(phone.read(Peer::WrongStop).await.unwrap().has_ended);
+    assert_eq!(phone.counts.lock().unwrap().used, [1, 2, 3]);
 }
 
 #[tokio::test(start_paused = true)]
