@@ -120,6 +120,7 @@ async fn timed_calculator_taps() {
         let start = Instant::now();
         match mode {
             "row" => {
+                let before = at(&phone).orientation_requests;
                 let result = control
                     .tap_row(row(how), |tree, _| {
                         Ok(SUM.chars().map(|key| id(tree, key)).collect())
@@ -127,6 +128,7 @@ async fn timed_calculator_taps() {
                     .await;
                 assert_eq!(result.taps.done.len(), SUM.len(), "{result:?}");
                 assert_eq!(result.unsure, None);
+                assert_eq!(at(&phone).orientation_requests - before, 1);
                 println!("{:?}", result.times);
             }
             "batch" => {
@@ -438,6 +440,7 @@ async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
             );
             assert!(span <= Duration::from_millis(1000));
             assert_eq!(p.tree_requests, if named { 1 } else { 2 });
+            assert_eq!(p.orientation_requests, 1);
             assert_eq!((p.reads, p.questions, p.times_armed), (0, 0, 1));
         }
         if named {
@@ -844,4 +847,99 @@ async fn localized_arithmetic_keys_share_their_layout() {
         check_sum(&p);
         assert_eq!(p.trees_read, 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_named_batch_taps_still_check_each_direction() {
+    let (phone, control, how) = keypad().await;
+    landscape_keys(&mut at(&phone));
+    at(&phone).after_touches = Some((1, half_turn));
+    let report = control
+        .batch(Batch {
+            expect: Some(expect()),
+            steps: steps(),
+            keep_out: how.keep_out,
+            ..Batch::default()
+        })
+        .await;
+    assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Landscape));
+    assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+}
+
+fn landscape_keys(p: &mut Phone) {
+    let raw = tree_of(p);
+    raw.size = Some((800.0, 400.0));
+    raw.orientation = Some(Orientation::LandscapeLeft);
+    for key in &mut raw.elements {
+        let [_, y, _, height] = key.frame.as_mut().unwrap();
+        *y /= 2.0;
+        *height /= 2.0;
+    }
+}
+
+fn half_turn(p: &mut Phone) {
+    // Same app, names, frames and dimensions. No video change.
+    tree_of(p).orientation = Some(Orientation::LandscapeRight);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_layout_event_stops_a_row_even_before_the_first_process_list() {
+    fn notify(p: &mut Phone) {
+        half_turn(p);
+        p.heard.as_ref().unwrap().log.changed(false);
+    }
+    fn notify_then_reconcile(p: &mut Phone) {
+        notify(p);
+        p.heard.as_ref().unwrap().log.reconciled();
+    }
+    for (ready, change) in [
+        (true, notify as Then),
+        (false, notify),
+        (false, notify_then_reconcile),
+    ] {
+        for named in [false, true] {
+            let (phone, control, mut how) = if ready {
+                keypad().await
+            } else {
+                pending_keypad().await
+            };
+            how.quick = true;
+            {
+                let mut p = at(&phone);
+                landscape_keys(&mut p);
+                p.after_touches = Some((1, change));
+            }
+            // An event at lift must stop the row before the next permission check.
+            let device = phone.clone();
+            let control = control.asking_first(move || {
+                if !at(&device).downs.is_empty() {
+                    return Err("asked about another press after a turn".into());
+                }
+                Ok(())
+            });
+            let report = sequence(&control, how, named).await;
+            assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Interrupted));
+            let p = at(&phone);
+            assert_eq!(p.events, [Event::Down, Event::Up]);
+            assert_eq!((p.orientation_requests, p.tree_requests), (1, 1));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_half_turn_can_only_be_seen_at_the_final_row_check() {
+    let (phone, control, how) = keypad().await;
+    landscape_keys(&mut at(&phone));
+    at(&phone).after_touches = Some((1, half_turn));
+    let report = control
+        .tap_row(row(how), |tree, _| {
+            Ok(SUM.chars().map(|key| id(tree, key)).collect())
+        })
+        .await;
+    assert_eq!(report.taps.done.len(), SUM.len());
+    assert_eq!(report.unsure, Some(Reason::Landscape));
+    let p = at(&phone);
+    // The fast path has no signal to stop the remaining nine presses.
+    assert_eq!(p.events, [Event::Down, Event::Up].repeat(SUM.len()));
+    assert_eq!((p.orientation_requests, p.tree_requests), (1, 2));
 }

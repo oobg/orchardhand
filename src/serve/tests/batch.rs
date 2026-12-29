@@ -721,6 +721,7 @@ pub(super) fn message_field(text: &str) -> RawTree {
     elements.extend(["a", "s", "d"].map(|key| element(key, "", 1 << 5)));
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements,
         has_ids: true,
@@ -839,6 +840,33 @@ fn on_home() -> RawTree {
 
 fn wait_step(name: &str, seconds: f64) -> Value {
     json!({ "action": "wait_for_name", "name": name, "seconds": seconds })
+}
+
+#[tokio::test]
+async fn a_wait_without_a_capture_pins_the_direction_for_the_next_named_tap() {
+    let server = start(Fake::default()).await;
+    let mut tree = keypad_tree();
+    tree.size = Some((800.0, 390.0));
+    tree.orientation = Some(Orientation::LandscapeLeft);
+    tree.elements.truncate(1);
+    tree.elements[0].name = Some("Next".into());
+    server.phone.shows(tree.clone());
+    let phone = server.phone.clone();
+    server.phone.after_reading(move || {
+        tree.orientation = Some(Orientation::LandscapeRight);
+        phone.shows(tree);
+    });
+    let order = json!({ "steps": [wait_step("Next", 0.0), name_step("Next")], "show": false });
+    let answer = result(server.call("iphone_batch", order)).await;
+    let report = &answer["structuredContent"];
+    assert_eq!(report["outcome"], "not_sent", "{answer}");
+    assert_eq!(report["stopped"]["step"], 2, "{answer}");
+    assert_eq!(
+        report["stopped"]["reason"],
+        crate::control::Reason::Landscape.to_string(),
+        "{answer}"
+    );
+    server.assert_untouched();
 }
 
 fn if_step(name: &str, then: Value, other: Value) -> Value {
@@ -1530,6 +1558,7 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_batch() {
     let capture = server.look().await;
     result(server.call("iphone_read_screen", json!({}))).await;
     server.phone.shows(RawTree {
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![RawElement {
             name: Some("Other".into()),

@@ -413,9 +413,14 @@ the sequence from the first down. A reported touch, lock, app or layout change, 
 invalidates the selection. A listener check after lift confirms delivery only.
 
 Video movement cannot distinguish a changing number or a key highlight from a moved key. Neither the
-one-screen command nor the Calculator preset inspects frames or reads keys between taps. A silent change
-of position can go undetected. The preset still compares key positions at the end. For `taps --read`
-the next request gets one fresh identifier scan. A continuous listener supplies the opening app check.
+one-screen command nor the Calculator preset inspects frames or reads keys between taps. Both ask for the
+direction once after arming. Between presses the worker checks the local listener log, even before the first
+process list arrives. A layout event stops the row without another direction or accessibility query.
+An unreported half turn can send the remaining presses to the old positions. The preset compares direction
+and key positions at the end and reports an uncertain result if they differ. A turn and return can be missed.
+
+For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
+opening app check.
 A direct question closes the scan under protection rules. If the result changes during the scan or cleanup
 is unconfirmed, the worker refuses the result without starting another scan.
 
@@ -459,6 +464,20 @@ Run `cargo test --locked --test control calculator:: -- --nocapture` and
 and simulate the arithmetic for `1234+5678=6912`. They do not measure an iPhone. The extra time for a real
 connection, animations, IPC and a final reading depends on the device. A missing or interrupted listener
 can require more scans and foreground questions. Inspect the final display before relying on the result.
+
+### Checking a turn
+
+The implementation uses the interface orientation reported by SpringBoardServices. A layout notification
+can invalidate a row but does not supply a direction. No dedicated rotation notification has been verified.
+While video is already open, a newly settled scene can trigger a direction check between foreground
+queries. A new request can interrupt that check. It supplies a hint to the owner and the usual filtered events.
+A still picture checks the direction before and after capture. Touch preparation checks it again before input.
+Even without a picture, a batch keeps the direction from its first name check. A slider keeps the same direction
+through corrections and the final read.
+
+The [coordinate assumptions](screen-tree-format.md#how-to-confirm-the-orientation) and both landscape directions
+were exercised with simulated screens. [Device verification](../contributors/verification.md#screen-rotation)
+is still open. Earlier timings below predate these additional queries.
 
 ### From reading a screen to checking a tap
 

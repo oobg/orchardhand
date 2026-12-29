@@ -2937,7 +2937,7 @@ async fn a_refusal_says_what_to_do_next() {
         (
             "iphone_tap",
             json!({ "name": "Secret plan", "screen": screen }),
-            "tap a point",
+            "Read the screen again",
         ),
     ] {
         let refused = result(server.call(tool, arguments)).await;
@@ -3826,6 +3826,7 @@ async fn typing_stops_when_the_app_in_front_becomes_hidden() {
 async fn an_agent_hears_when_the_field_does_not_hold_what_it_typed() {
     let server = start(Fake::default()).await;
     let mut tree = RawTree {
+        orientation: Some(Orientation::Portrait),
         has_ended: true,
         ..RawTree::default()
     };
@@ -3867,6 +3868,7 @@ async fn an_agent_can_keep_words_but_not_in_a_field_that_suggests() {
         let mut elements = vec![element(name, 1 << 18 | 1 << 21)];
         elements.extend(["a", "s", "d"].map(|key| element(key, 1 << 5)));
         server.phone.shows(RawTree {
+            orientation: Some(Orientation::Portrait),
             app_name: Some("Orchard".into()),
             elements,
             has_ids: true,
@@ -3935,6 +3937,7 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
     let capture = server.look().await;
     read().await;
     server.phone.shows(RawTree {
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![RawElement {
             name: Some("Other".into()),
@@ -3955,6 +3958,7 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_tap() {
         ..RawElement::default()
     };
     server.phone.shows(RawTree {
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![field("Note")],
         has_ended: true,

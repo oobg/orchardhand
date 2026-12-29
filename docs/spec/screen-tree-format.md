@@ -29,7 +29,7 @@ Every key is always there. If a value is not known, the key is not left out but 
 | `app.name` | string or `null` | Name of the app, in the language of the device. |
 | `app.bundle_id` | string or `null` | We have not confirmed a way to get it from this service. Set only when it was confirmed through another service. |
 | `screen.width`, `screen.height` | number or `null` | Screen size in points |
-| `screen.orientation` | `"portrait"`, `"landscape"`, `null` | Orientation. Never guessed from the size. Set only when confirmed as described in section 3. |
+| `screen.orientation` | `"portrait"`, `"landscape_left"`, `"landscape_right"`, `"upside_down"`, `null` | Orientation. Never guessed from the size. Set only when confirmed as described in section 3. |
 | `elements` | list | The elements, in the order the device sent them. The app itself is left out. At most 3000. If there were more, `elements` is in `missing`. |
 
 A reader ignores keys it does not know. Adding keys or new kinds of `type` keeps the version. Removing a key or changing its meaning raises it. An unknown version is not read but treated as an error.
@@ -82,7 +82,7 @@ Check from the top and use the first that matches.
 1. If attribute 1 came and lies inside `frame`, use that point and set `source` to `"device"`.
 2. If not, use the middle of the part of `frame` that is visible on screen and set `source` to `"center"`.
 3. If no point can be found, the point is off screen or the visible area is 0, `tap` is `null`.
-4. If `orientation` is `"landscape"`, `tap` is `null`. We do not know what positions refer to in landscape.
+4. Keep `tap` in the coordinates of the displayed interface. The control module checks the direction and dimensions before using it.
 
 The origin is the top left of the screen. A control module that needs coordinates from 0 to 1 divides `x` by `screen.width` and `y` by `screen.height`.
 
@@ -145,7 +145,7 @@ Leaving out a check may press the same place on a changed screen. Only press on 
 This applies to pressing one at a time and to batches.
 
 - `tap` is `null` or `enabled` is false. The reason is `not_tappable`.
-- Portrait was not confirmed. The reason is `orientation_unknown`.
+- The direction is unknown or upside down (`orientation_unknown`), changed, or disagrees with the dimensions (`screen_turned`).
 - `complete` is false. The reason is `incomplete`.
 - `warnings` has `cleanup_unconfirmed`, or it is not known which app was read.
 - The place to press lies in the `frame` of another element. The list does not say which of them is on top. The reason is `overlapped`. Only that place counts: when the frames overlap elsewhere, it is pressed. No other place is tried instead. A plain text that lies completely in a field for a few lines (at most 120 points high) does not count.
@@ -164,15 +164,11 @@ So a reading whose `app.name` is empty or has nothing to see in it, like a space
 | --- | --- | --- |
 | Asking `springboardservices` for the orientation | Assumed not needed | **Try this first.** idevice (MIT) has the command `getInterfaceOrientation`. `1` is portrait, `2` upside down, `3` and `4` landscape, `0` unknown. On a real iPhone it answered `1` in portrait, for the Home Screen and an app, without making a reading longer. Landscape is not tested yet. The control module asks with every reading. |
 | Screen capture | As for the capture path in use | Use it after confirming that a capture turns with the screen. Do not decide from the width and height of the picture alone. |
-| Screen size in the tree | Not needed | **Do not use it as evidence for portrait.** We do not know how the size arrives in landscape. Only watch whether it changes. |
+| Screen size in the tree | Not needed | A disagreement blocks input. Size alone cannot distinguish the two landscape directions. |
 
-A confirmed orientation is fetched once per connection and reused. It is dropped and confirmed again when one of these happens.
+Ask for the interface orientation with each reading. Check it again after preparing input. A turn invalidates coordinates even when the dimensions and every label stay the same. A turn after the final reply can still be missed.
 
-- The connection or the app in front changes
-- `screen.width` or `screen.height` changes
-- The iPhone was locked and unlocked
-
-**Turning within the same app may be missed.** If asking for the orientation is quick, change it to ask with every reading instead of once per connection. `portrait` is used only for `1`. `2` and `0` stay `null`.
+The simulated model uses wide accessibility frames in landscape and a digitizer fixed to the upright phone. With the Home button on the left, a normalized display point `(x, y)` goes to `(y, 1 - x)`. With it on the right, it goes to `(1 - y, x)`. A tall buffer turns the opposite way for display. A wide buffer is already in display coordinates. These assumptions still need a real device check.
 
 ## 4. Rules for hiding values
 
@@ -375,6 +371,6 @@ The same screen as the short text in section 6.
 | To confirm | Change if it holds |
 | --- | --- |
 | A password field in an app | If it has bit 24 too, give the values of text fields in apps. The rule about names in section 4 stays. |
-| Landscape | Give `tap` in `landscape` too. |
-| Asking for the orientation | If it is right in portrait and landscape and quick, ask with every reading. |
+| Landscape | Check the two transformations on a real device. |
+| Asking for the orientation | Measure the delay during a turn within an app. |
 | How long pressing at once is fine | Replace 3 seconds with the measured value. |

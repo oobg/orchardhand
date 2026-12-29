@@ -291,6 +291,7 @@ impl<C: Connect> Worker<C> {
         };
         // From here on, news about another app stops the keys at once.
         self.stay_in(expect);
+        self.recheck_direction(expect).await?;
         let plan = self.schedule(strokes);
         // With room for all, because a list that grows leaves a copy behind.
         let mut down = Zeroizing::new(Vec::with_capacity(16));

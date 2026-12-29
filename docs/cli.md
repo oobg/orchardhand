@@ -352,6 +352,7 @@ ohand taps 7 + 2 = --read
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
 - During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
   active listener stops the sequence. The command does not inspect video or read the screen between taps.
+  Keep the phone still. An unreported turn can send the remaining taps to old positions.
   A button can move without an event. Use `ohand run` for navigation or for buttons that may move.
 - `--read` asks once for fresh text with identifiers, including the Calculator display when available.
   If the result cannot be verified, check the screen before sending anything else.
@@ -391,12 +392,14 @@ extend below the strip. Hide private notification previews and avoid tapping whi
   counts in the order of the list.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
-  say that it is upright (`orientation_unknown`).
-- **If the screen turns while getting ready**, a tap by name or element, a slider and a swipe with `--screen` check
-  the direction again before the first touch. The connection opens while the phone gets ready, but the question
-  goes out only once it is ready. If the iPhone no longer says it is upright, nothing is sent
-  (`not_sent`). The tool tries to read the screen again. A batch or preset stops at that named tap, even if the
-  screen turns back. A turn after the last check can still go unnoticed. Tested with a pretend iPhone only.
+  confirm a supported direction (`orientation_unknown`).
+- **Use the screen as you see it.** In portrait and either landscape direction, points, zones, paths and grid cells
+  count from the top left of the displayed picture. A wide picture stays wide. Landscape has only been tried with a
+  pretend iPhone.
+- **If the screen turns before input**, `ohand` checks the direction again after getting ready. A change, even from one
+  landscape direction to the other, stops that step (`screen_turned`). It tries to read again. Choose again from a
+  fresh reading or picture. A batch or preset stops there. Earlier steps still count. A turn after the last check
+  can go unnoticed. An unknown or upside-down direction gives `orientation_unknown`.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
@@ -448,6 +451,8 @@ twice. The names are in `ohand screen`, and this needs no picture either.
   to unlock", which says what sliding does. When something like Control Center covers the app, nothing is moved either
   (`covered`).
 - Before every move, `ohand` asks for your rules again and checks the app in front.
+- If the screen turns after a move, `ohand` stops correcting the slider and reports `unknown` with
+  `screen_turned`. Check the value again, even if the slider still looks the same.
 - It does not work with `--runner`, nor as a step of `run`.
 
 On one iPhone 13 Pro Max it moved a slider to 0 and 100 exactly. Between them it can end one off, such as 39 instead of
@@ -542,7 +547,7 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
   protected app, and the owner's control.
 - A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
   `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
-- Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- In landscape, the columns run across the long edge. Run `ohand grid screen` again after a turn.
 - When several use the iPhone, give `--capture` with the name of your picture. Otherwise the cell counts in the last grid,
   which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
@@ -823,6 +828,9 @@ ohand tap @calc.7
 screen. It taps nothing. `--type` and `--number` choose one like in [`ohand tap`](#tap-by-name). `ohand point list` shows
 the places on this iPhone, and `ohand point remove calc.7` removes one.
 
+- Set the same place once in each direction you use. The three positions are saved separately. A place saved by an
+  older version counts for portrait. Removing the name removes all its positions.
+
 - **The name counts, not the place.** `ohand tap @calc.7` reads the screen again. If another app is in front
   (`wrong_app`) or nothing there has this type and name (`not_found`), nothing is tapped.
 - When several have the name, the one where it was is tapped. If none is there, or the screen has another size, nothing
@@ -1056,10 +1064,11 @@ ohand preset check calc   # with the Calculator open: which button each key is. 
 - Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
   the ones to press. That reading says where they are, and they are pressed in a row, like points in a
   [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
-- The preset keeps those positions during input. Display updates and highlights need no extra readings.
-  A reported touch, lock, app or layout change stops the row. The listener can miss a change.
-- Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
-  is `unknown`, because it is not certain which keys were pressed.
+- The preset checks the direction once before the first press. Display updates and highlights need no extra readings.
+  A reported touch, lock, app or layout change stops the row before the next press, even if the app stays the same.
+- **Keep the phone still until the row ends.** A half turn can produce no notification. The remaining keys can then
+  go to the old positions. The final reading reports `unknown` if the direction or key positions differ or cannot be
+  checked. A turn and return between checks can go unnoticed.
 - The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press
   clears everything.
 - `--timing` says how long each part took.

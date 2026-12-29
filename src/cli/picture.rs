@@ -1,6 +1,6 @@
 //! Compares two pictures of the screen.
 
-use std::io::Cursor;
+pub(super) use crate::control::picture::{Picture, decode, encode};
 
 use crate::phone::Point;
 
@@ -14,30 +14,6 @@ const MOST: f64 = 0.2;
 const STATUS_BAR: f64 = 0.06;
 /// Around a point, as a part of the width: about the size of a button.
 const NEAR: f64 = 0.07;
-
-pub(super) struct Picture {
-    pub width: usize,
-    pub height: usize,
-    /// Bytes per pixel, and per line.
-    pub pixel: usize,
-    pub line: usize,
-    pub data: Vec<u8>,
-}
-
-pub(super) fn decode(png: &[u8]) -> Option<Picture> {
-    let mut decoder = png::Decoder::new(Cursor::new(png));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().ok()?;
-    let mut data = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut data).ok()?;
-    Some(Picture {
-        width: info.width as usize,
-        height: info.height as usize,
-        pixel: info.color_type.samples(),
-        line: info.line_size,
-        data,
-    })
-}
 
 /// Whether the places in `points` look the same in both, and most of the rest
 /// too. Pictures that cannot be read are different.
@@ -131,24 +107,6 @@ pub fn shrink(png: &[u8], longest: usize) -> Option<Vec<u8>> {
     };
     // It is sent far, so size matters more than a few milliseconds.
     encode(&small, png::Compression::Balanced)
-}
-
-pub(super) fn encode(picture: &Picture, compression: png::Compression) -> Option<Vec<u8>> {
-    let color = match picture.pixel {
-        1 => png::ColorType::Grayscale,
-        2 => png::ColorType::GrayscaleAlpha,
-        3 => png::ColorType::Rgb,
-        _ => png::ColorType::Rgba,
-    };
-    let mut out = Vec::new();
-    let (width, height) = (picture.width as u32, picture.height as u32);
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(color);
-    encoder.set_compression(compression);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&picture.data).ok()?;
-    writer.finish().ok()?;
-    Some(out)
 }
 
 #[cfg(test)]

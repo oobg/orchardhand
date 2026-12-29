@@ -139,7 +139,12 @@ impl Points {
                 other.app
             ));
         }
-        places.insert(name.into(), spot);
+        match places.get_mut(name) {
+            Some(saved) => saved.update(spot),
+            None => {
+                places.insert(name.into(), spot);
+            }
+        }
         Ok(())
     }
 
@@ -176,7 +181,10 @@ fn unknown(name: &str) -> Error {
 
 fn check(name: &str, spot: &Spot) -> Result<()> {
     check_place(name)?;
-    if may_be_of_a_code(Some(&spot.app), &spot.name) {
+    if spot
+        .names()
+        .any(|name| may_be_of_a_code(Some(&spot.app), name))
+    {
         return invalid(format!("nothing was saved or tapped: {OF_A_CODE}"));
     }
     Ok(())
@@ -234,12 +242,13 @@ mod tests {
 
     #[test]
     fn a_digit_is_only_saved_in_calculator_and_a_name_belongs_to_one_app() {
-        let spot = |app: &str, name: &str| Spot {
-            app: app.into(),
-            kind: Kind::Button,
-            name: name.into(),
-            screen: (390.0, 844.0),
-            at: (0.5, 0.5),
+        let spot = |app: &str, name: &str| -> Spot {
+            // On disk before directions were recorded.
+            serde_json::from_value(serde_json::json!({
+                "app": app, "kind": Kind::Button, "name": name,
+                "screen": [390.0,844.0], "at": [0.5,0.5]
+            }))
+            .unwrap()
         };
         let address = Address {
             host: "127.0.0.1".parse().unwrap(),
@@ -260,7 +269,10 @@ mod tests {
             .unwrap();
         points.add(&address, "notes.a", spot("a.b", "Add")).unwrap();
         points.add(&address, "notes.a", spot("a.b", "New")).unwrap();
-        assert_eq!(points.get(&address, "notes.a").unwrap().name, "New");
+        assert_eq!(
+            points.get(&address, "notes.a").unwrap().names().next(),
+            Some("New")
+        );
         assert!(points.add(&address, "notes.a", spot("a.c", "Add")).is_err());
         assert_eq!(points.list(&address).count(), 2);
         // On another iPhone they are not known.

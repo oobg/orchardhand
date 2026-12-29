@@ -220,9 +220,7 @@ impl<C: Connect> Worker<C> {
                 self.start_input();
                 let expect = self.expected(Some(run.expect()?))?;
                 *before = self.read_screen().await.ok();
-                if before.as_ref().is_some_and(Screen::is_landscape) {
-                    return Err(Reason::Landscape);
-                }
+                self.point_direction(before.as_ref()).await?;
                 self.uncovered(before.as_ref())?;
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());
@@ -240,6 +238,11 @@ impl<C: Connect> Worker<C> {
                 })
             }
         };
+        // A fixed row checks its direction once after arming. The listener
+        // can veto each subsequent down without another round trip.
+        if run.ground.is_some() && i > run.at {
+            self.prepared_direction = self.direction;
+        }
         self.go_on()?;
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));
@@ -292,6 +295,12 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::TooSlow);
         }
         self.check_prepared_view()?;
+        // A layout event can precede the listener's first process list.
+        // Stop before waiting for delivery. check_down checks again at dispatch.
+        if let Some(events) = &mut self.pending_tap {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            events.update(revision.as_ref())?;
+        }
         // Legacy cover detection is a preflight only. Keep monitoring the
         // app and the listener generation right through every down.
         if first

@@ -15,7 +15,7 @@ use super::{choices, written};
 use crate::{
     control::{
         Picker, Unpicked,
-        tree::{self, Element, Tree, ValueStatus},
+        tree::{self, Element, Orientation, Tree, ValueStatus},
     },
     risk,
 };
@@ -141,15 +141,63 @@ impl Named {
 pub struct Spot {
     /// A bundle ID.
     pub app: String,
-    pub kind: Kind,
-    pub name: String,
+    #[serde(flatten)]
+    primary: Placement,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    other: Vec<Placement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Placement {
+    // Earlier versions saved upright places only.
+    #[serde(default = "portrait")]
+    orientation: Orientation,
+    kind: Kind,
+    name: String,
     /// The size of the screen in points.
     pub screen: (f64, f64),
     /// Where its middle was, as fractions of the screen.
     pub at: (f64, f64),
 }
 
+fn portrait() -> Orientation {
+    Orientation::Portrait
+}
+
 impl Spot {
+    fn placements(&self) -> impl Iterator<Item = &Placement> {
+        std::iter::once(&self.primary).chain(&self.other)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.placements().map(|p| p.name.as_str())
+    }
+
+    pub(crate) fn update(&mut self, newer: Spot) {
+        let placement = newer.primary;
+        if self.primary.orientation == placement.orientation {
+            self.primary = placement;
+        } else {
+            self.other
+                .retain(|p| p.orientation != placement.orientation);
+            self.other.push(placement);
+        }
+    }
+
+    fn placement(&self, tree: &Tree) -> Result<&Placement, Unclear> {
+        let way = tree
+            .screen
+            .direction()
+            .map_err(|_| Unclear::OtherDirection)?;
+        self.placements()
+            .find(|p| p.orientation == way)
+            .ok_or(Unclear::OtherDirection)
+    }
+
+    fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
+        self.placement(tree)?.find(tree)
+    }
+
     /// The point this far to the right of its middle and below it, all as fractions of the
     /// screen. It can be outside of the screen.
     pub fn beside(&self, tree: &Tree, by: (f64, f64)) -> Result<(f64, f64), Unclear> {
@@ -159,7 +207,9 @@ impl Spot {
         };
         Ok((at.x / width + by.0, at.y / height + by.1))
     }
+}
 
+impl Placement {
     /// Its name and type have to be there. Only when several have them, the one that is
     /// where this was is meant.
     fn find<'a>(&self, tree: &'a Tree) -> Result<&'a Element, Unclear> {
@@ -208,10 +258,17 @@ pub fn spot(tree: &Tree, app: &str, wanted: &Named) -> Result<Spot, Unclear> {
     };
     let spot = Spot {
         app: app.into(),
-        kind: element.kind.into(),
-        name: element.name.clone().unwrap_or_default(),
-        screen,
-        at: (at.x / screen.0, at.y / screen.1),
+        primary: Placement {
+            orientation: tree
+                .screen
+                .direction()
+                .map_err(|_| Unclear::OtherDirection)?,
+            kind: element.kind.into(),
+            name: element.name.clone().unwrap_or_default(),
+            screen,
+            at: (at.x / screen.0, at.y / screen.1),
+        },
+        other: Vec::new(),
     };
     // Two in the same place could not be told apart later.
     match spot.find(tree)?.id == element.id {
@@ -303,6 +360,7 @@ pub enum Unclear {
     OfACode,
     /// Only for a [`Spot`]: this is another app.
     OtherApp,
+    OtherDirection,
     /// Only for [`Wanted::Inside`]: this app has no such part, or it is not in there.
     NoZone,
     Outside,
@@ -342,6 +400,9 @@ impl fmt::Display for Unclear {
                 f,
                 "the app in front is not the one that this place was saved for"
             ),
+            Self::OtherDirection => {
+                f.write_str("this place was not saved for this screen direction")
+            }
             Self::NoZone => write!(f, "the app in front has no zone with this name"),
             Self::Outside => write!(f, "it is on the screen, but not in this zone"),
             Self::Risky => write!(
@@ -482,10 +543,12 @@ fn batch_picker(wanted: Wanted, operators: bool) -> (Picker, WhyNot) {
     let pick = Picker::new(move |tree| {
         let is_other = |spot: &Spot| tree.app.bundle_id.as_ref() != Some(&spot.app);
         let (name, found) = match wanted.what() {
-            Wanted::Spot(spot) if is_other(spot) => (&spot.name, Err(Unclear::OtherApp)),
-            Wanted::Spot(Spot { name, .. }) | Wanted::Named(Named { name, .. }) => {
-                (name, wanted.find(tree))
-            }
+            Wanted::Spot(spot) if is_other(spot) => (&spot.primary.name, Err(Unclear::OtherApp)),
+            Wanted::Spot(spot) => match spot.placement(tree) {
+                Ok(place) => (&place.name, wanted.find(tree)),
+                Err(reason) => (&spot.primary.name, Err(reason)),
+            },
+            Wanted::Named(named) => (&named.name, wanted.find(tree)),
             Wanted::Inside(..) => unreachable!("what() goes through these"),
         };
         let found = match (&wanted, found) {
@@ -520,6 +583,7 @@ fn batch_picker(wanted: Wanted, operators: bool) -> (Picker, WhyNot) {
                     | Unclear::OfACode
                     | Unclear::NoName
                     | Unclear::OtherApp
+                    | Unclear::OtherDirection
                     | Unclear::NoZone
             );
             *kept.lock() = Some(unclear);

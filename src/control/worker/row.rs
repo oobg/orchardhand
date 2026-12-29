@@ -191,6 +191,7 @@ impl<C: Connect> Worker<C> {
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
+        self.pin_direction(shown.tree.screen.orientation)?;
         if self.prepared_view.is_none() && self.armed_at.is_some() {
             if shown.monitored {
                 self.prepared_view = self.reading_view.clone();
@@ -255,6 +256,7 @@ impl<C: Connect> Worker<C> {
                 .read_to_tap(&row.how, &mut Some(expect.clone()))
                 .await?;
             times.push(("read keys again", began.elapsed()));
+            self.pin_direction(shown.tree.screen.orientation)?;
             let now = choose_row(pick, &shown.tree, When::Before, row.count)?;
             let mut pairs = now.iter().zip(&keys);
             if shown.tree.says() != says || !pairs.all(|(now, old)| now.is_still(old)) {
@@ -281,6 +283,7 @@ impl<C: Connect> Worker<C> {
             }
             shown => shown?,
         };
+        self.pin_direction(shown.tree.screen.orientation)?;
         let now = choose_row(pick, &shown.tree, When::After, row.count);
         let now = now.map_err(|_| Reason::KeysMoved)?;
         let mut pairs = now.iter().zip(ready.keys.iter());

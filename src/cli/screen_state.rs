@@ -283,8 +283,8 @@ struct Inner {
     front: Option<(Front, When)>,
     /// Since the last answer that named something else in front.
     read: Option<(Surface, When)>,
-    /// Which way the same reading said that the screen is turned.
-    turned: Option<Orientation>,
+    /// Also observed without a text reading, for pictures and video.
+    turned: Option<(Orientation, When)>,
     /// When the last input went out.
     sent: Option<Instant>,
     /// When the keyboard on the screen last hid or came back because of ours.
@@ -358,7 +358,7 @@ impl Shown {
         let may_keep = asked.rules.is_some() && asked.rules == now;
         if !may_keep {
             let mut inner = self.changing();
-            (inner.front, inner.read) = (None, None);
+            (inner.front, inner.read, inner.turned) = (None, None, None);
         }
         may_keep
     }
@@ -419,6 +419,7 @@ impl Shown {
         }
         if before.is_none_or(|(before, _)| before != front) {
             inner.read = None;
+            inner.turned = None;
         }
         if let (Some(switcher), Front::App(id)) = (&mut inner.switcher, front)
             && switcher.opened.is_none_or(|opened| opened < asked.at)
@@ -442,7 +443,31 @@ impl Shown {
             inner.switcher = None;
         }
         if inner.read.is_none_or(|(_, at)| at.at <= asked.at) {
-            (inner.read, inner.turned) = (Some((surface, asked)), turned);
+            inner.read = Some((surface, asked));
+            if inner.turned.is_none_or(|(_, at)| at.at <= asked.at) {
+                inner.turned = turned.map(|way| (way, asked));
+            }
+        }
+    }
+
+    /// A direction alone says nothing about the keyboard or system overlays.
+    /// As for a reading, wait for a matching foreground answer before use.
+    pub(crate) fn was_turned(&self, way: Orientation, asked: When) {
+        if !self.may_keep(asked) {
+            return;
+        }
+        let mut inner = self.changing();
+        // A reply to an earlier query cannot belong to a newly observed app.
+        if inner
+            .front
+            .as_ref()
+            .is_some_and(|(_, at)| at.at <= asked.at)
+            && inner.turned.is_none_or(|(_, at)| at.at <= asked.at)
+        {
+            if inner.turned.is_some_and(|(old, _)| old != way) {
+                inner.read = None;
+            }
+            inner.turned = Some((way, asked));
         }
     }
 
@@ -623,12 +648,17 @@ impl Inner {
                 // When the owner used it is not said either.
                 return state;
             }
-        } else if let Some((surface, at)) = read {
-            if self.turned.is_some() {
+        } else {
+            if let Some((way, at)) = self.turned
+                && holds(at)
+                && is_after(self.sent, at)
+                && known.is_some_and(|(_, asked)| at.at <= asked.at)
+            {
                 uses(at);
-                state.orientation = self.turned.into();
+                state.orientation = Some(way).into();
             }
-            if is_after(self.keyboard_changed, at)
+            if let Some((surface, at)) = read
+                && is_after(self.keyboard_changed, at)
                 && let Some(keyboard) = surface.keyboard
             {
                 uses(at);
@@ -894,6 +924,18 @@ mod tests {
         turned(&app(NOTES), sideways);
         sleep(Duration::from_millis(1)).await;
         shown.sending();
+        assert_eq!(now(&shown).orientation, Turned::Unknown);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_direction_answer_from_a_hidden_app_cannot_follow_it_to_the_next_app() {
+        let shown = Owned::new(&[BANK]);
+        shown.is_in_front(&app(BANK), shown.asks());
+        let asked = shown.asks();
+        sleep(Duration::from_millis(1)).await;
+        shown.is_in_front(&app(NOTES), shown.asks());
+        shown.was_turned(Orientation::LandscapeRight, asked);
+        shown.is_in_front(&app(NOTES), shown.asks());
         assert_eq!(now(&shown).orientation, Turned::Unknown);
     }
 

@@ -37,7 +37,7 @@ use super::{
 };
 
 use crate::{
-    control::tree::names_a_secret,
+    control::tree::{Orientation, names_a_secret},
     elements::{self, Kind, Named, OF_A_CODE, Part, may_be_of_a_code, written},
     phone::{Error, Result},
     risk::{Asks, asks, ends_something, ends_what_is_asked, first_risky, is_risky, is_vague},
@@ -775,9 +775,16 @@ pub fn person() -> Option<Person> {
 #[derive(Clone, Deserialize)]
 pub(super) struct Page {
     pub(super) screen_id: String,
+    #[serde(default)]
+    screen: Direction,
     complete: bool,
     app: App,
     elements: Vec<Element>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct Direction {
+    orientation: Option<Orientation>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -804,6 +811,19 @@ impl Element {
 }
 
 impl Page {
+    /// Presets save names only. Every run starts with a new direction and
+    /// keeps it through the last step, even when the same labels reappear.
+    pub(super) fn direction(
+        &self,
+        pinned: &mut Option<Orientation>,
+    ) -> std::result::Result<(), Why> {
+        let way = Orientation::for_input(self.screen.orientation).map_err(|r| Why::from(&r))?;
+        if *pinned.get_or_insert(way) != way {
+            return Err(Why::from(&crate::control::Reason::Landscape));
+        }
+        Ok(())
+    }
+
     pub(super) fn request() -> Request {
         Request::Read {
             json: true,
@@ -905,6 +925,7 @@ impl Page {
 struct Running<'a> {
     asker: Asker<'a>,
     own: &'a Own,
+    direction: Option<Orientation>,
     /// How many steps are done.
     done: usize,
     /// Whether something was pressed or typed.
@@ -1004,6 +1025,11 @@ impl Running<'_> {
                 return Err(self.stop(*steps.end(), answer));
             }
             let page = Page::of(&mut answer)?;
+            if page.is_of(&own.app)
+                && let Err(why) = page.direction(&mut self.direction)
+            {
+                return Err(self.stop(*steps.end(), Answer::new(Ending::NotSent, Some(why))));
+            }
             let differs = steps.clone().find_map(|at| {
                 let step = &own.steps[at];
                 page.differs(&own.app, step).map(|why| (at, why))
@@ -1170,6 +1196,7 @@ async fn go_through(
     let mut running = Running {
         asker: Asker::new(dir, address),
         own,
+        direction: None,
         done: 0,
         has_sent: false,
         differed: None,

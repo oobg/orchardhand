@@ -10,7 +10,7 @@ use super::{
 use crate::control::{
     Basis, Connect, Device, Direction, Expect, Field, MayStart, Method, Picker, Point, Press, Read,
     Reason, Report, SwipeRead, Type, TypeRead, Unpicked,
-    tree::{Orientation, RawTree, Tree},
+    tree::{RawTree, Tree},
 };
 use std::time::Duration;
 use tokio::time::Instant;
@@ -144,6 +144,18 @@ impl<C: Connect> Worker<C> {
             if !shown.tree.is_of_an_app() {
                 return Err(Reason::CoveredBySystem);
             }
+            if shows
+                .as_ref()
+                .is_some_and(|old| old.0 != shown.tree.screen.orientation)
+                || self.direction.is_some() && self.direction != shown.tree.screen.orientation
+            {
+                return self
+                    .turned_reading(&how, shown)
+                    .await
+                    .map(Box::new)
+                    .map(Again::Other);
+            }
+            self.pin_direction(shown.tree.screen.orientation)?;
             if let Some(raw) = raw.as_ref().filter(|raw| raw.has_ids) {
                 let now = Tree::new(raw.clone(), false, None).holds();
                 is_compared = true;
@@ -178,14 +190,7 @@ impl<C: Connect> Worker<C> {
                     .map(Again::Other);
             }
             if touches {
-                let screen = &shown.tree.screen;
-                match screen.orientation {
-                    Some(Orientation::Portrait) if screen.width <= screen.height => {}
-                    None | Some(Orientation::UpsideDown) => {
-                        return Err(Reason::OrientationUnknown);
-                    }
-                    _ => return Err(Reason::Landscape),
-                }
+                shown.tree.screen.direction()?;
                 // The same as for a tap by name.
                 let said = shown.said.take();
                 if let Some(report) = self

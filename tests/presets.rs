@@ -220,6 +220,7 @@ async fn the_calculator_finds_its_keys_by_their_names() {
         // No frame dates are available. Only the initial keypad and the
         // final layout check need a reading, even for different keys.
         assert_eq!(phone.at().trees, 2);
+        assert_eq!(phone.at().orientation_requests, 1);
         // Clear, 1, 2, +, 3 and =.
         let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
         assert_eq!(tapped(&phone), wanted);

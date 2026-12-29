@@ -298,7 +298,7 @@ pub const MORE: &[More] = &[
             "`timed_out` and `unknown` do not mean that nothing changed. Look at the screen before you rely on it.",
             "Use `ohand wait control.returned` after a command said that the owner has control, instead of trying again.",
             "`app.changed`, `screen.changed` and `phone.locked` come from what the iPhone tells on its own, which it only does for about 30 seconds after an input. When it did not tell all the time, the outcome at the end is `unknown`.",
-            "`orientation.changed` has `from` and `to`. It comes only when a command or an agent reads the screen, so without one the outcome at the end is `unknown`.",
+            "`orientation.changed` has `from` and `to`. Readings, pictures, input checks and an open video can notice it. Without an event the outcome is `unknown`.",
             "`app` in an `app.changed` is a bundle ID, `hidden` for an app that the owner protects, or missing on the Home Screen. `after_input` says whether ohand sent an input in the 3 seconds before. That need not be the cause.",
             "For `control.taken` and `control.returned`, `unknown` at the end means that the owner took control again in between, maybe after returning it for a moment.",
         ],
@@ -434,7 +434,7 @@ pub const MORE: &[More] = &[
             "Some search fields have no name. --type search_field alone taps the only one on the screen. Its value is no name.",
             "Several have the name? Then nothing is tapped and the answer lists them. Choose with --type or --number.",
             "Add --screen with the number of the screen you chose from. Without it, an OK of another dialog that opened since you looked is tapped. After `screen_changed` the answer has the new screen, so choose again from that.",
-            "It works with the iPhone upright, and does not notice a dialog for a permission that covers the app.",
+            "Count from the top left in portrait or either landscape direction. Read again after a turn. A permission dialog can go unnoticed.",
             "Aim at the middle of a button.",
             "--in taps only when what you named is inside of that zone. It never chooses one of several for you. Name a zone with `ohand zone set`.",
             "--hold takes up to 10 seconds.",
@@ -1486,7 +1486,7 @@ pub const MORE: &[More] = &[
             "Only the owner runs this.",
             "The program gets one line of JSON with `type`, `at` and `seq`. It never holds typed text or anything that is written on the screen. Only `app.changed` names an app, and it says `hidden` for one that you protect.",
             "At most 4 run at the same time, and each is ended after 10 seconds. What they print is thrown away.",
-            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input. `orientation.changed` runs only when a command or an agent reads the screen.",
+            "Hooks only run while `ohand serve` or the connection of the commands is open. `ohand hook add --help` lists the events. For `app.changed`, `screen.changed` and `phone.locked` they can miss some, because the iPhone only tells them for about 30 seconds after an input. `orientation.changed` can miss a turn between readings, pictures, input checks or changes in an open video.",
         ],
         examples: &["ohand hook add control.taken -- say \"You have the iPhone\""],
         ..NONE
@@ -1751,7 +1751,7 @@ It cannot:
 - unlock the iPhone or confirm payments. Leave these to the owner
 - type passwords, except one that the owner allowed for the app in front, with `ohand login`
 - read the data of other apps, install apps, or run a shell on the iPhone
-- work while the iPhone is held sideways. Hold it upright
+- use points while the screen direction is unknown or upside down
 ";
 
 const READY: &str = "\

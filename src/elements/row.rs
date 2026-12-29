@@ -70,6 +70,9 @@ pub(super) fn operator<'a>(tree: &'a Tree, symbol: &str) -> Option<&'a Element> 
 pub struct Row {
     /// A bundle ID.
     pub app: String,
+    /// The direction of a preceding clear in this run.
+    #[serde(default)]
+    pub orientation: Option<crate::control::tree::Orientation>,
     /// Each one has to be there exactly once, or none is pressed.
     pub keys: Vec<Vec<String>>,
     /// What to press, by the place in `keys`.
@@ -88,6 +91,9 @@ impl Row {
     pub fn find(&self, tree: &Tree, when: When) -> Result<Vec<String>, String> {
         if tree.app.bundle_id.as_deref() != Some(&*self.app) {
             return Err("this is another app".into());
+        }
+        if self.orientation.is_some() && tree.screen.orientation != self.orientation {
+            return Err("the screen turned".into());
         }
         let keys = self.keys.iter().map(|names| only(tree, names));
         let keys = keys.collect::<Option<Vec<_>>>();

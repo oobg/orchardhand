@@ -301,12 +301,11 @@ pub fn hook_added(number: u64, command: &str, event: &str, language: Language) -
 pub fn hook_needs_a_reading(event: &str, language: Language) -> String {
     match language {
         English => format!(
-            "It can miss {event}, or run late: ohand only notices this when a command or an agent \
-             reads the screen."
+            "It can miss {event} or run late. Readings, pictures, input checks and an open video can notice a turn."
         ),
         Korean => format!(
-            "이 훅은 {event} 이벤트를 놓치거나 늦게 받을 수 있습니다. 명령이나 에이전트가 화면을 읽을 때만 \
-             알 수 있습니다."
+            "이 훅은 {event} 이벤트를 놓치거나 늦게 받을 수 있습니다. 화면을 읽거나 캡처할 때, 입력을 확인할 때, \
+             열린 영상의 움직임이 멈출 때 회전을 확인합니다."
         ),
     }
 }

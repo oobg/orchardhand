@@ -1687,6 +1687,7 @@ fn row() -> Request {
     let names = ["1", "2", "3"].map(|name| vec![name.to_owned()]);
     Request::Keys {
         row: crate::elements::Row {
+            orientation: None,
             app: CALCULATOR.into(),
             first: names[0].clone(),
             keys: names.into(),

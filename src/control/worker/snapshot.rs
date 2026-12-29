@@ -30,7 +30,7 @@ pub(super) struct Snapshot {
     keep_out: Vec<String>,
     began: Instant,
     video: Option<(Scene, Changes)>,
-    tree: Tree,
+    pub(super) tree: Tree,
 }
 
 pub(super) fn eligible(how: &Read) -> bool {
@@ -341,7 +341,10 @@ impl<C: Connect> Worker<C> {
             {
                 let _ = timeout(PICTURE_AFTER, fronts.wait_for(Option::is_some)).await;
             }
-            if self.view_is_current(&cached) {
+            if self.view_is_current(&cached)
+                && self.orientation_now().await == cached.tree.screen.orientation
+                && self.view_is_current(&cached)
+            {
                 let tree = cached.tree.redeliver();
                 cached.tree.told = tree.told.clone();
                 let front = cached.view.front.clone();

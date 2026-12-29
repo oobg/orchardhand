@@ -45,7 +45,7 @@
           "properties": {
             "width": { "$ref": "#/$defs/size" },
             "height": { "$ref": "#/$defs/size" },
-            "orientation": { "enum": ["portrait", "landscape", null] }
+            "orientation": { "enum": ["portrait", "landscape_left", "landscape_right", "upside_down", null] }
           }
         },
         "elements": { "type": "array", "items": { "$ref": "#/$defs/element" } }

@@ -719,8 +719,9 @@ impl RawTree {
         if !names_an_app(self.app_name.as_deref()) {
             return Err(Reason::CoveredBySystem);
         }
-        if self.orientation.is_some_and(Orientation::is_landscape) {
-            return Err(Reason::Landscape);
+        let way = Orientation::for_input(self.orientation)?;
+        if let Some(size) = self.size {
+            way.check_size(size)?;
         }
         let has_keys = !needs_keys || self.has_keys();
         match self.focus() {
@@ -1121,24 +1122,57 @@ pub struct Size {
     pub orientation: Option<Orientation>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     Portrait,
     /// Named as in iOS: the Home button would be on the left.
-    #[serde(rename = "landscape")]
     LandscapeLeft,
-    #[serde(rename = "landscape")]
     LandscapeRight,
-    /// Nobody checked what positions mean then. So a reading says `null`, as when it is not
-    /// known.
-    #[serde(untagged)]
     UpsideDown,
 }
 
 impl Orientation {
-    fn is_landscape(self) -> bool {
+    pub(crate) fn is_landscape(self) -> bool {
         matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
+
+    pub(crate) fn for_input(value: Option<Self>) -> Result<Self, Reason> {
+        match value {
+            None | Some(Self::UpsideDown) => Err(Reason::OrientationUnknown),
+            Some(way) => Ok(way),
+        }
+    }
+
+    /// AX frames and caller coordinates are in the interface. The digitizer
+    /// counts from the top left of the upright phone. In landscape_left its
+    /// bottom edge is the left edge of the interface.
+    pub(super) fn digitizer(self, point: Point) -> Point {
+        let (x, y) = (point.x(), point.y());
+        match self {
+            Self::Portrait => point,
+            Self::LandscapeLeft => Point::new(y, 1.0 - x).unwrap(),
+            Self::LandscapeRight => Point::new(1.0 - y, x).unwrap(),
+            Self::UpsideDown => unreachable!("checked before input"),
+        }
+    }
+
+    pub(super) fn check_size(self, (width, height): (f64, f64)) -> Result<(), Reason> {
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err(Reason::OffScreen);
+        }
+        if self.is_landscape() != (width > height) {
+            return Err(Reason::Landscape);
+        }
+        Ok(())
+    }
+}
+
+impl Size {
+    pub(crate) fn direction(&self) -> Result<Orientation, Reason> {
+        let way = Orientation::for_input(self.orientation)?;
+        way.check_size(self.width.zip(self.height).ok_or(Reason::OffScreen)?)?;
+        Ok(way)
     }
 }
 
@@ -1377,7 +1411,7 @@ impl Element {
 
 /// What a screen says. It is kept for a while, so there is no text in it.
 #[derive(Clone, PartialEq)]
-pub(super) struct Says(Vec<u64>);
+pub(super) struct Says(pub(super) Option<Orientation>, Vec<u64>);
 
 /// What the text fields of a screen hold, also where callers do not get it. It is only kept
 /// in memory, and there is no text in it.
@@ -1678,17 +1712,18 @@ impl Tree {
     /// Two readings that say the same are equal, also when a clock, a timer or a
     /// percentage went on.
     pub(super) fn says(&self) -> Says {
-        Says(self.elements.iter().map(|e| e.says).collect())
+        Says(
+            self.screen.orientation,
+            self.elements.iter().map(|e| e.says).collect(),
+        )
     }
 
     /// A process-local comparison of the screen, including its geometry.
     /// No elements, identifiers, field values or labels leave the reading.
     pub(super) fn layout(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
-        if self.screen.orientation != Some(Orientation::Portrait) {
-            return None;
-        }
         let mut state = KEY.build_hasher();
+        self.screen.direction().ok()?.hash(&mut state);
         self.screen.width?.to_bits().hash(&mut state);
         self.screen.height?.to_bits().hash(&mut state);
         for e in &self.elements {
@@ -1708,7 +1743,10 @@ impl Tree {
             let is_withheld = e.value_status == ValueStatus::Withheld;
             KEY.hash_one((says, is_withheld, e.withheld.contains(&"name")))
         };
-        Says(self.elements.iter().map(shows).collect())
+        Says(
+            self.screen.orientation,
+            self.elements.iter().map(shows).collect(),
+        )
     }
 
     pub(super) fn holds(&self) -> Holds {
@@ -1745,11 +1783,7 @@ impl Tree {
         let (Some(width), Some(height)) = (self.screen.width, self.screen.height) else {
             return Err(Reason::OffScreen);
         };
-        match self.screen.orientation {
-            Some(Orientation::Portrait) if width <= height => {}
-            None | Some(Orientation::UpsideDown) => return Err(Reason::OrientationUnknown),
-            _ => return Err(Reason::Landscape),
-        }
+        self.screen.direction()?;
         if touching {
             self.check_overlap(element, tap)?;
         }
@@ -1948,8 +1982,10 @@ impl Tree {
         };
         let orientation = match self.screen.orientation {
             Some(Orientation::Portrait) => "portrait",
-            Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => "landscape",
-            Some(Orientation::UpsideDown) | None => "orientation=?",
+            Some(Orientation::LandscapeLeft) => "landscape_left",
+            Some(Orientation::LandscapeRight) => "landscape_right",
+            Some(Orientation::UpsideDown) => "upside_down",
+            None => "orientation=?",
         };
         // Many apps set no identifiers, and that is nothing to act on.
         let state = if self.missing.contains(&"elements") {
@@ -3597,20 +3633,24 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_does_not_say_which_landscape_and_nothing_about_upside_down() {
+    fn a_reading_names_each_direction_without_guessing() {
         for (orientation, json, short) in [
             (Some(Orientation::Portrait), "\"portrait\"", "portrait"),
             (
                 Some(Orientation::LandscapeLeft),
-                "\"landscape\"",
-                "landscape",
+                "\"landscape_left\"",
+                "landscape_left",
             ),
             (
                 Some(Orientation::LandscapeRight),
-                "\"landscape\"",
-                "landscape",
+                "\"landscape_right\"",
+                "landscape_right",
             ),
-            (Some(Orientation::UpsideDown), "null", "orientation=?"),
+            (
+                Some(Orientation::UpsideDown),
+                "\"upside_down\"",
+                "upside_down",
+            ),
             (None, "null", "orientation=?"),
         ] {
             let mut tree = tree(vec![element(&[0], Some("OK"), None)]);

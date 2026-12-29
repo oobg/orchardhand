@@ -27,7 +27,7 @@ use super::{
     keys::{self, Layout, Stroke, Verdict},
     pace::Pace,
     screen::{Element, Mark, RawScreen, Screen, Selector},
-    tree::{self, Holds, RawTree, Read, Says, Told, Tree, Unread},
+    tree::{self, Holds, Orientation, RawTree, Read, Says, Told, Tree, Unread},
     watching::{Film, Wanted},
 };
 use crate::{elements::is_read_twice, phone::Point};
@@ -233,6 +233,7 @@ mod checking;
 mod password;
 mod practice;
 mod quick;
+mod rotation;
 mod row;
 mod slide;
 mod snapshot;
@@ -553,7 +554,7 @@ pub(super) struct Worker<C: Connect> {
     last_app: Option<String>,
     captures: u64,
     /// The newest capture and when it was asked for.
-    shot: Option<(ShotId, Instant)>,
+    shot: Option<rotation::Picture>,
     /// This device has no way to read the screen, so do not ask every time.
     unreadable: bool,
     /// Whether Caps Lock changes the keyboard of this iPhone. `None` until it was
@@ -572,7 +573,11 @@ pub(super) struct Worker<C: Connect> {
     /// How it was known that nothing covers the app.
     basis: Option<Basis>,
     /// The capture the caller named, if it is the newest.
-    named: Option<(ShotId, Instant)>,
+    named: Option<rotation::Picture>,
+    /// The first direction used for this request, including all steps of a batch.
+    direction: Option<Orientation>,
+    /// The checked direction to use for the next down.
+    prepared_direction: Option<Orientation>,
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
     // A later answer cannot make a protected submission safe to show.
@@ -720,6 +725,8 @@ impl<C: Connect> Worker<C> {
             touched: false,
             basis: None,
             named: None,
+            direction: None,
+            prepared_direction: None,
             keep_out: Vec::new(),
             protected_seen: false,
             submission_batch: false,
@@ -789,6 +796,7 @@ impl<C: Connect> Worker<C> {
 
     async fn serve(&mut self, jobs: &mut mpsc::Receiver<Job>, rests: &mut Rests) {
         let mut wanted = self.film.as_ref().map(Film::wanted);
+        let mut observed = None;
         loop {
             if *self.closing.borrow() {
                 return;
@@ -822,6 +830,9 @@ impl<C: Connect> Worker<C> {
                 continue;
             }
             let wake = self.wake_at();
+            if !self.shows && self.armed_at.is_none() {
+                observed = None;
+            }
             tokio::select! {
                 biased;
                 () = closed(self.closing.clone()) => return,
@@ -835,6 +846,7 @@ impl<C: Connect> Worker<C> {
                 }
                 // Somebody begins or stops watching, which may be due earlier.
                 () = heard_of(&mut wanted) => {}
+                at = Box::pin(self.observe_turn(observed)) => observed = Some(at),
                 () = sleep_until(wake) => {
                     if !Box::pin(self.maintain(jobs, rests)).await {
                         return;
@@ -1223,6 +1235,7 @@ impl<C: Connect> Worker<C> {
         self.turn = Some(job.turn);
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
+        self.direction = None;
         self.keep_out = job.keep_out;
         self.protected_seen = false;
         self.submission_batch = false;
@@ -1381,8 +1394,13 @@ impl<C: Connect> Worker<C> {
                 let result = self.tap_read(tap, pick, Act::Focus).await;
                 self.finish(result, tx).await;
             }
-            Ask::SlideRead(slide, pick, tx) => {
+            Ask::SlideRead(slide, pick, direction, tx) => {
+                // An identical name and frame can belong to the opposite landscape.
+                self.direction = direction.get().copied();
                 let result = self.slide_read(slide, pick).await;
+                if let Some(way) = self.direction {
+                    let _ = direction.set(way);
+                }
                 self.finish(result, tx).await;
             }
             Ask::TapRow(row, pick, tracks, tx) => {
@@ -1482,6 +1500,7 @@ impl<C: Connect> Worker<C> {
 
     /// Forget what the input before this one did.
     fn start_input(&mut self) {
+        self.prepared_direction = None;
         self.touched = false;
         self.prepared_view = None;
         self.trust_events = false;
@@ -1532,7 +1551,7 @@ impl<C: Connect> Worker<C> {
 
     /// Only the newest capture can still show what is on screen.
     fn name(&mut self, seen: Option<ShotId>) {
-        self.named = self.shot.filter(|(id, _)| Some(*id) == seen);
+        self.named = self.shot.filter(|shot| Some(shot.id) == seen);
     }
 
     async fn finish(&mut self, result: Result<Report, Reason>, tx: oneshot::Sender<Report>) {
@@ -2124,7 +2143,8 @@ impl<C: Connect> Worker<C> {
     async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
         self.may_show()?;
         let asked = Instant::now();
-        let image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
+        let way = self.orientation_now().await;
+        let mut image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
         if !is_whole_png(&image) {
             return Err(Reason::Phone(Fault::Failed(
                 "the iPhone sent a broken image".into(),
@@ -2133,11 +2153,41 @@ impl<C: Connect> Worker<C> {
         if let Some(film) = &self.film {
             film.has_size_of(&image);
         }
+        if self.orientation_now().await != way {
+            self.shot = None;
+            return Err(Reason::ScreenMoved);
+        }
+        use super::picture;
+        if let (Some(direction), Some((w, h))) = (way, picture::size(&image)) {
+            if direction.is_landscape() && w < h {
+                image = tokio::task::spawn_blocking(move || picture::display(&image, direction))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        Reason::Phone(Fault::Failed("the picture could not be turned".into()))
+                    })?;
+            } else if direction == Orientation::Portrait && w > h {
+                return Err(Reason::ScreenMoved);
+            }
+        }
+        let aspect = picture::size(&image)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| f64::from(h) / f64::from(w));
         self.look_after = None;
         self.captures += 1;
         let id = ShotId(self.captures);
-        self.shot = Some((id, asked));
-        Ok(Shot { id, png: image })
+        self.shot = Some(rotation::Picture {
+            id,
+            asked,
+            way,
+            aspect,
+        });
+        Ok(Shot {
+            id,
+            orientation: way,
+            png: image,
+        })
     }
 
     /// A picture for the caller. With apps to keep out of, only one that certainly
@@ -2578,7 +2628,7 @@ impl<C: Connect> Worker<C> {
     fn uncovered(&mut self, screen: Option<&Screen>) -> Result<(), Reason> {
         let shown = self
             .named
-            .filter(|(_, asked)| asked.elapsed() <= self.limits.seen);
+            .filter(|shot| shot.asked.elapsed() <= self.limits.seen);
         self.basis = match screen.filter(|s| !s.is_empty()).and_then(|s| s.covered) {
             Some(true) => return Err(Reason::CoveredBySystem),
             Some(false) => Some(Basis::Tree),
@@ -3150,7 +3200,7 @@ impl<C: Connect> Worker<C> {
         let _ = self
             .hold(latest.saturating_duration_since(Instant::now()))
             .await;
-        let taken = self.shot.map(|(_, asked)| asked);
+        let taken = self.shot.map(|shot| shot.asked);
         let changed = self.scene().and_then(|scene| scene.changed);
         // However late: an earlier change may have come in time, and only the last
         // one is known.
@@ -3362,6 +3412,11 @@ impl<C: Connect> Worker<C> {
             let places = path.iter().map(|(touch, _)| touch.places()[finger]);
             self.may_touch(Some(expect), &places.collect::<Vec<_>>())?;
         }
+        let way = match self.prepared_direction.take() {
+            Some(way) => way,
+            None => self.recheck_direction(expect).await?,
+        };
+        last = last.on_phone(way);
         self.permitted()?;
         self.check_down(expect, before.as_ref(), legacy.as_ref())?;
 
@@ -3426,8 +3481,8 @@ impl<C: Connect> Worker<C> {
             if result.is_err() {
                 break;
             }
-            last = touch;
-            result = ask!(self, self.limits.event, touch(touch)).map_err(Reason::Phone);
+            last = touch.on_phone(way);
+            result = ask!(self, self.limits.event, touch(last)).map_err(Reason::Phone);
             if result.is_ok() {
                 result = self.hold(pause).await;
             }
@@ -3504,9 +3559,7 @@ impl<C: Connect> Worker<C> {
                 (TapPoint::Direct(*point), self.read_screen().await.ok())
             }
         };
-        if before.as_ref().is_some_and(Screen::is_landscape) {
-            return Err(Reason::Landscape);
-        }
+        self.point_direction(before.as_ref()).await?;
         self.uncovered(before.as_ref())?;
         self.get_ready(&expect, tap.press, None).await?;
         self.press_at(&expect, point, tap.press, before.as_ref(), after)
@@ -3564,6 +3617,7 @@ impl<C: Connect> Worker<C> {
                 && let Front::App(app) = &view.front
             {
                 let expect = expect.unwrap_or_else(|| Expect::App(app.clone()));
+                self.pin_direction(button.screen.tree.screen.orientation)?;
                 self.button = Some(button);
                 if let Some(report) = self
                     .ready_for_reading(&how, &expect, tap.press, None)
@@ -3592,10 +3646,16 @@ impl<C: Connect> Worker<C> {
         if let Some((of, shows, _)) = seen {
             // Another app may say the same.
             self.judge(shown.front.clone(), &of)?;
+            if let Some(previous) = &shows
+                && previous.0 != shown.tree.screen.orientation
+            {
+                return self.turned_reading(&how, shown).await;
+            }
             if shows != Some(shown.tree.shows()) {
                 return self.moved(&how, shown).await;
             }
         }
+        self.pin_direction(shown.tree.screen.orientation)?;
         let says = shown.tree.says();
         let mut place = if let Some(key) = pick.key
             && act == Act::Press
@@ -3742,10 +3802,8 @@ impl<C: Connect> Worker<C> {
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // A turn can also move or hide the target. Do not let a batch
             // retry that as an ordinary change in the list.
-            if let Some(reason) = turned(shown.tree.screen.orientation) {
-                let mut report = self.moved(&how, shown).await?;
-                report.reason = Some(reason);
-                return Ok(report);
+            if shown.tree.screen.orientation != self.direction {
+                return self.turned_reading(&how, shown).await;
             }
             // The same name in the same place may be a button of another dialog.
             // Compare again using the ordinary selector.
@@ -3775,6 +3833,7 @@ impl<C: Connect> Worker<C> {
         self.may_touch(Some(expect), &[point])?;
         let handle = element.handle.clone();
         let handle = handle.ok_or(Reason::Phone(Fault::Unsupported))?;
+        self.recheck_direction(expect).await?;
         self.permitted()?;
         self.basis = Some(Basis::Tree);
         self.may_send();
@@ -3785,6 +3844,15 @@ impl<C: Connect> Worker<C> {
         }
         asked.map_err(Reason::Phone)?;
         self.aftermath(expect, None, After::Front).await
+    }
+
+    async fn turned_reading(&mut self, how: &Read, shown: Shown) -> Result<Report, Reason> {
+        let reason = Orientation::for_input(shown.tree.screen.orientation)
+            .err()
+            .unwrap_or(Reason::Landscape);
+        let mut report = self.moved(how, shown).await?;
+        report.reason = Some(reason);
+        Ok(report)
     }
 
     /// The caller can choose again from what is there now.
@@ -3941,9 +4009,8 @@ impl<C: Connect> Worker<C> {
         }
     }
 
-    /// Only upright readings have made it this far. Ask independently of the
-    /// stream, which can miss a turn. Never use an answer from before arming
-    /// finished to authorize a touch.
+    /// The stream may miss a turn. Open the service in parallel, but ask
+    /// for the direction only once the phone is ready for a touch.
     async fn arm_and_turn(
         &mut self,
         expect: &Expect,
@@ -3963,7 +4030,12 @@ impl<C: Connect> Worker<C> {
         };
         let (_, answer) = tokio::try_join!(prepare, async { Ok(asking.await) })?;
         self.go_on()?;
-        Ok(turned(answer))
+        let way = match self.pin_direction(answer) {
+            Ok(way) => way,
+            Err(reason) => return Ok(Some(reason)),
+        };
+        self.prepared_direction = Some(way);
+        Ok(None)
     }
 
     async fn ready_for_reading(
@@ -4125,9 +4197,7 @@ impl<C: Connect> Worker<C> {
             (Err(reason), Some(_)) => return Err(reason),
             (Err(_), None) => None,
         };
-        if before.as_ref().is_some_and(Screen::is_landscape) {
-            return Err(Reason::Landscape);
-        }
+        self.point_direction(before.as_ref()).await?;
         if let (Some(screen), Some(wanted)) = (&before, &scroll.until)
             && let Some(mark) = first_in_view(screen, wanted)
         {
@@ -4221,9 +4291,7 @@ impl<C: Connect> Worker<C> {
         let path = path_of(&swipe)?;
         self.not_from_an_edge(swipe.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
-        if before.as_ref().is_some_and(Screen::is_landscape) {
-            return Err(Reason::Landscape);
-        }
+        self.point_direction(before.as_ref()).await?;
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
@@ -4237,11 +4305,13 @@ impl<C: Connect> Worker<C> {
         paths_of(&gesture, TALL)?;
         self.not_from_an_edge(gesture.begins_at_an_edge())?;
         let before = self.read_screen().await.ok();
-        if before.as_ref().is_some_and(Screen::is_landscape) {
-            return Err(Reason::Landscape);
-        }
-        let shape = before.as_ref().map(|screen| screen.size.1 / screen.size.0);
-        let path = paths_of(&gesture, shape.unwrap_or(TALL))?;
+        let way = self.point_direction(before.as_ref()).await?;
+        let shape = before
+            .as_ref()
+            .map(|screen| screen.size.1 / screen.size.0)
+            .or_else(|| self.named.and_then(|named| named.aspect))
+            .unwrap_or(if way.is_landscape() { 1.0 / TALL } else { TALL });
+        let path = paths_of(&gesture, shape)?;
         self.uncovered(before.as_ref())?;
         self.arm_touch(&expect).await?;
         self.stay_in(&expect);
@@ -4269,6 +4339,7 @@ impl<C: Connect> Worker<C> {
         let result = async {
             let before = self.read_screen().await.ok();
             self.uncovered(before.as_ref())?;
+            self.point_direction(before.as_ref()).await?;
             if let (Key::Return, Some(written)) = (press.key, &written) {
                 self.still_holds(written).await?;
             }
@@ -4613,6 +4684,7 @@ impl<C: Connect> Worker<C> {
             Field::Vouched(layout) => {
                 let screen = self.read_screen().await.ok();
                 self.uncovered(screen.as_ref())?;
+                self.point_direction(screen.as_ref()).await?;
                 if request.method == Method::Paste {
                     // Check for a password or a code before replacing the owner's clipboard.
                     // A paste does not need keys for the characters in the text.
@@ -4631,6 +4703,7 @@ impl<C: Connect> Worker<C> {
                     paste_target = Some(field.clone());
                 }
                 self.uncovered(Some(&screen))?;
+                self.point_direction(Some(&screen)).await?;
                 (field.value.clone(), screen.keyboard())
             }
         };
@@ -4739,6 +4812,7 @@ impl<C: Connect> Worker<C> {
                     }
                 }
                 self.check_front(&expect).await?;
+                self.recheck_direction(&expect).await?;
                 self.permitted()?;
                 let state = continuity.as_mut().ok_or(Reason::Interrupted)?;
                 self.before_paste(state, &expect)?;
@@ -5284,16 +5358,6 @@ fn after_tap(wait: Wait) -> After {
     }
 }
 
-/// A previous reading already established that the screen was upright.
-fn turned(now: Option<tree::Orientation>) -> Option<Reason> {
-    use tree::Orientation;
-    match now {
-        Some(Orientation::Portrait) => None,
-        Some(Orientation::LandscapeLeft | Orientation::LandscapeRight) => Some(Reason::Landscape),
-        Some(Orientation::UpsideDown) | None => Some(Reason::OrientationUnknown),
-    }
-}
-
 /// Why there is nothing to tap on.
 fn unread_to_tap(unread: Unread) -> Reason {
     match unread {
@@ -5494,9 +5558,6 @@ pub(super) fn is_bundle_id(app: &str) -> bool {
 }
 
 fn input_field(screen: &Screen, method: Method) -> Result<&Element, Reason> {
-    if screen.is_landscape() {
-        return Err(Reason::Landscape);
-    }
     let field = screen.focused().ok_or(Reason::NoField)?;
     if field.secure
         || method == Method::Paste

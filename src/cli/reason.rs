@@ -206,9 +206,12 @@ codes! {
     Overlapped "overlapped"
         "Something else on the screen is in the same place, and the iPhone does not say which is on top."
         "Look at a picture and tap a point: `ohand screen --image now.png`.";
+    ScreenTurned "screen_turned"
+        "The screen turned or its size and direction disagree."
+        "Read the screen again before choosing a place.";
     OrientationUnknown "orientation_unknown"
         "The iPhone did not say which way its screen is turned."
-        "Hold the iPhone upright and repeat the command, or tap a point in a picture.";
+        "Read the screen again once the iPhone confirms its direction.";
     Covered "covered"
         "It is the Home Screen, or something like Control Center covers the app. Nothing there is tapped by its name."
         "Open the app with `ohand open`, or look at a picture and tap a point: `ohand screen --image now.png`.";

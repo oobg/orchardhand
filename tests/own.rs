@@ -1191,3 +1191,18 @@ async fn a_walk_asks_and_refuses_like_the_preset() {
         (Reached::NotKnown, taps)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preset_stops_when_the_same_button_reappears_the_other_way_up() {
+    let mut left = page(&[("Notes", TEXT), ("New", BUTTON)]);
+    left.orientation = Some(Orientation::LandscapeLeft);
+    left.size = Some((800.0, 390.0));
+    let mut right = left.clone();
+    right.orientation = Some(Orientation::LandscapeRight);
+    let on = Setup::new(&[left, right]).await;
+    let steps = "tap --type button --name New\ntap --type button --name New";
+    let answer = on.run(steps, &[], None).await;
+    assert_eq!(answer.outcome, Ending::Partial, "{:?}", answer.reason);
+    assert_eq!(code(&answer), "screen_turned");
+    assert_eq!(on.phone.taps(), 1);
+}

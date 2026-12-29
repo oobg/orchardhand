@@ -53,8 +53,10 @@ What nobody knows is `unknown`. `null` means that there is none.
 
 - **`system` does not say which.** Control Center, Notification Center, an app switcher that you opened by hand and a
   question of iOS for a permission look the same so far.
-- `covered_by`, `keyboard` and `orientation` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
+- `covered_by` and `keyboard` need a reading of the screen, such as `ohand screen` without `--image`. After an input they are
   `unknown` until the next one. On the Home Screen, `covered_by` is always `unknown`.
+- `orientation` can also come from taking a picture, checking an input or seeing movement settle in an open video.
+  The last answer can be old. Input checks the direction again.
 - `app_switcher` needs a reading too, and only counts when `ohand` opened it. Until it is surely gone, `place` can be
   `unknown`.
 - A keyboard from another company may not be noticed.

@@ -97,6 +97,7 @@ pub fn batch_time() -> Duration {
 struct Seen {
     name: String,
     shot: ShotId,
+    orientation: Option<control::tree::Orientation>,
     front: Front,
     png: Vec<u8>,
     at: tokio::time::Instant,
@@ -1470,6 +1471,7 @@ impl Session {
         self.seen = Some(Seen {
             name,
             shot: shot.id,
+            orientation: shot.orientation,
             front: after,
             png: shot.png,
             at: tokio::time::Instant::now(),
@@ -1685,11 +1687,14 @@ impl Session {
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
         let mut first: Option<Slider> = None;
+        let direction = control::SlideDirection::default();
         let mut moves = 0;
         loop {
             let goal = (moves < SLIDES).then_some(to);
             let before = first.map(|slider| slider.frame);
-            let step = self.slide_once(named, goal, before, &expect, timer).await;
+            let step = self
+                .slide_once(named, goal, before, &expect, direction.clone(), timer)
+                .await;
             let (done, slider) = match step {
                 Ok(step) => step,
                 Err(why) if moves == 0 => return Err(why),
@@ -1733,6 +1738,7 @@ impl Session {
         to: Option<f64>,
         before: Option<Frame>,
         expect: &Expect,
+        direction: control::SlideDirection,
         timer: &mut Timer,
     ) -> Result<(Option<(Report, Option<Why>)>, Option<Slider>), Why> {
         let slide = SlideRead {
@@ -1748,7 +1754,10 @@ impl Session {
         let (pick, found) = elements::slider(named.clone(), to, before);
         let control = self.asking();
         let done = timer
-            .time("input", self.watched(control.slide_read(slide, pick)))
+            .time(
+                "input",
+                self.watched(control.slide_in(slide, pick, direction)),
+            )
             .await;
         let found = found();
         if done.0.outcome != Outcome::NotSent {
@@ -1779,6 +1788,7 @@ impl Session {
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
         let (front, tree) = self.tree(false, true, timer).await?;
         let app = name_of(&front).ok_or_else(|| Why::from(&Unclear::NoApp))?;
+        tree.screen.direction().map_err(|r| Why::from(&r))?;
         let found = elements::spot(&tree, &app, named);
         let mut answer = Answer::new(Ending::Ok, None);
         answer.spot = Some(found.map_err(|why| Why::from(&why))?);
@@ -1797,6 +1807,10 @@ impl Session {
         let (front, tree) = self.tree(false, true, timer).await?;
         if front != Front::App(spot.app.clone()) {
             return Err(Why::new(Code::WrongApp, OTHER_APP));
+        }
+        tree.screen.direction().map_err(|r| Why::from(&r))?;
+        if self.seen.as_ref().and_then(|s| s.orientation) != tree.screen.orientation {
+            return Err(Why::from(&Reason::Landscape));
         }
         let at = spot.beside(&tree, by).map_err(|why| Why::from(&why))?;
         point(at.0, at.1).map_err(|_| {
@@ -2088,11 +2102,13 @@ impl Session {
         }
         self.is_fresh(seen)?;
         let before = std::mem::take(&mut seen.png);
+        let orientation = seen.orientation;
         let compared = async {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
             tokio::task::spawn_blocking(move || {
-                let alike = picture::is_alike(&before, &shot.png, &points);
-                (alike, before, shot.id)
+                let alike = (orientation == shot.orientation)
+                    .then(|| picture::is_alike(&before, &shot.png, &points));
+                (alike, before, shot.id, shot.orientation)
             })
             .await
             .map_err(|e| {
@@ -2102,8 +2118,14 @@ impl Session {
                 )
             })
         };
-        let (alike, before, shot) = timer.time("compare screen", compared).await?;
+        let (alike, before, shot, way) = timer.time("compare screen", compared).await?;
         seen.png = before;
+        let Some(alike) = alike else {
+            let reason = control::tree::Orientation::for_input(way)
+                .err()
+                .unwrap_or(Reason::Landscape);
+            return Err(Why::from(&reason));
+        };
         if !alike {
             return Err(Why::new(
                 Code::ScreenChanged,
