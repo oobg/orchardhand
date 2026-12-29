@@ -84,8 +84,8 @@ If permission returns after the deadline, the next touch is refused with `OutOfT
 | `BottomEdge` | The same at the bottom edge, where iOS leaves the app or opens something over it. Begin at 0.95 of the height or higher up |
 | `MayBeCovered` | The screen does not say whether Control Center covers the app. Capture it, look, and name that capture |
 | `CoveredBySystem` | Control Center or something else of the system covers the app |
-| `Landscape` | Landscape screens are not supported |
-| `OrientationUnknown` | The iPhone did not say which way its screen is turned, so a place that was read is not tapped |
+| `Landscape` | The direction changed or did not match the screen size (`screen_turned`). Read the screen again |
+| `OrientationUnknown` | The direction is unknown or upside down. Wait for a supported direction and read again |
 | `Incomplete` | The iPhone did not send everything that is on its screen, so nothing of it is tapped |
 | `NotPicked` | No element of the screen that was read could be chosen. The text says why |
 

@@ -577,3 +577,18 @@ async fn localized_arithmetic_keys_share_their_layout() {
         assert_eq!(p.trees_read, 1);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn even_a_monitored_keypad_stops_on_a_turn_without_a_redraw() {
+    for batch in [true, false] {
+        let (phone, control, how) = keypad().await;
+        at(&phone).after_touches = Some((1, |p| {
+            let raw = tree_of(p);
+            raw.orientation = Some(Orientation::LandscapeLeft);
+            raw.size = Some((800.0, 400.0));
+        }));
+        let report = sequence(&control, how, batch).await;
+        assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Landscape));
+        assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
+    }
+}

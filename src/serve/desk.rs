@@ -1248,6 +1248,7 @@ impl Desk {
 struct Capture {
     number: u64,
     shot: ShotId,
+    orientation: Option<crate::control::tree::Orientation>,
     front: Front,
     at: Instant,
     /// How often the owner had taken control by then.
@@ -2690,6 +2691,7 @@ impl Hands<'_> {
         let capture = Capture {
             number: *self.numbers,
             shot: shot.id,
+            orientation: shot.orientation,
             front: after,
             at,
             takes: run.takes,
@@ -3156,7 +3158,12 @@ impl Hands<'_> {
         }
         // Another agent has looked since, but nobody sent an input. The control
         // module accepts only the newest picture of all, so it needs one.
-        Ok(self.picture(run, None).await?.id)
+        let expected = self.captures[&run.caller.connection].orientation;
+        let fresh = self.picture(run, None).await?;
+        if fresh.orientation != expected {
+            return Err(CHANGED.into());
+        }
+        Ok(fresh.id)
     }
 
     /// The picture that the agent decided on, if it may still count.
@@ -3428,8 +3435,8 @@ const NO_SUCH_APP: &str = "no single installed app has this name. iphone_names l
 not there, ask the user for its exact name or its bundle ID, which `ohand apps` shows them";
 const NOT_IN_FRONT: &str = "the app was opened, but something else is in front. Take a screenshot or read the \
 screen to see what it is";
-const NO_DIRECTION: &str = "the iPhone did not say which way its screen is turned, so nothing is tapped by its name. \
-Take a screenshot and tap a point, or ask the user to hold the iPhone upright";
+const NO_DIRECTION: &str =
+    "the iPhone did not confirm a supported direction. Read the screen again before input";
 const PROTECTED_TO_OPEN: &str = "blocked: the user protects this app. Ask the user to do this";
 const NO_EARLIER_APP: &str = "no earlier app is known. Open the one you mean instead";
 pub(super) const TOO_MANY: &str = "too many of your requests are waiting. Send one after the other";

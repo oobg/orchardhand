@@ -407,7 +407,7 @@ there was no earlier publication or gap, the generation stayed unchanged and the
 
 A batch retains the touch service between consecutive monitored taps. A listener that becomes ready during the
 first scan guards the sequence from the first down. Each down still checks permission, exclusions,
-the screen generation and the expected app. Named steps also check orientation. A tap on an ordinary button can
+the screen generation, the expected app and the interface direction. A tap on an ordinary button can
 reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
 pad with unambiguous names. Video movement cannot distinguish a display update from a moved key.
 It requires a new tree for the next selection. A preset rechecks the remaining positions before continuing.
@@ -437,6 +437,17 @@ Run `cargo test --locked --test control calculator:: -- --nocapture` and
 and simulate the arithmetic for `1234+5678=6912`. They do not measure an iPhone. The extra time for a real
 connection, animations, IPC and a final reading depends on the device. A missing or interrupted listener
 can require more scans and foreground questions. Inspect the final display before relying on the result.
+
+### Checking a turn
+
+The implementation uses the interface orientation reported by SpringBoardServices. No push notification has been
+verified. While video is already open, a newly settled scene can trigger a direction check between foreground
+queries. A new request can interrupt that check. It supplies a hint to the owner and the usual filtered events.
+A still picture checks the direction before and after capture. Touch preparation checks it again before a down.
+
+The [coordinate assumptions](screen-tree-format.md#how-to-confirm-the-orientation) and both landscape directions
+were exercised with simulated screens. [Device verification](../contributors/verification.md#screen-rotation)
+is still open. Earlier timings below predate these additional queries.
 
 ### From reading a screen to checking a tap
 

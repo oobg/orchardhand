@@ -757,11 +757,19 @@ impl<C: Connect> Worker<C> {
     /// A missing field can sometimes be tolerated. A reading whose stop
     /// was not confirmed must never give permission for another input.
     pub(super) fn input_tree(
-        &self,
+        &mut self,
         result: Option<Result<RawTree, Unread>>,
     ) -> Result<Option<RawTree>, Reason> {
         match result {
-            Some(Ok(tree)) if tree.has_ended => return Ok(Some(tree)),
+            Some(Ok(tree)) if tree.has_ended => {
+                if !tree.elements.is_empty() {
+                    let way = self.pin_direction(tree.orientation)?;
+                    if let Some(size) = tree.size {
+                        way.check_size(size)?;
+                    }
+                }
+                return Ok(Some(tree));
+            }
             // When our wait expires the service can still be stopping.
             // Only a completed read can report a retryable missing field.
             None | Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}

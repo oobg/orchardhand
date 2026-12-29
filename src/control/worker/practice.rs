@@ -138,6 +138,7 @@ impl Practice {
 
     pub(super) fn take(&mut self, tree: &Tree, name: u64, apps: &KnownApps) -> Option<Place> {
         let app = self.app(tree.app.bundle_id.as_deref()?, apps)?;
+        let app = self.key.hash_one((app, tree.screen.direction().ok()?));
         let old = self
             .places
             .iter()

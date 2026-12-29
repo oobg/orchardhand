@@ -97,6 +97,7 @@ pub fn batch_time() -> Duration {
 struct Seen {
     name: String,
     shot: ShotId,
+    orientation: Option<control::tree::Orientation>,
     front: Front,
     png: Vec<u8>,
     at: tokio::time::Instant,
@@ -430,7 +431,9 @@ impl Session {
                     | Request::GuideFocus { .. }
             );
         let leaving = leaves.then(|| self.guiding.leaving());
-        let mut answer = match self.work(request, say, &mut timer).await {
+        // Keep the largest request path off the caller's stack, including
+        // when a Windows client chains several readings and inputs.
+        let mut answer = match Box::pin(self.work(request, say, &mut timer)).await {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
         };
@@ -1455,6 +1458,7 @@ impl Session {
         self.seen = Some(Seen {
             name,
             shot: shot.id,
+            orientation: shot.orientation,
             front: after,
             png: shot.png,
             at: tokio::time::Instant::now(),
@@ -1764,6 +1768,7 @@ impl Session {
     async fn spot(&mut self, named: &Named, timer: &mut Timer) -> Result<Answer, Why> {
         let (front, tree) = self.tree(false, true, timer).await?;
         let app = name_of(&front).ok_or_else(|| Why::from(&Unclear::NoApp))?;
+        tree.screen.direction().map_err(|r| Why::from(&r))?;
         let found = elements::spot(&tree, &app, named);
         let mut answer = Answer::new(Ending::Ok, None);
         answer.spot = Some(found.map_err(|why| Why::from(&why))?);
@@ -1782,6 +1787,10 @@ impl Session {
         let (front, tree) = self.tree(false, true, timer).await?;
         if front != Front::App(spot.app.clone()) {
             return Err(Why::new(Code::WrongApp, OTHER_APP));
+        }
+        tree.screen.direction().map_err(|r| Why::from(&r))?;
+        if self.seen.as_ref().and_then(|s| s.orientation) != tree.screen.orientation {
+            return Err(Why::from(&Reason::Landscape));
         }
         let at = spot.beside(&tree, by).map_err(|why| Why::from(&why))?;
         point(at.0, at.1).map_err(|_| {
@@ -2071,11 +2080,13 @@ impl Session {
         }
         self.is_fresh(seen)?;
         let before = std::mem::take(&mut seen.png);
+        let orientation = seen.orientation;
         let compared = async {
             let shot = self.control.capture().await.map_err(|r| Why::from(&r))?;
             tokio::task::spawn_blocking(move || {
-                let alike = picture::is_alike(&before, &shot.png, &points);
-                (alike, before, shot.id)
+                let alike = (orientation == shot.orientation)
+                    .then(|| picture::is_alike(&before, &shot.png, &points));
+                (alike, before, shot.id, shot.orientation)
             })
             .await
             .map_err(|e| {
@@ -2085,8 +2096,14 @@ impl Session {
                 )
             })
         };
-        let (alike, before, shot) = timer.time("compare screen", compared).await?;
+        let (alike, before, shot, way) = timer.time("compare screen", compared).await?;
         seen.png = before;
+        let Some(alike) = alike else {
+            let reason = control::tree::Orientation::for_input(way)
+                .err()
+                .unwrap_or(Reason::Landscape);
+            return Err(Why::from(&reason));
+        };
         if !alike {
             return Err(Why::new(
                 Code::ScreenChanged,

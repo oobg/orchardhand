@@ -582,7 +582,14 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
-        self.inner.ask_orientation(ready)
+        let shown = self.watch.shown.clone();
+        let asked = shown.asks();
+        let answer = self.inner.ask_orientation(ready);
+        Box::pin(async move {
+            let way = answer.await?;
+            shown.was_turned(way, asked);
+            Some(way)
+        })
     }
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {

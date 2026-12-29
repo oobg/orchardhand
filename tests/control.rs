@@ -706,7 +706,12 @@ impl Device for Line {
                 e.value = Some(format!("{:?}", Instant::now()));
             }
             Ok(RawScreen {
-                size: (400.0, 800.0),
+                size: p
+                    .tree
+                    .as_ref()
+                    .ok()
+                    .and_then(|tree| tree.size)
+                    .unwrap_or((400.0, 800.0)),
                 elements: p
                     .elements
                     .iter()
@@ -725,7 +730,10 @@ impl Device for Line {
             sleep(open).await;
             ready.await.ok()?;
             // The phone can have answered before the worker reads the reply.
-            let answer = at(&phone).tree.as_ref().ok()?.orientation;
+            let answer = at(&phone)
+                .tree
+                .as_ref()
+                .map_or(Some(Orientation::Portrait), |tree| tree.orientation);
             let delay = at(&phone).orientation_delay;
             sleep(delay).await;
             answer
@@ -13390,6 +13398,7 @@ async fn before_a_text_by_reading(has_board: bool) -> (Shared, Control, TypeRead
         title[0].frame = Some([20.0, 0.0, 300.0, 30.0]);
         p.tree = Ok(RawTree {
             size: Some((400.0, 800.0)),
+            orientation: Some(Orientation::Portrait),
             app_name: Some("Chat".into()),
             elements: [title, vec![to]].concat(),
             has_ids: true,
@@ -15154,4 +15163,151 @@ async fn tap_permission_history_and_stop_matrix() {
             assert_eq!(at(&phone).events, [Event::Down, Event::Up].repeat(expected));
         }
     }
+}
+
+fn sideways(phone: &mut Phone, way: Orientation) {
+    let raw = tree_of(phone);
+    raw.size = Some((800.0, 400.0));
+    raw.orientation = Some(way);
+    raw.elements[0].frame = Some([180.0, 80.0, 40.0, 40.0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn landscape_taps_sliders_and_fingers_use_the_upright_digitizer() {
+    use Orientation::{LandscapeLeft, LandscapeRight};
+    let a = Point::new(0.25, 0.75).unwrap();
+    let b = Point::new(0.75, 0.25).unwrap();
+    for (way, down, up) in [(LandscapeLeft, a, b), (LandscapeRight, b, a)] {
+        for slide in [false, true] {
+            let phone = if slide { with_slider() } else { phone() };
+            sideways(&mut at(&phone), way);
+            let control = start(&phone);
+            let report = if slide {
+                tree_of(&mut at(&phone)).elements[0].frame = Some([100.0, 80.0, 200.0, 40.0]);
+                control.slide_read(sliding(vec![]), first).await
+            } else {
+                control.tap_read(reading(), first).await
+            };
+            assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+            assert_eq!(at(&phone).finger, down);
+        }
+        let phone = phone();
+        sideways(&mut at(&phone), way);
+        let control = start(&phone);
+        let first = Point::new(0.25, 0.25).unwrap();
+        let last = Point::new(0.75, 0.75).unwrap();
+        let paths = vec![(first, last), (last, first)];
+        let report = control
+            .gesture(Gesture {
+                fingers: Moves::Paths(paths),
+                ..two(0.2, 0.6, 0.0)
+            })
+            .await;
+        assert_eq!(report.outcome, Outcome::Sent, "{:?}", report.reason);
+        let p = at(&phone);
+        assert_eq!(p.fingers[0].at(), [down, up]);
+        assert_eq!(p.fingers.last().unwrap().at(), [up, down]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opposite_landscape_readings_with_identical_frames_are_different() {
+    for swipe in [false, true] {
+        let phone = phone();
+        sideways(&mut at(&phone), Orientation::LandscapeLeft);
+        let control = start(&phone);
+        let seen = control.read_tree(Read::default()).await.unwrap().screen_id;
+        sideways(&mut at(&phone), Orientation::LandscapeRight);
+        let report = if swipe {
+            swiped(&control, &seen).await
+        } else {
+            control
+                .tap_read(
+                    TapRead {
+                        seen: Some(seen),
+                        ..reading()
+                    },
+                    first,
+                )
+                .await
+        };
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::Landscape));
+        assert_eq!(
+            report.tree.unwrap().screen.orientation,
+            Some(Orientation::LandscapeRight)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_turning_before_the_first_or_second_point_stops_the_batch() {
+    for step in 0..=1 {
+        let phone = phone();
+        at(&phone).readable = false;
+        sideways(&mut at(&phone), Orientation::LandscapeLeft);
+        let control = start(&phone);
+        let seen = control.capture().await.unwrap().id;
+        let turn: Then = |p| sideways(p, Orientation::LandscapeRight);
+        if step == 0 {
+            at(&phone).at_arm.push_back(turn);
+        } else {
+            at(&phone).after_touches = Some((1, turn));
+        }
+        let report = control
+            .batch(seen_steps(Some(seen), [point(), point()]))
+            .await;
+        assert_eq!(stop(&report), (step, Outcome::NotSent, Reason::Landscape));
+        assert_eq!(at(&phone).events.len(), 2 * step);
+        assert!(at(&phone).trees_read > 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_taken_during_a_turn_or_without_a_direction_cannot_guide_a_drag() {
+    let phone = phone();
+    let control = start(&phone);
+    at(&phone).before_picture = Some(|p| sideways(p, Orientation::LandscapeLeft));
+    assert!(matches!(control.capture().await, Err(Reason::ScreenMoved)));
+    tree_of(&mut at(&phone)).orientation = None;
+    let seen = Some(control.capture().await.unwrap().id);
+    let report = control
+        .swipe(Swipe {
+            seen,
+            hold: Duration::from_millis(150),
+            ..swipe((0.25, 0.25), (0.6, 0.6), 200)
+        })
+        .await;
+    assert_not_sent(&report, &phone);
+    assert_eq!(report.reason, Some(Reason::OrientationUnknown));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_zone_is_checked_in_the_display_before_the_touch_is_rotated() {
+    for way in [Orientation::LandscapeLeft, Orientation::LandscapeRight] {
+        let phone = phone();
+        sideways(&mut at(&phone), way);
+        let control = start(&phone);
+        control.avoiding(|_, path| {
+            if path.contains(&Point::new(0.25, 0.25).unwrap()) {
+                return Err(Reason::OffLimits);
+            }
+            Ok(())
+        });
+        let report = control.tap_read(reading(), first).await;
+        assert_not_sent(&report, &phone);
+        assert_eq!(report.reason, Some(Reason::OffLimits));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_after_the_picture_stops_keys_before_the_first_letter() {
+    let (phone, control, seen) = on_a_page(message(""), Layout::English).await;
+    at(&phone)
+        .at_arm
+        .push_back(|p| sideways(p, Orientation::LandscapeRight));
+    let report = control.type_text(vouched("z", Layout::English, seen)).await;
+    assert_eq!(report.outcome, Outcome::NotSent, "{:?}", report.reason);
+    assert_eq!(report.reason, Some(Reason::Landscape));
+    assert!(key_downs(&phone).is_empty());
 }

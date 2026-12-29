@@ -21,7 +21,7 @@ There are four ways to hear what happens, besides the Rust module:
 | `screen.state` | Something else is [known about the screen](state.md), from what commands and agents read. When something is unknown for a moment, that is no event | Yes |
 | `app.changed` | Another app or the Home Screen came to the front | [While the iPhone tells](#what-the-iphone-tells) |
 | `screen.changed` | Something on the screen changed, in an app that is not protected | [While the iPhone tells](#what-the-iphone-tells) |
-| `orientation.changed` | The screen turned | [When something reads the screen](#orientation) |
+| `orientation.changed` | The screen turned | [When the direction is checked](#orientation) |
 | `phone.locked` | The iPhone was locked | [While the iPhone tells](#what-the-iphone-tells) |
 | `control.lost` | There was no connection to the iPhone for 10 seconds, or it did not answer over an open one for 60. A shorter break is no event | While there is a connection |
 
@@ -139,15 +139,14 @@ reveal a change. A running stream keeps its usual checks.
 
 `from` and `to` are `portrait`, `landscape_left`, `landscape_right` or `upside_down`, as in [`ohand state`](state.md#json).
 
-- **It comes only when a command or an agent reads the screen**, such as `ohand screen` without `--image`. `ohand` does not ask
-  the iPhone for it otherwise. So it can be late, and a turn there and back between two readings is missed.
+- Readings, pictures and checks before input can notice a turn. While video is already open, `ohand` also checks
+  when movement settles, at most once a second. Waiting alone opens no video. A turn and return between checks can be missed.
 - A wait for it never says `timed_out`. Without the event it ends with `unknown`.
 - The first orientation that is known is no event. The same after you had control, or changed the protected apps.
 - It is not told in a protected app, nor in one that somebody [logged in](../serve.md#logins) to. **Unlike `screen.changed`, the
   agent that logged in does not get it there either**, but it sees `orientation` in the state. In the next app, `from` is
   what was told before the hidden one.
-- In landscape, a tap or swipe on something found by name or in a reading is still refused with `landscape`. **A tap at a
-  place in a picture is not refused** on a real iPhone, and where it lands was not checked.
+- For [input](../cli.md#tap-by-name), a fresh check decides whether it is still safe to continue.
 
 **How it was tested:** only with a pretend iPhone. Which way `landscape_left` is on a real one was not checked.
 

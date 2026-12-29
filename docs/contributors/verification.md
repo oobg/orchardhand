@@ -79,3 +79,11 @@ An unsigned build checks compilation. [Runner Setup](../guides/runner-setup.md) 
 Controlling other apps still requires the external host.
 
 See [phone-local experiments](../phone-local-link.md) for the limits of the display and pairing prototypes.
+
+## Screen rotation
+
+Both landscape directions have simulated coverage only. On an authorized test iPhone, stop other connections and follow
+[`examples/turn.rs`](../../examples/turn.rs) with Calculator. Keep the pairing file and pictures private. Record the
+orientation values, notification timing, video and tree dimensions, and which keys were hit in both directions.
+Compare the owner view, a grid cell and a zone with the phone. Turn it between a reading and a tap and check that
+the step stops. Repeat in a landscape-only app and with rotation lock. Record a missed change as well as a successful one.

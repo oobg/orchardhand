@@ -369,3 +369,32 @@ async fn how_often_a_run_reads_the_screen() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_direction_has_its_own_saved_place_under_the_same_name() {
+    use Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+    let things = [("Save", BUTTON, 180.0)];
+    let (folder, phone) = setup(&things).await;
+    point(&folder, "notes.save", "Save").await;
+    for (way, new) in [
+        (LandscapeLeft, true),
+        (LandscapeRight, true),
+        (LandscapeLeft, false),
+        (Portrait, false),
+    ] {
+        let mut tree = page(&things);
+        if way != Portrait {
+            tree.orientation = Some(way);
+            tree.size = Some((800.0, 390.0));
+        }
+        phone.at().tree = Some(tree);
+        if new {
+            assert_eq!(
+                refused(&folder, &phone, "@notes.save").await,
+                "screen_turned"
+            );
+            point(&folder, "notes.save", "Save").await;
+        }
+        assert_ok(&run(&folder, &["tap", "@notes.save"]).await);
+    }
+}

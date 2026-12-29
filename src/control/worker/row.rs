@@ -135,6 +135,7 @@ impl<C: Connect> Worker<C> {
         };
         times.push(("read keys", began.elapsed()));
         let expect = expect.ok_or(Reason::NoExpectedApp)?;
+        self.pin_direction(shown.tree.screen.orientation)?;
         let says = shown.tree.says();
         let keys = choose_row(pick, &shown.tree, When::Before, row.count)?;
         let mut readings = 1;
@@ -197,6 +198,7 @@ impl<C: Connect> Worker<C> {
                 .read_to_tap(&row.how, &mut Some(expect.clone()))
                 .await?;
             times.push(("read keys again", began.elapsed()));
+            self.pin_direction(shown.tree.screen.orientation)?;
             let now = choose_row(pick, &shown.tree, When::Before, row.count)?;
             let mut pairs = now.iter().zip(&keys);
             if shown.tree.says() != says || !pairs.all(|(now, old)| now.is_still(old)) {
@@ -230,6 +232,7 @@ impl<C: Connect> Worker<C> {
                 .read_to_tap(&layout.how, &mut Some(expect.clone()))
                 .await?;
             self.check_prepared_view()?;
+            self.pin_direction(shown.tree.screen.orientation)?;
             for (key, point) in &layout.keys[self.tracks.current..] {
                 let mut matches = shown.tree.elements.iter().filter(|e| e.is_still(key));
                 let found = matches.next().ok_or(Reason::KeysMoved)?;
@@ -268,6 +271,7 @@ impl<C: Connect> Worker<C> {
             }
             shown => shown?,
         };
+        self.pin_direction(shown.tree.screen.orientation)?;
         let now = choose_row(pick, &shown.tree, When::After, row.count);
         let now = now.map_err(|_| Reason::KeysMoved)?;
         let mut pairs = now.iter().zip(ready.keys.iter());

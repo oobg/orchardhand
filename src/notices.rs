@@ -412,7 +412,8 @@ const TOO_QUICK: &str = "control may have changed hands for a moment";
 const UNREADABLE: &str = "ohand cannot read who has control";
 /// A wait can outlast the service or begin before the baseline.
 const NOT_ALL_THE_TIME: &str = "ohand did not hear from the iPhone all the time";
-const ONLY_READ: &str = "ohand only notices this when something reads the screen";
+const ONLY_READ: &str =
+    "a turn between readings, pictures, input checks or changes in an open video can be missed";
 pub(crate) const NOT_CONNECTED: &str = "the connection to the iPhone was not open all the time";
 /// It is no loss, because the iPhone answers.
 pub(crate) const HELD_UP: &str = "the iPhone answers, but there is no connection to it for more than 10 \

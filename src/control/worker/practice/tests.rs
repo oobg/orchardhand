@@ -287,3 +287,25 @@ async fn a_late_control_center_cannot_receive_a_learned_tap_without_video() {
     system.elements[0].name = Some("Control Center".into());
     blocked_without_video(system).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn identical_places_are_learned_separately_for_each_direction() {
+    use Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+    let (phone, control) = trained().await;
+    for (way, hits) in [
+        (LandscapeLeft, 0),
+        (LandscapeLeft, 0),
+        (LandscapeLeft, 1),
+        (LandscapeRight, 0),
+        (LandscapeLeft, 1),
+        (Portrait, 1),
+    ] {
+        let mut raw = screen();
+        if way != Portrait {
+            raw.orientation = Some(way);
+            raw.size = Some((844.0, 390.0));
+        }
+        phone.shows(raw);
+        sent(&control, hits).await;
+    }
+}

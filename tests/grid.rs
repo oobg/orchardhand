@@ -425,3 +425,28 @@ async fn a_tap_by_name_can_be_limited_to_a_zone() {
     assert_eq!(said["reason"]["code"], "wrong_app", "{said}");
     assert_eq!(on.phone.taps(), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landscape_grid_follows_the_picture_and_expires_on_a_half_turn() {
+    use Orientation::{LandscapeLeft, LandscapeRight};
+    let (a, b) = ((0.3, 0.75), (0.7, 0.25));
+    for (way, other, ends) in [
+        (LandscapeLeft, LandscapeRight, [a, b]),
+        (LandscapeRight, LandscapeLeft, [b, a]),
+    ] {
+        let on = Setup::new().await;
+        on.phone.at().tree = Some(RawTree {
+            size: Some((844.0, 390.0)),
+            orientation: Some(way),
+            ..RawTree::default()
+        });
+        let look = "grid screen --image FILE --size 10";
+        let said = on.sends(look).await;
+        assert!(said.contains("  grid: 10 x 5"), "{said}");
+        on.sends("grid swipe C2 H4 --time 0.2 --hold 0.1").await;
+        assert!(is_near(&on.ends(), &ends), "{:?}", on.ends());
+        on.sends(look).await;
+        on.phone.at().tree.as_mut().unwrap().orientation = Some(other);
+        on.refuses("grid tap C2", "screen_turned").await;
+    }
+}

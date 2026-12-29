@@ -721,6 +721,7 @@ pub(super) fn message_field(text: &str) -> RawTree {
     elements.extend(["a", "s", "d"].map(|key| element(key, "", 1 << 5)));
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements,
         has_ids: true,
@@ -1530,6 +1531,7 @@ async fn an_agent_hears_when_the_screen_looks_the_same_after_a_batch() {
     let capture = server.look().await;
     result(server.call("iphone_read_screen", json!({}))).await;
     server.phone.shows(RawTree {
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Orchard".into()),
         elements: vec![RawElement {
             name: Some("Other".into()),

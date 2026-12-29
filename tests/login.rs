@@ -23,7 +23,7 @@ use orchardhand::{
     },
     control::{
         Front, FrontLog, Limits,
-        tree::{RawElement, RawTree},
+        tree::{Orientation, RawElement, RawTree},
     },
     elements::Part,
     phone::Error,
@@ -118,6 +118,7 @@ fn page(elements: Vec<RawElement>) -> RawTree {
     let keys = keyboard(QWERTY);
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Notes".into()),
         elements: elements.into_iter().chain(keys).collect(),
         has_ids: true,

@@ -158,6 +158,7 @@ impl Preset {
         let place = |key: &String| self.keys.keys().position(|known| known == key);
         let places = presses.iter().map(place).collect::<Option<Vec<_>>>();
         Ok(Row {
+            orientation: None,
             app: self.app.clone(),
             keys: self.keys.values().cloned().collect(),
             presses: places.ok_or_else(|| Error::Invalid("there is no such key".into()))?,
@@ -409,12 +410,16 @@ impl Running<'_> {
     /// Presses all keys in a row once nothing is left to clear. If the keys are not all
     /// there yet, nothing is pressed, and they are looked for again.
     async fn press(&mut self, presses: &[String], show: bool) -> Result<Answer> {
-        let row = self.preset.row(presses)?;
+        let mut row = self.preset.row(presses)?;
         let mut until = Instant::now() + PATIENCE;
         let mut clears = 0;
         loop {
-            let row = row.clone();
-            let mut answer = self.ask(&Request::Keys { row, show }).await?;
+            let mut answer = self
+                .ask(&Request::Keys {
+                    row: row.clone(),
+                    show,
+                })
+                .await?;
             self.done += answer.done.unwrap_or_default();
             if answer.outcome == Ending::Sent {
                 return Ok(answer);
@@ -428,6 +433,11 @@ impl Running<'_> {
                 return Ok(self.stopped(read));
             }
             let page = Page::of(&mut read)?;
+            if page.is_of(&self.preset.app)
+                && let Err(why) = page.direction(&mut row.orientation)
+            {
+                return Ok(self.stopped(Answer::new(Ending::NotSent, Some(why))));
+            }
             match self.preset.keys_on(&page) {
                 Err(why) => answer = self.preset.differs(&page, Ending::NotSent, why),
                 Ok(keys) => match keys.get(presses[0].as_str()) {

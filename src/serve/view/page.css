@@ -102,7 +102,8 @@ main {
 .phone {
   --body: 9px;
   --height: min(calc(100dvh - 150px), 860px);
-  --width: calc(var(--height) * 590 / 1278);
+  --aspect: calc(1278 / 590);
+  --width: calc(var(--height) / var(--aspect));
   --round: calc(var(--width) * .125);
   position: relative;
   flex: none;
@@ -266,6 +267,23 @@ li.owner { color: var(--leaf); font-weight: 600; }
   #question, .log { width: 100%; }
   #question { order: -1; padding-bottom: 0; }
   .phone { --height: min(max(280px, calc(100dvh - 280px)), 720px, calc((100vw - 58px) * 1278 / 590)); }
+}
+
+.phone.wide {
+  --width: min(860px, calc(100vw - 450px), max(280px, (100dvh - 180px) * var(--aspect)));
+  --height: calc(var(--width) / var(--aspect));
+  --round: calc(var(--height) * .125);
+}
+.phone.turned :is(canvas, #still) {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--height);
+  height: var(--width);
+  transform: translate(-50%, -50%) rotate(var(--turn));
+}
+@media (max-width: 760px) {
+  .phone.wide { --width: calc(100vw - 60px); }
 }
 
 @media (max-height: 500px) {

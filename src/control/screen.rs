@@ -132,10 +132,6 @@ impl Screen {
         self.visible().all(|(_, e)| e.kind == Kind::Application)
     }
 
-    pub(super) fn is_landscape(&self) -> bool {
-        self.size.0 > self.size.1
-    }
-
     /// Compares only what a person could see.
     pub(super) fn looks_like(&self, other: &Self) -> bool {
         let seen = |s: &Self| -> Vec<_> {

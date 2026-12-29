@@ -12,6 +12,7 @@ pub mod event;
 pub mod iphone;
 pub mod keys;
 mod pace;
+pub(crate) mod picture;
 pub mod screen;
 pub mod tree;
 pub mod watching;
@@ -791,7 +792,7 @@ pub enum Reason {
     SecondTapUnsafe,
     #[error("a finger or key may still be down, because the iPhone did not confirm the release")]
     StillDown,
-    #[error("landscape screens are not supported yet")]
+    #[error("the screen turned or the reading does not match its orientation")]
     Landscape,
     #[error("the iPhone did not say which way its screen is turned")]
     OrientationUnknown,
@@ -1006,6 +1007,7 @@ pub struct ShotId(pub u64);
 #[derive(Clone, PartialEq, Eq)]
 pub struct Shot {
     pub id: ShotId,
+    pub orientation: Option<tree::Orientation>,
     pub png: Vec<u8>,
 }
 
@@ -2570,7 +2572,7 @@ impl Control {
     /// Nothing is sent when `pick` gives an error, which comes back as
     /// [`Reason::NotPicked`], when the reading is not complete, when the element cannot
     /// be tapped or another one may be on top of it, or when nobody knows that the
-    /// screen is upright. An immediate repeat may first try the previous button
+    /// screen is still turned the same way. An immediate repeat may first try the previous button
     /// on a continuously monitored, unchanged screen. `pick` runs on the worker,
     /// up to four times including that attempt, so it
     /// has to be quick.

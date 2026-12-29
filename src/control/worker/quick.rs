@@ -216,9 +216,7 @@ impl<C: Connect> Worker<C> {
                 self.start_input();
                 let expect = self.expected(Some(run.expect()?))?;
                 *before = self.read_screen().await.ok();
-                if before.as_ref().is_some_and(Screen::is_landscape) {
-                    return Err(Reason::Landscape);
-                }
+                self.point_direction(before.as_ref()).await?;
                 self.uncovered(before.as_ref())?;
                 // A screen that can tell is worth reading before every tap.
                 self.careful = before.as_ref().is_some_and(|s| s.covered.is_some());

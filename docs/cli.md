@@ -383,12 +383,14 @@ extend below the strip. Hide private notification previews and avoid tapping whi
   counts in the order of the list.
 - Nothing is tapped either when a part of the screen did not arrive (`incomplete`), when it is turned off or outside the
   screen (`not_tappable`), on the Home Screen or when something like Control Center covers the app (`covered`), or when the iPhone does not
-  say that it is upright (`orientation_unknown`).
-- **If the screen turns while getting ready**, a tap by name or element, a slider and a swipe with `--screen` check
-  the direction again before the first touch. The connection opens while the phone gets ready, but the question
-  goes out only once it is ready. If the iPhone no longer says it is upright, nothing is sent
-  (`not_sent`). The tool tries to read the screen again. A batch or preset stops at that named tap, even if the
-  screen turns back. A turn after the last check can still go unnoticed. Tested with a pretend iPhone only.
+  confirm a supported direction (`orientation_unknown`).
+- **Use the screen as you see it.** In portrait and either landscape direction, points, zones, paths and grid cells
+  count from the top left of the displayed picture. A wide picture stays wide. Landscape has only been tried with a
+  pretend iPhone.
+- **If the screen turns before input**, `ohand` checks the direction again after getting ready. A change, even from one
+  landscape direction to the other, stops that step (`screen_turned`). It tries to read again. Choose again from a
+  fresh reading or picture. A batch or preset stops there. Earlier steps still count. A turn after the last check
+  can go unnoticed. An unknown or upside-down direction gives `orientation_unknown`.
 - **The screen may change before the tap.** `ohand` then reads it again. When anything on it says something else, or it
   keeps moving, nothing is tapped (`screen_changed`), and the answer has the new screen. Only a clock, a timer or a
   percentage may go on, unless it is in a field. A change that the screen stream missed, and a change after the last reading, are not noticed.
@@ -534,7 +536,7 @@ ohand grid swipe H28 H8 --time 1             # drags from one cell to the other
   protected app, and the owner's control.
 - A cell counts only in the last picture, and only if that one has a grid. After a plain `ohand screen` it is refused with
   `old_capture`. Without any grid, or when `--size` on the input differs from the last grid, the reason is `no_grid`.
-- Hold the iPhone upright. A picture that is wider than high gets no grid. A game that is turned sideways was not tried.
+- In landscape, the columns run across the long edge. Run `ohand grid screen` again after a turn.
 - When several use the iPhone, give `--capture` with the name of your picture. Otherwise the cell counts in the last grid,
   which another command may have drawn in another size.
 - The lines are only in your file. `ohand screen` right before gives the same screen without them.
@@ -814,6 +816,9 @@ ohand tap @calc.7
 `point set` reads the screen and remembers one thing on it: its app, type, name, and where it is as a fraction of the
 screen. It taps nothing. `--type` and `--number` choose one like in [`ohand tap`](#tap-by-name). `ohand point list` shows
 the places on this iPhone, and `ohand point remove calc.7` removes one.
+
+- Set the same place once in each direction you use. The three positions are saved separately. A place saved by an
+  older version counts for portrait. Removing the name removes all its positions.
 
 - **The name counts, not the place.** `ohand tap @calc.7` reads the screen again. If another app is in front
   (`wrong_app`) or nothing there has this type and name (`not_found`), nothing is tapped.

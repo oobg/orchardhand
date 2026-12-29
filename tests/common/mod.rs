@@ -317,6 +317,7 @@ fn elements(quick: bool) -> RawTree {
     };
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(orchardhand::control::tree::Orientation::Portrait),
         app_name: Some("Notes".into()),
         elements: vec![
             element("Save", None, 100.0, 1),
@@ -383,7 +384,10 @@ impl Device for Fake {
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;
-            phone.at().tree.as_ref().and_then(|tree| tree.orientation)
+            phone.at().tree.as_ref().map_or(
+                Some(orchardhand::control::tree::Orientation::Portrait),
+                |tree| tree.orientation,
+            )
         })
     }
 

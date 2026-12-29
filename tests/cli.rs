@@ -3759,6 +3759,7 @@ fn message_field(name: &str) -> RawTree {
     let keys = ["a", "s", "d"].map(|key| element(key, 1 << 5, 700.0));
     RawTree {
         size: Some((390.0, 844.0)),
+        orientation: Some(Orientation::Portrait),
         app_name: Some("Notes".into()),
         elements: [vec![element(name, 1 << 18 | 1 << 21, 400.0)], keys.to_vec()].concat(),
         has_ids: true,

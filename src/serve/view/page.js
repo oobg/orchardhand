@@ -116,6 +116,7 @@ function interrupt(run) {
 }
 
 function clearPicture() {
+  lastDirection = null;
   const image = $("still");
   if (image.src) URL.revokeObjectURL(image.src);
   image.removeAttribute("src");
@@ -537,6 +538,7 @@ function showPicture() {
     $("late").hidden = $("note").hidden = true;
     return;
   }
+  orientPicture();
   const none = HIDDEN[now.hidden] ?? "";
   $("nothing").hidden = !none;
   setText("nothing", none);
@@ -610,12 +612,40 @@ function shown(frame, screen) {
   return fits ? screen : all;
 }
 
+// Right after input, the direction can be unknown for a moment. Keep the
+// last display angle only while looking at the same visible app.
+let lastDirection = null;
+
+// The stream can already be wide. Rotate just the cropped image, leaving
+// the marks and the privacy curtain in the displayed coordinate system.
+function orientPicture() {
+  const phone = $("phone");
+  const still = $("still");
+  const video = $("video");
+  const [w, h] = still.hidden ? [video.width, video.height] : [still.naturalWidth, still.naturalHeight];
+  const { app, place, orientation } = now?.screen ?? {};
+  if (now?.hidden || app === "hidden" || !current?.view) lastDirection = null;
+  else if (orientation && orientation !== "unknown") lastDirection = { app, place, orientation };
+  else if (lastDirection?.app !== app || lastDirection?.place !== place) lastDirection = null;
+  if (!w || !h) return;
+  const way = lastDirection?.orientation;
+  const angle = way === "landscape_left" ? 90 : way === "landscape_right" ? -90 : 0;
+  const turn = w < h ? angle : 0;
+  phone.classList.toggle("wide", w > h || turn !== 0);
+  phone.classList.toggle("turned", turn !== 0);
+  phone.style.setProperty("--turn", turn + "deg");
+  phone.style.setProperty("--aspect", Math.max(w, h) / Math.min(w, h));
+}
+
+$("still").addEventListener("load", orientPicture);
+
 function draw(frame, screen) {
   const canvas = $("video");
   const [width, height] = shown(frame, screen);
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
+    orientPicture();
   }
   canvas.getContext("2d").drawImage(frame, 0, 0);
   frame.close();

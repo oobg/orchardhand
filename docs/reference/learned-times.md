@@ -94,6 +94,8 @@ a lost tap or an unknown result cannot teach a shortcut or trigger a second pres
 - After the first named tap, a later tap can start a background check for app versions if needed. A successful
   lookup lasts five minutes. Until it has a current list, it uses the ordinary route. A changed list clears the hints.
   Some system apps have no version in the list. Their hints last only on this connection and still require the same screen.
+- Portrait and the two landscape directions each have their own button hints. The same name in the same frame
+  after a half turn still needs a fresh match. An unknown direction supplies no hint.
 - For a learned button the wait for a still screen can fall from 300 ms to 150 ms. It follows the slower observed
   change time with a margin. It only starts after the actual change and a still screen. The full second for late
   changes and the retry of a stale result still apply. After repeated successful launches, the first checks for

@@ -708,6 +708,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn settled_video_reports_a_turn_without_reading_or_revealing_a_hidden_app() {
+        use crate::control::{Control, Limits, tree::RawTree};
+        use Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut desk = Desk::ready(true).await;
+        let control = Control::start(
+            Watched::new(desk.phone.clone(), desk.screen.watch.clone()),
+            Limits::default(),
+        );
+        let _watching = control.watch().unwrap();
+        desk.reads(Portrait).await;
+        let turn = |phone: &Fake, way| {
+            phone.shows(RawTree {
+                orientation: Some(way),
+                ..RawTree::default()
+            });
+            phone.stops_moving();
+        };
+        turn(&desk.phone, LandscapeLeft);
+        sleep(2 * WHILE).await;
+        let mut told = desk.told().await;
+        told.sort();
+        assert_eq!(
+            told,
+            ["orientation.changed - null", "screen.changed - false"]
+        );
+        desk.shows(app(BANK)).await;
+        turn(&desk.phone, LandscapeRight);
+        sleep(2 * WHILE).await;
+        assert_eq!(desk.told().await, [""; 0]);
+        desk.shows(app(NOTES)).await;
+        assert_eq!(desk.reads(LandscapeLeft).await, [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn it_rests_while_nothing_happens() {
         let desk = Desk::ready(true).await;
         let next = timeout(10 * SOON, desk.feed.wait(Kind::AppChanged, 9 * SOON));
