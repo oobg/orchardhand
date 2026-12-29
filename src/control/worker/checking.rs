@@ -762,7 +762,9 @@ impl<C: Connect> Worker<C> {
     ) -> Result<Option<RawTree>, Reason> {
         match result {
             Some(Ok(tree)) if tree.has_ended => return Ok(Some(tree)),
-            Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}
+            // When our wait expires the service can still be stopping.
+            // Only a completed read can report a retryable missing field.
+            None | Some(Ok(_) | Err(Unread::CleanupUnconfirmed)) => {}
             // The original read error may have hidden a failed stop.
             _ if self.device.as_ref().is_some_and(Device::is_reading_stuck) => {}
             _ => return Ok(None),

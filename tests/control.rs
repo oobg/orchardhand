@@ -10114,6 +10114,28 @@ async fn late_news_never_lets_a_picture_of_another_app_out() {
 // --- Tapping what was just read ----------------------------------------------
 
 #[tokio::test(start_paused = true)]
+async fn a_front_change_cannot_hide_a_failed_stop_and_start_another_result_scan() {
+    let phone = watched();
+    let control = start(&phone);
+    at(&phone).during_tree = Some(|p| {
+        tree_of(p).has_ended = false;
+        p.front = Front::Home;
+        flicker(p);
+    });
+    at(&phone).during_second_tree = Some(|p| tree_of(p).has_ended = true);
+    let how = Read {
+        is_result: true,
+        ..keep_out(BANK)
+    };
+    let first = control.read_tree(how.clone()).await;
+    assert_eq!(at(&phone).tree_requests, 1);
+    assert_eq!(first.unwrap_err(), Unread::CleanupUnconfirmed);
+    let next = control.read_tree(how).await.unwrap();
+    assert!(next.warnings.is_empty());
+    assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_stop_cannot_supply_a_screen_id_or_trigger_another_result_scan() {
     let phone = watched();
     let control = start(&phone);
@@ -13979,6 +14001,32 @@ mod unconfirmed_stop {
             (reads, reads, 1)
         );
         assert!(!p.has_keys);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_field_read_cannot_retry_or_send_a_key() {
+        for number in [1, 2] {
+            let (phone, control, _) = on_a_page(message(""), Layout::English).await;
+            at(&phone).slow_read = Some(SlowRead {
+                number,
+                quick: number == 2,
+                elapsed: Limits::default().call + Duration::from_secs(1),
+                no_data: false,
+            });
+            let text = || Type {
+                field: Field::Focused,
+                ..typing("7")
+            };
+            let report = control.type_text(text()).await;
+            assert_not_sent(&report, &phone);
+            assert_eq!(report.reason, Some(reason()));
+            assert_eq!(at(&phone).tree_requests, number);
+            assert!(!at(&phone).has_keys);
+            let next = control.type_text(text()).await;
+            assert_eq!(next.outcome, Outcome::Sent);
+            assert_eq!(key_downs(&phone).len(), 1);
+            assert_eq!(written(&phone), "7");
+        }
     }
 
     #[tokio::test(start_paused = true)]

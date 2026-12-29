@@ -1687,19 +1687,18 @@ impl<C: Connect> Worker<C> {
         }
         self.snapshot = None;
         let begun = Instant::now();
-        let first = self.read_watched(&how).await;
-        // A change on video cannot authorize another scan after a failed stop.
-        if matches!(&first, Err(Unread::CleanupUnconfirmed))
-            || matches!(&first, Ok(view) if !view.tree.has_ended())
-        {
-            return self.read_shown(how, Some(first?), None).await;
+        // Only a successful reading with a confirmed end can be superseded
+        // by a change on video. A foreground veto may obscure a failed stop.
+        let first = self.read_watched(&how).await?;
+        if !first.tree.has_ended() {
+            return self.read_shown(how, Some(first), None).await;
         }
         let latest = self.input_at.map(|at| at + BEFORE_CAPTURE);
         let left = latest.map(|at| at.saturating_duration_since(Instant::now()));
         let _ = self.hold(left.unwrap_or_default()).await;
         let changed = self.scene().and_then(|scene| scene.changed);
         if changed < Some(begun) {
-            return self.read_shown(how, Some(first?), None).await;
+            return self.read_shown(how, Some(first), None).await;
         }
         let drawn = self.until_drawn(Instant::now() + BEFORE_CAPTURE).await;
         drawn.map_err(Unread::Refused)?;
@@ -1936,19 +1935,24 @@ impl<C: Connect> Worker<C> {
             return Err(Unread::Locked);
         }
         self.may_read(&after, is_open).map_err(Unread::Refused)?;
+        let moved = || {
+            if raw.has_ended {
+                Unread::Refused(Reason::ScreenMoved)
+            } else {
+                Unread::CleanupUnconfirmed
+            }
+        };
         if !is_open && after != before {
-            return Err(Unread::Refused(Reason::ScreenMoved));
+            return Err(moved());
         }
         if let Some(old) = monitor {
-            let new = self
-                .monitored_screen()
-                .ok_or(Unread::Refused(Reason::ScreenMoved))?;
+            let new = self.monitored_screen().ok_or_else(moved)?;
             if old.source != new.source
                 || old.app_changes != new.app_changes
                 || old.front != before
                 || new.front != after
             {
-                return Err(Unread::Refused(Reason::ScreenMoved));
+                return Err(moved());
             }
             unchanged &= old.layout == new.layout;
             self.app_label = Some((old.source, old.app_changes, label));

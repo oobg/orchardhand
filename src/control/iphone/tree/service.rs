@@ -74,8 +74,7 @@ impl Service {
             async move {
                 // Local adapter operation, with no device round trip. A
                 // timeout cannot prove that the phone closed the service.
-                let port = timeout(Duration::from_millis(100), adapter.bind_udp(0)).await;
-                matches!(port, Ok(Ok(_)))
+                super::super::probe_tunnel(adapter, Duration::from_millis(100)).await == Some(true)
             }
         };
         self.request(open, is_alive, turns.clone(), quick)
