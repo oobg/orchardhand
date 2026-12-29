@@ -2138,6 +2138,83 @@ async fn an_uninitialized_video_is_not_a_key_highlight() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn webkit_cannot_erase_an_interruption_before_the_first_calculator_tap() {
+    for (id, state) in interruptions_before_input(CALC) {
+        let (phone, control, how) = keypad().await;
+        let copy = phone.clone();
+        let guarded = control.asking_first(move || {
+            let p = at(&copy);
+            process_state(&p, id, state);
+            process_state(&p, "COM.APPLE.WEBKIT.GPU", 1);
+            Ok(())
+        });
+        let report = sequence(&guarded, how, true).await;
+        assert_eq!(stop(&report), (0, Outcome::NotSent, Reason::Interrupted));
+        assert!(at(&phone).events.is_empty(), "{id} {state}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn webkit_and_safari_go_to_sleep_during_the_calculator_result_read() {
+    let (phone, control, how) = keypad().await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    {
+        let mut p = at(&phone);
+        check_sum(&p);
+        write_display(&mut p);
+        p.during_tree = Some(|p| {
+            for (id, state) in [
+                ("com.apple.WebKit.WebContent", 2),
+                ("com.apple.WebKit.WebContent", 4),
+                ("com.apple.WebKit.WebContent", 1),
+                ("com.apple.WebKit.Networking", 2),
+                ("com.apple.WebKit.GPU", 2),
+                (SAFARI, 2),
+                (SAFARI, 1),
+            ] {
+                process_state(p, id, state);
+            }
+        });
+    }
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        result.elements.last().unwrap().identifier.as_deref(),
+        Some("StandardInputView;value:6912")
+    );
+    assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_result_read_can_protect_safari_after_the_last_tap() {
+    let (phone, control, mut how) = keypad().await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    {
+        let mut p = at(&phone);
+        write_display(&mut p);
+        p.during_tree = Some(|p| process_state(p, SAFARI, 2));
+    }
+    how.keep_out.push(SAFARI.to_uppercase());
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await;
+    assert!(matches!(result, Err(Unread::Refused(Reason::ScreenMoved))));
+    check_sum(&at(&phone));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_layout_notification_after_the_row_does_not_move_the_fresh_result() {
     let (phone, control, how) = keypad().await;
     let report = sequence(&control, how.clone(), true).await;

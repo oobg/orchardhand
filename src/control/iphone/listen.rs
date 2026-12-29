@@ -33,9 +33,8 @@ const CHANGED: &str = "hostAppStateChanged:";
 /// Any question with a short answer would do.
 pub(super) const SIGN: &str = "deviceApiVersion";
 /// The value of `state` for an app in front, as seen on a phone.
-const IN_FRONT: i64 = 8;
+pub(in crate::control) const IN_FRONT: i64 = 8;
 pub(super) const HOME_SCREEN: &str = "com.apple.springboard";
-const WEB_PAGES: &str = "com.apple.WebKit.";
 const LARGEST_GREETING: usize = 1 << 16;
 
 const OPEN: Duration = Duration::from_secs(5);
@@ -142,7 +141,7 @@ impl Listener {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         O: Future<Output = io::Result<S>> + Send + 'static,
     {
-        Self::begin(open, ask, false, Default::default())
+        Self::begin(open, ask, false, Default::default(), Default::default())
     }
 
     pub(super) fn begin<S, O>(
@@ -150,6 +149,7 @@ impl Listener {
         ask: impl Ask + Sync,
         passive: bool,
         monitoring: std::sync::Arc<tokio::sync::Mutex<()>>,
+        keep_out: std::sync::Arc<[String]>,
     ) -> Self
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -157,6 +157,7 @@ impl Listener {
     {
         let (tx, heard) = watch::channel(None);
         let log = FrontLog::default();
+        log.protect_apps(keep_out);
         let writing = log.clone();
         let (stop, mut stopped) = oneshot::channel();
         let (checks, requests) = mpsc::channel(1);
@@ -590,9 +591,7 @@ impl<A: Ask> Session<'_, A> {
             // A physical touch and an automation touch can look alike.
             // Invalidate before publishing, even if the app did not change.
             self.log.interrupted(Interruption::Touch);
-            self.changes += 1;
-            self.last_change = Instant::now();
-            self.moving_since.get_or_insert(self.last_change);
+            self.moving();
             if !self.passive {
                 self.tell(Publication::Cached);
             }
@@ -607,25 +606,18 @@ impl<A: Ask> Session<'_, A> {
             return;
         }
         let change = message.arguments.first().and_then(|a| change_from(a));
-        self.changes += 1;
-        self.last_change = Instant::now();
-        self.moving_since.get_or_insert(self.last_change);
         match change {
             Some(change) => {
-                // An input can have seen a different keyboard, even before our first list.
-                if !self.passive
-                    && let Some(update) = change.keyboard()
-                {
-                    self.ask.emoji_keyboard(KeyboardOrder::next(), update);
-                }
                 let pending = self.shown.is_none();
                 // A departure may repeat the executable name but omit the
                 // bundle. Keep the list's evidence for the same PID and name,
                 // never for a new arrival or a conflicting identity.
-                let process = if !change.in_front && change.app.bundle_id.is_none() {
-                    self.shown
-                        .as_ref()
-                        .and_then(|list| list.get(&change.process))
+                let listed = self
+                    .shown
+                    .as_ref()
+                    .and_then(|list| list.get(&change.process));
+                let process = if !change.in_front() && change.app.bundle_id.is_none() {
+                    listed
                         .filter(|old| change.app.name.is_empty() || change.app.name == old.name)
                         .unwrap_or(&change.app)
                 } else {
@@ -633,24 +625,42 @@ impl<A: Ask> Session<'_, A> {
                 };
                 // Use the same identity as a list. System surfaces can
                 // change the layout but are not separate foreground apps.
-                if process.bundle_id.is_none() && process.is_keyboard_ui() {
+                if let Some(old) = listed.and_then(|p| p.bundle_id.as_deref())
+                    && let Some(id) = process.bundle_id.as_deref()
+                    && !old.eq_ignore_ascii_case(id)
+                {
+                    // A helper ID cannot explain a different app's PID.
+                    self.log.changed(true);
+                } else if let Some(front) = process.front() {
+                    if !self.log.process_state(front, change.state, pending) {
+                        if !change.in_front()
+                            && listed.is_some_and(|p| p.is_page)
+                            && let Some(shown) = &mut self.shown
+                        {
+                            shown.remove(&change.process);
+                        }
+                        return;
+                    }
+                } else if process.is_keyboard_ui() {
                     self.log.keyboard_changed();
                 } else if process.is_system_ui() {
                     self.log.changed(false);
-                } else if !pending
-                    && process.bundle_id.is_none()
-                    && (process.is_emoji_keyboard() || process.is_page)
-                {
+                } else if !pending && (process.is_emoji_keyboard() || process.is_page) {
                     // Keep the stricter overlay invalidation for a picker
                     // or web process known only by name and PID.
                     self.log.overlay();
-                } else if let Some(front) = process.front() {
-                    self.log.app_state(front, change.in_front, pending);
                 } else if pending {
                     self.log.gap();
                 } else {
                     self.log.changed(true);
                 }
+                // An input can have seen a different keyboard, even before our first list.
+                if !self.passive
+                    && let Some(update) = change.keyboard()
+                {
+                    self.ask.emoji_keyboard(KeyboardOrder::next(), update);
+                }
+                self.moving();
                 let Some(shown) = &mut self.shown else {
                     // A notification alone can never authorize input.
                     return;
@@ -658,6 +668,7 @@ impl<A: Ask> Session<'_, A> {
                 change.apply(shown);
             }
             None => {
+                self.moving();
                 if self.shown.is_none() {
                     self.log.gap();
                 } else {
@@ -669,6 +680,12 @@ impl<A: Ask> Session<'_, A> {
         if !self.passive {
             self.tell(Publication::Cached);
         }
+    }
+
+    fn moving(&mut self) {
+        self.changes += 1;
+        self.last_change = Instant::now();
+        self.moving_since.get_or_insert(self.last_change);
     }
 
     fn tell(&self, source: Publication) {
@@ -701,13 +718,17 @@ impl<A: Ask> Session<'_, A> {
 #[derive(Debug, PartialEq)]
 struct Change {
     process: i64,
-    in_front: bool,
+    state: i64,
     app: Shown,
 }
 
 impl Change {
+    fn in_front(&self) -> bool {
+        self.state == IN_FRONT
+    }
+
     fn keyboard(&self) -> Option<EmojiUpdate> {
-        if self.in_front {
+        if self.in_front() {
             self.app
                 .is_emoji_keyboard()
                 .then_some(EmojiUpdate::Opened(self.process))
@@ -720,7 +741,7 @@ impl Change {
     fn apply(self, all: &mut HashMap<i64, Shown>) {
         // SpringBoard stays in the list behind any app. Prefer the list's
         // names when a notification repeats a process that is already there.
-        if self.in_front {
+        if self.in_front() {
             if !self.app.is_home() {
                 all.entry(self.process).or_insert(self.app);
             }
@@ -754,11 +775,11 @@ fn change_from(argument: &[u8]) -> Option<Change> {
     let last = bundle_id.and_then(|id| id.rsplit('.').next());
     Some(Change {
         process,
-        in_front: state == IN_FRONT,
+        state,
         app: Shown {
             name: program.or(last).unwrap_or_default().into(),
             bundle_id: bundle_id.map(Into::into),
-            is_page: bundle_id.is_some_and(|id| id.starts_with(WEB_PAGES)),
+            is_page: bundle_id.is_some_and(super::is_web_service),
         },
     })
 }
@@ -1396,6 +1417,58 @@ mod tests {
         assert_eq!(s.phone.0.lock().unwrap().lists_asked, comparisons + 1);
         assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
         s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn webkit_and_sleeping_apps_leave_the_same_foreground_ready_for_input() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        for (pid, id, state) in [
+            (5, "com.apple.WebKit.WebContent", 4),
+            (5, "com.apple.WebKit.WebContent", 4),
+            (5, "com.apple.WebKit.WebContent", 2),
+            (6, "COM.APPLE.WEBKIT.NETWORKING", 8),
+            (6, "com.apple.WebKit.Networking", 2),
+            (7, "com.apple.WebKit.GPU", 1),
+            (8, "com.apple.mobilesafari", 2),
+            (8, "com.apple.mobilesafari", 1),
+        ] {
+            assert_eq!(s.hear(change(pid, id, state)).await, app(NOTES));
+            let now = s.listener.revision();
+            assert_eq!(now.app_changes, before.app_changes, "{id} {state}");
+            assert_eq!(now.last_interruption, before.last_interruption);
+            assert_eq!(now.screen, before.screen);
+            assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        }
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_state_needs_a_known_other_app_and_cannot_hide_a_protected_exit() {
+        for (pid, id, state) in [
+            (3, NOTES, 4),
+            (3, NOTES, 2),
+            (5, "COM.EXAMPLE.NOTES", 1),
+            (5, WEB, 8),
+            (5, WEB, 4),
+            (5, WEB, 2),
+            (5, WEB, 1),
+            (5, "", 2),
+            (3, "com.apple.WebKit.GPU", 2),
+            (5, "com.apple.WebKit.GPU.extra", 8),
+            (5, "com.example.other", 4),
+            (5, "com.example.other", 0),
+        ] {
+            let s = setup().await;
+            s.listener.log.protect_apps(Arc::from([WEB.to_uppercase()]));
+            let before = s.listener.revision();
+            s.hear(change(pid, id, state)).await;
+            let after = s.listener.revision();
+            assert!(after.last_interruption > before.app_changes, "{id} {state}");
+            assert!(s.listener.check().is_none());
+            s.listener.stop().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

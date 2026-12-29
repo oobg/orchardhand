@@ -175,6 +175,8 @@ struct Phone {
     front_after_keys: Option<Front>,
     /// The focused field holds this once a key other than a modifier is let go.
     field_after_keys: Option<String>,
+    /// What the phone reports on releasing the final key of this text.
+    after_typing: Option<(&'static str, Then)>,
 
     events: Vec<Event>,
     /// When each event came.
@@ -426,6 +428,15 @@ impl Phone {
                     && let Some(field) = self.elements.iter_mut().find(|e| e.focused)
                 {
                     field.value = Some(text.clone());
+                }
+                if let Some((text, change)) = self.after_typing
+                    && self
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| p.text(self.keyboard) == text)
+                {
+                    self.after_typing = None;
+                    change(self);
                 }
             }
             _ => {}
@@ -1036,6 +1047,12 @@ impl Device for Line {
         self.0.lock().unwrap().flickers
     }
 
+    fn protect_apps(&mut self, apps: &[String]) {
+        if let Some(heard) = &at(&self.0).heard {
+            heard.log.protect_apps(apps.into());
+        }
+    }
+
     fn front_revision(&self) -> Option<orchardhand::control::FrontRevision> {
         let mut p = at(&self.0);
         if let Some(delay) = p.revision_delay.take() {
@@ -1216,6 +1233,7 @@ fn phone() -> Shared {
         finished: false,
         restless: false,
         field_after_keys: None,
+        after_typing: None,
         front_after_keys: None,
         events: Vec::new(),
         times: Vec::new(),
@@ -13032,6 +13050,126 @@ fn cached_change(p: &Phone) {
     );
     tell(heard, p.front.clone());
     heard.log.reconciled();
+}
+
+fn process_state(p: &Phone, id: &str, state: i64) {
+    let heard = p.heard.as_ref().unwrap();
+    heard.log.process_state(Front::App(id.into()), state, false);
+}
+
+// The listener still reports the original app. In particular, no arrival
+// precedes a departure of the protected app.
+fn interruptions_before_input(front: &'static str) -> [(&'static str, i64); 10] {
+    [
+        (front, 4),
+        (front, 2),
+        (front, 1),
+        (BANK, 8),
+        (BANK, 4),
+        ("COM.EXAMPLE.BANK", 2),
+        (BANK, 1),
+        (APP, 8),
+        (APP, 4),
+        ("com.apple.WebKit.WebContent.other", 8),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn webkit_cannot_erase_an_interruption_before_the_first_safari_key() {
+    for (id, state) in interruptions_before_input(SAFARI) {
+        let (phone, control, batch) = slow_address("example.com");
+        let copy = phone.clone();
+        let control = control.asking_first(move || {
+            let p = at(&copy);
+            if p.has_keys {
+                process_state(&p, id, state);
+                process_state(&p, "com.apple.WebKit.WebContent", 2);
+            }
+            Ok(())
+        });
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn webkit_leaves_after_the_last_safari_key() {
+    for text in ["example.com", "안녕Hello"] {
+        let (phone, control, batch) = slow_address(text);
+        at(&phone).after_typing = Some((text, |p| {
+            for state in [4, 4, 2] {
+                process_state(p, "com.apple.WebKit.WebContent", state);
+            }
+        }));
+        let report = control.batch(batch).await;
+        assert!(at(&phone).after_typing.is_none());
+        assert_eq!(report.stopped, None, "{text}");
+        assert_eq!(report.done[1].outcome, Outcome::Sent);
+        assert_eq!(
+            report.done[1].typed.as_ref().unwrap().verdict,
+            Verdict::Exact
+        );
+        assert_eq!(written(&phone), text);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn webkit_does_not_authorize_a_tap_on_a_secure_address_field() {
+    for pin in [true, false] {
+        let (phone, control, batch) = monitored_address("example.com");
+        {
+            let mut p = at(&phone);
+            let (field, _) = p.next_page.as_mut().unwrap();
+            if pin {
+                field.identifier = Some("login_pin".into());
+            } else {
+                field.is_password = true;
+            }
+            p.during_tree = Some(|p| process_state(p, "com.apple.WebKit.WebContent", 4));
+        }
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 0, &Reason::SecureField);
+        assert_eq!(taps(&phone), 0);
+    }
+
+    // After a legitimate address tap, a web field takes focus instead.
+    let (phone, control, batch) = monitored_address("example.com");
+    at(&phone).during_second_tree = Some(|p| {
+        p.page.as_mut().unwrap().is_web = true;
+        process_state(p, "com.apple.WebKit.WebContent", 8);
+    });
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::FieldChanged);
+    assert_eq!(taps(&phone), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn webkit_cannot_hide_a_lock_or_touch_at_dispatch() {
+    for lock in [false, true] {
+        for before_key in [false, true] {
+            let (phone, control, batch) = monitored_address("example.com");
+            let copy = phone.clone();
+            let control = control.asking_first(move || {
+                let p = at(&copy);
+                if p.has_keys == before_key {
+                    let heard = p.heard.as_ref().unwrap();
+                    if lock {
+                        tell(heard, Front::Locked);
+                        tell(heard, p.front.clone());
+                    } else {
+                        heard.log.changed(true);
+                    }
+                    heard.log.reconciled();
+                    process_state(&p, "com.apple.WebKit.GPU", 2);
+                }
+                Ok(())
+            });
+            let report = control.batch(batch).await;
+            let sent = usize::from(before_key);
+            assert_no_key(&phone, &report, sent, &Reason::Interrupted);
+            assert_eq!(taps(&phone), sent);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

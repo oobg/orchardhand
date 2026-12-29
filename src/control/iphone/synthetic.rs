@@ -473,6 +473,34 @@ pub(super) fn processes(phone: Phone) -> Socket {
 }
 
 #[tokio::test(start_paused = true)]
+async fn protected_exits_follow_the_request_across_listener_start_and_reuse() {
+    for active in [false, true] {
+        let mut phone = Phone::new(Some(CALC));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        if !active {
+            device.protect_apps(&[SECRET.to_uppercase()]);
+        }
+        device.resume_screen_events();
+        let mut heard = device.fronts().unwrap();
+        heard.wait_for(Option::is_some).await.unwrap();
+        if active {
+            device.protect_apps(&[SECRET.to_uppercase()]);
+        }
+        let before = device.front_revision().unwrap();
+        phone.change(5, OTHER, 2);
+        phone.change(6, SECRET, 1);
+        phone.change(7, "com.apple.WebKit.Networking", 2);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(phone.counts().sent, 3);
+        let now = device.front_revision().unwrap();
+        assert_eq!(now.last_interruption, before.app_changes + 1);
+        assert_eq!(now.app_changes, now.last_interruption);
+        assert!(now.screen.is_none());
+        device.release().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn text_only_monitor_checks_the_lock_without_relisting_or_opening_video() {
     let mut phone = Phone::new(Some(CALC));
     let mut device = phone.connect(&|_| {}).await.unwrap();

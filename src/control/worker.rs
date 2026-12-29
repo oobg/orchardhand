@@ -1268,6 +1268,9 @@ impl<C: Connect> Worker<C> {
         self.deadline = Instant::now() + self.limits.action;
         self.named = None;
         self.direction = None;
+        if let Some(device) = &mut self.device {
+            device.protect_apps(job.ask.protected_apps(&job.keep_out));
+        }
         self.keep_out = job.keep_out;
         self.protected_seen = false;
         self.submission_batch = false;

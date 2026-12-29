@@ -345,6 +345,9 @@ pub trait Device: Send + 'static {
     /// Resume foreground and lock notifications alone after the idle
     /// release of the keyboard and video. Never start a screen read here.
     fn resume_screen_events(&mut self) {}
+    /// Which applications must interrupt this request even on a late
+    /// suspension or exit. Devices wrapping a listener must forward this.
+    fn protect_apps(&mut self, _apps: &[String]) {}
     /// A local snapshot only. Implementations without history can omit this.
     fn front_revision(&self) -> Option<FrontRevision> {
         None
@@ -428,6 +431,8 @@ type AfterEnd = Arc<OnceLock<(Instant, Front)>>;
 /// Local listener state for devices that retain transitions between publications.
 #[derive(Clone)]
 pub struct FrontRevision {
+    // Shared by all revisions of the same request. The listener can outlive it.
+    keep_out: Arc<[String]>,
     // Stays true across gaps, even when no snapshot can be reused.
     tracks_app: bool,
     // Time and layout generation at the first completed monitor heartbeat.
@@ -589,6 +594,7 @@ impl Default for FrontLog {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let revision = FrontRevision {
+            keep_out: Arc::default(),
             tracks_app: false,
             first_beat: None,
             screen: None,
@@ -614,6 +620,11 @@ impl Default for FrontLog {
 }
 
 impl FrontLog {
+    /// Update the policy without losing any earlier interruption.
+    pub fn protect_apps(&self, apps: Arc<[String]>) {
+        self.0.lock().unwrap().keep_out = apps;
+    }
+
     fn listening(&self, at: Instant) {
         let mut revision = self.0.lock().unwrap();
         revision.first_beat = Some((at, revision.changes));
@@ -658,12 +669,59 @@ impl FrontLog {
         rev.invalidate_screen();
     }
 
-    /// Record an identified process notification, even before the first list.
-    /// iOS can report a keyboard departure without a matching arrival.
+    /// A departure without a more specific state may be a foreground exit.
     pub fn app_state(&self, front: Front, in_front: bool, before_list: bool) {
-        if matches!(&front, Front::App(id) if iphone::is_keyboard_service(id)) {
-            self.keyboard_changed();
-        } else if in_front {
+        self.process_state(
+            front,
+            if in_front { iphone::IN_FRONT } else { 4 },
+            before_list,
+        );
+    }
+
+    /// False means the notification cannot move the foreground or its layout.
+    /// The listener must leave both the process list and the settling clock alone.
+    pub fn process_state(&self, front: Front, state: i64, before_list: bool) -> bool {
+        if let Front::App(id) = &front {
+            let mut rev = self.0.lock().unwrap();
+            if rev.keep_out.iter().any(|app| app.eq_ignore_ascii_case(id)) {
+                // An arrival may have been lost. Never let a launch or a
+                // matching direct answer account for a protected departure.
+                rev.note(None);
+                rev.interrupt(Interruption::App);
+                rev.gaps += 1;
+                return true;
+            }
+            let current = match rev.last.as_deref() {
+                Some(Front::App(app)) => Some(app.eq_ignore_ascii_case(id)),
+                _ => None,
+            };
+            if current != Some(true) {
+                if iphone::is_web_service(id) {
+                    return false;
+                }
+                if iphone::is_keyboard_service(id) {
+                    rev.layout_changed();
+                    rev.keyboard_changes += 1;
+                    return true;
+                }
+                if iphone::is_system_service(id) {
+                    rev.layout_changed();
+                    return true;
+                }
+                // iOS 27 can suspend (2) or terminate (1) an app long
+                // after it left. State 4 can still be the first sign of a switch.
+                if matches!(state, 1 | 2)
+                    && !before_list
+                    && rev.screen.is_some()
+                    && !rev.unclear
+                    && !rev.provisional
+                    && current == Some(false)
+                {
+                    return false;
+                }
+            }
+        }
+        if state == iphone::IN_FRONT {
             self.arrived(&front);
             if before_list {
                 self.observe(&front, Publication::Provisional);
@@ -671,6 +729,7 @@ impl FrontLog {
         } else {
             self.background(front, before_list);
         }
+        true
     }
 
     /// An arrival invalidates snapshots even before the full list is available.
@@ -2316,6 +2375,21 @@ enum Ask {
 }
 
 impl Ask {
+    // The request's exclusions replace the handle's, even when empty.
+    fn protected_apps<'a>(&'a self, otherwise: &'a [String]) -> &'a [String] {
+        match self {
+            Self::Tree(how, ..) => &how.keep_out,
+            Self::TapRead(tap, ..) | Self::FocusRead(tap, ..) => &tap.how.keep_out,
+            Self::SlideRead(slide, ..) => &slide.how.keep_out,
+            Self::SwipeRead(swipe, ..) => &swipe.how.keep_out,
+            Self::TapRow(row, ..) => &row.how.keep_out,
+            Self::TypeRead(text, ..) => &text.how.keep_out,
+            Self::Go(_, apps, _) => apps,
+            Self::Batch(batch, ..) | Self::CheckBatch(batch, ..) => &batch.keep_out,
+            _ => otherwise,
+        }
+    }
+
     /// It is worth a new connection when this one gives no more readings. Not for what
     /// may rest on something the caller saw, because that does not count any more then.
     fn may_begin_anew(&self) -> bool {
