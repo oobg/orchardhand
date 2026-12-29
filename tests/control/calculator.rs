@@ -468,6 +468,151 @@ async fn changing_digits_and_highlights_do_not_interrupt_the_row() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_ax_root_must_still_match_even_if_both_app_checks_say_calculator() {
+    for (monitored, video) in [(true, false), (true, true), (false, true)] {
+        let (phone, control, how) = if monitored {
+            keypad().await
+        } else {
+            pending_keypad().await
+        };
+        if video {
+            at(&phone).stream = Some(Arc::new(watch::Sender::new(STILL)));
+        }
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+        // The listener and the direct process list both missed the visit.
+        // Only the AX root tells us this text came from a different app.
+        at(&phone).during_tree = Some(|p| {
+            let tree = tree_of(p);
+            tree.has_ids = true;
+            tree.app_name = Some("Bank".into());
+            tree.elements[0].name = Some("Private balance".into());
+        });
+        let result = control
+            .read_tree(Read {
+                quick: false,
+                is_result: true,
+                ..how
+            })
+            .await;
+        assert!(
+            matches!(result, Err(Unread::Refused(Reason::ScreenMoved))),
+            "monitored={monitored}, video={video}"
+        );
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, 2);
+        check_sum(&p);
+    }
+}
+
+/// This listener records every foreground transition, but has no reconciled
+/// process list yet. Only the still video can establish the initial keypad.
+async fn pending_keypad() -> (Shared, Control, Read) {
+    let phone = watched();
+    {
+        let mut p = at(&phone);
+        p.front = Front::App(CALC.into());
+        p.read_delay = Duration::from_millis(5);
+        p.front_delay = Duration::from_millis(10);
+        show_keys(&mut p);
+    }
+    telling(&phone);
+    sleep(Duration::from_millis(1)).await;
+    let control = start(&phone);
+    (phone, control, keep_out(BANK))
+}
+
+fn round_trip(p: &mut Phone) {
+    let heard = p.heard.as_ref().unwrap();
+    tell(heard, Front::App(BANK.into()));
+    tell(heard, p.front.clone());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_listener_can_veto_the_result_before_or_during_the_scan() {
+    for when in ["last lift", "between requests", "during scan"] {
+        let (phone, control, how) = pending_keypad().await;
+        if when == "last lift" {
+            at(&phone).after_touches = Some((SUM.len(), round_trip));
+        }
+        let report = sequence(&control, how.clone(), true).await;
+        assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+        if when == "during scan" {
+            at(&phone).during_tree = Some(round_trip);
+        } else if when == "between requests" {
+            round_trip(&mut at(&phone));
+        }
+        let result = control
+            .read_tree(Read {
+                is_result: true,
+                ..how
+            })
+            .await;
+        assert!(
+            matches!(result, Err(Unread::Refused(Reason::ScreenMoved))),
+            "{when}"
+        );
+        let p = at(&phone);
+        assert_eq!(p.tree_requests, 1 + usize::from(when == "during scan"));
+        check_sum(&p);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_listener_and_the_same_root_allow_one_result_scan_without_video() {
+    let (phone, control, how) = keypad().await;
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len());
+    tree_of(&mut at(&phone)).has_ids = true;
+    let result = control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.app.name.as_deref(), Some("Calculator"));
+    let p = at(&phone);
+    assert_eq!((p.tree_requests, p.questions), (2, 1));
+    check_sum(&p);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_fixed_points_require_a_fixed_layout_between_named_taps() {
+    for fixed in [false, true] {
+        let (phone, control, how) = pending_keypad().await;
+        at(&phone).after_touches = Some((1, |p| {
+            let keys = &mut tree_of(p).elements;
+            let second = keys[2].frame;
+            keys[2].frame = keys[3].frame;
+            keys[3].frame = second;
+            p.heard.as_ref().unwrap().log.changed(false);
+        }));
+        let batch = Batch {
+            expect: Some(expect()),
+            steps: steps().into_iter().take(2).collect(),
+            keep_out: how.keep_out,
+            ..Batch::default()
+        };
+        let report = if fixed {
+            control.tap_sequence(batch).await
+        } else {
+            control.batch(batch).await
+        };
+        let p = at(&phone);
+        if fixed {
+            assert!(report.stopped.is_some());
+            assert_eq!((p.downs.len(), p.tree_requests), (1, 1));
+        } else {
+            assert_eq!(report.done.len(), 2, "{report:?}");
+            assert!(p.tree_requests >= 2);
+            assert_eq!((p.downs[1].x() * 4.0) as usize, 3, "the new location of 2");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_single_result_scan_needs_the_same_app_and_an_uninterrupted_listener() {
     let changes: [Then; 7] = [
         |p| p.heard.as_ref().unwrap().log.changed(false),

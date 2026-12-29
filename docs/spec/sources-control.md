@@ -419,6 +419,13 @@ the next request gets one fresh identifier scan. A continuous listener supplies 
 A direct question closes the scan under protection rules. If the result changes during the scan or cleanup
 is unconfirmed, the worker refuses the result without starting another scan.
 
+The result must also have the AX app name from the screen that supplied the points. A process-local hash
+allows this comparison without keeping the name. A different root vetoes the reading even if both app
+checks agree. While the listener awaits its first process list, its event log can already disprove continuity.
+The worker checks that log from before the last down through the result scan, including a visit to another
+app and back. A layout event invalidates fixed points. An ordinary `run` can select the next name again on
+the new layout, but still stops on app changes.
+
 The iOS 27 trace for ten taps contained one initial scan and two before each of the next nine taps.
 The previous batch selected each name separately. A changed or undated video invalidated the previous
 selection, and a scan without evidence of stillness could require another scan before contact. Those 19

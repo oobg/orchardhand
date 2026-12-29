@@ -150,6 +150,34 @@ async fn taps_opens_once_and_reads_the_result_without_a_picture() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn taps_never_prints_a_different_apps_result_under_calculators_name() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    folder.protect(false, &[BANK]);
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(keypad(ENGLISH));
+    phone.at().edit_tree = Some(Box::new(|n, tree| {
+        if n == 2 {
+            tree.has_ids = true;
+            tree.app_name = Some("Private Bank".into());
+            tree.elements[0].name = Some("Private balance".into());
+        }
+    }));
+    let out = run(
+        &folder,
+        &["taps", "--open", "Calculator", "7", "--read", "--json"],
+    )
+    .await;
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!text(stream).contains("Private"));
+    }
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["done"], 2);
+    assert!(answer["screen"].is_null());
+    assert_eq!(answer["reason"]["code"], "app_changed");
+    assert_eq!((phone.taps(), phone.at().trees), (1, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn taps_validates_the_whole_command_before_opening() {
     let (phone, folder) = (Fake::new(), Folder::new());
     let _keeping = keep(&folder, &phone, LONG).await;

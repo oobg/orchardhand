@@ -424,6 +424,15 @@ struct Sample {
     at: Instant,
 }
 
+/// Only for the next request. Keep the AX identity and the evidence
+/// from before the last down, never a point or the text of a screen.
+struct SequenceEnd {
+    expect: Expect,
+    app_mark: u64,
+    view: Option<snapshot::View>,
+    pending: Option<batch::TapEvents>,
+}
+
 /// A reading to tap on.
 struct Shown {
     /// A reconciled listener covered this whole scan without a change.
@@ -534,7 +543,7 @@ pub(super) struct Worker<C: Connect> {
     pending_tap: Option<batch::TapEvents>,
     /// A successful one-screen sequence may be followed by one result request.
     /// No tree or point is retained for it.
-    sequence_end: Option<(Expect, Option<snapshot::View>)>,
+    sequence_end: Option<SequenceEnd>,
     // A veto only. A field that silently replaced the last button at the
     // same point needs a new choice after the reader has seen that change.
     last_button: Option<(String, Front, tree::Place)>,
@@ -1676,18 +1685,45 @@ impl<C: Connect> Worker<C> {
 
     // --- Reading ---
 
+    fn check_sequence_end(&mut self, end: &mut SequenceEnd) -> Result<(), Unread> {
+        self.check_news()?;
+        let moved = || Unread::Refused(Reason::ScreenMoved);
+        if let Some(view) = &end.view {
+            if self.monitored().as_ref() != Some(view) {
+                return Err(moved());
+            }
+        } else {
+            // A process list can still be pending when the last key lifts.
+            // A round trip in its log vetoes the result even if both
+            // foreground checks and the final AX root agree.
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            let events = end.pending.as_mut().ok_or_else(moved)?;
+            events.update(revision.as_ref()).map_err(|_| moved())?;
+            if revision.is_some_and(|r| {
+                r.unclear
+                    || r.provisional
+                    || r.last
+                        .as_deref()
+                        .is_some_and(|f| !is_expected(f, &end.expect))
+            }) {
+                return Err(moved());
+            }
+        }
+        Ok(())
+    }
+
     /// Let the last key finish drawing before starting the identifier scan.
     /// Use the live app for the opening check and one independent process
     /// list at the end. A changed screen fails this look without retrying.
     async fn read_sequence_result(
         &mut self,
         how: Read,
-        (expect, view): (Expect, Option<snapshot::View>),
+        mut end: SequenceEnd,
     ) -> Result<(Tree, Option<Front>), Unread> {
         self.keep_out = how.keep_out.clone();
         self.trust_events = true;
         self.may_show().map_err(Unread::Refused)?;
-        self.check_news()?;
+        self.check_sequence_end(&mut end)?;
         if let Some(up) = self.last_up
             && self.scene().is_some()
         {
@@ -1702,16 +1738,17 @@ impl<C: Connect> Worker<C> {
                     .map_err(Unread::Refused)?;
             }
         }
-        self.check_news()?;
-        if view.is_some() && self.monitored() != view {
-            return Err(Unread::Refused(Reason::ScreenMoved));
-        }
+        self.check_sequence_end(&mut end)?;
         let read = self.read_watched(&how).await?;
         if !read.tree.has_ended() {
             return Err(Unread::CleanupUnconfirmed);
         }
-        if read.front.as_ref().is_none_or(|f| !is_expected(f, &expect))
-            || view.is_some() && self.monitored() != view
+        self.check_sequence_end(&mut end)?;
+        if read
+            .front
+            .as_ref()
+            .is_none_or(|f| !is_expected(f, &end.expect))
+            || read.tree.app_mark() != end.app_mark
         {
             return Err(Unread::Refused(Reason::ScreenMoved));
         }
@@ -2036,7 +2073,9 @@ impl<C: Connect> Worker<C> {
                 Unread::CleanupUnconfirmed
             }
         };
-        if !is_open && after != before {
+        // A matching process list cannot overrule a different AX root.
+        let sequence_result = how.is_result && self.trust_events;
+        if (!is_open && after != before) || (sequence_result && root_changed) {
             return Err(moved());
         }
         if let Some(old) = monitor {
@@ -2050,7 +2089,7 @@ impl<C: Connect> Worker<C> {
             }
             // A sequence result has the same coverage plus a direct
             // closing answer, even on a device with no video.
-            unchanged |= how.is_result && self.trust_events && live.as_ref() == Some(&old);
+            unchanged |= sequence_result && live.as_ref() == Some(&old);
             unchanged &= old.layout == new.layout;
             self.reading_view = unchanged.then_some(new);
             self.app_label = Some((old.source, old.app_changes, label));

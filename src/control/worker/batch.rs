@@ -11,24 +11,44 @@ use crate::control::{
 /// The listener may not even have a channel when the first finger goes down.
 pub(super) struct TapEvents {
     source: Option<u64>,
-    changes: u64,
+    app_changes: u64,
+    // A normal run selects the next target anew. A row keeps its points.
+    layout: Option<u64>,
+}
+
+impl TapEvents {
+    pub(super) fn new(revision: Option<&FrontRevision>, fixed: bool) -> Self {
+        Self {
+            source: revision.map(|r| r.source),
+            app_changes: revision.map_or(0, |r| r.app_changes),
+            layout: fixed.then(|| revision.map_or(0, |r| r.changes)),
+        }
+    }
+
+    /// A listener that appears mid-contact can join only with a clean log.
+    /// Pin its identity as soon as it appears, even before reconciliation.
+    pub(super) fn update(&mut self, revision: Option<&FrontRevision>) -> Result<(), Reason> {
+        let now = Self::new(revision, self.layout.is_some());
+        if self.app_changes != now.app_changes
+            || self.layout != now.layout
+            || (self.source.is_some() && self.source != now.source)
+        {
+            return Err(Reason::Interrupted);
+        }
+        *self = now;
+        Ok(())
+    }
 }
 
 impl<C: Connect> Worker<C> {
-    /// A listener that appears mid-contact can join only with a clean log.
-    /// Once observed, its identity and event count must both stay fixed.
     pub(super) fn track_tap_events(
         &mut self,
         revision: Option<&FrontRevision>,
     ) -> Result<(), Reason> {
-        let source = revision.map(|r| r.source);
-        let changes = revision.map_or(0, |r| r.changes);
-        if let Some(old) = &self.pending_tap
-            && (old.changes != changes || (old.source.is_some() && old.source != source))
-        {
-            return Err(Reason::Interrupted);
+        if let Some(old) = &mut self.pending_tap {
+            return old.update(revision);
         }
-        self.pending_tap = Some(TapEvents { source, changes });
+        self.pending_tap = Some(TapEvents::new(revision, false));
         Ok(())
     }
 }
@@ -167,6 +187,8 @@ pub(super) struct Run {
 /// The reading that the points of a row of taps come from.
 #[derive(Clone, Copy)]
 pub(super) struct Ground {
+    /// AX root of the reading used to choose the points.
+    pub app_mark: u64,
     /// When it began.
     pub read: Instant,
     /// When the right app was surely in front.
@@ -695,9 +717,14 @@ impl<C: Connect> Worker<C> {
         if sequence
             && report.stopped.is_none()
             && !batch.show
-            && let Some(expect) = run.expect
+            && let (Some(expect), Some(ground)) = (run.expect, run.ground)
         {
-            self.sequence_end = Some((expect, self.prepared_view.take()));
+            self.sequence_end = Some(SequenceEnd {
+                expect,
+                app_mark: ground.app_mark,
+                view: self.prepared_view.take(),
+                pending: self.pending_tap.take(),
+            });
         }
         let _ = tx.send(report);
     }

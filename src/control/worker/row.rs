@@ -181,9 +181,9 @@ impl<C: Connect> Worker<C> {
             times.push(("get ready", began.elapsed()));
             began = Instant::now();
         }
-        if sequence && self.prepared_view.is_none() {
+        if self.prepared_view.is_none() {
             let revision = self.device.as_ref().and_then(Device::front_revision);
-            self.track_tap_events(revision.as_ref())?;
+            self.pending_tap = Some(batch::TapEvents::new(revision.as_ref(), true));
         }
         let mut shown = match self.keypad_reading(&row.how, &mut expect) {
             Some(shown) => shown,
@@ -240,7 +240,11 @@ impl<C: Connect> Worker<C> {
                 return Ok(Row {
                     keys,
                     expect,
-                    ground: Ground { read, known },
+                    ground: Ground {
+                        read,
+                        known,
+                        app_mark: shown.tree.app_mark(),
+                    },
                 });
             }
             if sequence || readings == TAP_READINGS {

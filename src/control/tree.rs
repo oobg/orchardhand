@@ -1649,6 +1649,12 @@ impl Tree {
         !self.warnings.contains(&UNCONFIRMED)
     }
 
+    /// Compare the selected and resulting AX roots, including when the
+    /// selection came from a delivered screen. Never retain the name.
+    pub(super) fn app_mark(&self) -> u64 {
+        KEY.hash_one(&self.app.name)
+    }
+
     /// Whether this shows an app. For the Home Screen, Control Center, Notification
     /// Center and the app switcher, a phone gave a name of only a space, also while it
     /// still said that the app below was in front.
