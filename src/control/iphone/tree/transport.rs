@@ -1,0 +1,211 @@
+//! A duplex stream reports FIN as EOF. Exercise the TCP adapter used by the
+//! iPhone, including its translation of FIN and RST into service read errors.
+use super::super::tests::{HERE, THERE, packet};
+use super::*;
+use idevice::tcp::{
+    adapter::Adapter,
+    packets::{Ipv6Packet, ProtocolNumber, TcpFlags, TcpPacket},
+};
+use plist::Value;
+use tokio::io::{DuplexStream, duplex};
+
+const PORT: u16 = 1234;
+
+struct Peer<'a> {
+    wire: &'a mut DuplexStream,
+    port: u16,
+    seq: u32,
+    ack: u32,
+}
+
+impl<'a> Peer<'a> {
+    async fn accept(wire: &'a mut DuplexStream) -> Self {
+        loop {
+            let syn = packet(wire).await;
+            if syn.flags.syn {
+                let mut peer = Self {
+                    wire,
+                    port: syn.source_port,
+                    seq: 7,
+                    ack: syn.sequence_number.wrapping_add(1),
+                };
+                peer.send(
+                    TcpFlags {
+                        syn: true,
+                        ..Default::default()
+                    },
+                    &[],
+                )
+                .await;
+                return peer;
+            }
+        }
+    }
+
+    async fn send(&mut self, mut flags: TcpFlags, bytes: &[u8]) {
+        flags.ack = true;
+        let segment = TcpPacket::create(
+            THERE.into(),
+            HERE.into(),
+            PORT,
+            self.port,
+            self.seq,
+            self.ack,
+            flags,
+            60_000,
+            &[],
+            bytes,
+        );
+        let packet = Ipv6Packet::create(THERE, HERE, ProtocolNumber::Tcp, 64, &segment);
+        self.wire.write_all(&packet).await.unwrap();
+        self.seq += bytes.len() as u32 + u32::from(flags.syn);
+    }
+
+    async fn receive(&mut self, ids: &[u32]) -> Received {
+        let mut inbox = Inbox::default();
+        let mut ids = ids.iter();
+        loop {
+            let sent = packet(self.wire).await;
+            if sent.source_port != self.port || sent.payload.is_empty() {
+                continue;
+            }
+            assert_eq!(sent.sequence_number, self.ack);
+            self.ack = self.ack.wrapping_add(sent.payload.len() as u32);
+            self.send(TcpFlags::default(), &[]).await;
+            let mut bytes = &sent.payload[..];
+            while let Some(message) = inbox.next(&mut bytes).await.unwrap() {
+                assert_eq!(Some(&message.id), ids.next());
+                if ids.len() == 0 {
+                    return message;
+                }
+            }
+        }
+    }
+
+    async fn screen(&mut self, name: &str) -> Vec<u8> {
+        let start = self.receive(&[1, 2]).await;
+        assert!(!start.wants_reply);
+        let tree = tests::screen_of(true, Some(name));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        self.send(
+            TcpFlags::default(),
+            &dtx::call(2, SCREEN, Value::Data(tree), false),
+        )
+        .await;
+        let off = self.receive(&[LAST_CALL]).await;
+        assert!(off.wants_reply && off.channel == 0 && off.turn == 0);
+        let arg = Archive::open(&off.arguments[0]).unwrap();
+        assert_eq!(arg.root().unwrap().number_or_flag(), Some(false.into()));
+        off.acknowledgement()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn twenty_reads_over_one_tunnel_with_five_interrupted_stop_replies() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let service = Service::default();
+    let turns = Turns::default();
+    let mut unconfirmed = vec![];
+    for i in 0..20 {
+        let began = Instant::now();
+        let reading = service.read(&adapter, PORT, &turns, i % 2 == 0);
+        let mut peer = Peer::accept(&mut wire).await;
+        let name = i.to_string();
+        let reply = peer.screen(&name).await;
+        let mut flags = TcpFlags::default();
+        let data = match i % 4 {
+            0 => {
+                // Valid stop header and half the payload header, then FIN.
+                tokio::time::sleep(Duration::from_millis(109)).await;
+                flags.fin = true;
+                &reply[..40]
+            }
+            1 => {
+                // A device call with the same number needs its own reply.
+                peer.send(
+                    TcpFlags::default(),
+                    &dtx::call(LAST_CALL, SCREEN, true, true),
+                )
+                .await;
+                let ack = peer.receive(&[LAST_CALL]).await;
+                assert!(ack.answers(LAST_CALL));
+                tokio::time::sleep(Duration::from_millis(492)).await;
+                &reply[..]
+            }
+            2 => {
+                flags.rst = true;
+                &[][..]
+            }
+            _ => &reply[..],
+        };
+        peer.send(flags, data).await;
+        let tree = reading.await.unwrap();
+        let elapsed = [1609, 1992, 1500, 1500][i % 4];
+        assert_eq!(began.elapsed(), Duration::from_millis(elapsed));
+        assert_eq!(tree.elements[0].identifier.as_ref(), Some(&name));
+        if !tree.has_ended {
+            unconfirmed.push(i);
+        }
+        assert!(!turns.are_stuck());
+    }
+    assert!(unconfirmed.is_empty(), "{unconfirmed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reset_mid_reply_or_a_lost_tunnel_is_not_a_service_fin() {
+    for lost in [false, true] {
+        let (host, mut wire) = duplex(1 << 16);
+        let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+        let turns = Turns::default();
+        let reading = Service::default().read(&adapter, PORT, &turns, true);
+        let mut peer = Peer::accept(&mut wire).await;
+        let reply = peer.screen("partial").await;
+        peer.send(TcpFlags::default(), &reply[..40]).await;
+        if lost {
+            drop(wire);
+        } else {
+            peer.send(
+                TcpFlags {
+                    rst: true,
+                    ..Default::default()
+                },
+                &[],
+            )
+            .await;
+        }
+        assert!(!reading.await.unwrap().has_ended);
+        assert_eq!(turns.are_stuck(), lost);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_ax_service_is_isolated_until_a_fresh_read_succeeds() {
+    let (host, mut wire) = duplex(1 << 16);
+    let adapter = Adapter::new(Box::new(host), HERE.into(), THERE.into()).to_async_handle();
+    let turns = Turns::default();
+    let service = Service::default();
+    let read = || service.read(&adapter, PORT, &turns, true);
+    let first = read();
+    let mut peer = Peer::accept(&mut wire).await;
+    let reply = peer.screen("old").await;
+    peer.send(TcpFlags::default(), &reply[..40]).await;
+    let began = Instant::now();
+    assert!(!first.await.unwrap().has_ended);
+    assert_eq!(began.elapsed(), END);
+
+    let second = read();
+    let mut peer = Peer::accept(&mut wire).await;
+    peer.receive(&[1, 2]).await;
+    peer.receive(&[LAST_CALL]).await;
+    assert_eq!(second.await.unwrap_err(), Unread::CleanupUnconfirmed);
+    assert!(!turns.are_stuck());
+
+    let third = read();
+    let mut peer = Peer::accept(&mut wire).await;
+    let reply = peer.screen("new").await;
+    peer.send(TcpFlags::default(), &reply).await;
+    let tree = third.await.unwrap();
+    assert!(tree.has_ended);
+    assert_eq!(tree.elements[0].identifier.as_deref(), Some("new"));
+}

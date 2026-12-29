@@ -1722,14 +1722,14 @@ async fn element_timings_distinguish_a_missing_reply_without_logging_its_content
         assert!(!calls.contains("private content") && !calls.contains(APP));
     }
     phone.at().no_tree = None;
+    phone.at().tree_time = Duration::from_millis(1609);
     phone.at().tree.as_mut().unwrap().has_ended = false;
     let answer = ask(&mut session, READ).await;
-    assert!(
-        answer
-            .calls
-            .iter()
-            .any(|call| call.call == "element stop unconfirmed")
-    );
+    let call = |name| answer.calls.iter().find(|c| c.call == name).unwrap();
+    let read = call("read elements");
+    let note = call("element stop unconfirmed");
+    assert_eq!(read.ms, 1609);
+    assert_eq!((note.at_ms, note.ms), (read.at_ms + read.ms, 0));
 }
 
 #[tokio::test(start_paused = true)]

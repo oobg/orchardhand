@@ -158,7 +158,14 @@ The host returns as soon as the complete stop reply arrives. Silence leaves clea
 
 After a successful reading and confirmed cleanup, the host can open one fresh connection per tunnel in the background and keep it for up to 30 seconds. This sends no start and collects no screen. Any data or closure before use disqualifies the idle socket. This optimization has only been tested with a pretend iPhone.
 
-After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived. The host checks each complete stop reply header before waiting for the body. A zero fragment count, an invalid sequence, an impossible length or an explicit refusal fails that check even if EOF follows immediately. If the peer closes the write side while the host acknowledges a notification, a complete stop reply may still follow on the read side. The host keeps the original deadline. A partial reply followed by a reset or a failed notification write alone cannot confirm cleanup.
+After sending stop, EOF on a live tunnel ends the service session even if only part of the reply arrived.
+The tunnel adapter reports a TCP FIN as `BrokenPipe` on the read after the last bytes. This counts as EOF only
+with a successful tunnel check. A reset in the middle of a reply remains ambiguous. The host checks the fragment
+and payload headers as bytes arrive. A zero fragment count, invalid sequence, impossible length or refusal fails
+the check even if the service closes before the rest of the reply arrives.
+
+If the peer closes the write side while the host acknowledges a notification, a complete stop reply may still
+follow on the read side. The host keeps the original deadline. A failed notification write alone cannot confirm cleanup.
 
 Without a complete stop reply the host requests socket shutdown, waits at most 100 ms for that shutdown and drops the socket and inbox before releasing the reading lock. Local shutdown alone cannot confirm the stop. The host checks the tunnel separately. An unconfirmed reading cannot authorize input, trigger a retry or open a standby socket. The next authorized request opens a fresh service socket even on the same tunnel. A failed tunnel check also lets the worker request a new tunnel. A failed warm reading can try once on a fresh connection after a confirmed stop or a service close on a live tunnel. No input is repeated. Cancellation still runs the stop exchange.
 

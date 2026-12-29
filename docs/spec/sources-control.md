@@ -355,6 +355,12 @@ Made from the [reading protocol](screen-reading-protocol.md) and the [format](sc
 - The value of a password field (trait bit 24) and of elements of an unknown type is hidden. Bit 24 was only confirmed on web pages.
 - Calculator, Settings and Safari were read on an iPhone 13 Pro Max (iOS 27.2.1). It took 1.0 to 1.5 seconds until the identifiers were there, and the end was confirmed every time.
 
+In a later iOS 27 run over Tailscale, 5 of 20 commands reported an unconfirmed stop. The timing line alone cannot
+identify the transport error. A [simulated TCP peer](../../src/control/iphone/tree/transport.rs) sent a partial
+stop reply followed by FIN on 5 of 20 readings over one tunnel. With the same adapter as the phone connection,
+all five used to fail. All 20 now complete. Separate simulations still reject a reset during a reply, a lost
+tunnel and a silent service. These are simulated results pending a repeat on the phone.
+
 ### How often it asks the phone
 
 A direct `app in front` check asks for the running processes and the lock state in parallel. The process service sends the whole list. Ordinary checks validate the whole reply but copy only foreground entries. Other questions on the same connection can queue behind a list. There is no fixed one-second pause.

@@ -215,12 +215,16 @@ async fn stop<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             _ if writer_closed && inbox.pending_reply(LAST_CALL) => return End::Unknown,
-            // The phone can close the AX socket partway through its stop
-            // reply. The service checks the tunnel before allowing a new
-            // socket. A reset during a reply is still ambiguous.
             Ok(None) => return End::HungUp,
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return End::HungUp,
-            Err(_) if inbox.pending_reply(LAST_CALL) => return End::Unknown,
+            Err(e) if inbox.pending_reply(LAST_CALL) => {
+                // On FIN the TCP adapter delivers the last bytes and then
+                // reports BrokenPipe on read. As for EOF, the service must
+                // still check the tunnel. A reset mid-reply is ambiguous.
+                return match e.kind() {
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe => End::HungUp,
+                    _ => End::Unknown,
+                };
+            }
             Err(e) => return hung_up(e),
         }
     }
@@ -718,3 +722,6 @@ mod tests {
 
 #[cfg(test)]
 mod stop_reply;
+
+#[cfg(test)]
+mod transport;

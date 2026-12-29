@@ -1785,10 +1785,10 @@ mod tests {
 
     use super::*;
 
-    const HERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
-    const THERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
+    pub(super) const HERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+    pub(super) const THERE: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
 
-    async fn packet(tunnel: &mut (impl AsyncRead + Unpin)) -> TcpPacket {
+    pub(super) async fn packet(tunnel: &mut (impl AsyncRead + Unpin)) -> TcpPacket {
         let mut packet = vec![0; 40];
         tunnel.read_exact(&mut packet).await.unwrap();
         let length = u16::from_be_bytes([packet[4], packet[5]]);

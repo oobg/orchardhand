@@ -156,6 +156,11 @@ async fn only_complete_replies_confirm_a_stop() {
     let mut unexpected = vec![];
     for (name, bytes) in [
         ("refusal before EOF", altered(&whole, 32, 4)),
+        ("partial refusal", altered(&whole[..36], 32, 4)),
+        ("partial invocation", altered(&whole[..40], 32, 2)),
+        ("partial argument overflow", altered(&whole[..40], 36, 1)),
+        ("partial payload overflow", altered(&whole[..44], 40, 1)),
+        ("fragmented refusal", altered(&split[..72], 64, 4)),
         ("invocation", altered(&whole, 32, 2)),
         ("unknown kind", altered(&whole, 32, 99)),
         ("last only", two.to_vec()),
@@ -315,7 +320,7 @@ async fn a_reply_on_another_channel_cannot_confirm_this_call() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
+async fn both_forms_of_eof_but_not_a_reset_can_end_a_partial_reply() {
     struct Failure(io::ErrorKind);
     impl tokio::io::AsyncRead for Failure {
         fn poll_read(
@@ -331,7 +336,7 @@ async fn only_eof_can_end_a_partial_reply_without_an_acknowledgement() {
     for (kind, on_empty, on_partial) in [
         (io::ErrorKind::UnexpectedEof, End::HungUp, End::HungUp),
         (io::ErrorKind::ConnectionReset, End::HungUp, End::Unknown),
-        (io::ErrorKind::BrokenPipe, End::HungUp, End::Unknown),
+        (io::ErrorKind::BrokenPipe, End::HungUp, End::HungUp),
         (io::ErrorKind::Other, End::Unknown, End::Unknown),
         (io::ErrorKind::TimedOut, End::Unknown, End::Unknown),
     ] {

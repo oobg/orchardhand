@@ -68,7 +68,7 @@ impl Received {
     /// Acknowledgement or a return value. An invocation or unknown payload
     /// type cannot confirm that a screen reading stopped.
     pub(super) fn is_return(&self) -> bool {
-        matches!(self.kind, 0 | 3)
+        is_return_kind(self.kind)
     }
 
     pub fn answers(&self, id: u32) -> bool {
@@ -92,6 +92,27 @@ struct Pieces {
     count: u32,
     next: Option<u32>,
     length: usize,
+}
+
+fn is_return_kind(kind: u32) -> bool {
+    matches!(kind, 0 | 3)
+}
+
+/// A FIN can truncate a reply. Never let it hide a refusal or an impossible
+/// length already visible in the payload header, even across DTX fragments.
+fn check_reply_prefix(prior: Option<&Pieces>, length: usize, data: &[u8]) -> io::Result<()> {
+    let (before, length) = prior.map_or((&[][..], length), |p| (&p.data[..], p.length));
+    let prefix: Vec<_> = before.iter().chain(data).take(12).copied().collect();
+    let remaining = length
+        .checked_sub(16)
+        .ok_or_else(|| broken("short reply"))?;
+    if u32_at(&prefix, 0).is_some_and(|kind| !is_return_kind(kind))
+        || u32_at(&prefix, 4).is_some_and(|args| args as usize > remaining)
+        || u32_at(&prefix, 8).is_some_and(|total| total as usize != remaining)
+    {
+        return Err(broken("invalid reply payload"));
+    }
+    Ok(())
 }
 
 /// Collects bytes until a message is whole.
@@ -182,6 +203,10 @@ impl Inbox {
         // The first of several pieces is only a header, for the length of all.
         let is_announcement = pieces > 1 && piece == 0;
         let end = HEADER + if is_announcement { 0 } else { length };
+        if checked && !is_announcement && (piece + 1 < pieces || self.bytes.len() < end) {
+            let data = &self.bytes[HEADER..end.min(self.bytes.len())];
+            check_reply_prefix(self.pieces.get(&key), length, data)?;
+        }
         if self.bytes.len() < end {
             return Ok(None);
         }
