@@ -193,6 +193,12 @@ pub enum Request {
         row: Row,
         show: bool,
     },
+    /// An optional launch followed by names on one screen.
+    Taps {
+        steps: Vec<Move>,
+        show: bool,
+        read: bool,
+    },
     /// Several steps without coming back in between.
     Batch {
         steps: Vec<Move>,

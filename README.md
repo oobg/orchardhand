@@ -20,7 +20,9 @@ Use a macOS, Windows or Linux host and an iPhone running iOS 27 or later. The iP
 Connect both to [Tailscale](https://tailscale.com) and join the same Wi-Fi for pairing.
 A free Apple ID is enough. The standard setup needs no orchardhand app on the iPhone.
 
-Install [the build prerequisites](docs/start/install.md#what-you-need), including Rust 1.89 or later, Perl and a C compiler.
+If a stable release is available, [install without building](docs/start/install.md#install-without-building).
+To build from source, install [the build prerequisites](docs/start/install.md#what-you-need),
+including Rust 1.89 or later, Perl and a C compiler.
 
 ```sh
 git clone https://github.com/oobg/orchardhand

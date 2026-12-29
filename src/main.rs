@@ -618,7 +618,7 @@ async fn run(target: Target, command: Command) -> Result<()> {
                 let fake = Fake::default();
                 return serve::run(options(Some(Arc::new(fake.clone())))?, |_| fake).await;
             }
-            let iphone = target.to_serve()?;
+            let iphone = target.to_serve()?.for_connection()?;
             return serve::begin::with_iphone(options(None)?, iphone).await;
         }
         _ => {}
@@ -710,6 +710,7 @@ async fn find_status(
     try_seven: bool,
 ) -> Result<Status> {
     if let Some(address) = target.over_network()? {
+        let address = address.for_connection()?;
         let mut found = status_of(address.clone(), dir, tell).await?.with_stops();
         if read && found.connected && found.reason.is_none() {
             found.checks = Some(

@@ -2596,6 +2596,38 @@ async fn a_capital_after_a_change_of_keyboard_locks_no_capitals() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn shift_waits_from_caps_lock_release_even_across_a_quick_field_check() {
+    for (text, before, delay) in [
+        ("Hello 안녕 ok", Layout::Korean, 20),
+        // The check ends at a space or after six keys. The next Shift is
+        // in a new sequence, but the same keyboard is still connected.
+        ("안녕 a Hello ok", Layout::Korean, 0),
+        ("안녕 abcdefGit ok", Layout::Korean, 0),
+        ("hi 가 까 ok", Layout::English, 0),
+    ] {
+        let (phone, control, seen) = on_a_page(Page::default(), before).await;
+        at(&phone).caps_late = Duration::from_millis(delay);
+        at(&phone).read_delay = Duration::ZERO;
+        at(&phone).front_delay = Duration::ZERO;
+        let report = control.type_text(vouched(text, before, seen)).await;
+        assert_eq!(written(&phone), text);
+        assert_eq!((report.outcome, report.reason), (Outcome::Sent, None));
+        assert_eq!(report.typed.unwrap().verdict, Verdict::Exact);
+        assert!(held_keys(&phone).is_empty());
+        let p = at(&phone);
+        assert!(!p.caps_locked);
+        let mut events = p.events.iter().zip(&p.times);
+        let (_, up) = events
+            .find(|(e, _)| **e == Event::Key(CAPS_LOCK, false))
+            .unwrap();
+        let (_, shift) = events
+            .find(|(e, _)| **e == Event::Key(keys::LEFT_SHIFT, true))
+            .unwrap();
+        assert!(*shift - *up >= Limits::default().caps_to_shift, "{text}");
+    }
+}
+
 fn backspaces(phone: &Shared) -> usize {
     let deleted = Event::Key(keys::Stroke::BACKSPACE.key, true);
     at(phone).events.iter().filter(|e| **e == deleted).count()
@@ -2840,6 +2872,7 @@ async fn deleting_stops_at_once_when_the_cursor_is_somewhere_else() {
 #[tokio::test(start_paused = true)]
 async fn where_caps_lock_locks_the_capitals_the_text_is_right_and_they_are_unlocked() {
     for (start, text) in [
+        (Layout::Korean, "Hello 안녕 ok"),
         (Layout::Korean, "가나 abc 다"),
         (Layout::English, "abc 가나 de"),
     ] {
@@ -12257,6 +12290,44 @@ async fn another_text_in_the_field_ends_the_batch_and_nothing_is_deleted() {
     assert_eq!(stopped.report.reason, Some(Reason::WordsChanged(vec![1])));
     assert_eq!((&*written(&phone), backspaces(&phone)), ("가너", 0));
     assert_eq!(at(&phone).front, Front::App(APP.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_can_finish_a_shifted_letter_after_checking_six_keys() {
+    // After checking "abcdef", 100 or 90 ms remain. Releasing g takes
+    // 15 ms of the 60 ms before Shift, then H needs another 35 ms.
+    let text = "abcdefgH";
+    for (read_ms, fits) in [(3255, true), (3265, false)] {
+        let (phone, control, seen) = on_a_page(Page::default(), Layout::Korean).await;
+        at(&phone).front_delay = Duration::ZERO;
+        at(&phone).read_delay = Duration::ZERO;
+        at(&phone).slow_read = Some(SlowRead {
+            number: 1,
+            quick: true,
+            elapsed: Duration::from_millis(read_ms),
+            no_data: false,
+        });
+        let batch = Batch {
+            seen: Some(seen),
+            time: Some(Duration::from_secs(4)),
+            show: false,
+            ..steps([enter(text, Field::Vouched(Layout::Korean))])
+        };
+        let report = control.batch(batch).await;
+        if fits {
+            assert_eq!(report.stopped, None);
+            assert_eq!(written(&phone), text);
+            assert_eq!(
+                report.done[0].typed.as_ref().unwrap().verdict,
+                Verdict::Exact
+            );
+        } else {
+            assert_eq!(stop(&report).2, Reason::TooLittleTime);
+            assert_eq!(written(&phone), "abcdef");
+        }
+        assert!(held_keys(&phone).is_empty());
+        assert!(!at(&phone).caps_locked);
+    }
 }
 
 #[tokio::test(start_paused = true)]

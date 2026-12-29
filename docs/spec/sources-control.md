@@ -399,26 +399,51 @@ The paired comparison starts 350 ms after the previous lift. Additional repeats 
 
 ### Opening an app and tapping its buttons
 
-`ohand taps` uses the existing batch protocol. The command sends an optional open, then one named tap per argument.
+`ohand taps` sends a distinct one-screen request with an optional open and one name per argument.
+An ordinary `ohand run` can still select each button on a different screen.
 A launch starts the foreground listener while confirmation is pending. Its answer can supply the opening check of
 one quick scan for up to 1.5 seconds. A fresh closing check still applies unless an uninterrupted, reconciled listener
 covers the dump. A first process list that arrives during a dump can qualify only if a heartbeat preceded the data,
 there was no earlier publication or gap, the generation stayed unchanged and the same app is in front.
 
-A batch retains the touch service between consecutive monitored taps. A listener that becomes ready during the
-first scan guards the sequence from the first down. Each down still checks permission, exclusions,
-the screen generation and the expected app. Each named batch tap checks the interface direction. A tap on an
-ordinary button can reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
-pad with unambiguous names. Video movement cannot distinguish a display update from a moved key.
-It requires a new tree for the next selection. A preset rechecks the remaining positions before continuing.
-If the stream has no frame times, it checks every key against a fresh tree. A gap, owner touch event,
-handover or app or lock event invalidates the proof. A listener check after lift confirms delivery only.
-It cannot authorize a down.
-A Calculator preset asks for the direction once after arming for a row. It compares the direction on every
-new keypad reading, including the final position check. A turn without a redraw can go undetected until that
-last check, when it makes the result uncertain. A successful `--read` asks for a fresh tree with identifiers.
+The worker selects every button and checks overlap and orientation before the first down. A missing name,
+a target needing its own reading or a point in the top 8% prevents all the taps. Each down still checks
+permission, exclusions and the expected app. A listener that becomes ready during the first scan guards
+the sequence from the first down. A reported touch, lock, app or layout change, a gap or a handover
+invalidates the selection. A listener check after lift confirms delivery only.
 
-The following paired simulations used the same fake phone before and after the change. The monitor test starts
+Video movement cannot distinguish a changing number or a key highlight from a moved key. Neither the
+one-screen command nor the Calculator preset inspects frames or reads keys between taps. Both ask for the
+direction once after arming. Between presses the worker checks the local listener log, even before the first
+process list arrives. A layout event stops the row without another direction or accessibility query.
+An unreported half turn can send the remaining presses to the old positions. The preset compares direction
+and key positions at the end and reports an uncertain result if they differ. A turn and return can be missed.
+
+For `taps --read` the next request gets one fresh identifier scan. A continuous listener supplies the
+opening app check.
+A direct question closes the scan under protection rules. If the result changes during the scan or cleanup
+is unconfirmed, the worker refuses the result without starting another scan.
+
+The result must also have the AX app name from the screen that supplied the points. A process-local hash
+allows this comparison without keeping the name. A different root vetoes the reading even if both app
+checks agree. While the listener awaits its first process list, its event log can already disprove continuity.
+The worker checks that log from before the last down through the result scan, including a visit to another
+app and back. A layout event invalidates fixed points. An ordinary `run` can select the next name again on
+the new layout, but still stops on app changes.
+
+The iOS 27 trace for ten taps contained one initial scan and two before each of the next nine taps.
+The previous batch selected each name separately. A changed or undated video invalidated the previous
+selection, and a scan without evidence of stillness could require another scan before contact. Those 19
+scans took 31,026 ms. The separate identifier request used the ordinary comparison path. Two scans
+and three foreground checks took 7,856 ms including overhead.
+
+In the paused-clock test `changing_digits_and_highlights_do_not_interrupt_the_row`, the display changes
+at each lift. One 1,662 ms scan supplies all ten positions. The first down to last lift takes 860 ms,
+with 50 ms of contact and 40 ms between contacts. Delivery brings that to 910 ms. The final reading takes
+3,609 ms including one 2,359 ms identifier scan and one 1,000 ms foreground question. These are simulated
+times. The new path still needs measurement on the phone.
+
+The earlier paired simulations below used the same fake phone before and after listener reuse. The monitor test starts
 with a delivered 150 ms screen and excludes that first screen from the input time. The phone takes 1,000 ms for a
 process list, 50 ms for a monitor reply and 50 ms for contact. Arming and orientation add no simulated delay.
 The capture test assigns 3,156 ms to each picture. The open lookup test runs the CLI against a fake service with
@@ -442,8 +467,9 @@ can require more scans and foreground questions. Inspect the final display befor
 
 ### Checking a turn
 
-The implementation uses the interface orientation reported by SpringBoardServices. No push notification has been
-verified. While video is already open, a newly settled scene can trigger a direction check between foreground
+The implementation uses the interface orientation reported by SpringBoardServices. A layout notification
+can invalidate a row but does not supply a direction. No dedicated rotation notification has been verified.
+While video is already open, a newly settled scene can trigger a direction check between foreground
 queries. A new request can interrupt that check. It supplies a hint to the owner and the usual filtered events.
 A still picture checks the direction before and after capture. Touch preparation checks it again before input.
 Even without a picture, a batch keeps the direction from its first name check. A slider keeps the same direction

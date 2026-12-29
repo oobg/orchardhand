@@ -431,8 +431,8 @@ impl Session {
                     | Request::GuideFocus { .. }
             );
         let leaving = leaves.then(|| self.guiding.leaving());
-        // Keep the largest request path off the caller's stack, including
-        // when a Windows client chains several readings and inputs.
+        // The command can hold a batch and its result reading. Keep that
+        // future out of the caller's stack, including on Windows.
         let mut answer = match Box::pin(self.work(request, say, &mut timer)).await {
             Ok(answer) => answer,
             Err(why) => Answer::refused(request, why),
@@ -538,14 +538,20 @@ impl Session {
                 self.open(app, Some(url.as_str()), *show, timer).await
             }
             Request::Batch {
-                steps,
-                capture,
-                show,
-                read,
-            } => {
-                let mut answer = self.batch(steps, capture.as_deref(), *show, timer).await?;
+                steps, show, read, ..
+            }
+            | Request::Taps { steps, show, read } => {
+                let (capture, sequence) = match request {
+                    Request::Batch { capture, .. } => (capture.as_deref(), false),
+                    _ => (None, true),
+                };
+                let mut answer = self.batch(steps, capture, *show, sequence, timer).await?;
                 if *read && answer.outcome == Ending::Sent && answer.reason.is_none() {
-                    tell_after(&mut answer, self.tree(true, false, timer).await);
+                    let how = Read {
+                        is_result: sequence,
+                        ..Read::default()
+                    };
+                    tell_after(&mut answer, self.read_tree(how, timer).await);
                 }
                 Ok(answer)
             }
@@ -1394,15 +1400,22 @@ impl Session {
         is_part: bool,
         timer: &mut Timer,
     ) -> Result<(Front, Tree), Why> {
+        let how = Read {
+            quick: !ids,
+            is_part,
+            ..Read::default()
+        };
+        self.read_tree(how, timer).await
+    }
+
+    async fn read_tree(&mut self, how: Read, timer: &mut Timer) -> Result<(Front, Tree), Why> {
         self.recheck_switcher(timer).await;
         // The reading itself makes sure of the app in front, but knows no app switcher.
         self.allowed(&Front::Home)?;
         let how = Read {
             keep_out: self.still_permitted()?.protected(),
-            quick: !ids,
             reader: READER.into(),
-            is_part,
-            ..Read::default()
+            ..how
         };
         let control = self.control.clone();
         let asked = self.switcher.asks();
@@ -1998,7 +2011,9 @@ impl Session {
     async fn go(&mut self, to: Go, show: bool, timer: &mut Timer) -> Result<Answer, Why> {
         if to == Go::Back {
             // It is known which app is next, but not whether it is protected.
-            return self.batch(&[Move::Go { to }], None, show, timer).await;
+            return self
+                .batch(&[Move::Go { to }], None, show, false, timer)
+                .await;
         }
         self.switcher.watch.home_rested().await;
         let control = self.asking();
@@ -2417,7 +2432,11 @@ impl Session {
             if problems.contains_key(i) {
                 continue;
             }
-            let unclear = ready.whys.get(*i).and_then(Option::as_ref);
+            let unclear = ready
+                .whys
+                .get(*i)
+                .and_then(Option::as_ref)
+                .and_then(WhyNot::take);
             let why = match self.unclear(unclear, Some(reason)).await {
                 Some(unclear) => unclear?.0,
                 None => Why::from(reason),
@@ -2454,11 +2473,11 @@ impl Session {
     /// screen, so it only comes back while the rules hold.
     async fn unclear(
         &self,
-        why: Option<&WhyNot>,
+        why: Option<Unclear>,
         reason: Option<&Reason>,
     ) -> Option<Result<(Why, Vec<Choice>), Why>> {
         let is_unclear = matches!(reason, Some(Reason::NotPicked(_)));
-        let unclear = why?.take().filter(|_| is_unclear)?;
+        let unclear = why.filter(|_| is_unclear)?;
         let may_say = match self.still_permitted() {
             Ok(_) => self.front().await.map(|_| ()),
             Err(why) => Err(why),
@@ -2481,6 +2500,7 @@ impl Session {
         moves: &[Move],
         capture: Option<&str>,
         show: bool,
+        sequence: bool,
         timer: &mut Timer,
     ) -> Result<Answer, Why> {
         // Before the first step goes out.
@@ -2501,12 +2521,25 @@ impl Session {
         let before = self.under_switcher().await;
         let control = self.asking();
         self.seen = None;
-        let (mut report, mut stopped) = timer
-            .time("input", self.watched(control.batch(batch)))
-            .await;
+        let send = async {
+            if sequence {
+                control.tap_sequence(batch).await
+            } else {
+                control.batch(batch).await
+            }
+        };
+        let (mut report, mut stopped) = timer.time("input", self.watched(send)).await;
         let mut choices = Vec::new();
         if let (Some(at), None) = (&report.stopped, &stopped) {
-            let why = whys.get(at.step).and_then(Option::as_ref);
+            // The first unsent step can be earlier than the missing name
+            // when all the names were checked before the first contact.
+            let why = if sequence {
+                whys.iter().flatten().find_map(WhyNot::take)
+            } else {
+                whys.get(at.step)
+                    .and_then(Option::as_ref)
+                    .and_then(WhyNot::take)
+            };
             match self.unclear(why, at.report.reason.as_ref()).await {
                 None => {}
                 Some(Err(why)) => stopped = Some(why),

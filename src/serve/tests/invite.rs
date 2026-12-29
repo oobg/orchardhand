@@ -482,6 +482,10 @@ async fn start_own() -> Server {
 
 /// An agent that trusts this certificate and nothing else.
 fn trusting(pem: Option<&str>, address: SocketAddr) -> reqwest::Client {
+    agent(pem, address).build().unwrap()
+}
+
+fn agent(pem: Option<&str>, address: SocketAddr) -> reqwest::ClientBuilder {
     let mut client = reqwest::Client::builder()
         .no_proxy()
         .tls_built_in_root_certs(false)
@@ -490,7 +494,55 @@ fn trusting(pem: Option<&str>, address: SocketAddr) -> reqwest::Client {
         client =
             client.add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap());
     }
-    client.build().unwrap()
+    client
+}
+
+/// The same invitation works behind CONNECT. A client without the private
+/// certificate cannot send its code, so the invitation is still good afterwards.
+#[tokio::test]
+async fn behind_an_http_proxy_the_agent_still_needs_the_certificate() {
+    let server = start_own().await;
+    let _serving = serving(&server, Trust::Own);
+    let code = code(&server, Rights::ALL);
+    let pem = certificate::public(&server.store).unwrap().pem;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let address = server.address;
+    let tunnel = async || {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            assert!(header.len() < 8192);
+            header.push(client.read_u8().await.unwrap());
+        }
+        let header = String::from_utf8(header).unwrap();
+        assert!(header.starts_with(&format!("CONNECT {address} HTTP/1.1\r\n")));
+        assert!(!header.contains(&code) && !header.to_ascii_lowercase().contains("authorization"));
+        let mut host = TcpStream::connect(address).await.unwrap();
+        client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut host).await;
+    };
+    let login = async |trust| {
+        let client = agent(trust, address)
+            .proxy(reqwest::Proxy::https(&proxy).unwrap())
+            .build()
+            .unwrap();
+        let reply = client
+            .post(server.url("/token"))
+            .form(&with_code(&code))
+            .send()
+            .await?;
+        Ok::<_, reqwest::Error>(reply.status())
+    };
+    let run = async {
+        let ((), refused) = tokio::join!(tunnel(), login(None));
+        assert!(refused.unwrap_err().is_connect());
+        let ((), accepted) = tokio::join!(tunnel(), login(Some(&pem)));
+        assert_eq!(accepted.unwrap(), 200);
+    };
+    timeout(Duration::from_secs(10), run).await.unwrap();
+    server.stop.cancel();
+    server.done.await.unwrap();
 }
 
 #[tokio::test]

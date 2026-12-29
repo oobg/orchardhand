@@ -176,21 +176,25 @@ impl<C: Connect> Worker<C> {
         self.touched = false;
         self.tracks.current = i;
         self.track = self.tracks.steps.get(i).cloned().flatten();
-        if let Some(gate) = batch.gate.clone() {
+        // A named row passed its first gate before reading the screen.
+        if let Some(gate) = batch.gate.clone()
+            && (run.points.is_empty() || i != run.at)
+        {
             self.pass(gate.as_ref(), i, &mut batch.steps[i], run)
                 .await?;
         }
         self.go_on()?;
-        let Step::Tap {
-            target: Target::Point(point),
-            ..
-        } = batch.steps[i]
-        else {
-            return Err(Reason::Invalid("not a tap on a point".into()));
+        let point = match batch.steps[i] {
+            Step::Tap {
+                target: Target::Point(point),
+                ..
+            } => point,
+            Step::TapRead { .. } => *run.points.get(i - run.at).ok_or(Reason::Moved)?,
+            _ => return Err(Reason::Invalid("not a tap on a point".into())),
         };
         let watch = match (watch, run.ground) {
             (Some(watch), _) => {
-                self.nothing_on_top(run, before.as_ref()).await?;
+                self.nothing_on_top(run, before.as_ref(), false).await?;
                 self.keep_watch(batch, watch, end - i, report).await?;
                 let certain_from = self.last_up.map(|up| up + APP_KNOWN);
                 if certain_from.is_some_and(|from| watch.known < from) {
@@ -203,7 +207,7 @@ impl<C: Connect> Worker<C> {
             }
             (watch, Some(ground)) => {
                 // Everything was made ready with the reading.
-                self.nothing_on_top(run, None).await?;
+                self.nothing_on_top(run, None, true).await?;
                 watch.insert(Watch {
                     expect: run.expect()?,
                     question: None,
@@ -234,19 +238,20 @@ impl<C: Connect> Worker<C> {
                 })
             }
         };
-        if run.ground.is_some() {
-            self.recheck_row(&watch.expect).await?;
-            // The Calculator layout covers the whole row. The first down
-            // checks the direction after arming. Every new scan checks it too.
-            if i > 0 && self.row_layout.is_some() {
-                self.prepared_direction = self.direction;
-            }
+        // A fixed row checks its direction once after arming. The listener
+        // can veto each subsequent down without another round trip.
+        if run.ground.is_some() && i > run.at {
+            self.prepared_direction = self.direction;
         }
         self.go_on()?;
         if let Some(track) = &self.track {
             track.begin(Some(&watch.expect), Some(point));
         }
-        let watched = self.watch(before.as_ref());
+        let watched = if run.ground.is_some() {
+            self.note_down()
+        } else {
+            self.watch(before.as_ref())
+        };
         if let Err(reason) = self
             .send_tap(&watch.expect, TapPoint::Direct(point), self.limits.tap_hold)
             .await
@@ -277,21 +282,34 @@ impl<C: Connect> Worker<C> {
     }
 
     /// Nothing covers the app, as far as the phone can tell.
-    async fn nothing_on_top(&mut self, run: &Run, before: Option<&Screen>) -> Result<(), Reason> {
+    async fn nothing_on_top(
+        &mut self,
+        run: &Run,
+        before: Option<&Screen>,
+        first: bool,
+    ) -> Result<(), Reason> {
         let Some(ground) = run.ground else {
             return self.uncovered(before);
         };
         if ground.read.elapsed() > self.limits.seen {
             return Err(Reason::TooSlow);
         }
-        if self.prepared_view.is_some() {
-            self.check_prepared_view()?;
-            self.basis = Some(Basis::Tree);
-            return Ok(());
+        self.check_prepared_view()?;
+        // A layout event can precede the listener's first process list.
+        // Stop before waiting for delivery. check_down checks again at dispatch.
+        if let Some(events) = &mut self.pending_tap {
+            let revision = self.device.as_ref().and_then(Device::front_revision);
+            events.update(revision.as_ref())?;
         }
-        // Most phones do not support this, and then it takes no time.
-        let screen = self.read_screen().await;
-        if screen.is_ok_and(|screen| screen.covered == Some(true)) {
+        // Legacy cover detection is a preflight only. Keep monitoring the
+        // app and the listener generation right through every down.
+        if first
+            && self.prepared_view.is_none()
+            && self
+                .read_screen()
+                .await
+                .is_ok_and(|screen| screen.covered == Some(true))
+        {
             return Err(Reason::CoveredBySystem);
         }
         self.basis = Some(Basis::Tree);

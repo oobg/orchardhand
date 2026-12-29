@@ -25,7 +25,7 @@ pub struct Found {
     /// `saved` for the one from `ohand use`, or the end of the identifier.
     pub iphone: String,
     pub over: String,
-    /// Every connection to it goes through this proxy.
+    /// The proxy explicitly chosen for this iPhone, if any.
     pub proxy: Option<String>,
     /// The proxy is on another computer, which the user said to trust.
     #[serde(default)]
@@ -58,6 +58,8 @@ impl Found {
     }
 
     pub fn through(self, proxy: Option<LocalProxy>) -> Self {
+        // Report only a proxy the owner chose for this iPhone.
+        let proxy = proxy.filter(|p| !p.is_automatic());
         Self {
             proxy: proxy.map(|p| p.to_string()),
             proxy_trusted: proxy.is_some_and(LocalProxy::is_trusted),
@@ -196,6 +198,18 @@ mod tests {
     fn identifiers_are_never_shown_whole() {
         assert_eq!(masked("00000000-0000000000001A2B"), "****1A2B");
         assert_eq!(masked("short"), "****");
+    }
+
+    #[test]
+    fn only_a_proxy_chosen_for_the_iphone_is_shown() {
+        let automatic = serde_json::from_str(r#"{"automatic":"http://127.0.0.1:1055"}"#).unwrap();
+        let found = Found::new("saved", "tailscale").through(Some(automatic));
+        assert_eq!(found, Found::new("saved", "tailscale"));
+
+        let address = "http://198.18.0.1:1055";
+        let found = found.through(Some(LocalProxy::trusted(address).unwrap()));
+        assert_eq!(found.proxy.as_deref(), Some(address));
+        assert!(found.proxy_trusted);
     }
 
     #[test]

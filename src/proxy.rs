@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use ipnet::Ipv4Net;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -35,7 +36,14 @@ const FORM: &str = "give an IP address and a port, e.g. 127.0.0.1:1055 for SOCKS
 pub struct LocalProxy {
     address: SocketAddr,
     http: bool,
-    trusted: bool,
+    source: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Local,
+    Trusted,
+    Environment,
 }
 
 impl LocalProxy {
@@ -44,7 +52,7 @@ impl LocalProxy {
         Self {
             address,
             http: false,
-            trusted: false,
+            source: Source::Local,
         }
         .checked()
     }
@@ -62,7 +70,7 @@ impl LocalProxy {
     /// runs it sees when and how much is sent, and can end the connection.
     pub fn trusted(text: &str) -> Result<Self> {
         Self {
-            trusted: true,
+            source: Source::Trusted,
             ..Self::read(text)?
         }
         .checked()
@@ -70,7 +78,21 @@ impl LocalProxy {
 
     /// Whether the user had to say that they trust it.
     pub fn is_trusted(self) -> bool {
-        self.trusted
+        self.source == Source::Trusted
+    }
+
+    pub(crate) fn is_automatic(self) -> bool {
+        self.source == Source::Environment
+    }
+
+    /// Only for a tailnet destination without a direct route. Nothing from the
+    /// environment is a reason to trust a proxy on another computer.
+    pub(crate) fn from_env(host: Ipv4Addr, port: u16) -> Result<Option<Self>> {
+        // In CGI, a request header can set HTTP_PROXY.
+        if std::env::var_os("REQUEST_METHOD").is_some() {
+            return Ok(None);
+        }
+        environment(host, port, variable)
     }
 
     /// Names are not looked up, so nothing can point them elsewhere.
@@ -80,13 +102,13 @@ impl LocalProxy {
         Ok(Self {
             address: address.parse().map_err(|_| Error::Invalid(FORM.into()))?,
             http: http.is_some(),
-            trusted: false,
+            source: Source::Local,
         })
     }
 
     fn checked(self) -> Result<Self> {
         let ip = self.address.ip();
-        if ip.is_loopback() || self.trusted && is_private(ip) {
+        if ip.is_loopback() || self.is_trusted() && is_private(ip) {
             Ok(self)
         } else if is_private(ip) {
             Err(Error::Invalid(
@@ -105,12 +127,23 @@ impl LocalProxy {
 
     pub(crate) async fn connect(self, host: IpAddr, port: u16) -> Result<TcpStream> {
         match host {
-            IpAddr::V4(ip) if in_range(host) => self.ask(ip, port, TIMEOUT).await,
+            IpAddr::V4(ip) if in_range(host) => {
+                // The iPhone only just picked the tunnel port. Do not send it
+                // to the proxy if it is excluded, or switch routes mid-session.
+                if self.excludes(ip, port, variable) {
+                    return Err(Error::Invalid(format!("NO_PROXY excludes port {port}")));
+                }
+                self.ask(ip, port, TIMEOUT).await
+            }
             _ => Err(Error::Invalid(
                 "with a proxy, give the iPhone's Tailscale IPv4 address, which starts with 100"
                     .into(),
             )),
         }
+    }
+
+    fn excludes(self, host: Ipv4Addr, port: u16, get: impl Fn(&str) -> Option<String>) -> bool {
+        self.is_automatic() && excluded(host, port, get)
     }
 
     async fn ask(self, host: Ipv4Addr, port: u16, limit: Duration) -> Result<TcpStream> {
@@ -136,6 +169,69 @@ impl LocalProxy {
     }
 }
 
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+fn setting(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    [name, &name.to_ascii_lowercase()]
+        .into_iter()
+        .filter_map(get)
+        .find(|value| !value.trim().is_empty())
+}
+
+fn excluded(host: Ipv4Addr, port: u16, get: impl Fn(&str) -> Option<String>) -> bool {
+    setting("NO_PROXY", get).is_some_and(|no| {
+        no.split(',').map(str::trim).any(|entry| {
+            entry == "*"
+                || entry.parse::<Ipv4Addr>() == Ok(host)
+                || entry.parse::<SocketAddr>() == Ok(SocketAddr::new(host.into(), port))
+                || entry
+                    .parse::<Ipv4Net>()
+                    .is_ok_and(|net| net.contains(&host))
+        })
+    })
+}
+
+/// The relay and the iPhone both need a tunnel, even for a port other than 443.
+fn environment(
+    host: Ipv4Addr,
+    port: u16,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<LocalProxy>> {
+    if excluded(host, port, &get) {
+        return Ok(None);
+    }
+    for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+        let Some(value) = setting(name, &get) else {
+            continue;
+        };
+        // A bare address means HTTP here, unlike --proxy. Never echo a URL:
+        // it can contain a login. Never downgrade an https:// proxy to HTTP.
+        let value = value.trim();
+        let (scheme, address) = value.split_once("://").unwrap_or(("http", value));
+        let address = address.strip_suffix('/').unwrap_or(address);
+        let proxy = match (scheme.to_ascii_lowercase().as_str(), address.parse()) {
+            ("http", Ok(address)) => LocalProxy::http(address),
+            ("socks5" | "socks5h", Ok(address)) => LocalProxy::new(address),
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "{name}: give an HTTP or SOCKS5 proxy by IP address and port, without a login"
+                )));
+            }
+        };
+        let proxy = proxy.map_err(|_| Error::Invalid(format!(
+            "{name}: only a proxy on this computer is automatic. For a private proxy you trust, \
+             give its address with --proxy and --proxy-trusted"
+        )))?;
+        return Ok(Some(LocalProxy {
+            source: Source::Environment,
+            ..proxy
+        }));
+    }
+    Ok(None)
+}
+
 /// How a proxy is written down: as on the command line, and one that the user
 /// said to trust under a name of its own, so that nothing else turns that on.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -143,6 +239,9 @@ impl LocalProxy {
 enum Saved {
     Here(String),
     Elsewhere { trusted: String },
+    // Only on the pipe to the background process. It must check NO_PROXY
+    // again for the tunnel port and must not reuse a different proxy.
+    Automatic { automatic: String },
 }
 
 impl TryFrom<Saved> for LocalProxy {
@@ -152,6 +251,10 @@ impl TryFrom<Saved> for LocalProxy {
         match saved {
             Saved::Here(text) => text.parse().map_err(Error::Invalid),
             Saved::Elsewhere { trusted } => Self::trusted(&trusted),
+            Saved::Automatic { automatic } => Ok(Self {
+                source: Source::Environment,
+                ..automatic.parse().map_err(Error::Invalid)?
+            }),
         }
     }
 }
@@ -159,10 +262,10 @@ impl TryFrom<Saved> for LocalProxy {
 impl From<LocalProxy> for Saved {
     fn from(proxy: LocalProxy) -> Self {
         let text = proxy.to_string();
-        if proxy.trusted {
-            Self::Elsewhere { trusted: text }
-        } else {
-            Self::Here(text)
+        match proxy.source {
+            Source::Local => Self::Here(text),
+            Source::Trusted => Self::Elsewhere { trusted: text },
+            Source::Environment => Self::Automatic { automatic: text },
         }
     }
 }
@@ -303,6 +406,81 @@ mod tests {
     use super::*;
 
     const LIMIT: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn the_relay_and_the_iphone_can_have_different_routes() {
+        let relay = Ipv4Addr::new(100, 64, 0, 1);
+        let phone = Ipv4Addr::new(100, 64, 0, 2);
+        let proxy = "http://127.0.0.1:1055";
+        let route = |ip, port, no: &str| {
+            environment(ip, port, |name| match name {
+                "https_proxy" => Some(proxy.into()),
+                "HTTP_PROXY" | "ALL_PROXY" => Some("bad".into()),
+                "no_proxy" => Some(no.into()),
+                _ => None,
+            })
+            .unwrap()
+        };
+        for no in [
+            "*",
+            "100.64.0.0/10",
+            "localhost, 100.64.0.1 ",
+            "100.64.0.1:7718",
+        ] {
+            assert_eq!(route(relay, 7718, no), None);
+        }
+        for no in ["100.64.0.1", "100.64.0.0/31", "100.64.0.2:7718"] {
+            assert_eq!(route(phone, 49152, no).unwrap().to_string(), proxy);
+        }
+    }
+
+    #[test]
+    fn the_background_process_checks_the_port_chosen_by_the_iphone_too() {
+        let phone = Ipv4Addr::new(100, 64, 0, 2);
+        let get = |name: &str| match name {
+            "HTTP_PROXY" => Some("http://127.0.0.1:1055".into()),
+            "NO_PROXY" => Some("100.64.0.2:50000".into()),
+            _ => None,
+        };
+        let proxy = environment(phone, 49152, get).unwrap().unwrap();
+        let pipe = serde_json::to_vec(&proxy).unwrap();
+        let kept: LocalProxy = serde_json::from_slice(&pipe).unwrap();
+        assert!(kept.excludes(phone, 50000, get));
+        assert!(!kept.excludes(phone, 50001, get));
+        let explicit = "http://127.0.0.1:1055".parse::<LocalProxy>().unwrap();
+        assert_ne!(kept, explicit);
+        assert!(!explicit.excludes(phone, 50000, get));
+        let other = r#"{"automatic":"http://198.18.0.1:3128"}"#;
+        assert!(serde_json::from_str::<LocalProxy>(other).is_err());
+    }
+
+    #[test]
+    fn environmental_proxies_do_not_gain_trust_or_reveal_a_login() {
+        let route = |key, value: &str| {
+            environment(Ipv4Addr::new(100, 64, 0, 1), 7718, |name| {
+                (name == key).then(|| value.into())
+            })
+        };
+        for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "all_proxy"] {
+            let proxy = route(name, "127.0.0.1:1055").unwrap().unwrap();
+            assert_eq!(proxy.to_string(), "http://127.0.0.1:1055");
+        }
+        let socks = route("ALL_PROXY", "socks5h://127.0.0.1:1080/")
+            .unwrap()
+            .unwrap();
+        assert_eq!(socks.to_string(), "127.0.0.1:1080");
+        for value in [
+            "http://user:secret@127.0.0.1:3128",
+            "https://127.0.0.1:3128",
+            "http://198.18.0.1:3128",
+            "http://192.0.2.1:3128",
+            "http://secret.example:3128",
+        ] {
+            let why = route("HTTPS_PROXY", value).unwrap_err().to_string();
+            assert!(why.contains("HTTPS_PROXY"));
+            assert!(!why.contains("secret") && !why.contains("3128"));
+        }
+    }
 
     async fn listen() -> (TcpListener, SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

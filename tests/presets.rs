@@ -128,6 +128,7 @@ async fn taps_opens_once_and_reads_the_result_without_a_picture() {
             "{answer}"
         );
         assert_eq!(phone.at().captures, 0);
+        assert_eq!(phone.at().trees, 2, "one keypad and one result");
         assert_eq!(phone.at().launched, [CALC]);
         assert_eq!(phone.at().lists, 0);
         assert_eq!(
@@ -146,6 +147,34 @@ async fn taps_opens_once_and_reads_the_result_without_a_picture() {
             ]
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taps_never_prints_a_different_apps_result_under_calculators_name() {
+    let (phone, folder) = (Fake::new(), Folder::new());
+    folder.protect(false, &[BANK]);
+    let _keeping = keep(&folder, &phone, LONG).await;
+    phone.at().tree = Some(keypad(ENGLISH));
+    phone.at().edit_tree = Some(Box::new(|n, tree| {
+        if n == 2 {
+            tree.has_ids = true;
+            tree.app_name = Some("Private Bank".into());
+            tree.elements[0].name = Some("Private balance".into());
+        }
+    }));
+    let out = run(
+        &folder,
+        &["taps", "--open", "Calculator", "7", "--read", "--json"],
+    )
+    .await;
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!text(stream).contains("Private"));
+    }
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["done"], 2);
+    assert!(answer["screen"].is_null());
+    assert_eq!(answer["reason"]["code"], "app_changed");
+    assert_eq!((phone.taps(), phone.at().trees), (1, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -188,9 +217,9 @@ async fn the_calculator_finds_its_keys_by_their_names() {
             (&answer["outcome"], &answer["done"]),
             (&"sent".into(), &6.into())
         );
-        // This phone supplies movement but no dated video. Check each
-        // key before pressing and the whole layout once after the row.
-        assert_eq!(phone.at().trees, 7);
+        // No frame dates are available. Only the initial keypad and the
+        // final layout check need a reading, even for different keys.
+        assert_eq!(phone.at().trees, 2);
         assert_eq!(phone.at().orientation_requests, 1);
         // Clear, 1, 2, +, 3 and =.
         let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
@@ -333,8 +362,7 @@ async fn it_is_unknown_when_the_keys_are_not_in_their_places_afterwards() {
         let (phone, folder) = (Fake::new(), Folder::new());
         let _keeping = keep(&folder, &phone, LONG).await;
         phone.at().tree = Some(keypad(ENGLISH));
-        // Change the layout only once the last finger is down. A change
-        // before that is caught by the next key's check instead.
+        // A silent move is only visible in the final position check.
         after(&phone, 4, move |phone| {
             let mut page = keypad(ENGLISH);
             let frames: Vec<_> = page.elements.iter().map(|key| key.frame).collect();

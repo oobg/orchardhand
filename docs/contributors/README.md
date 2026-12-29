@@ -57,12 +57,14 @@ open other websites.
 
 ## Make a release
 
-1. Change the version in `Cargo.toml` and `Cargo.lock` with a pull request.
+1. Check that `Cargo.toml` and `Cargo.lock` have the intended version. Change them together in a pull request.
+   Run the [package checks](packages.md#before-tagging) from a clean checkout.
 2. Wait until every check of that commit on `main` has passed. **Only tag such a commit**, because the release builds run no
    tests.
 3. Push a tag with the same version, such as `v0.1.0`. This builds the files and makes a draft release with them.
-4. Look at the draft and publish it. **Do not mark it as a pre-release.** The install scripts get the latest release, and
-   GitHub leaves pre-releases out of that.
+4. [Check the draft](packages.md#check-the-draft) before publishing it as the latest stable release.
+   GitHub leaves pre-releases out of the latest release used by the installers and `ohand update`.
+5. Handle [package managers](packages.md#package-manager-drafts) separately. The release workflow never submits packages.
 
 Every `ohand` that is out there looks for a new version by itself, so some things have to stay as they are:
 

@@ -9,7 +9,7 @@ lists options and supported connections.
 | Check the connection | `ohand status` |
 | List and open apps | `ohand apps` · `ohand open com.apple.calculator` |
 | Read the screen | `ohand screen` · `ohand screen --json` · `ohand screen --image now.png` |
-| Tap several buttons | [`ohand taps Next Next Done --read`](#tap-several-buttons) |
+| Tap several buttons | [`ohand taps 7 + 2 = --read`](#tap-several-buttons) |
 | Tap or swipe | [`ohand tap --name Save`](#tap-by-name) · [`ohand swipe up`](#look-then-act) |
 | Type in the selected field | `ohand type "hello" --keyboard english` |
 | Navigate | `ohand home` · `ohand back` · `ohand recents` |
@@ -170,7 +170,9 @@ in runs, presets, the MCP text tool and the runner. The new options were tested 
 
 The iPhone writes letters more slowly than they can be sent, so `type` stays only a few letters ahead of it. That takes about
 35 ms for each key press, and most Korean syllables need two or three. Each change between Korean and English adds about 0.4
-seconds, and up to 0.3 more when a key with Shift comes right after it, such as a capital. While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
+seconds. To avoid locking the capitals, `type` waits at least 0.3 seconds from releasing Caps Lock to pressing Shift.
+Time spent typing other letters or checking the field counts toward that wait.
+While the emoji keyboard is open, `type` sends nothing and ends with `screen_unreadable`. Close that keyboard first.
 
 `type` changes the keyboard with Caps Lock. That can be turned off in the iPhone's settings, and then Caps Lock locks the
 capitals. So with the first change after `ohand` connects, `type` looks at the letters that come after it. If they
@@ -338,17 +340,24 @@ For example, from a cleared Calculator, expect `6912` in the last reading.
 
 ```sh
 ohand taps --open Calculator 1 2 3 4 + 5 6 7 8 = --read
-ohand taps "Next page" Done --read
+ohand taps 7 + 2 = --read
 ```
 
 - Omit `--open` to use the current app. The limit is 20 steps including the optional open.
-  A screen just read with `ohand screen` can supply the first button while the same listener still covers it.
+  Use this only for buttons that stay in place on **one screen**. The command finds all the buttons before
+  the first tap and uses those positions throughout. A recent `ohand screen` can supply that reading.
+  It refuses a missing or ambiguous button, a target that needs a separate reading or a point in the top 8%.
 - Names must be unique. On a complete Apple Calculator keypad, the operator symbols also match the
   English and Korean names in the built-in preset. Quote `'*'` to keep the shell from expanding it.
   There is no implicit clear. Use `ohand do calc 1234+5678` to clear first and enter a calculation.
-- `--read` adds a fresh text reading with identifiers, including the Calculator display when available.
+- During input, each tap still needs permission. A reported touch, lock, app or layout change or loss of the
+  active listener stops the sequence. The command does not inspect video or read the screen between taps.
+  Keep the phone still. An unreported turn can send the remaining taps to old positions.
+  A button can move without an event. Use `ohand run` for navigation or for buttons that may move.
+- `--read` asks once for fresh text with identifiers, including the Calculator display when available.
+  If the result cannot be verified, check the screen before sending anything else.
   Omit it to finish after the steps, or use `--image FILE` for a picture instead. Neither option counts as a tap.
-- The same step and permission checks as `ohand run` apply. A failure can leave earlier steps sent.
+- A failure can leave earlier steps sent.
   Check `done` (including the open) and the screen. Never replay a sequence after an uncertain delivery.
   For mixed actions, conditions or waits, use `ohand run`.
 
@@ -1055,12 +1064,11 @@ ohand preset check calc   # with the Calculator open: which button each key is. 
 - Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
   the ones to press. That reading says where they are, and they are pressed in a row, like points in a
   [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
-- The preset checks the direction before the first press. If video shows movement, it checks the direction and
-  remaining keys again before pressing the next one. A video stream without frame times requires this check for
-  every key. A moved key or a detected turn stops the sequence.
-- Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
-  is `unknown`, because it is not certain which keys were pressed. A turn with no visible movement may only be
-  detected here and also gives `unknown`.
+- The preset checks the direction once before the first press. Display updates and highlights need no extra readings.
+  A reported touch, lock, app or layout change stops the row before the next press, even if the app stays the same.
+- **Keep the phone still until the row ends.** A half turn can produce no notification. The remaining keys can then
+  go to the old positions. The final reading reports `unknown` if the direction or key positions differ or cannot be
+  checked. A turn and return between checks can go unnoticed.
 - The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press
   clears everything.
 - `--timing` says how long each part took.

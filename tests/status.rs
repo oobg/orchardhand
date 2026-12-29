@@ -621,6 +621,11 @@ async fn only_the_owner_can_ask_for_a_tap_and_sent_is_not_verified() {
         let before = std::fs::read(&file).unwrap();
         let mut listener = wire::Listener::open(&folder.0).unwrap();
         let mut command = for_tailscale(&folder, &["status", "--try-seven"]);
+        if result == "changed" {
+            command
+                .env_remove("REQUEST_METHOD")
+                .env("HTTPS_PROXY", "http://127.0.0.1:1055");
+        }
         let terminal = tokio::task::spawn_blocking(move || {
             let (ours, theirs) = common::terminal();
             let mut child = command

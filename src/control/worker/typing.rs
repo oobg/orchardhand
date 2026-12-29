@@ -41,7 +41,14 @@ pub(super) struct Schedule {
 
 impl Schedule {
     pub(super) fn of(strokes: &[Stroke], limits: &Limits) -> Self {
-        let mut plan = Self::default();
+        Self::after_caps(strokes, limits, None)
+    }
+
+    fn after_caps(strokes: &[Stroke], limits: &Limits, since_caps: Option<Duration>) -> Self {
+        let mut plan = Self {
+            since_caps,
+            ..Self::default()
+        };
         let mut wait = Duration::ZERO;
         // The key that is still down, if the next one may replace it.
         let mut down = None;
@@ -66,6 +73,9 @@ impl Schedule {
             // The same key again, or a key that has to stand alone.
             if down.is_some_and(|key| is_apart || key == s.key) {
                 plan.push(wait, vec![]);
+                // The time until release counts toward the wait since a
+                // keyboard change. The gap between keys starts at release.
+                before = gap.max(before.saturating_sub(wait));
                 wait = limits.key_gap;
             }
             if s == Stroke::SWITCH || s == Stroke::SLOW_SWITCH {
@@ -140,7 +150,10 @@ pub(super) fn check_length(
     limits: &Limits,
     deadline: Instant,
 ) -> Result<(), Reason> {
-    let time = Schedule::of(strokes, limits).time();
+    check_time(Schedule::of(strokes, limits).time(), limits, deadline)
+}
+
+fn check_time(time: Duration, limits: &Limits, deadline: Instant) -> Result<(), Reason> {
     let left = deadline.saturating_duration_since(Instant::now());
     if time * 2 > limits.action {
         return Err(Reason::Invalid(
@@ -154,6 +167,16 @@ pub(super) fn check_length(
 }
 
 impl<C: Connect> Worker<C> {
+    fn schedule(&self, strokes: &[Stroke]) -> Schedule {
+        Schedule::after_caps(strokes, &self.limits, self.caps_up.map(|up| up.elapsed()))
+    }
+
+    /// The time left after checking the first letters must cover any remaining
+    /// wait for Shift too.
+    pub(super) fn check_remaining(&self, strokes: &[Stroke]) -> Result<(), Reason> {
+        check_time(self.schedule(strokes).time(), &self.limits, self.deadline)
+    }
+
     /// Get ready for keys. Gives a time at which the right app was in front.
     pub(super) async fn arm_keys(&mut self, expect: &Expect) -> Result<Instant, Reason> {
         self.checking = None;
@@ -269,7 +292,7 @@ impl<C: Connect> Worker<C> {
         // From here on, news about another app stops the keys at once.
         self.stay_in(expect);
         self.recheck_direction(expect).await?;
-        let plan = Schedule::of(strokes, &self.limits);
+        let plan = self.schedule(strokes);
         // With room for all, because a list that grows leaves a copy behind.
         let mut down = Zeroizing::new(Vec::with_capacity(16));
         let mut behind = Duration::ZERO;
@@ -457,8 +480,14 @@ impl<C: Connect> Worker<C> {
             }
             self.set_keys(&frame.down, down).await?;
             self.cursor_left &= *frame.down != [Stroke::RIGHT.key];
-            if was_caps && since.elapsed() > SHORT_PRESS {
-                return Err(Reason::CapsHeld);
+            if was_caps {
+                // Count the gap to Shift from the completed release, including
+                // when the next sequence starts after checking the first word.
+                last = Instant::now();
+                self.caps_up = Some(last);
+                if last - since > SHORT_PRESS {
+                    return Err(Reason::CapsHeld);
+                }
             }
         }
         Ok(())
@@ -959,7 +988,7 @@ mod tests {
         let at = frames.iter().position(|f| *f.down == [space]).unwrap();
         let switched = frames.iter().position(|f| f.down.is_empty()).unwrap();
         let waited: Duration = frames[switched + 1..=at].iter().map(|f| f.wait).sum();
-        assert!(waited >= limits.switch_to_space, "{waited:?}");
+        assert_eq!(waited, limits.switch_to_space);
     }
 
     #[test]
@@ -999,6 +1028,19 @@ mod tests {
     }
 
     #[test]
+    fn a_field_check_spends_part_or_all_of_the_wait_for_shift() {
+        let limits = Limits::default();
+        let gap = limits.caps_to_shift;
+        let plan =
+            |strokes: &[Stroke], elapsed| Schedule::after_caps(strokes, &limits, Some(elapsed));
+        for spent in [Duration::ZERO, gap / 2, gap, gap * 2] {
+            let shift = plan(&[Stroke::SHIFT], spent);
+            assert_eq!(shift.frames[0].wait, gap.saturating_sub(spent));
+            assert_eq!(plan(&[A], spent).frames[0].wait, Duration::ZERO);
+        }
+    }
+
+    #[test]
     fn shift_waits_after_caps_lock_and_only_then() {
         let limits = Limits::default();
         let capital = Stroke {
@@ -1019,7 +1061,7 @@ mod tests {
         for shift in [capital, Stroke::SHIFT] {
             assert!(waited(&[Stroke::SWITCH, shift]) >= limits.caps_to_shift);
             // Also when other letters are in between.
-            assert!(waited(&[Stroke::SWITCH, A, shift]) >= limits.caps_to_shift);
+            assert_eq!(waited(&[Stroke::SWITCH, A, shift]), limits.caps_to_shift);
             assert!(waited(&[A, shift]) <= Duration::from_millis(50));
         }
         // It waited long enough already.
