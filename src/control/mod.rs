@@ -436,6 +436,9 @@ pub struct FrontRevision {
     screen: Option<u64>,
     changes: u64,
     app_changes: u64,
+    // The last app generation that a matching field and a fresh direct
+    // answer cannot explain. Reconciliation must never erase a veto.
+    last_interruption: u64,
     // The first publication and a first direct Home answer both matter
     // to a launch, even when neither invalidates a screen.
     foreground_events: u64,
@@ -523,7 +526,12 @@ impl FrontRevision {
 
     fn invalidate(&mut self, arrival: Option<&Front>) {
         self.note_arrival(arrival);
+        self.interrupt();
+    }
+
+    fn interrupt(&mut self) {
         self.invalidate_screen();
+        self.last_interruption = self.app_changes;
     }
 
     fn invalidate_screen(&mut self) {
@@ -546,6 +554,7 @@ impl Default for FrontLog {
             screen: None,
             changes: 0,
             app_changes: 0,
+            last_interruption: 0,
             foreground_events: 0,
             transitions: Arc::default(),
             last: None,
@@ -586,9 +595,25 @@ impl FrontLog {
         }
     }
 
+    // A known non-app process can invalidate the screen while the
+    // keyboard changes. Keep that invalidation for every point check.
+    fn overlay(&self) {
+        let mut rev = self.0.lock().unwrap();
+        rev.note(None);
+        rev.invalidate_screen();
+    }
+
     /// An arrival invalidates snapshots even before the full list is available.
     fn arrived(&self, front: &Front) {
-        self.0.lock().unwrap().invalidate(Some(front));
+        let mut rev = self.0.lock().unwrap();
+        // A repeated foreground notification still invalidates coordinates.
+        // It doesn't by itself say the app lost the keyboard.
+        if rev.last.as_deref() == Some(front) {
+            rev.note_arrival(Some(front));
+            rev.invalidate_screen();
+        } else {
+            rev.invalidate(Some(front));
+        }
     }
 
     // This invalidates input just like any other departure. Only a launch
@@ -596,7 +621,7 @@ impl FrontLog {
     fn background(&self, front: Front, before_list: bool) {
         let mut rev = self.0.lock().unwrap();
         rev.note(Some(AppState::Background(front)));
-        rev.invalidate_screen();
+        rev.interrupt();
         if before_list {
             rev.gaps += 1;
         }
@@ -630,9 +655,16 @@ impl FrontLog {
         }
     }
 
-    /// Call inside the watch write, including when returning to the same app.
+    /// Record a full list inside the watch write, including a return to the
+    /// same app. A list can reveal another app without an arrival notification.
     pub fn record(&self, front: &Front) {
         self.observe(front, Publication::List);
+    }
+
+    /// Republish a cached view after recording individual notifications.
+    /// Never use this for a fresh list of foreground processes.
+    pub fn record_cached(&self, front: &Front) {
+        self.observe(front, Publication::Cached);
     }
 
     // A partial list can disprove the target but cannot authorize Return.
@@ -640,7 +672,12 @@ impl FrontLog {
         let mut revision = self.0.lock().unwrap();
         revision.provisional = source == Publication::Provisional;
         let unclear = matches!(front, Front::Unclear(_));
-        if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
+        if unclear && source == Publication::Cached && front.asks().is_none() {
+            // Only a cached aggregate has already accounted for each raw
+            // event. An unclear full list can hide an unannounced second app.
+            revision.note(None);
+            revision.invalidate_screen();
+        } else if unclear || revision.last.as_deref().is_some_and(|last| last != front) {
             let from_screen = matches!(revision.last.as_deref(), Some(Front::Home | Front::App(_)));
             revision.invalidate(from_screen.then_some(front));
         } else if revision.last.is_none() {

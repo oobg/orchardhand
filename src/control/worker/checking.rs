@@ -348,25 +348,41 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         // A different field can have the same name and value. Check its identifier
         // (including one that only now says it takes a password) as the keyboard connects.
+        let mut started = self.field_revision(span)?;
         let (mut known, mut tree) = self.arm_and_read(expect).await?;
-        if let Some(raw) = &tree
-            && !raw.has_ids
+        let armed = self.field_revision(span)?;
+        let changed = span.recheck_front
+            && matches!((started, armed), (Some(a), Some(b)) if a.app_changes != b.app_changes);
+        // A tree requested alongside the keyboard may already be stale.
+        // Share the single, strict reread with the missing-identifier case.
+        let retry = if let Some(raw) = &tree
+            && (!raw.has_ids || changed)
             && wanted.has_identifier()
         {
+            started = armed;
             tree = Some(self.retry_field_ids(raw, wanted).await?);
-            // The arming answer predates the retry. A direct check catches
-            // a silent switch, while the log remembers a touch even after
-            // the same app has been confirmed again. Keep both checks for down.
             span.recheck_front = true;
-            self.check_history(span, expect)?;
-            known = Instant::now();
-            self.ask_for(expect).await?;
-        }
+            true
+        } else {
+            false
+        };
         let missing = match tree
             .ok_or(Reason::NoField)
             .and_then(|t| t.after_arming(wanted))
         {
-            Ok(field) => return Ok((known, Some(field.before_typing()))),
+            Ok(field) => {
+                if span.recheck_front {
+                    span.field_read = started;
+                    self.check_field_history(span, expect, Some(&field))?;
+                }
+                if retry {
+                    // The arming answer predates the retry. Keep the separate
+                    // direct check after orientation and the last wait too.
+                    known = Instant::now();
+                    self.ask_for(expect).await?;
+                }
+                return Ok((known, Some(field.before_typing())));
+            }
             Err(why) => why,
         };
         self.release().await;

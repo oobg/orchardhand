@@ -494,6 +494,11 @@ impl<C: Connect> Worker<C> {
                 span.return_started = true;
             }
             self.set_keys(&frame.down, down).await?;
+            if adds && let Some(state) = continuity {
+                // The key itself can change the layout. Each new arming
+                // pins the field again before its first down.
+                state.field_read = None;
+            }
             self.cursor_left &= *frame.down != [Stroke::RIGHT.key];
             if was_caps {
                 // Count the gap to Shift from the completed release, including
@@ -539,6 +544,7 @@ impl<C: Connect> Worker<C> {
             since,
             stop_on_doubt: false,
             recheck_front: false,
+            field_read: None,
             submitting: false,
             return_started: false,
             started: false,
@@ -616,6 +622,36 @@ impl<C: Connect> Worker<C> {
         state: &mut Continuity,
         expect: &Expect,
     ) -> Result<(), Reason> {
+        self.check_field_history(state, expect, None)
+    }
+
+    /// Capture this before asking for AX. The phone can finish the reading
+    /// before the worker gets to await it, particularly during arming.
+    pub(super) fn field_revision(
+        &self,
+        state: &Continuity,
+    ) -> Result<Option<FieldRevision>, Reason> {
+        let current = self.device.as_ref().and_then(Device::front_revision);
+        // Never ask for a replacement tree after a known interruption.
+        if state.recheck_front
+            && let Some(old) = &state.revision
+            && current.as_ref().is_none_or(|now| {
+                now.source != old.source || now.last_interruption > old.app_changes
+            })
+        {
+            return Err(Reason::Interrupted);
+        }
+        Ok(current.as_ref().map(FieldRevision::from))
+    }
+
+    /// Only a full field comparison started after the last change can
+    /// cover an ambiguous publication. A direct check still precedes down.
+    pub(super) fn check_field_history(
+        &mut self,
+        state: &mut Continuity,
+        expect: &Expect,
+        checked: Option<&tree::FocusedField>,
+    ) -> Result<(), Reason> {
         self.still_wanted()?;
         if state.connection != self.connection.load(Ordering::Acquire) {
             return Err(Reason::Interrupted);
@@ -631,6 +667,11 @@ impl<C: Connect> Worker<C> {
             return Err(Reason::Interrupted);
         }
         let current = self.device.as_ref().and_then(Device::front_revision);
+        if state.field_read.is_some()
+            && state.field_read != current.as_ref().map(FieldRevision::from)
+        {
+            return Err(Reason::Interrupted);
+        }
         if state.stop_on_doubt && current.as_ref().is_some_and(|r| r.provisional || r.unclear) {
             return Err(Reason::Interrupted);
         }
@@ -668,9 +709,19 @@ impl<C: Connect> Worker<C> {
         }
         match (&state.revision, &current) {
             (Some(old), Some(now)) => {
+                let verified = checked.is_some_and(tree::FocusedField::has_identifier)
+                    && state.field_read.is_some()
+                    && state.recheck_front
+                    && !state.stop_on_doubt
+                    && !state.submitting
+                    && now.last_interruption <= old.app_changes
+                    && !now.unclear
+                    && !now.provisional
+                    && old.last == now.last
+                    && now.last.as_deref().is_some_and(|f| is_expected(f, expect));
                 if old.source != now.source
                     || old.gaps != now.gaps
-                    || state.recheck_front && old.app_changes != now.app_changes
+                    || state.recheck_front && old.app_changes != now.app_changes && !verified
                     || now.different > old.observed
                     || (now.observed > old.observed
                         && now
@@ -680,13 +731,15 @@ impl<C: Connect> Worker<C> {
                 {
                     return Err(Reason::Interrupted);
                 }
-                state.pending |= old.doubts != now.doubts;
+                // The mandatory direct question starts after this reading.
+                // Later news is checked against this revision before any key.
+                state.pending |= !verified && old.doubts != now.doubts;
             }
             // Arming may start the first listener. Everything in its
             // history then belongs to this request.
             (None, Some(now)) if !state.started && state.legacy.is_none() => {
                 if now.gaps > 0
-                    || state.recheck_front && now.app_changes > 0
+                    || state.recheck_front && now.changes > 0
                     || now.different > 0
                     || now
                         .last
@@ -694,6 +747,11 @@ impl<C: Connect> Worker<C> {
                         .is_some_and(|front| !is_expected(front, expect))
                 {
                     return Err(Reason::Interrupted);
+                }
+                // There was no revision to capture when AX started.
+                // Bind this clean first listener through the first down.
+                if state.recheck_front {
+                    state.field_read = Some(FieldRevision::from(now));
                 }
                 state.pending |= now.doubts > 0;
             }
@@ -890,6 +948,25 @@ impl<C: Connect> Worker<C> {
     }
 }
 
+/// A focus notification changes `changes` alone. Both kinds of news
+/// invalidate a field reading, but only app news can warrant another one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FieldRevision {
+    source: u64,
+    changes: u64,
+    pub(super) app_changes: u64,
+}
+
+impl From<&crate::control::FrontRevision> for FieldRevision {
+    fn from(r: &crate::control::FrontRevision) -> Self {
+        Self {
+            source: r.source,
+            changes: r.changes,
+            app_changes: r.app_changes,
+        }
+    }
+}
+
 pub(super) struct Continuity {
     direct: Arc<crate::control::FrontLog>,
     connection: u64,
@@ -898,6 +975,7 @@ pub(super) struct Continuity {
     since: Option<Instant>,
     pub(super) stop_on_doubt: bool,
     pub(super) recheck_front: bool,
+    pub(super) field_read: Option<FieldRevision>,
     pub(super) submitting: bool,
     pub(super) return_started: bool,
     started: bool,
