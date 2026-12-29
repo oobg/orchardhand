@@ -4,6 +4,7 @@
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::control::{FrontRevision, Interruption};
 
 /// Before Return or a shortcut, the right app was in front this recently.
 const FOR_SHORTCUTS: Duration = Duration::from_millis(1500);
@@ -625,21 +626,26 @@ impl<C: Connect> Worker<C> {
         self.check_field_history(state, expect, None)
     }
 
+    pub(super) fn typing_interrupted(&mut self, why: Interruption) -> Reason {
+        if let Some(device) = &mut self.device {
+            device.note(why.timing().into());
+        }
+        Reason::Interrupted
+    }
+
     /// Capture this before asking for AX. The phone can finish the reading
     /// before the worker gets to await it, particularly during arming.
     pub(super) fn field_revision(
-        &self,
+        &mut self,
         state: &Continuity,
     ) -> Result<Option<FieldRevision>, Reason> {
         let current = self.device.as_ref().and_then(Device::front_revision);
         // Never ask for a replacement tree after a known interruption.
         if state.recheck_front
             && let Some(old) = &state.revision
-            && current.as_ref().is_none_or(|now| {
-                now.source != old.source || now.last_interruption > old.app_changes
-            })
+            && let Some(why) = interrupted(current.as_ref(), old.source, old.app_changes)
         {
-            return Err(Reason::Interrupted);
+            return Err(self.typing_interrupted(why));
         }
         Ok(current.as_ref().map(FieldRevision::from))
     }
@@ -654,7 +660,7 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(), Reason> {
         self.still_wanted()?;
         if state.connection != self.connection.load(Ordering::Acquire) {
-            return Err(Reason::Interrupted);
+            return Err(self.typing_interrupted(Interruption::Listener));
         }
         let answers = state.direct.revision();
         if (state.stop_on_doubt && answers.doubts > 0)
@@ -664,13 +670,15 @@ impl<C: Connect> Worker<C> {
                 .as_deref()
                 .is_some_and(|front| !is_expected(front, expect))
         {
-            return Err(Reason::Interrupted);
+            return Err(self.typing_interrupted(answers.interruption));
         }
         let current = self.device.as_ref().and_then(Device::front_revision);
-        if state.field_read.is_some()
-            && state.field_read != current.as_ref().map(FieldRevision::from)
+        if let Some(read) = state.field_read
+            && Some(read) != current.as_ref().map(FieldRevision::from)
         {
-            return Err(Reason::Interrupted);
+            let why = interrupted(current.as_ref(), read.source, read.app_changes)
+                .unwrap_or(Interruption::Focus);
+            return Err(self.typing_interrupted(why));
         }
         if state.stop_on_doubt && current.as_ref().is_some_and(|r| r.provisional || r.unclear) {
             return Err(Reason::Interrupted);
@@ -729,7 +737,9 @@ impl<C: Connect> Worker<C> {
                             .as_deref()
                             .is_some_and(|front| !is_expected(front, expect)))
                 {
-                    return Err(Reason::Interrupted);
+                    let why = interrupted(Some(now), old.source, old.app_changes)
+                        .unwrap_or(Interruption::Focus);
+                    return Err(self.typing_interrupted(why));
                 }
                 // The mandatory direct question starts after this reading.
                 // Later news is checked against this revision before any key.
@@ -948,13 +958,20 @@ impl<C: Connect> Worker<C> {
     }
 }
 
-/// A focus notification changes `changes` alone. Both kinds of news
-/// invalidate a field reading, but only app news can warrant another one.
+/// A generic focus notification invalidates a reading. Only app news
+/// or an identified keyboard transition can warrant a replacement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FieldRevision {
     source: u64,
     changes: u64,
-    pub(super) app_changes: u64,
+    app_changes: u64,
+    keyboard_changes: u64,
+}
+
+impl FieldRevision {
+    pub(super) fn needs_reread(self, later: Self) -> bool {
+        self.app_changes != later.app_changes || self.keyboard_changes != later.keyboard_changes
+    }
 }
 
 impl From<&crate::control::FrontRevision> for FieldRevision {
@@ -963,6 +980,7 @@ impl From<&crate::control::FrontRevision> for FieldRevision {
             source: r.source,
             changes: r.changes,
             app_changes: r.app_changes,
+            keyboard_changes: r.keyboard_changes,
         }
     }
 }
@@ -983,14 +1001,26 @@ pub(super) struct Continuity {
     pending: bool,
 }
 
+fn interrupted(now: Option<&FrontRevision>, source: u64, since: u64) -> Option<Interruption> {
+    match now {
+        Some(now) if now.source == source => {
+            (now.last_interruption > since).then_some(now.interruption)
+        }
+        _ => Some(Interruption::Listener),
+    }
+}
+
 impl Continuity {
     /// Focus and the keyboard can change the layout. A possible owner
     /// touch or a trip to another app breaks the link to the named tap.
-    pub(super) fn after_tap(&mut self, view: &snapshot::View) -> Result<(), Reason> {
-        let now = self.revision.as_ref().ok_or(Reason::Interrupted)?;
-        if now.source != view.source || now.app_changes != view.app_changes {
-            return Err(Reason::Interrupted);
+    pub(super) fn after_tap(&mut self, view: &snapshot::View) -> Result<(), Interruption> {
+        let now = self.revision.as_mut().ok_or(Interruption::Listener)?;
+        if let Some(why) = interrupted(Some(now), view.source, view.app_changes) {
+            return Err(why);
         }
+        // Do not adopt a new baseline at lift. Even a soft change between
+        // contact and this step still needs the full identified field check.
+        now.app_changes = view.app_changes;
         self.recheck_front = true;
         Ok(())
     }

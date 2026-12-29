@@ -25,7 +25,7 @@ use super::{
     archive::{Archive, Item},
     dtx::{self, Inbox, Received},
 };
-use crate::control::{Front, FrontLog, Fronts, Heard, Publication};
+use crate::control::{Front, FrontLog, Fronts, Heard, Interruption, Publication};
 
 pub const SERVICE: &str = "com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote";
 const SWITCH: &str = "deviceSetAppMonitoringEnabled:";
@@ -395,7 +395,7 @@ impl<A: Ask> Session<'_, A> {
                         self.locked = true;
                         self.changes += 1;
                         self.last_change = Instant::now();
-                        self.log.changed(true);
+                        self.log.interrupted(Interruption::Lock);
                         self.tell(Publication::Cached);
                     }
                     if let Some(beat) = &mut beat {
@@ -432,7 +432,7 @@ impl<A: Ask> Session<'_, A> {
                         self.log.gap();
                         self.moving_since.get_or_insert_with(Instant::now);
                     } else {
-                        self.log.changed(true);
+                        self.log.interrupted(Interruption::Lock);
                     }
                     self.changes += 1;
                     self.last_change = Instant::now();
@@ -589,7 +589,7 @@ impl<A: Ask> Session<'_, A> {
         if method == Some("hostInspectorMonitoredEventTypeChanged:") {
             // A physical touch and an automation touch can look alike.
             // Invalidate before publishing, even if the app did not change.
-            self.log.changed(true);
+            self.log.interrupted(Interruption::Touch);
             self.changes += 1;
             self.last_change = Instant::now();
             self.moving_since.get_or_insert(self.last_change);
@@ -619,22 +619,23 @@ impl<A: Ask> Session<'_, A> {
                     self.ask.emoji_keyboard(KeyboardOrder::next(), update);
                 }
                 let pending = self.shown.is_none();
-                // Some departures carry just the PID. An existing list
-                // can identify that process, never a new arrival at its PID.
-                let process = if !change.in_front
-                    && change.app.bundle_id.is_none()
-                    && change.app.name.is_empty()
-                {
+                // A departure may repeat the executable name but omit the
+                // bundle. Keep the list's evidence for the same PID and name,
+                // never for a new arrival or a conflicting identity.
+                let process = if !change.in_front && change.app.bundle_id.is_none() {
                     self.shown
                         .as_ref()
                         .and_then(|list| list.get(&change.process))
+                        .filter(|old| change.app.name.is_empty() || change.app.name == old.name)
                         .unwrap_or(&change.app)
                 } else {
                     &change.app
                 };
                 // Use the same identity as a list. System surfaces can
                 // change the layout but are not separate foreground apps.
-                if process.is_system_ui() {
+                if process.is_input_ui() {
+                    self.log.keyboard_changed();
+                } else if process.is_system_ui() {
                     self.log.changed(false);
                 } else if !pending
                     && (process.is_emoji_keyboard()
@@ -1405,6 +1406,89 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_a_listed_web_process_can_leave_by_pid_and_executable_name() {
+        let page = "com.apple.WebKit.WebContent";
+        for (pid, name, veto) in [(4, page, false), (5, page, true), (4, "Other", true)] {
+            let s = setup().await;
+            let process = Dictionary::from_iter([
+                ("name", Value::from(page)),
+                ("isApplication", false.into()),
+                (
+                    "realAppName",
+                    "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/WebContent"
+                        .into(),
+                ),
+            ]);
+            s.phone
+                .0
+                .lock()
+                .unwrap()
+                .list
+                .insert(4, super::super::shown_from(&process));
+            s.hear(change(3, NOTES, IN_FRONT)).await;
+            sleep(AFTER_CHANGE + BEAT * 2).await;
+            let before = s.listener.revision();
+            let left = Dictionary::from_iter([
+                ("pid", Value::from(pid)),
+                ("state", 4.into()),
+                ("execName", name.into()),
+            ]);
+            assert_eq!(
+                s.hear(Do::Say(dtx::call(71, CHANGED, left, false))).await,
+                app(NOTES)
+            );
+            let now = s.listener.revision();
+            assert!(now.screen.is_none());
+            assert_eq!(now.last_interruption > before.app_changes, veto);
+            s.listener.stop().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keyboard_processes_have_the_same_identity_in_notifications_and_full_lists() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        for (pid, name, id) in [
+            (5, "InputUI", "com.apple.inputui"),
+            (
+                6,
+                "AccessibilityUIServer",
+                "com.apple.accessibilityuiserver",
+            ),
+        ] {
+            s.phone.0.lock().unwrap().list.insert(pid, shown(name, id));
+            assert_eq!(s.hear(change(pid, id, IN_FRONT)).await, app(NOTES));
+        }
+        let during = s.listener.revision();
+        assert_eq!(during.app_changes, before.app_changes);
+        assert_eq!(during.keyboard_changes, before.keyboard_changes + 1);
+        assert_ne!(during.screen, before.screen);
+        // A layout change alone must not request another process list.
+        // A repeated app arrival asks for one with both helpers still present.
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 1);
+        assert_eq!(s.hear(change(3, NOTES, IN_FRONT)).await, app(NOTES));
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_eq!(s.phone.0.lock().unwrap().lists_asked, 2);
+        assert_eq!(s.front(), app(NOTES));
+        let after = s.listener.revision();
+        assert!(after.screen.is_some());
+        assert_eq!(after.last_interruption, before.last_interruption);
+
+        // Neither a matching name nor a bundle prefix identifies system UI.
+        s.phone
+            .0
+            .lock()
+            .unwrap()
+            .list
+            .insert(7, shown("InputUI", "com.apple.InputUI.other"));
+        s.hear(change(3, NOTES, IN_FRONT)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert!(matches!(s.front(), Front::Unclear(_)));
+        assert!(s.listener.revision().last_interruption > after.app_changes);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_second_app_in_a_list_alone_interrupts_typing() {
         let s = setup().await;
         let before = s.listener.revision();
@@ -1455,6 +1539,10 @@ mod tests {
         let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
         s.hear(Do::Say(touch)).await;
         assert!(s.listener.revision().last_interruption > left.app_changes);
+        assert_eq!(
+            s.listener.revision().interruption.timing(),
+            "typing interrupted by possible touch"
+        );
         s.listener.stop().await;
     }
 

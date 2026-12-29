@@ -216,7 +216,9 @@ This rule was chosen from the frame sizes recorded then, and run again on the sa
 | A still screen changed after the tap | `seen` |
 | A still screen was watched to the end and stayed the same | `no_change` |
 | The screen was moving, the change of an earlier tap was still awaited, or there is no stream | Stays at `sent` |
-| A change that came sooner than the measured round trip (or 100 ms after the touch, if not measured yet) | Not used as evidence for that tap |
+| Motion earlier than the measured round trip (or 100 ms after contact if unmeasured) | Cannot prove `seen`. Keep watching for later motion even without a reference frame. If only the early flash occurred, matching settled pixels in the same app can still prove `no_change` for a named tap. |
+
+The clock starts when the first touch goes out, after permission. In the paused-clock Calculator tests, a 40 ms permission check followed by a flash 75 ms after contact still leaves the flash inside the 100 ms window. A second change 350 ms after contact can establish `seen` even if the reference frame was missing.
 
 Taps in a batch are only reported up to `sent`, because in a quick row nobody can tell which tap changed the screen. The whole batch is reported with one `input.batch`. A clock or a moving picture can look like a change too, so `seen` does not prove that the tap caused it.
 
@@ -392,14 +394,14 @@ The native address bar must be the only input field from the tap through the las
 
 A foreground query started while connecting the keyboard can miss an app switch during the field read. The worker asks the phone directly again before the first key, even if the listener still reports Safari.
 
-With a reconciled listener, the named tap can use one full scan even without video. The scan still ends with a direct foreground check. The listener checks delivery after lift and tracks touches and app changes through typing. If the arming answer expires during a scan, the worker asks directly before checking orientation. This can catch a switch to a protected app even if Safari returns during the orientation check. The worker still checks for later switches just before key down.
+With a reconciled listener, the named tap can use one full scan even without video. The scan still ends with a direct foreground check. Before typing, the worker asks directly again after lift because a heartbeat can still reflect the screen before the tap. The listener tracks touches and app changes from before contact through typing. If the arming answer expires during a scan, the worker asks directly before checking orientation. This can catch a switch to a protected app even if Safari returns during the orientation check. The worker still checks for later switches just before key down.
 
-The simulation in `safari_monitored_tap_and_type` uses a paused clock, a 1.1 second foreground query and a 2.3 second AX scan. The new times include a separate 50 ms monitor check after lift.
+The simulation in `safari_monitored_tap_and_type` uses a paused clock, a 1.1 second foreground query and a 2.3 second AX scan. The new times include the direct foreground query after lift.
 
 | Named tap on `주소` followed by | Foreground queries, before → after | AX scans, before → after | Simulated seconds, before → after |
 | --- | --- | --- | --- |
-| `example.com` | 8 → 4 | 5 → 4 | 20.77 → 14.12 |
-| `안녕Hello` | 11 → 7 | 7 → 6 | 30.275 → 23.625 |
+| `example.com` | 8 → 5 | 5 → 4 | 20.77 → 15.17 |
+| `안녕Hello` | 11 → 8 | 7 → 6 | 30.275 → 24.675 |
 
 If a full scan omits every identifier after the field has been identified, the worker can request one more full scan. Both scans must show the same app root and a single focused, nonsecure field with the same name, kind, web status and exact frame. Only the retry with the original identifier can confirm the field. A conflicting identifier, a second omission or a password field stops input.
 
@@ -407,9 +409,11 @@ When connecting the keyboard requires this retry, the worker checks the listener
 
 On an iPhone 13 Pro Max with iOS 27, four named address taps succeeded and all four texts stopped before the first key. In the mixed run the last foreground query ended at 12,594 ms and release began at 13,095 ms. The 500 ms keyboard rest also runs when the first key is refused. The call timings do not identify which listener notification arrived.
 
+In a later run the first focus scan took 4,445 ms and release followed immediately. The worker now checks for an interruption before starting the next scan. A simulation with Safari and a lowercased InputUI bundle ID in the full list reproduced both stopping points. The phone's timings alone cannot identify that process. Full lists and notifications now recognize the same system bundle IDs regardless of case. An unrelated bundle with the same executable name still blocks typing. Timing notes report only the kind of interruption, without app names, field contents or process details.
+
 The paused-clock test `safari_keeps_the_address_through_keyboard_preparation` uses the measured delays and simulates a temporarily ambiguous cached view during the 1,181 ms keyboard connection. A full process list can reveal another app even when no individual notification arrived. An unclear full list, a possible touch, a lock, an app departure, a different app arrival or a listener gap stops typing even if the next list shows Safari alone.
 
-The scan requested alongside the keyboard can finish before it connects. After a change to the cached foreground, only a full scan requested after that change can confirm the same nonsecure field and identifier. This shares the single retry for missing identifiers. The listener must again report the expected app, and the phone must answer directly before the key. A focus or layout notification during the confirming scan or before the first key invalidates it, including a notification during the final permission check.
+The scan requested alongside the keyboard can finish before it connects. After a change to the cached foreground or an InputUI transition during that scan, only a full scan requested after the change can confirm the same nonsecure field and identifier. An InputUI notification changes the layout without resetting the app history. This shares the single retry for missing identifiers. The listener must again report the expected app, and the phone must answer directly before the key. A focus or layout notification during the confirming scan or before the first key invalidates it, including a notification during the final permission check.
 
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 
