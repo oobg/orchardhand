@@ -120,6 +120,7 @@ async fn timed_calculator_taps() {
         let start = Instant::now();
         match mode {
             "row" => {
+                let before = at(&phone).orientation_requests;
                 let result = control
                     .tap_row(row(how), |tree, _| {
                         Ok(SUM.chars().map(|key| id(tree, key)).collect())
@@ -127,6 +128,7 @@ async fn timed_calculator_taps() {
                     .await;
                 assert_eq!(result.taps.done.len(), SUM.len(), "{result:?}");
                 assert_eq!(result.unsure, None);
+                assert_eq!(at(&phone).orientation_requests - before, 1);
                 println!("{:?}", result.times);
             }
             "batch" => {
@@ -579,16 +581,44 @@ async fn localized_arithmetic_keys_share_their_layout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn even_a_monitored_keypad_stops_on_a_turn_without_a_redraw() {
+async fn a_monitored_batch_checks_each_tap_and_a_row_checks_each_redraw() {
     for batch in [true, false] {
         let (phone, control, how) = keypad().await;
+        if !batch {
+            let mut p = at(&phone);
+            p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+            p.video_since = Some(Instant::now());
+            p.video_until = p.video_since;
+        }
         at(&phone).after_touches = Some((1, |p| {
             let raw = tree_of(p);
             raw.orientation = Some(Orientation::LandscapeLeft);
             raw.size = Some((800.0, 400.0));
+            if p.stream.is_some() {
+                flicker(p);
+                p.video_until = Some(Instant::now());
+            }
         }));
         let report = sequence(&control, how, batch).await;
         assert_eq!(stop(&report), (1, Outcome::NotSent, Reason::Landscape));
         assert_eq!(at(&phone).events, [Event::Down, Event::Up]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_without_a_redraw_makes_the_final_row_check_uncertain() {
+    let (phone, control, how) = keypad().await;
+    at(&phone).after_touches = Some((1, |p| {
+        let raw = tree_of(p);
+        raw.orientation = Some(Orientation::LandscapeLeft);
+        raw.size = Some((800.0, 400.0));
+    }));
+    let report = control
+        .tap_row(row(how), |tree, _| {
+            Ok(SUM.chars().map(|key| id(tree, key)).collect())
+        })
+        .await;
+    assert_eq!(report.taps.done.len(), SUM.len());
+    assert_eq!(report.unsure, Some(Reason::Landscape));
+    assert_eq!(at(&phone).orientation_requests, 1);
 }

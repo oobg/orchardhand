@@ -236,6 +236,11 @@ impl<C: Connect> Worker<C> {
         };
         if run.ground.is_some() {
             self.recheck_row(&watch.expect).await?;
+            // The Calculator layout covers the whole row. The first down
+            // checks the direction after arming. Every new scan checks it too.
+            if i > 0 && self.row_layout.is_some() {
+                self.prepared_direction = self.direction;
+            }
         }
         self.go_on()?;
         if let Some(track) = &self.track {

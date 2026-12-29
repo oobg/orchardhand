@@ -1,6 +1,6 @@
 //! Bind the coordinates of a request to the interface that supplied them.
-//! A direction is evidence for comparison only. Recheck after preparation,
-//! once per finger down (including quick rows and the second tap of a pair).
+//! Recheck after preparation for each down. A Calculator preset checks
+//! once for the row, then compares the direction on every new reading.
 
 use super::*;
 

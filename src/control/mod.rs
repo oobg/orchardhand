@@ -1227,6 +1227,9 @@ pub struct SlideRead {
     pub to: f64,
 }
 
+/// One command can make several separate moves and a final read.
+pub(crate) type SlideDirection = Arc<OnceLock<tree::Orientation>>;
+
 /// For [`Control::swipe_read`].
 #[derive(Debug, Clone)]
 pub struct SwipeRead {
@@ -2000,7 +2003,7 @@ enum Ask {
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
     FocusRead(TapRead, Pick, oneshot::Sender<Report>),
-    SlideRead(SlideRead, Pick, oneshot::Sender<Report>),
+    SlideRead(SlideRead, Pick, SlideDirection, oneshot::Sender<Report>),
     SwipeRead(SwipeRead, Option<MayStart>, oneshot::Sender<Report>),
     TapRow(TapRow, PickRow, Tracks, oneshot::Sender<RowReport>),
     TypeRead(TypeRead, oneshot::Sender<Report>),
@@ -2631,8 +2634,18 @@ impl Control {
         slide: SlideRead,
         pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
     ) -> Report {
+        self.slide_in(slide, pick, SlideDirection::default()).await
+    }
+
+    pub(crate) async fn slide_in(
+        &self,
+        slide: SlideRead,
+        pick: impl FnMut(&Tree) -> Result<String, String> + Send + 'static,
+        direction: SlideDirection,
+    ) -> Report {
         let pick = Pick::new(pick);
-        self.input(|tx| Ask::SlideRead(slide, pick, tx)).await
+        self.input(|tx| Ask::SlideRead(slide, pick, direction, tx))
+            .await
     }
 
     /// Swipes about a third of the screen without a capture. The screen is read again

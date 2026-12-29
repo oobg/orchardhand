@@ -407,14 +407,16 @@ there was no earlier publication or gap, the generation stayed unchanged and the
 
 A batch retains the touch service between consecutive monitored taps. A listener that becomes ready during the
 first scan guards the sequence from the first down. Each down still checks permission, exclusions,
-the screen generation, the expected app and the interface direction. A tap on an ordinary button can
-reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
+the screen generation and the expected app. Each named batch tap checks the interface direction. A tap on an
+ordinary button can reuse that button while the view is unchanged. Different arithmetic keys require Apple's Calculator and a complete
 pad with unambiguous names. Video movement cannot distinguish a display update from a moved key.
 It requires a new tree for the next selection. A preset rechecks the remaining positions before continuing.
 If the stream has no frame times, it checks every key against a fresh tree. A gap, owner touch event,
 handover or app or lock event invalidates the proof. A listener check after lift confirms delivery only.
 It cannot authorize a down.
-A Calculator preset still checks the positions at the end. A successful `--read` asks for a fresh tree with identifiers.
+A Calculator preset asks for the direction once after arming for a row. It compares the direction on every
+new keypad reading, including the final position check. A turn without a redraw can go undetected until that
+last check, when it makes the result uncertain. A successful `--read` asks for a fresh tree with identifiers.
 
 The following paired simulations used the same fake phone before and after the change. The monitor test starts
 with a delivered 150 ms screen and excludes that first screen from the input time. The phone takes 1,000 ms for a
@@ -443,7 +445,9 @@ can require more scans and foreground questions. Inspect the final display befor
 The implementation uses the interface orientation reported by SpringBoardServices. No push notification has been
 verified. While video is already open, a newly settled scene can trigger a direction check between foreground
 queries. A new request can interrupt that check. It supplies a hint to the owner and the usual filtered events.
-A still picture checks the direction before and after capture. Touch preparation checks it again before a down.
+A still picture checks the direction before and after capture. Touch preparation checks it again before input.
+Even without a picture, a batch keeps the direction from its first name check. A slider keeps the same direction
+through corrections and the final read.
 
 The [coordinate assumptions](screen-tree-format.md#how-to-confirm-the-orientation) and both landscape directions
 were exercised with simulated screens. [Device verification](../contributors/verification.md#screen-rotation)

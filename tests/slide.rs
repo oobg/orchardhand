@@ -141,6 +141,37 @@ async fn a_slider_is_moved_and_its_value_is_read_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_after_the_first_drag_stops_corrections_even_at_the_same_frame() {
+    let (folder, phone) = setup(Vec::new()).await;
+    for value in ["20%", "40%"] {
+        let mut tree = page(vec![thing(
+            "Size",
+            Some("20%"),
+            SLIDER,
+            [LEFT, 180.0, ACROSS, 30.0],
+        )]);
+        tree.size = Some((HEIGHT, WIDTH));
+        tree.orientation = Some(Orientation::LandscapeLeft);
+        phone.at().tree = Some(tree);
+        phone.at().touches.clear();
+        phone.at().on_lift = Some(Box::new(move |p| {
+            let tree = p.tree.as_mut().unwrap();
+            tree.orientation = Some(Orientation::LandscapeRight);
+            tree.elements[0].value = Some(value.into());
+        }));
+        let (answer, code) = slide(&folder, "Size", "40").await;
+        assert_eq!((phone.taps(), phone.is_held()), (1, false), "{answer}");
+        assert_eq!(
+            (&answer["outcome"], code),
+            (&"unknown".into(), Some(4)),
+            "{answer}"
+        );
+        assert_eq!(answer["reason"]["code"], "screen_turned", "{answer}");
+        assert_eq!(answer["value"], Value::Null);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_value_is_corrected_twice_and_then_told() {
     let (folder, phone) = setup(vec![slider("Size", "20%")]).await;
     follows(&phone, 0.8);

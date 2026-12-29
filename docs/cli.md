@@ -442,6 +442,8 @@ twice. The names are in `ohand screen`, and this needs no picture either.
   to unlock", which says what sliding does. When something like Control Center covers the app, nothing is moved either
   (`covered`).
 - Before every move, `ohand` asks for your rules again and checks the app in front.
+- If the screen turns after a move, `ohand` stops correcting the slider and reports `unknown` with
+  `screen_turned`. Check the value again, even if the slider still looks the same.
 - It does not work with `--runner`, nor as a step of `run`.
 
 On one iPhone 13 Pro Max it moved a slider to 0 and 100 exactly. Between them it can end one off, such as 39 instead of
@@ -1053,10 +1055,12 @@ ohand preset check calc   # with the Calculator open: which button each key is. 
 - Before the first press, Calculator has to be in front and **every key has to be there exactly once**, with nothing over
   the ones to press. That reading says where they are, and they are pressed in a row, like points in a
   [`run`](#several-steps): your rules count before each one, and the app in front is asked about meanwhile.
-- If video shows movement, the preset checks the remaining keys again before pressing the next one.
-  A video stream without frame times requires this check for every key. A moved key stops the sequence.
+- The preset checks the direction before the first press. If video shows movement, it checks the direction and
+  remaining keys again before pressing the next one. A video stream without frame times requires this check for
+  every key. A moved key or a detected turn stops the sequence.
 - Afterwards the screen is read once more. If the keys are not in the same places, or this cannot be read, the outcome
-  is `unknown`, because it is not certain which keys were pressed.
+  is `unknown`, because it is not certain which keys were pressed. A turn with no visible movement may only be
+  detected here and also gives `unknown`.
 - The key that clears changes its name. While something is typed in, it is pressed by its name alone, until one more press
   clears everything.
 - `--timing` says how long each part took.

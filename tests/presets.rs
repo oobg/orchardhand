@@ -191,6 +191,7 @@ async fn the_calculator_finds_its_keys_by_their_names() {
         // This phone supplies movement but no dated video. Check each
         // key before pressing and the whole layout once after the row.
         assert_eq!(phone.at().trees, 7);
+        assert_eq!(phone.at().orientation_requests, 1);
         // Clear, 1, 2, +, 3 and =.
         let wanted = [(0, 1), (3, 0), (3, 1), (3, 3), (3, 2), (4, 3)];
         assert_eq!(tapped(&phone), wanted);

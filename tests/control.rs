@@ -179,6 +179,7 @@ struct Phone {
     /// How many events had come by the time of each release.
     released_after: Vec<usize>,
     release_delay: Duration,
+    orientation_requests: usize,
     orientation_open: Duration,
     orientation_delay: Duration,
     /// Getting ready takes this long.
@@ -724,6 +725,7 @@ impl Device for Line {
     }
 
     fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        at(&self.0).orientation_requests += 1;
         let phone = self.0.clone();
         Box::pin(async move {
             let open = at(&phone).orientation_open;
@@ -1154,6 +1156,7 @@ fn phone() -> Shared {
         keeps_keys: false,
         released_after: Vec::new(),
         release_delay: Duration::ZERO,
+        orientation_requests: 0,
         orientation_open: Duration::ZERO,
         orientation_delay: Duration::ZERO,
         arm_delay: Duration::ZERO,

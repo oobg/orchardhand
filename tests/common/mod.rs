@@ -70,6 +70,7 @@ pub struct Phone {
     pub captures: usize,
     /// How often its screen was read as text.
     pub trees: usize,
+    pub orientation_requests: usize,
     /// How often its apps were asked for, how long that takes, and how often it was done.
     pub lists: usize,
     pub list_time: Duration,
@@ -197,6 +198,7 @@ impl Fake {
             waits: None,
             captures: 0,
             trees: 0,
+            orientation_requests: 0,
             lists: 0,
             list_time: Duration::ZERO,
             version: None,
@@ -381,6 +383,7 @@ impl Device for Fake {
     }
 
     fn ask_orientation(&mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Turning {
+        self.at().orientation_requests += 1;
         let phone = self.clone();
         Box::pin(async move {
             ready.await.ok()?;

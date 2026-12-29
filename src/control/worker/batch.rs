@@ -1681,6 +1681,8 @@ impl<C: Connect> Worker<C> {
             }
             Err(reason) => return Err(reason),
         };
+        // Even without a capture, later steps depend on what this condition saw.
+        self.pin_direction(shown.tree.screen.orientation)?;
         // An error in the code of the caller only ends this batch.
         let found = catch_unwind(AssertUnwindSafe(|| pick.0(&shown.tree)));
         match found.unwrap_or(Err(Unpicked::Never)) {

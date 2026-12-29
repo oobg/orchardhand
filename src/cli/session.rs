@@ -1674,11 +1674,14 @@ impl Session {
         let front = timer.time("front", self.front()).await?;
         let expect = expected(&front).ok_or_else(|| Why::from(&Unread::Locked))?;
         let mut first: Option<Slider> = None;
+        let direction = control::SlideDirection::default();
         let mut moves = 0;
         loop {
             let goal = (moves < SLIDES).then_some(to);
             let before = first.map(|slider| slider.frame);
-            let step = self.slide_once(named, goal, before, &expect, timer).await;
+            let step = self
+                .slide_once(named, goal, before, &expect, direction.clone(), timer)
+                .await;
             let (done, slider) = match step {
                 Ok(step) => step,
                 Err(why) if moves == 0 => return Err(why),
@@ -1722,6 +1725,7 @@ impl Session {
         to: Option<f64>,
         before: Option<Frame>,
         expect: &Expect,
+        direction: control::SlideDirection,
         timer: &mut Timer,
     ) -> Result<(Option<(Report, Option<Why>)>, Option<Slider>), Why> {
         let slide = SlideRead {
@@ -1737,7 +1741,10 @@ impl Session {
         let (pick, found) = elements::slider(named.clone(), to, before);
         let control = self.asking();
         let done = timer
-            .time("input", self.watched(control.slide_read(slide, pick)))
+            .time(
+                "input",
+                self.watched(control.slide_in(slide, pick, direction)),
+            )
             .await;
         let found = found();
         if done.0.outcome != Outcome::NotSent {

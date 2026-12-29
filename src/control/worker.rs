@@ -564,7 +564,7 @@ pub(super) struct Worker<C: Connect> {
     named: Option<rotation::Picture>,
     /// The first direction used for this request, including all steps of a batch.
     direction: Option<Orientation>,
-    /// A single-use answer from the check overlapping touch preparation.
+    /// The checked direction to use for the next down.
     prepared_direction: Option<Orientation>,
     /// Apps that are left alone whatever a batch expects.
     keep_out: Vec<String>,
@@ -1375,8 +1375,13 @@ impl<C: Connect> Worker<C> {
                 let result = self.tap_read(tap, pick, Act::Focus).await;
                 self.finish(result, tx).await;
             }
-            Ask::SlideRead(slide, pick, tx) => {
+            Ask::SlideRead(slide, pick, direction, tx) => {
+                // An identical name and frame can belong to the opposite landscape.
+                self.direction = direction.get().copied();
                 let result = self.slide_read(slide, pick).await;
+                if let Some(way) = self.direction {
+                    let _ = direction.set(way);
+                }
                 self.finish(result, tx).await;
             }
             Ask::TapRow(row, pick, tracks, tx) => {
