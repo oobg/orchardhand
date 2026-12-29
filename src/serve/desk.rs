@@ -1714,6 +1714,17 @@ impl<C: Connect, F: FnOnce() -> C> Worker<F> {
             progress: &progress,
         };
         let control = self.control();
+        let (policy, who, memory) = (access.clone(), caller.clone(), self.switcher.memory.clone());
+        let control = control.synchronizing(&caller.connection, move || {
+            if memory.is_open() || memory.watch.is_leaving() {
+                return None;
+            }
+            let kept = policy.protected().ok()?;
+            policy
+                .may_begin(&who, &[Need::Look], takes, Some(&kept))
+                .ok()?;
+            Some(kept)
+        });
         let latest = self.latest;
         self.clock.start();
         let refused = async {
@@ -2225,6 +2236,7 @@ impl Hands<'_> {
                 && c.takes == run.takes
                 && !self.switcher.is_open()
                 && *self.latest == Some(c.shot)
+                && self.phone.holds_image(c.shot)
         });
         match named.map(|c| c.front.clone()) {
             Some(front @ (Front::App(_) | Front::Home)) => self.may_use(run, front),
@@ -2473,7 +2485,14 @@ impl Hands<'_> {
             ),
         };
         let asked = self.switcher.memory.asks();
-        let tree = self.phone.read_tree(how).await;
+        let tree = if is_part
+            && guided.is_none()
+            && matches!(run.order, Order::Read { .. } | Order::Choices { .. })
+        {
+            self.phone.inspect_tree(how).await
+        } else {
+            self.phone.read_tree(how).await
+        };
         if tree.is_ok() {
             // Only now the control module has heard of them.
             self.readers.retain(|reader| !gone.contains(reader));
@@ -2681,6 +2700,7 @@ impl Hands<'_> {
     }
 
     fn show(&mut self, run: &Run<'_>, after: Front, shot: Shot, at: Instant) -> View {
+        self.phone.accept_image(&shot);
         *self.numbers += 1;
         let app = match &after {
             Front::App(id) => Some(id.clone()),

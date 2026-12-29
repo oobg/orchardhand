@@ -2017,10 +2017,20 @@ async fn only_the_agent_that_logged_in_sees_the_app_afterwards() {
 
     // Another app is for everybody, and this one stays closed.
     goes_to(&both, MAPS_APP).await;
+    // A process list naming Maps cannot make the previous app's AX tree
+    // visible to this agent. Only the new app's own form may be read.
+    let stale = call(&both, &other, "iphone_read_screen", json!({})).await;
+    assert_eq!(stale["isError"], true);
+    assert!(!stale.to_string().contains("Password"));
+    both.server.phone.shows(RawTree {
+        app_name: Some("Maps".into()),
+        ..sign_in()
+    });
     assert_open(&both, &other, "Password").await;
     let opened = call(&both, &other, "iphone_open_app", open_app()).await;
     assert!(detail(&opened).contains("ohand vault share"), "{opened}");
     goes_to(&both, APP).await;
+    both.server.phone.shows(sign_in());
     assert_closed(&both, &other).await;
 
     // Taking control and giving it back does not open it, and a no does not either.

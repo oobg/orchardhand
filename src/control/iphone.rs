@@ -1425,6 +1425,10 @@ impl Device for IPhone {
         self.unplug().await
     }
 
+    fn resume_screen_events(&mut self) {
+        self.listen_for_screen();
+    }
+
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
         self.listener.as_ref().map(Listener::revision)
     }

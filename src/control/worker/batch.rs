@@ -271,7 +271,7 @@ impl<C: Connect> Worker<C> {
         looks: bool,
     ) -> Result<CheckReport, Reason> {
         // The caller may still name a mark of what it saw last.
-        let latest = self.latest.clone();
+        let latest = self.reader.state.latest.clone();
         let time = batch.time.unwrap_or(self.limits.batch);
         self.deadline = Instant::now() + time;
         self.name(batch.seen);
@@ -298,7 +298,7 @@ impl<C: Connect> Worker<C> {
             true => self.check_screen(&batch, &mut run, &mut report).await,
             false => (0, Unsure::NotLooked),
         };
-        self.latest = latest;
+        self.reader.state.latest = latest;
         self.start_input();
         if let Some(reason) = self.unwanted() {
             return Err(reason);
@@ -522,7 +522,7 @@ impl<C: Connect> Worker<C> {
                 run.consecutive = None;
                 self.pending_tap = None;
                 self.button = None;
-                self.snapshot = None;
+                self.reader.state.ax = None;
             }
             if quick > 1 {
                 run.last = i + quick == count && run.turns.is_none();
@@ -1481,7 +1481,7 @@ impl<C: Connect> Worker<C> {
         let until = Instant::now() + self.limits.settle;
         // On a keypad nothing moves, so the screen from before the last input
         // already counts as the first of the two.
-        let mut before = self.latest.clone();
+        let mut before = self.reader.state.latest.clone();
         loop {
             let screen = self.read_screen().await?;
             let mut missing = Reason::Moved;

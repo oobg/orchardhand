@@ -943,3 +943,24 @@ async fn a_silent_half_turn_can_only_be_seen_at_the_final_row_check() {
     assert_eq!(p.events, [Event::Down, Event::Up].repeat(SUM.len()));
     assert_eq!((p.orientation_requests, p.tree_requests), (1, 2));
 }
+
+#[tokio::test(start_paused = true)]
+async fn daemon_taps_do_not_scan_between_contacts_or_repeat_the_final_read() {
+    let (phone, control, how) = keypad().await;
+    let control = control.synchronizing(&how.reader, || Some(vec![BANK.into()]));
+    let report = sequence(&control, how.clone(), true).await;
+    assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+    check_sum(&at(&phone));
+    assert_eq!(at(&phone).tree_requests, 1);
+    control
+        .read_tree(Read {
+            quick: false,
+            is_result: true,
+            ..how
+        })
+        .await
+        .unwrap();
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(at(&phone).tree_requests, 2);
+    assert!(at(&phone).pictured.is_empty());
+}

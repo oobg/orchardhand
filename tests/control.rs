@@ -8081,6 +8081,9 @@ async fn monitored_phone(video: bool) -> (Shared, Control, Read) {
     (phone, control, how)
 }
 
+#[path = "control/reader.rs"]
+mod reader;
+
 #[path = "control/calculator.rs"]
 mod calculator;
 

@@ -1,0 +1,664 @@
+//! The connection worker is the sole executor of the reader. No second
+//! command or scheduled refresh can start while it is running a job.
+//! Field and password checks consume their raw answers once, in that job.
+//! Only a sanitized public snapshot may be delivered again.
+
+use super::*;
+use crate::control::{Heard, Refresh};
+
+/// Let a burst drain and the screen settle. This is a one-shot deadline,
+/// never rearmed by a heartbeat or by completing the background read.
+const AFTER_INPUT: Duration = Duration::from_millis(750);
+const IDLE: Duration = Duration::from_secs(120);
+
+struct Plan {
+    scope: Arc<Refresh>,
+    // A veto leaves the app subscription alive, without a timer.
+    due: Option<Instant>,
+    front: Option<Foreground>,
+}
+
+enum Alarm {
+    Switch(Fronts, Option<Foreground>),
+    Deadline(Fronts, Option<Foreground>, Instant),
+    Reconcile(Fronts),
+    Due,
+}
+
+#[derive(Clone, PartialEq)]
+struct Foreground {
+    front: Front,
+    since: Instant,
+    moving: bool,
+}
+
+fn foreground(news: &Option<Heard>) -> Option<Foreground> {
+    news.as_ref().map(|heard| Foreground {
+        front: heard.front.clone(),
+        since: heard.since,
+        moving: heard.moving_since.is_some(),
+    })
+}
+
+async fn switched(mut fronts: Fronts, before: Option<Foreground>) {
+    let _ = fronts
+        .wait_for(|news| match (news, &before) {
+            (Some(now), Some(old)) => {
+                old.front != now.front
+                    || old.since != now.since
+                    || old.moving != now.moving_since.is_some()
+            }
+            (None, None) => false,
+            _ => true,
+        })
+        .await;
+}
+
+#[derive(Default)]
+pub(super) struct Reader {
+    pub state: OhandState,
+    pub sample: Option<Sample>,
+    pub pending: Option<Pending>,
+    pub readings: u64,
+    pub managed: bool,
+    /// A direct veto survives stale heartbeats until a checked reading.
+    pub verify_front: bool,
+    images: Images,
+    captures: u64,
+    plan: Option<Plan>,
+}
+
+#[derive(Default)]
+pub(super) struct OhandState {
+    // Includes capture time, orientation, foreground and listener generation.
+    pub ax: Option<snapshot::Snapshot>,
+    // Time of the actual device request. Delivering a cached answer never
+    // moves this forward, even when a wait asks again and again.
+    checked_at: Option<Instant>,
+    pub image: Option<Arc<Image>>,
+    // The ticket-based Device::read API is separate from iOS AX.
+    pub latest: Option<Screen>,
+}
+
+pub(super) struct Image {
+    pub picture: rotation::Picture,
+    // Until the consumer has checked the foreground and its live policy,
+    // only the number and timestamp exist here. The PNG belongs to the caller.
+    png: OnceLock<Vec<u8>>,
+}
+
+/// A delivery acknowledgement cannot keep an obsolete capture alive or
+/// attach its bytes to a later picture. Only the reader owns the strong link.
+#[derive(Clone, Default)]
+pub(in crate::control) struct Images(Arc<std::sync::Mutex<std::sync::Weak<Image>>>);
+
+impl Images {
+    pub(in crate::control) fn holds(&self, id: ShotId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .upgrade()
+            .is_some_and(|image| image.picture.id == id && image.png.get().is_some())
+    }
+
+    pub(in crate::control) fn accept(&self, shot: &Shot) {
+        let current = self.0.lock().unwrap().upgrade();
+        if let Some(image) = current
+            && image.picture.id == shot.id
+        {
+            image.png.get_or_init(|| shot.png.clone());
+        }
+    }
+}
+
+/// A reading that goes on while the worker does other things.
+pub(super) struct Pending {
+    pub(super) number: u64,
+    front: Front,
+    began: Instant,
+    asked_at: SystemTime,
+    task: JoinHandle<Result<RawScreen, Fault>>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Reader {
+    pub(super) fn is_following(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    /// Opening the AX channel starts a query immediately, even when the
+    /// caller prepares a keyboard before awaiting the reply.
+    fn ax(&mut self, device: &mut impl Device, quick: bool) -> TreeReading {
+        self.state.checked_at = Some(Instant::now());
+        device.read_tree(quick)
+    }
+
+    fn publish_image(
+        &mut self,
+        png: Vec<u8>,
+        asked: Instant,
+        way: Option<Orientation>,
+        aspect: Option<f64>,
+    ) -> Shot {
+        self.state.checked_at = Some(asked);
+        self.captures += 1;
+        let id = ShotId(self.captures);
+        let image = Arc::new(Image {
+            picture: rotation::Picture {
+                id,
+                asked,
+                way,
+                aspect,
+            },
+            png: OnceLock::new(),
+        });
+        *self.images.0.lock().unwrap() = Arc::downgrade(&image);
+        self.state.image = Some(image);
+        Shot {
+            id,
+            orientation: way,
+            png,
+        }
+    }
+
+    pub(super) fn checking_picture(&self) -> bool {
+        self.managed
+            && self
+                .state
+                .image
+                .as_ref()
+                .is_some_and(|image| image.png.get().is_none())
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.plan = None;
+        self.state = OhandState::default();
+        self.sample = None;
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.stop();
+        self.pending = None;
+    }
+}
+
+impl<C: Connect> Worker<C> {
+    pub(in crate::control) fn images(&self) -> Images {
+        self.reader.images.clone()
+    }
+
+    /// A veto invalidates both kinds of screen evidence. Keep the last
+    /// trusted AX root so another stale process answer cannot bless a new one.
+    pub(super) fn discard_screen(&mut self) {
+        self.reader.verify_front = true;
+        self.reader.state.ax = None;
+        self.reader.state.image = None;
+        self.reader.state.latest = None;
+        self.reader.sample = None;
+        self.button = None;
+    }
+
+    /// A stale monitor can go on naming the previous app indefinitely.
+    /// Retain its identity so a heartbeat or layout change cannot restart AX.
+    pub(super) fn block_screen(&mut self) {
+        self.discard_screen();
+        if let Some(plan) = &mut self.reader.plan {
+            plan.due = None;
+        }
+    }
+
+    pub(super) fn screen_blocked(&self) -> bool {
+        self.reader
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.due.is_none())
+    }
+
+    /// Compare only within one reconciled foreground generation. A layout
+    /// change alone cannot justify a new AX app name.
+    pub(super) fn trusted_root(&self, view: &snapshot::View) -> Option<u64> {
+        self.app_label
+            .filter(|(source, changes, _)| (*source, *changes) == (view.source, view.app_changes))
+            .map(|(_, _, mark)| mark)
+    }
+
+    /// A known protected label is a veto, never proof of an app's identity.
+    /// AX labels are localized and must not be compared to a bundle suffix.
+    pub(super) fn protected_root(&self, raw: &RawTree) -> bool {
+        let Some(name) = raw.app_name.as_deref() else {
+            return false;
+        };
+        if self.keep_out.is_empty() {
+            return false;
+        }
+        let apps = self.known_apps.lock().unwrap_or_else(|e| e.into_inner());
+        self.keep_out.iter().any(|id| {
+            id.eq_ignore_ascii_case(name)
+                || apps.iter().any(|app| {
+                    id.eq_ignore_ascii_case(&app.bundle_id) && app.name.eq_ignore_ascii_case(name)
+                })
+        })
+    }
+
+    pub(super) fn follow_screen(&mut self, scope: Option<Arc<Refresh>>, input: bool) {
+        let previous = self.reader.plan.take();
+        let Some(scope) = scope else { return };
+        if self.look_after.is_some() || self.handed_over {
+            return;
+        }
+        // An input or a picture awaiting acceptance cannot lift a direct
+        // veto. Only a checked foreground or a switch can do that.
+        if self.reader.verify_front
+            && let Some(mut plan) = previous.filter(|plan| plan.due.is_none())
+        {
+            plan.scope = scope;
+            self.reader.plan = Some(plan);
+            return;
+        }
+        if self.protected_seen {
+            return;
+        }
+        let front = self
+            .device
+            .as_mut()
+            .and_then(Device::fronts)
+            .and_then(|rx| foreground(&rx.borrow()));
+        let now = Instant::now();
+        let due = if input && self.reader.state.image.is_none() {
+            self.keys_until.unwrap_or(now).max(now) + AFTER_INPUT
+        } else {
+            self.reader.state.checked_at.unwrap_or(now) + IDLE
+        };
+        self.reader.plan = Some(Plan {
+            scope,
+            front,
+            due: Some(due),
+        });
+    }
+
+    /// Called only by the idle branch of the connection worker. In particular
+    /// there is no independently running scanner to race a tap or a password.
+    pub(super) fn reader_wake(&mut self) -> impl Future<Output = bool> + Send + use<C> {
+        let alarm = self.reader.plan.as_mut().and_then(|plan| {
+            let mut fronts = self.device.as_mut()?.fronts()?;
+            fronts.has_changed().ok()?;
+            let now = foreground(&fronts.borrow_and_update());
+            let awaiting_list = |seen: &Foreground| {
+                !seen.moving
+                    && matches!(seen.front, Front::App(_) | Front::Home)
+                    && self
+                        .device
+                        .as_ref()
+                        .and_then(Device::front_revision)
+                        .is_none_or(|r| {
+                            r.screen.is_none()
+                                || r.unclear
+                                || r.provisional
+                                || r.last.as_deref() != Some(&seen.front)
+                        })
+            };
+            if plan.due.is_none() {
+                // Keep the vetoed identity through gaps, movement and even
+                // a tentative switch that falls back to the old foreground.
+                let Some(new) = now.as_ref().filter(|new| {
+                    !new.moving
+                        && matches!(new.front, Front::App(_) | Front::Home | Front::Locked)
+                        && plan.front.as_ref().is_none_or(|old| old.front != new.front)
+                }) else {
+                    return Some(Alarm::Switch(fronts, now));
+                };
+                if awaiting_list(new) {
+                    return Some(Alarm::Reconcile(fronts));
+                }
+            }
+            if plan.front != now {
+                // First publication after connecting can reconcile the
+                // caller's own scan. It is not a second app launch.
+                if plan.front.is_some() || plan.due.is_none() {
+                    self.reader.state.ax = None;
+                    self.reader.state.image = None;
+                    self.button = None;
+                    plan.due = Some(Instant::now() + DRAWN);
+                }
+                plan.front = now;
+            }
+            // Settling can finish before the independent process list is
+            // reconciled. Keep the event due and let the next notification
+            // wake us. Never run AX on a timer while the baseline is missing.
+            let deadline = plan.due?;
+            if deadline > Instant::now() {
+                return Some(Alarm::Deadline(fronts, plan.front.clone(), deadline));
+            }
+            if plan.front.as_ref().is_some_and(awaiting_list) {
+                return Some(Alarm::Reconcile(fronts));
+            }
+            Some(Alarm::Due)
+        });
+        async move {
+            match alarm {
+                None => return std::future::pending().await,
+                Some(Alarm::Due) => return true,
+                Some(Alarm::Reconcile(mut fronts)) => {
+                    let _ = fronts.changed().await;
+                }
+                Some(Alarm::Switch(fronts, before)) => switched(fronts, before).await,
+                Some(Alarm::Deadline(fronts, before, deadline)) => {
+                    // Re-evaluate the monitor at the deadline before consuming the event.
+                    tokio::select! {
+                        () = switched(fronts, before) => {}
+                        () = sleep_until(deadline) => {}
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    /// Never count an unattended screen as seen. One scan is enough. If
+    /// its provenance cannot be established, leave the next read to a caller.
+    pub(super) async fn refresh_screen(
+        &mut self,
+        jobs: &mut mpsc::Receiver<Job>,
+        rests: &mut Rests,
+    ) {
+        let Some(plan) = self.reader.plan.as_mut() else {
+            return;
+        };
+        plan.due = Some(Instant::now() + IDLE);
+        let scope = plan.scope.clone();
+        let before = plan.front.clone();
+        let Some(fronts) = self.device.as_mut().and_then(Device::fronts) else {
+            return;
+        };
+        if self.quiet_since.is_some()
+            || self.handed_over
+            || self.film.as_ref().is_some_and(Film::is_paused)
+            || !self.held.is_empty()
+            || self.keys_until.is_some_and(|until| until > Instant::now())
+            || self.look_after.is_some()
+            || self.reader.pending.is_some()
+            || self.device.as_ref().is_some_and(Device::is_reading_stuck)
+            || self.doubt.load(Ordering::Acquire)
+            || self.unread.iter().any(|turn| turn.has_left())
+        {
+            return;
+        }
+        let Some(keep_out) = (scope.rules)() else {
+            self.reader.stop();
+            return;
+        };
+        self.keep_out = keep_out.clone();
+        if before
+            .as_ref()
+            .is_some_and(|seen| seen.front == Front::Locked || self.allowed(&seen.front).is_err())
+        {
+            self.block_screen();
+            return;
+        }
+        let Some(view) = self.monitored_screen() else {
+            self.discard_screen();
+            return;
+        };
+        if self.may_show().is_err()
+            || self.is_flickering()
+            || before
+                .as_ref()
+                .is_none_or(|old| old.front != view.front || old.moving)
+        {
+            return;
+        }
+        let how = Read {
+            quick: true,
+            reader: scope.reader.clone(),
+            keep_out,
+            ..Read::default()
+        };
+        let began = Instant::now();
+        // A listener change interrupts the operation even while AX is
+        // silent. The device owns STOP cleanup on cancellation. Never retry
+        // here or fall back to an unsolicited screenshot.
+        let closing = self.closing.clone();
+        let video = match self.device.as_mut().and_then(Device::changes) {
+            Some(_) => match self.watched_still() {
+                Some(watch) => Some(watch),
+                None => return,
+            },
+            None => None,
+        };
+        let baseline = self.trusted_root(&view);
+        let result = tokio::select! {
+            biased;
+            () = closed(closing) => None,
+            Some(tx) = rests.recv() => {
+                self.handed_over = true;
+                self.reader.stop();
+                let _ = tx.send(self.release().await);
+                None
+            }
+            () = switched(fronts, before) => None,
+            job = jobs.recv() => {
+                // Drop the speculative request immediately. The device serializes
+                // STOP cleanup with the next START, even on cancellation.
+                if let Some(job) = job {
+                    admit(&mut self.waiting, self.limits.queue_length, job);
+                }
+                return;
+            }
+            answer = async {
+                let reading = self.start_reading(true).ok()?;
+                let raw = timeout(self.limits.read, reading).await.ok()?.ok()?;
+                // Once a replacement has arrived the old map cannot authorize
+                // input, even if a caller preempts the closing app check.
+                self.reader.state.ax = None;
+                let previous = self.button.take();
+                if self.protected_root(&raw) || baseline.is_some_and(|label| label != raw.app_mark()) {
+                    self.block_screen();
+                    return None;
+                }
+                if !raw.has_ended {
+                    return None;
+                }
+                // Two apps can have the same display name. When any app is
+                // protected, check an independent list before publishing.
+                if baseline.is_none() || self.reader.verify_front || !how.keep_out.is_empty() {
+                    self.reader.verify_front = true;
+                    let direct = self.device.as_mut()?.ask_front();
+                    let actual = timeout(self.limits.call, direct).await.ok()?.ok()?;
+                    if actual == Front::Locked || self.allowed(&actual).is_err() {
+                        self.block_screen();
+                        return None;
+                    }
+                    if actual != view.front {
+                        return None;
+                    }
+                }
+                if video.is_some() {
+                    sleep(PICTURE_AFTER).await;
+                }
+                Some((raw, previous))
+            } => answer,
+        };
+        // Deliberately do not update the foreground answers, input deadline,
+        // known screen IDs or last caller's acknowledgement on this path.
+        let Some((raw, previous)) = result else {
+            self.discard_screen();
+            return;
+        };
+        if (scope.rules)().as_ref() != Some(&how.keep_out)
+            || !self.same_video(Some(began), &video)
+            || self.monitored_screen().as_ref() != Some(&view)
+        {
+            self.discard_screen();
+            return;
+        }
+        let label = (view.source, view.app_changes, raw.app_mark());
+        let tree = Tree::new(raw, true, Some(&view.front));
+        // A silent change found by the correction also vetoes the old
+        // button. An unattended read can never select a replacement.
+        self.button = previous.filter(|button| button.screen.agrees(&tree));
+        if !tree.is_app_list()
+            && let Some(mut snapshot) = self.remember_view(&how, &tree, Some(view), began)
+        {
+            self.app_label = Some(label);
+            self.reader.verify_front = false;
+            snapshot.refreshed = true;
+            self.reader.state.ax = Some(snapshot);
+        }
+    }
+
+    /// The kind and the value come early, the identifiers later. With `quick`, nobody waits
+    /// for those.
+    pub(super) fn start_reading(&mut self, quick: bool) -> Result<TreeReading, Reason> {
+        let lost = || Reason::Phone(Fault::Lost("not connected".into()));
+        Ok(self
+            .reader
+            .ax(self.device.as_mut().ok_or_else(lost)?, quick))
+    }
+
+    pub(super) async fn capture(&mut self, wait: Duration) -> Result<Shot, Reason> {
+        self.may_show()?;
+        let asked = Instant::now();
+        let way = self.orientation_now().await;
+        let mut image = ask!(self, wait, capture()).map_err(Reason::Phone)?;
+        if !is_whole_png(&image) {
+            return Err(Reason::Phone(Fault::Failed(
+                "the iPhone sent a broken image".into(),
+            )));
+        }
+        if let Some(film) = &self.film {
+            film.has_size_of(&image);
+        }
+        if self.orientation_now().await != way {
+            self.reader.state.image = None;
+            return Err(Reason::ScreenMoved);
+        }
+        use crate::control::picture;
+        if let (Some(direction), Some((w, h))) = (way, picture::size(&image)) {
+            if direction.is_landscape() && w < h {
+                image = tokio::task::spawn_blocking(move || picture::display(&image, direction))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        Reason::Phone(Fault::Failed("the picture could not be turned".into()))
+                    })?;
+            } else if direction == Orientation::Portrait && w > h {
+                return Err(Reason::ScreenMoved);
+            }
+        }
+        let aspect = picture::size(&image)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| f64::from(h) / f64::from(w));
+        self.look_after = None;
+        Ok(self.reader.publish_image(image, asked, way, aspect))
+    }
+
+    pub(super) async fn begin_reading(&mut self) -> Result<Pending, Reason> {
+        self.may_show()?;
+        let began = Instant::now();
+        let front = self.front_or_unclear().await?;
+        let device = self
+            .device
+            .as_mut()
+            .ok_or_else(|| Reason::Phone(Fault::Lost("not connected".into())))?;
+        self.reader.readings += 1;
+        Ok(Pending {
+            number: self.reader.readings,
+            front,
+            began,
+            asked_at: SystemTime::now(),
+            task: tokio::spawn(device.read()),
+        })
+    }
+
+    /// `None` when the phone is still answering after `wait`.
+    pub(super) async fn finish_reading(
+        &mut self,
+        pending: &mut Pending,
+        wait: Duration,
+    ) -> Result<Option<Screen>, Reason> {
+        let over = over(self.turn.clone(), self.closing.clone());
+        let result = tokio::select! {
+            biased;
+            () = over => return Err(self.why(Reason::Interrupted)),
+            result = timeout(wait, &mut pending.task) => result,
+        };
+        let Ok(result) = result else {
+            return Ok(None);
+        };
+        let result = result.unwrap_or_else(|e| Err(Fault::Failed(e.to_string())));
+        self.note(&result);
+        self.unreadable = matches!(result, Err(Fault::Unsupported));
+        let raw = result.map_err(Reason::NoScreen)?;
+        if !raw.is_sound() {
+            let fault = Fault::Failed("the iPhone sent a broken list of elements".into());
+            return Err(Reason::NoScreen(fault));
+        }
+        let after = self.front_after(&pending.front, pending.began).await?;
+        let kept_out = |front: &&Front| self.allowed(front).is_err();
+        let front = if let Some(front) = [&pending.front, &after].into_iter().find(kept_out) {
+            // Either may have been read.
+            front.clone()
+        } else if after == pending.front {
+            after
+        } else {
+            Front::Unclear("the app changed during the reading".into())
+        };
+        // With apps to keep out of, nobody gets to know what one of them may show.
+        let is_unclear = matches!(front, Front::Unclear(_)) && !self.keep_out.is_empty();
+        let is_private = is_unclear || self.allowed(&front).is_err();
+        Ok(Some(Screen {
+            reading: pending.number,
+            front,
+            size: raw.size,
+            elements: raw.elements.into_iter().filter(|_| !is_private).collect(),
+            covered: raw.covered.filter(|_| !is_private),
+            asked_at: pending.asked_at,
+        }))
+    }
+
+    pub(super) fn remember(&mut self, screen: &Screen) {
+        if self
+            .reader
+            .state
+            .latest
+            .as_ref()
+            .is_none_or(|l| l.reading < screen.reading)
+        {
+            self.reader.state.latest = Some(screen.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_accepted_current_picture_can_retain_bytes() {
+        let mut reader = Reader::default();
+        let images = reader.images.clone();
+        let rejected = reader.publish_image(vec![1, 2, 3], Instant::now(), None, None);
+        let pending = || reader.state.image.as_ref().unwrap().png.get().is_none();
+        assert!(pending());
+        sleep(Duration::from_secs(245)).await;
+        assert!(pending());
+
+        let accepted = reader.publish_image(vec![4, 5], Instant::now(), None, None);
+        images.accept(&rejected);
+        assert!(reader.state.image.as_ref().unwrap().png.get().is_none());
+        images.accept(&accepted);
+        assert_eq!(
+            reader.state.image.as_ref().unwrap().png.get(),
+            Some(&accepted.png)
+        );
+        reader.state.image = None;
+        images.accept(&accepted);
+        assert!(images.0.lock().unwrap().upgrade().is_none());
+    }
+}

@@ -336,6 +336,9 @@ pub trait Device: Send + 'static {
     fn fronts(&mut self) -> Option<Fronts> {
         None
     }
+    /// Resume foreground and lock notifications alone after the idle
+    /// release of the keyboard and video. Never start a screen read here.
+    fn resume_screen_events(&mut self) {}
     /// A local snapshot only. Implementations without history can omit this.
     fn front_revision(&self) -> Option<FrontRevision> {
         None
@@ -1982,6 +1985,13 @@ pub enum Link {
     },
 }
 
+enum TreeUse {
+    Screen,
+    /// A read-only query. It cannot acknowledge a full screen or authorize input.
+    Inspect,
+    Check(CheckPair),
+}
+
 enum Ask {
     Front(oneshot::Sender<Result<Front, Reason>>),
     FrontAndPower(oneshot::Sender<Result<(Front, Powering), Reason>>),
@@ -1994,11 +2004,7 @@ enum Ask {
         oneshot::Sender<Result<Look, Reason>>,
     ),
     Capture(Option<Front>, oneshot::Sender<Result<Shot, Reason>>),
-    Tree(
-        Read,
-        Option<CheckPair>,
-        oneshot::Sender<Result<Tree, Unread>>,
-    ),
+    Tree(Read, TreeUse, oneshot::Sender<Result<Tree, Unread>>),
     Open(Launch, oneshot::Sender<Report>),
     Tap(Tap, Arc<Track>, oneshot::Sender<Report>),
     TapRead(TapRead, Pick, Arc<Track>, oneshot::Sender<Report>),
@@ -2067,8 +2073,15 @@ type Permit = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// Asked with what is in front and the whole way of a finger.
 type Avoid = Box<dyn Fn(Option<&Expect>, &[Point]) -> Result<(), Reason> + Send + Sync>;
 
+/// Authorization for unattended reading. Rechecked before and after each scan.
+struct Refresh {
+    reader: String,
+    rules: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
+}
+
 struct Job {
     ask: Ask,
+    refresh: Option<Arc<Refresh>>,
     learning: Option<u64>,
     /// Counted before enqueueing, while the worker may still be on another call.
     connection: u64,
@@ -2191,6 +2204,8 @@ const AT_HOME: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct Control {
+    images: worker::Images,
+    refresh: Option<Arc<Refresh>>,
     learning: Option<u64>,
     jobs: mpsc::Sender<Job>,
     connection: Arc<AtomicU64>,
@@ -2224,10 +2239,13 @@ impl Control {
         let worker = worker::Worker::new(connect, limits, link_tx, closing, free, news);
         let (apps_silent, known_apps) = (worker.apps_silent(), worker.known_apps());
         let avoid = worker.avoid();
+        let images = worker.images();
         let connection = worker.connection.clone();
         let (rests, resting) = mpsc::unbounded_channel();
         tokio::spawn(worker.run(waiting, resting));
         Self {
+            images,
+            refresh: None,
             learning: None,
             jobs,
             connection,
@@ -2461,7 +2479,17 @@ impl Control {
         how: Read,
         check: Option<CheckPair>,
     ) -> Result<Tree, Unread> {
-        self.ask(|tx| Ask::Tree(how, check, tx))
+        let purpose = check.map_or(TreeUse::Screen, TreeUse::Check);
+        self.ask(|tx| Ask::Tree(how, purpose, tx))
+            .await
+            .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
+    }
+
+    /// Inspect a part of a public screen, such as a named value or a list
+    /// of choices. A subsequent action still has to check its own target.
+    pub async fn inspect_tree(&self, mut how: Read) -> Result<Tree, Unread> {
+        how.is_part = true;
+        self.ask(|tx| Ask::Tree(how, TreeUse::Inspect, tx))
             .await
             .unwrap_or_else(|(_, why)| Err(Unread::Refused(why)))
     }
@@ -2479,6 +2507,35 @@ impl Control {
         self.ask(|tx| Ask::Capture(Some(front), tx))
             .await
             .unwrap_or_else(|(_, e)| Err(e))
+    }
+
+    /// Only after the caller has checked both the picture's app and permission.
+    pub(crate) fn accept_image(&self, shot: &Shot) {
+        self.images.accept(shot);
+    }
+
+    /// A caller's saved number can outlive the image after a foreground veto.
+    pub(crate) fn holds_image(&self, id: ShotId) -> bool {
+        self.images.holds(id)
+    }
+
+    /// Keep a public screen current between requests on this handle. The
+    /// daemon supplies the reader identity and the live protection rules.
+    /// Returning None revokes the subscription until another request.
+    /// Other Control clients do no unattended reading by default.
+    #[must_use]
+    pub fn synchronizing(
+        &self,
+        reader: &str,
+        rules: impl Fn() -> Option<Vec<String>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            refresh: Some(Arc::new(Refresh {
+                reader: reader.into(),
+                rules: Box::new(rules),
+            })),
+            ..self.clone()
+        }
     }
 
     /// Requests through this handle leave these bundle IDs alone, like those of
@@ -2856,6 +2913,7 @@ impl Control {
             learning: self.learning,
             connection: self.connection.load(Ordering::Acquire),
             ask: make(tx),
+            refresh: self.refresh.clone(),
             keep_out: self.keep_out.clone(),
             permit: self.permit.clone(),
             turn: turn.clone(),

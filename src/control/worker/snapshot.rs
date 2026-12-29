@@ -25,6 +25,9 @@ pub(super) struct View {
 }
 
 pub(super) struct Snapshot {
+    /// A scheduled refresh has no caller or screen ID to acknowledge. It
+    /// must be delivered and acknowledged before it can authorize a tap.
+    pub refreshed: bool,
     view: View,
     reader: String,
     keep_out: Vec<String>,
@@ -72,8 +75,15 @@ impl Snapshot {
         eligible(how) && self.reader == how.reader && self.keep_out == how.keep_out
     }
 
+    pub(super) fn agrees(&self, tree: &Tree) -> bool {
+        tree.is_known_screen()
+            && self.tree.front == tree.front
+            && self.tree.screen == tree.screen
+            && self.tree.elements == tree.elements
+    }
+
     pub(super) fn delivered(&self) -> bool {
-        self.tree.told.is_set()
+        !self.refreshed && self.tree.told.is_set()
     }
 }
 
@@ -213,6 +223,7 @@ impl<C: Connect> Worker<C> {
             }
         };
         Some(Snapshot {
+            refreshed: false,
             view,
             reader: how.reader.clone(),
             keep_out: how.keep_out.clone(),
@@ -270,7 +281,7 @@ impl<C: Connect> Worker<C> {
         how: &Read,
         expect: &mut Option<Expect>,
     ) -> Option<Shown> {
-        let cached = self.snapshot.take()?;
+        let cached = self.reader.state.ax.take()?;
         if self.prepared_view.is_none()
             || !cached.matches(how)
             || !cached.delivered()
@@ -325,13 +336,24 @@ impl<C: Connect> Worker<C> {
         Some((tree.point_of(&picked).ok()?, picked.tap?))
     }
 
-    pub(super) async fn read_view(&mut self, how: &Read) -> Result<(Tree, Option<Front>), Unread> {
-        let previous = self.snapshot.take();
-        self.keep_out = how.keep_out.clone();
+    pub(super) async fn read_view(
+        &mut self,
+        fresh: Read,
+        inspect: bool,
+    ) -> Result<(Tree, Option<Front>), Unread> {
+        let previous = self.reader.state.ax.take();
+        self.keep_out = fresh.keep_out.clone();
+        let mut key = fresh.clone();
+        if inspect && self.monitored_screen().is_some() {
+            // Match and remember a full public map. Keep the original partial
+            // request for all foreground checks on a miss.
+            key.is_part = false;
+            self.trust_events = eligible(&key);
+        }
         self.may_show().map_err(Unread::Refused)?;
         if let Some(mut cached) = previous
-            && cached.matches(how)
-            && cached.tree.told.is_set()
+            && cached.matches(&key)
+            && (cached.refreshed || cached.delivered())
         {
             // A first Home dump can finish just before the listener adopts
             // the closing process list. Wait at most one beat for publication.
@@ -346,17 +368,18 @@ impl<C: Connect> Worker<C> {
                 && self.view_is_current(&cached)
             {
                 let tree = cached.tree.redeliver();
+                cached.refreshed = false;
                 cached.tree.told = tree.told.clone();
                 let front = cached.view.front.clone();
-                self.snapshot = Some(cached);
+                self.reader.state.ax = Some(cached);
                 return Ok((tree, Some(front)));
             }
         }
         let began = Instant::now();
         let view = self.monitored_screen();
-        let (tree, front) = self.read_shown(how.clone(), None, None).await?;
+        let (tree, front) = self.read_shown(fresh, None, None).await?;
         let view = view.or_else(|| self.reading_view.take());
-        self.snapshot = self.remember_view(how, &tree, view, began);
+        self.reader.state.ax = self.remember_view(&key, &tree, view, began);
         Ok((tree, front))
     }
 }
@@ -499,10 +522,10 @@ async fn the_first_home_read_can_outpace_the_monitors_initial_list() {
     worker.earliest_dump = Some(ended);
     let candidate = worker.remember_view(&how, &tree, None, began).unwrap();
     assert!(!worker.view_is_current(&candidate));
-    worker.snapshot = Some(candidate);
+    worker.reader.state.ax = Some(candidate);
     // The closing list becomes the baseline on the next beat.
     sleep(Duration::from_millis(500)).await;
-    let (next, front) = worker.read_view(&how).await.unwrap();
+    let (next, front) = worker.read_view(how, false).await.unwrap();
     assert_eq!(front, Some(Front::Home));
     assert_ne!(tree.screen_id, next.screen_id);
     assert_eq!(tree.captured_at, next.captured_at);

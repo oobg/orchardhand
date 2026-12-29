@@ -42,7 +42,13 @@ impl<C: Connect> Worker<C> {
         };
         // A picture already checked the direction. Give foreground work a
         // quiet second after a command before asking about new motion.
-        let since = last.max(self.shot.map(|shot| shot.asked));
+        let since = last.max(
+            self.reader
+                .state
+                .image
+                .as_ref()
+                .map(|image| image.picture.asked),
+        );
         let first_view = film.is_wanted() && last.is_none();
         if let Some(at) = last.max(self.armed_at) {
             sleep_until(at + Duration::from_secs(1)).await;
@@ -115,8 +121,8 @@ impl<C: Connect> Worker<C> {
         match self.pin_direction(value) {
             Ok(way) => Ok(way),
             Err(reason) => {
-                self.shot = None;
-                self.snapshot = None;
+                self.reader.state.image = None;
+                self.reader.state.ax = None;
                 self.button = None;
                 if !self.touched && self.reached.is_none() {
                     let how = Read {

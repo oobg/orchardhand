@@ -22,6 +22,16 @@ A successful command alone does not confirm that the screen changed.
 For individual commands, see the [command matrix](../reference/commands.md).
 Keep observations tied to the hardware, OS, date and build used. Record subsequent changes separately.
 
+The [reader tests](../../tests/control/reader.rs) use a simulated, monitored iPhone. Run them with
+`cargo test --locked --test control reader::`. The simulated AX scan takes 150 ms. The cache test
+checks both elapsed virtual time (under 1 ms) and the number of device requests. This is a regression
+check for extra phone calls. A layout change forces a new scan. With a stable app and AX root,
+a quick full screen takes no process list, while an inspection checks the list after the scan.
+The tests also simulate a missed app switch, a process list arriving after the screen settles
+and an eight-tap batch during a ten-second idle scan. When the first idle check finds a protected
+app, the AX request count stays at two from 122 through 245 seconds despite stale heartbeats.
+All times are virtual.
+
 ## Check the server without a phone
 
 With Tailscale running, start a simulated iPhone in one terminal and invite an agent in another.

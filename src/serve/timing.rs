@@ -368,6 +368,10 @@ impl<D: Device> Device for Timed<D> {
         self.inner.is_flickering()
     }
 
+    fn resume_screen_events(&mut self) {
+        self.inner.resume_screen_events();
+    }
+
     fn front_revision(&self) -> Option<crate::control::FrontRevision> {
         self.inner.front_revision()
     }
