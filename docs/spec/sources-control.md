@@ -410,10 +410,16 @@ and the same app is in front.
 
 Whether starting at Home or in an app, the worker watches for interruptions from immediately before launch.
 The monitor may still be reporting the requested app's arrival while the first scan runs.
-Only a continuous series of arrivals naming that app can explain a change in the foreground counter.
-A repeated direct answer before the first list
-does not count as another switch. Neither kind of evidence can clear a touch, a lock, a gap or a visit to
-another app. The worker checks again after orientation so the listener can finish adopting the closing list.
+The listener can start after the worker has checked the starting screen. Its first reports can still name
+that same Home Screen (SpringBoard) or permitted app before naming the requested app. The worker checks
+the order of both against the pre-launch observation, including the first publication even though it does
+not invalidate a snapshot. If the launch answer precedes the notification and the listener still names
+the permitted starting app, the worker waits up to the settling limit before the first scan, keeping
+the same channel and history. Once the target arrives, only repeats of that target can follow.
+A new list naming the starting screen again counts as a return even if the listener last published it
+provisionally. A heartbeat repeating a cached screen supplies no new foreground evidence.
+A touch, lock, gap, unknown departure, different app or return to the starting screen still stops the row.
+The worker checks again after orientation so the listener can finish adopting the closing list.
 If the launch animation left no proof of stillness, or a layout event arrived, one more scan before contact
 must agree on the app root, screen contents and selected buttons. Each scan must pass the app and event checks
 before a selector can see the text or save candidate points. The comparison also checks the root and contents

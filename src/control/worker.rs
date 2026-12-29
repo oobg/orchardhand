@@ -5236,7 +5236,11 @@ impl<C: Connect> Worker<C> {
         self.goes_out()?;
         self.may_send();
         let rev = self.device.as_ref().and_then(Device::front_revision);
-        let launch_events = batch::TapEvents::new(rev.as_ref(), true);
+        let origin = (matches!(front, Front::App(_) | Front::Home)
+            && !is_expected(&front, &expect)
+            && self.allowed(&front).is_ok())
+        .then(|| front.clone());
+        let launch_events = batch::TapEvents::before_launch(rev.as_ref(), origin);
         let began = Instant::now();
         let launched = ask!(self, self.limits.open, launch(&app));
         note_apps(&self.apps_silent, &launched);

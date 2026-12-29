@@ -25,7 +25,7 @@ use super::{
     archive::{Archive, Item},
     dtx::{self, Inbox, Received},
 };
-use crate::control::{Front, FrontLog, Fronts, Heard};
+use crate::control::{Front, FrontLog, Fronts, Heard, Publication};
 
 pub const SERVICE: &str = "com.apple.accessibility.axAuditDaemon.remoteserver.shim.remote";
 const SWITCH: &str = "deviceSetAppMonitoringEnabled:";
@@ -396,7 +396,7 @@ impl<A: Ask> Session<'_, A> {
                         self.changes += 1;
                         self.last_change = Instant::now();
                         self.log.changed(true);
-                        self.tell();
+                        self.tell(Publication::Cached);
                     }
                     if let Some(beat) = &mut beat {
                         beat.locked = Some(locked);
@@ -410,7 +410,7 @@ impl<A: Ask> Session<'_, A> {
                     // Otherwise nobody knows which of the two is newer.
                     if self.changes == changes_before {
                         self.shown = Some(list);
-                        self.tell();
+                        self.tell(Publication::List);
                         self.log.reconciled();
                     }
                 }
@@ -443,7 +443,7 @@ impl<A: Ask> Session<'_, A> {
                 if self.last_change + OVER <= b.asked {
                     self.moving_since = None;
                 }
-                self.tell();
+                self.tell(Publication::Cached);
                 if let Some(reply) = b.check {
                     let verified = self.log.revision().screen.is_some();
                     let front = self.heard.borrow().as_ref().map(|h| h.front.clone());
@@ -479,7 +479,7 @@ impl<A: Ask> Session<'_, A> {
                     && asked + COMPARE > now
                 {
                     self.shown = Some(list);
-                    self.tell();
+                    self.tell(Publication::List);
                     self.log.reconciled();
                 } else if listing.is_none() && is_due && ask.is_resting() {
                     // Without the list nobody knows if something was missed, so inputs have
@@ -554,7 +554,7 @@ impl<A: Ask> Session<'_, A> {
         let (list, locked) = timeout(LIST, baseline).await??;
         self.shown = Some(list.ok_or(io::ErrorKind::InvalidData)?);
         self.locked = locked.ok_or(io::ErrorKind::InvalidData)?;
-        self.tell();
+        self.tell(Publication::List);
         loop {
             tokio::select! {
                 biased;
@@ -569,7 +569,7 @@ impl<A: Ask> Session<'_, A> {
                     self.asked = Instant::now();
                     self.locked = timeout(SILENT, ask.is_locked()).await?.ok_or(io::ErrorKind::InvalidData)?;
                     self.moving_since = None;
-                    self.tell();
+                    self.tell(Publication::Cached);
                 }
             }
         }
@@ -594,7 +594,7 @@ impl<A: Ask> Session<'_, A> {
             self.last_change = Instant::now();
             self.moving_since.get_or_insert(self.last_change);
             if !self.passive {
-                self.tell();
+                self.tell(Publication::Cached);
             }
             return;
         }
@@ -607,11 +607,17 @@ impl<A: Ask> Session<'_, A> {
             return;
         }
         let change = message.arguments.first().and_then(|a| change_from(a));
-        match change
+        // A process list calls SpringBoard Home. Use the same identity for
+        // notifications, including those that precede the very first list.
+        let arrival = change
             .as_ref()
             .and_then(|c| c.shown.as_ref()?.bundle_id.as_deref())
-        {
-            Some(id) => self.log.arrived(id),
+            .map(|id| match id {
+                HOME_SCREEN => Front::Home,
+                _ => Front::App(id.into()),
+            });
+        match &arrival {
+            Some(front) => self.log.arrived(front),
             _ => self.log.changed(true),
         }
         self.changes += 1;
@@ -628,8 +634,8 @@ impl<A: Ask> Session<'_, A> {
                 let Some(shown) = &mut self.shown else {
                     // An arrival can contradict the target. It cannot prove the
                     // full foreground, so leave Heard empty until the list.
-                    match change.shown.and_then(|app| app.bundle_id) {
-                        Some(id) => self.log.observe(&Front::App(id), true),
+                    match arrival {
+                        Some(front) => self.log.observe(&front, Publication::Provisional),
                         None => self.log.gap(),
                     }
                     return;
@@ -644,11 +650,11 @@ impl<A: Ask> Session<'_, A> {
             }
         }
         if !self.passive {
-            self.tell();
+            self.tell(Publication::Cached);
         }
     }
 
-    fn tell(&self) {
+    fn tell(&self, source: Publication) {
         let front = match &self.shown {
             _ if self.locked => Front::Locked,
             Some(shown) => self.ask.front(shown),
@@ -659,7 +665,7 @@ impl<A: Ask> Session<'_, A> {
             if heard.is_none() && self.shown.is_none() && !self.locked {
                 return false;
             }
-            self.log.record(&front);
+            self.log.observe(&front, source);
             let last = heard.take();
             let is_same = last.as_ref().is_some_and(|last| last.front == front);
             let since = last.filter(|_| is_same).map(|last| last.since);
@@ -1170,6 +1176,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn springboard_before_the_first_list_is_home_and_never_a_verified_screen() {
+        let mut s = start(Answers {
+            is_busy: true,
+            ..Answers::default()
+        });
+        assert_eq!(s.switched.recv().await, Some(true));
+        s.orders
+            .send(change(1, HOME_SCREEN, IN_FRONT))
+            .ok()
+            .unwrap();
+        sleep(Duration::from_millis(2)).await;
+        let home = s.listener.revision();
+        assert_eq!(home.last.as_deref(), Some(&Front::Home));
+        assert!(home.provisional && home.screen.is_none());
+        s.orders.send(change(3, NOTES, IN_FRONT)).ok().unwrap();
+        sleep(Duration::from_millis(2)).await;
+        let now = s.listener.revision();
+        assert_eq!(now.last.as_deref(), Some(&app(NOTES)));
+        assert!(now.provisional && now.screen.is_none());
+        assert!(s.listener.heard().unwrap().borrow().is_none());
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_first_list_waits_for_an_app_switch_to_settle() {
         let mut s = start(Answers {
             is_busy: true,
@@ -1487,6 +1517,25 @@ mod tests {
         sleep(BEAT * 2).await;
         assert_eq!(s.front(), app(NOTES));
         assert_eq!(s.phone.0.lock().unwrap().lists_asked, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_new_list_can_confirm_a_return_to_the_cached_app() {
+        let s = setup().await;
+        s.phone.0.lock().unwrap().is_busy = true;
+        let log = &s.listener.log;
+        log.answered(Some(&app(WEB)));
+        let before = log.revision();
+        sleep(BEAT * 2).await;
+        let heartbeat = log.revision();
+        assert!(heartbeat.observed > before.observed);
+        assert_eq!(heartbeat.app_changes, before.app_changes);
+        assert!(heartbeat.screen.is_none());
+
+        s.phone.0.lock().unwrap().is_busy = false;
+        sleep(BEAT * 3).await;
+        assert_eq!(s.front(), app(NOTES));
+        assert!(log.revision().app_changes > before.app_changes);
     }
 
     #[tokio::test(start_paused = true)]

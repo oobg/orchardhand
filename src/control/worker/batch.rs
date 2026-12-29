@@ -13,8 +13,9 @@ use crate::control::{
 pub(super) struct TapEvents {
     source: Option<u64>,
     app_changes: u64,
-    // The first published foreground does not increment app_changes.
-    had_front: bool,
+    foreground_events: u64,
+    // Only for the first check after launch, never for a selected row.
+    origin: Option<Front>,
     // A normal run selects the next target anew. A row keeps its points.
     layout: Option<u64>,
 }
@@ -24,9 +25,20 @@ impl TapEvents {
         Self {
             source: revision.map(|r| r.source),
             app_changes: revision.map_or(0, |r| r.app_changes),
-            had_front: revision.is_some_and(|r| r.last.is_some()),
+            foreground_events: revision.map_or(0, FrontRevision::foreground_events),
+            origin: None,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
         }
+    }
+
+    pub(super) fn before_launch(revision: Option<&FrontRevision>, origin: Option<Front>) -> Self {
+        let mut events = Self::new(revision, true);
+        events.origin = origin.filter(|front| {
+            revision
+                .and_then(|r| r.last.as_deref())
+                .is_none_or(|last| last == front)
+        });
+        events
     }
 
     /// The launch itself can start the listener. Bind it before the gate for
@@ -50,6 +62,25 @@ impl TapEvents {
         Ok(())
     }
 
+    // The listener can publish the known starting screen for the first time
+    // while the launch is in flight. Every event since launch must be covered
+    // by that prefix and the target. A third run or a gap breaks the chain.
+    fn covers_launch(&self, rev: &FrontRevision, expect: &Expect) -> bool {
+        if self.foreground_events == rev.foreground_events() {
+            return true;
+        }
+        let Some(run) = &rev.arrivals else {
+            return false;
+        };
+        if run.since <= self.foreground_events {
+            return is_expected(&run.front, expect) || self.origin.as_ref() == Some(&run.front);
+        }
+        is_expected(&run.front, expect)
+            && run.previous.as_ref().is_some_and(|(since, front)| {
+                *since <= self.foreground_events && self.origin.as_ref() == Some(front)
+            })
+    }
+
     /// Only before selecting the first row after an explicit launch. A matching
     /// arrival can finish late, but cannot erase another event in the same log.
     /// Return whether a separate layout invalidation requires a fresh reading.
@@ -58,27 +89,39 @@ impl TapEvents {
         revision: Option<&FrontRevision>,
         expect: &Expect,
     ) -> Result<bool, Reason> {
+        self.poll_opening(revision, expect)?
+            .ok_or(Reason::Interrupted)
+    }
+
+    /// Before the first scan, the last publication may still be the app we
+    /// just left. Keep the original history and pin the channel while waiting.
+    pub(super) fn poll_opening(
+        &mut self,
+        revision: Option<&FrontRevision>,
+        expect: &Expect,
+    ) -> Result<Option<bool>, Reason> {
         let now = Self::new(revision, true);
         if self.source.is_some() && self.source != now.source {
             return Err(Reason::Interrupted);
         }
-        if let Some(rev) = revision
-            && (rev.unclear
-                || (!self.had_front && rev.different != 0)
-                || rev
-                    .last
-                    .as_deref()
-                    .is_some_and(|f| *f != Front::Home && !is_expected(f, expect))
-                || (rev.app_changes != self.app_changes
-                    && !rev.arrivals.as_ref().is_some_and(|(since, app)| {
-                        *since <= self.app_changes && is_expected(app, expect)
-                    })))
-        {
-            return Err(Reason::Interrupted);
+        if let Some(rev) = revision {
+            if rev.unclear || !self.covers_launch(rev, expect) {
+                return Err(Reason::Interrupted);
+            }
+            if let Some(last) = rev.last.as_deref()
+                && *last != Front::Home
+                && !is_expected(last, expect)
+            {
+                if self.origin.as_ref() != Some(last) {
+                    return Err(Reason::Interrupted);
+                }
+                self.source = Some(rev.source);
+                return Ok(None);
+            }
         }
         let moved = self.layout != now.layout;
         *self = now;
-        Ok(moved)
+        Ok(Some(moved))
     }
 }
 
@@ -2026,6 +2069,73 @@ fn typing(step: &Step, expect: Option<Expect>) -> Option<Type> {
 }
 
 #[test]
+fn a_fresh_list_can_reveal_a_return_to_the_provisional_launch_origin() {
+    use crate::control::FrontLog;
+    let target = Front::App("example.target".into());
+    let expect = Expect::App("example.target".into());
+    for origin in [Front::Home, Front::App("example.previous".into())] {
+        let log = FrontLog::default();
+        let mut events = TapEvents::before_launch(None, Some(origin.clone()));
+        log.arrived(&origin);
+        log.observe(&origin, crate::control::Publication::Provisional);
+        log.answered(Some(&target));
+        // The direct answer did not publish anything. A new list that
+        // repeats the provisional screen still contradicts that answer.
+        log.record(&origin);
+        log.reconciled();
+        log.arrived(&target);
+        log.record(&target);
+        log.reconciled();
+        assert_eq!(
+            events.opening(Some(&log.revision()), &expect),
+            Err(Reason::Interrupted),
+            "{origin:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_screen_seen_before_launch_can_precede_the_target() {
+    use crate::control::FrontLog;
+    let target = Front::App("example.target".into());
+    let expect = Expect::App("example.target".into());
+    for origin in [Front::Home, Front::App("example.previous".into())] {
+        for case in [
+            "initial",
+            "other first",
+            "after target",
+            "touch",
+            "gap",
+            "unknown",
+        ] {
+            let log = FrontLog::default();
+            let mut events = TapEvents::before_launch(None, Some(origin.clone()));
+            match case {
+                "other first" => log.record(&Front::App("example.other".into())),
+                "after target" => log.answered(Some(&target)),
+                "touch" => log.changed(true),
+                "gap" => log.gap(),
+                "unknown" => log.answered(None),
+                _ => {}
+            }
+            // A notification, the first publication and the direct launch
+            // answer can all arrive before the worker inspects the log.
+            log.arrived(&origin);
+            log.record(&origin);
+            log.answered(Some(&target));
+            log.arrived(&target);
+            log.record(&target);
+            log.reconciled();
+            assert_eq!(
+                events.opening(Some(&log.revision()), &expect).is_ok(),
+                case == "initial",
+                "{origin:?} {case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_app_transition_needs_a_known_start_and_no_intervening_return() {
     use crate::control::FrontLog;
     let previous = Front::App("example.previous".into());
@@ -2047,7 +2157,7 @@ fn an_app_transition_needs_a_known_start_and_no_intervening_return() {
             "other" => log.answered(Some(&Front::App("example.other".into()))),
             _ => {}
         }
-        log.arrived("example.target");
+        log.arrived(&target);
         log.record(&target);
         log.reconciled();
         assert_eq!(
@@ -2088,7 +2198,7 @@ fn only_arrivals_of_the_opened_app_can_join_the_initial_scan() {
             "unidentified" => log.answered(None),
             _ => {}
         }
-        log.arrived("example.calculator");
+        log.arrived(&app);
         log.record(&app);
         log.reconciled();
         assert_eq!(
@@ -2097,7 +2207,7 @@ fn only_arrivals_of_the_opened_app_can_join_the_initial_scan() {
             "{case}"
         );
         // Once the row is fixed even another arrival of this app vetoes it.
-        log.arrived("example.calculator");
+        log.arrived(&app);
         assert_eq!(
             events.update(Some(&log.revision())),
             Err(Reason::Interrupted)

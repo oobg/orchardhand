@@ -85,6 +85,9 @@ fn tapped(phone: &Fake) -> Vec<(usize, usize)> {
 async fn taps_opens_once_and_reads_the_result_without_a_picture() {
     for names in [ENGLISH, KOREAN] {
         let (phone, folder) = (Fake::new(), Folder::new());
+        if names == ENGLISH {
+            phone.at().front = Front::Home;
+        }
         let _keeping = keep(&folder, &phone, LONG).await;
         let mut page = keypad(names);
         page.has_ids = true;
@@ -114,6 +117,7 @@ async fn taps_opens_once_and_reads_the_result_without_a_picture() {
                 "8",
                 "=",
                 "--read",
+                "--timing",
                 "--json",
             ],
         )
@@ -123,6 +127,14 @@ async fn taps_opens_once_and_reads_the_result_without_a_picture() {
         assert!(out.status.success(), "{answer}");
         assert_eq!(answer["done"], 11, "{answer}");
         assert_eq!(answer["outcome"], "sent");
+        let calls = answer["calls"].as_array().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c["call"] == "read elements")
+                .count(),
+            2
+        );
         assert!(
             answer["screen"].as_str().unwrap().contains("6912"),
             "{answer}"

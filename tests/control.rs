@@ -222,6 +222,7 @@ struct Phone {
     launched: Vec<String>,
     launch_works: bool,
     on_launch: Option<Then>,
+    launch_reply_delay: Duration,
     /// An app comes to the front this long after it was opened.
     launch_delay: Duration,
     /// The app switcher is open. The app from before still counts as in front.
@@ -888,6 +889,10 @@ impl Device for Line {
         if self.0.lock().unwrap().apps_silent {
             std::future::pending::<()>().await;
         }
+        let delay = at(&self.0).launch_reply_delay;
+        if !delay.is_zero() {
+            sleep(delay).await;
+        }
         let mut p = self.0.lock().unwrap();
         p.launched.push(app.app.clone());
         if p.launch_works && p.launch_delay.is_zero() {
@@ -1185,6 +1190,7 @@ fn phone() -> Shared {
         launched: Vec::new(),
         launch_works: true,
         on_launch: None,
+        launch_reply_delay: Duration::ZERO,
         launch_delay: Duration::ZERO,
         switcher: false,
         under_switcher: Front::Home,
