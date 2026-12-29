@@ -201,6 +201,12 @@ permission, when it dispatches the first touch. It compares brightness and color
 display crop of each plane, allowing for compression noise. The thresholds and results have been tested with a pretend iPhone
 and still need verification on hardware. Neither a frame nor a match permits an input.
 
+On an iPhone 13 Pro Max with iOS 27, a larger non-key frame 127 ms after contact on “모두 지우기”
+passed the 71 ms round-trip threshold. There was no decoded picture before contact to compare with
+the result. When that picture is missing, the worker now requests a key frame on the open stream
+and waits briefly before the final target checks. In the simulation, the highlight returning to
+the original pixels gives `no_change`, while a changed digit gives `seen`.
+
 Seen on one real iPhone (2026-12-24, Calculator): a still screen also sends about 60 frames per second, of 646 to 657 bytes each. After a tap, frames of more than 1000 bytes came.
 
 | Rule | Value |
@@ -414,6 +420,11 @@ In a later run the first focus scan took 4,445 ms and release followed immediate
 The paused-clock test `safari_keeps_the_address_through_keyboard_preparation` uses the measured delays and simulates a temporarily ambiguous cached view during the 1,181 ms keyboard connection. A full process list can reveal another app even when no individual notification arrived. An unclear full list, a possible touch, a lock, an app departure, a different app arrival or a listener gap stops typing even if the next list shows Safari alone.
 
 The scan requested alongside the keyboard can finish before it connects. After a change to the cached foreground or an InputUI transition during that scan, only a full scan requested after the change can confirm the same nonsecure field and identifier. An InputUI notification changes the layout without resetting the app history. This shares the single retry for missing identifiers. The listener must again report the expected app, and the phone must answer directly before the key. A focus or layout notification during the confirming scan or before the first key invalidates it, including a notification during the final permission check.
+
+On an iPhone 13 Pro Max with iOS 27, the keyboard opened and `com.apple.StickerKit.StickerPickerService`
+left the foreground 723 ms after lift. A direct query still showed Safari. The listener treats this
+bundle ID like InputUI, including a departure with no earlier arrival. A simulated replay checks
+English and mixed Korean and English typing, and verifies that a real interruption still stops the first key.
 
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 

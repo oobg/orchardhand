@@ -633,26 +633,19 @@ impl<A: Ask> Session<'_, A> {
                 };
                 // Use the same identity as a list. System surfaces can
                 // change the layout but are not separate foreground apps.
-                if process.is_input_ui() {
+                if process.bundle_id.is_none() && process.is_keyboard_ui() {
                     self.log.keyboard_changed();
                 } else if process.is_system_ui() {
                     self.log.changed(false);
                 } else if !pending
-                    && (process.is_emoji_keyboard()
-                        || process.is_page && process.bundle_id.is_none())
+                    && process.bundle_id.is_none()
+                    && (process.is_emoji_keyboard() || process.is_page)
                 {
-                    // A picker or a web process identified by the list
-                    // has no app identity. Never exempt a named bundle.
+                    // Keep the stricter overlay invalidation for a picker
+                    // or web process known only by name and PID.
                     self.log.overlay();
                 } else if let Some(front) = process.front() {
-                    if change.in_front {
-                        self.log.arrived(&front);
-                        if pending {
-                            self.log.observe(&front, Publication::Provisional);
-                        }
-                    } else {
-                        self.log.background(front, pending);
-                    }
+                    self.log.app_state(front, change.in_front, pending);
                 } else if pending {
                     self.log.gap();
                 } else {
@@ -1442,6 +1435,36 @@ mod tests {
             assert_eq!(now.last_interruption > before.app_changes, veto);
             s.listener.stop().await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sticker_picker_departure_without_an_arrival_is_keyboard_news() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        let picker = "com.apple.StickerKit.StickerPickerService";
+        assert_eq!(s.hear(change(9, picker, 4)).await, app(NOTES));
+        let left = s.listener.revision();
+        assert_eq!(left.last_interruption, before.last_interruption);
+        assert_eq!(left.app_changes, before.app_changes);
+        assert_eq!(left.keyboard_changes, before.keyboard_changes + 1);
+        assert_ne!(left.screen, before.screen);
+        assert_eq!(
+            s.hear(change(9, &picker.to_uppercase(), IN_FRONT)).await,
+            app(NOTES)
+        );
+        assert!(s.phone.0.lock().unwrap().emoji.is_open());
+        assert_eq!(s.hear(change(9, picker, 4)).await, app(NOTES));
+        assert!(!s.phone.0.lock().unwrap().emoji.is_open());
+        assert_eq!(s.listener.revision().app_changes, before.app_changes);
+        for id in [
+            "com.apple.StickerKit.StickerPickerService.other",
+            "example.StickerPickerService",
+        ] {
+            let before = s.listener.revision();
+            s.hear(change(9, id, 4)).await;
+            assert!(s.listener.revision().last_interruption > before.app_changes);
+        }
+        s.listener.stop().await;
     }
 
     #[tokio::test(start_paused = true)]

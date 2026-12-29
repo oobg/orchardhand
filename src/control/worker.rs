@@ -4033,9 +4033,12 @@ impl<C: Connect> Worker<C> {
             let said = shown.said.take().filter(|_| path.is_none());
             // A picture can take longer than a scan. Never wait for it
             // after rechecking an amount or the wording of a prompt.
-            if readings == 1
-                && act == Act::Press
-                && let Some(point) = aim
+            let sample =
+                aim.filter(|_| readings == 1 && act == Act::Press && after == After::Change);
+            let opening =
+                sample.is_some() && self.device.as_mut().and_then(Device::changes).is_none();
+            if let Some(point) = sample
+                && !opening
             {
                 before = Box::pin(self.baseline(after, &shown.front, point)).await;
             }
@@ -4117,6 +4120,20 @@ impl<C: Connect> Worker<C> {
             }
             if is_last {
                 return self.moved(&how, shown).await;
+            }
+            // Arming can open the stream. Only wait here if another
+            // scan is already required, and never add a capture RPC.
+            if let Some(point) = sample
+                && opening
+                && self
+                    .device
+                    .as_ref()
+                    .is_some_and(|d| !matches!(d.tap_frame(), super::TapFrame::Unsupported))
+            {
+                before = Box::pin(self.baseline(after, &shown.front, point)).await;
+            }
+            if let Some(before) = &mut before {
+                before.before_rescan();
             }
             shown = self.read_to_tap(&how, &mut Some(expect.clone())).await?;
             // A turn can also move or hide the target. Do not let a batch

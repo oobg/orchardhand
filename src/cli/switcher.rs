@@ -718,6 +718,10 @@ impl<D: Device> Device for Watched<D> {
         self.inner.tap_frame()
     }
 
+    fn request_tap_frame(&mut self, until: tokio::time::Instant) {
+        self.inner.request_tap_frame(until);
+    }
+
     fn changes(&mut self) -> Option<Changes> {
         self.inner.changes()
     }

@@ -26,6 +26,8 @@ pub struct Quiet {
     began: Instant,
     /// When the break after the last work begins. `None` while there is some.
     rests: Option<Instant>,
+    /// During a named tap, the decoder may need its first frame before contact.
+    reference_until: Option<Instant>,
 }
 
 impl Quiet {
@@ -34,16 +36,19 @@ impl Quiet {
             told: now,
             began: now,
             rests: Some(now),
+            reference_until: None,
         }
     }
 
     /// Something goes down, or up.
     pub fn acts(&mut self, is_down: bool, now: Instant) {
+        self.reference_until = None;
         self.told = now + if is_down { HELD } else { TELLS };
     }
 
     /// Something was asked of the iPhone, or that is over.
     pub fn works(&mut self, is_busy: bool, now: Instant) {
+        self.reference_until = None;
         if !is_busy {
             self.rests = Some(now + GAP);
         } else if self.rests.take().is_some_and(|at| now >= at) {
@@ -51,9 +56,14 @@ impl Quiet {
         }
     }
 
+    pub fn prepare_reference(&mut self, until: Instant) {
+        self.reference_until = Some(until);
+    }
+
     pub fn may_ask(&self, now: Instant) -> bool {
         let rests = self.rests.is_some_and(|at| now >= at);
-        now >= self.told && (rests || now >= self.began + LONGEST)
+        let preparing = self.reference_until.is_some_and(|until| now < until);
+        now >= self.told && (preparing || rests || now >= self.began + LONGEST)
     }
 }
 
@@ -62,6 +72,24 @@ mod tests {
     use super::*;
 
     const MOMENT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn preparing_a_reference_never_overrides_an_input_or_outlives_the_tap() {
+        let now = Instant::now();
+        let mut quiet = Quiet::new(now);
+        quiet.works(true, now);
+        quiet.prepare_reference(now + GAP);
+        assert!(quiet.may_ask(now));
+        assert!(!quiet.may_ask(now + GAP));
+        quiet.acts(true, now);
+        quiet.prepare_reference(now + LONGEST);
+        assert!(!quiet.may_ask(now + MOMENT));
+        quiet.acts(false, now + MOMENT);
+        quiet.prepare_reference(now + LONGEST);
+        assert!(!quiet.may_ask(now + TELLS));
+        quiet.works(false, now + TELLS);
+        assert!(!quiet.may_ask(now + TELLS + MOMENT));
+    }
 
     #[test]
     fn nothing_is_asked_while_there_is_work() {

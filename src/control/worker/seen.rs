@@ -23,6 +23,15 @@ enum Pixels {
 }
 
 impl Baseline {
+    pub(super) fn before_rescan(&mut self) {
+        // A key request can settle during orientation, after the brief
+        // wait. The next scan must still cover every subsequent change.
+        // A PNG was already sampled, so its interval can never move.
+        if matches!(self.pixels, Pixels::Video(_)) {
+            self.stream.mark_unchanged();
+        }
+    }
+
     pub(super) fn covers(&self, watch: &Watched) -> bool {
         watch.is_clear
             && watch
@@ -237,6 +246,36 @@ impl<C: Connect> Worker<C> {
             .then_some(value)
     }
 
+    // A requested key frame usually arrives in 100 to 150 ms. Allow a few
+    // more frames for decoding and for the motion detector to settle.
+    async fn prepare_tap_video(
+        &mut self,
+        stream: &mut Changes,
+        app: &Front,
+        listener: Option<(u64, u64)>,
+    ) -> Option<()> {
+        let until = Instant::now() + Duration::from_millis(350);
+        if until >= self.deadline {
+            return Some(());
+        }
+        self.device.as_mut()?.request_tap_frame(until);
+        loop {
+            stream.has_changed().ok()?;
+            self.same_app(app, listener).then_some(())?;
+            let scene = *stream.borrow_and_update();
+            if self.is_clear(scene) && current(self.device.as_ref()?, scene).is_some() {
+                return Some(());
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // Arming can still finish the decode. Only at_down can
+                // adopt the picture, without waiting after permission.
+                return Some(());
+            }
+            self.nap(left.min(NOTICE)).await;
+        }
+    }
+
     pub(super) async fn baseline(
         &mut self,
         after: After,
@@ -250,7 +289,7 @@ impl<C: Connect> Worker<C> {
         {
             return None;
         }
-        let (scene, stream) = self.watched_still()?;
+        let (scene, mut stream) = self.watched_still()?;
         if !self.is_clear(scene) {
             return None;
         }
@@ -258,7 +297,14 @@ impl<C: Connect> Worker<C> {
         self.same_app(app, listener).then_some(())?;
         let pixels = match self.device.as_ref()?.tap_frame() {
             TapFrame::Unsupported => Pixels::Png(self.captured_pixels(app, listener).await?),
-            _ => Pixels::Video(TapFrame::Missing),
+            frame => {
+                // Only the comparison starts anew. The AX reading and
+                // permission checks still cover every intervening change.
+                if matches!(frame, TapFrame::Missing) {
+                    self.prepare_tap_video(&mut stream, app, listener).await?;
+                }
+                Pixels::Video(TapFrame::Missing)
+            }
         };
         Some(Baseline {
             pixels,
