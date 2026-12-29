@@ -108,7 +108,7 @@ impl<C: Connect> Worker<C> {
         let row = TapRow {
             count: picks.len(),
             how: Read {
-                reader: picks[0].1.into(),
+                reader: picks[0].reader.into(),
                 keep_out: self.keep_out.clone(),
                 quick: true,
                 ..Read::default()
@@ -121,13 +121,14 @@ impl<C: Connect> Worker<C> {
             picks
                 .iter()
                 .map(|pick| {
-                    let id = pick.0(tree).map_err(|_| "not every button is on this screen")?;
+                    let id =
+                        (pick.select)(tree).map_err(|_| "not every button is on this screen")?;
                     let element = tree
                         .elements
                         .iter()
                         .find(|e| e.id == id)
                         .ok_or("no such button")?;
-                    if pick.1 != picks[0].1 || !snapshot::reusable(tree, element) {
+                    if pick.reader != picks[0].reader || !snapshot::reusable(tree, element) {
                         return Err("this target needs a fresh reading of its own".into());
                     }
                     Ok(id)

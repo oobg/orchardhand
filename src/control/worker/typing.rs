@@ -375,10 +375,23 @@ impl<C: Connect> Worker<C> {
                         .is_some_and(|v| is_expected(&v.front, expect))
             });
         let mut last = Instant::now();
-        for frame in frames {
+        for (index, frame) in frames.iter().enumerate() {
             // From when the last one went out, so nothing has to catch up.
             self.hold((last + frame.wait).saturating_duration_since(Instant::now()))
                 .await?;
+            // Arming asks in parallel with the field read. A switch during that
+            // read need not reach the listener. Ask directly after the last
+            // wait, before the first down, even if the earlier answer is fresh.
+            if index == 0
+                && !submitting
+                && (!self.keep_out.is_empty()
+                    || continuity.as_ref().is_some_and(|s| s.recheck_front))
+            {
+                let asked = Instant::now();
+                self.ask_for(expect).await?;
+                proof.asked = asked;
+                proof.next_question = asked + self.limits.recheck;
+            }
             self.learn(&mut proof);
             // News may also be missing altogether.
             let is_due = Instant::now() >= proof.next_question
@@ -429,7 +442,7 @@ impl<C: Connect> Worker<C> {
             proof.sent += frame.starts;
             // Nothing is waited for between this and the key. What is down is let go of when
             // it fails.
-            if std::ptr::eq(frame, &frames[0]) {
+            if index == 0 {
                 self.permitted()?;
             } else if frame.down.iter().any(|key| !down.contains(key)) {
                 self.has_permit()?;
@@ -523,6 +536,7 @@ impl<C: Connect> Worker<C> {
             legacy,
             since,
             stop_on_doubt: false,
+            recheck_front: false,
             submitting: false,
             return_started: false,
             started: false,
@@ -875,6 +889,7 @@ pub(super) struct Continuity {
     legacy: Option<crate::control::Fronts>,
     since: Option<Instant>,
     pub(super) stop_on_doubt: bool,
+    pub(super) recheck_front: bool,
     pub(super) submitting: bool,
     pub(super) return_started: bool,
     started: bool,

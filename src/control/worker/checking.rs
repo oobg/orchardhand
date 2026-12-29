@@ -116,14 +116,18 @@ pub(super) struct Written {
 
 impl<C: Connect> Worker<C> {
     /// Before Return, right after a text: an app may have completed it since. When the field
-    /// cannot be read, what the caller saw has to do, as after anything else.
+    /// cannot be read, what the caller saw has to do, except for Safari's new editor.
     pub(super) async fn still_holds(&mut self, written: &Written) -> Result<(), Reason> {
         let reading = self.start_reading(false)?;
         let Some(tree) = self.wait_for_tree(reading).await? else {
+            if written.field.safari_editor {
+                return Err(Reason::FieldUnclear);
+            }
             return Ok(());
         };
         match tree.focus() {
             Focus::Password => Err(Reason::SecureField),
+            _ if written.field.safari_editor && !tree.has_ids => Err(Reason::FieldUnclear),
             Focus::Field(now) if !now.same_source(&written.field) => Err(Reason::FieldChanged),
             Focus::Field(now) if now.lacks_value() => Err(Reason::NotConfirmed),
             Focus::Field(now)
@@ -137,6 +141,7 @@ impl<C: Connect> Worker<C> {
                     false => Err(Reason::ChangedSince),
                 }
             }
+            _ if written.field.safari_editor => Err(Reason::FieldUnclear),
             Focus::Field(_) | Focus::Unclear => Ok(()),
         }
     }
@@ -208,19 +213,19 @@ impl<C: Connect> Worker<C> {
             failures = 0;
             let is_chosen = into.is_none_or(|into| {
                 let tree = Tree::new(tree.clone(), true, None);
-                let chosen = into.0(&tree);
+                let chosen = (into.select)(&tree);
                 chosen.is_ok_and(|id| {
                     let mut elements = tree.elements.iter();
                     elements.any(|e| e.id == id && e.focused == Some(true))
                 })
             });
             let has_ids = tree.has_ids;
-            let found = tree.ready_field().and_then(|(field, keyboard)| {
+            let found = tree.ready_field().and_then(|(mut field, keyboard)| {
                 if !is_chosen {
                     return Err(Reason::FieldUnclear);
                 }
                 if let Some(tapped) = tapped {
-                    tapped.check_focus(&field)?;
+                    tapped.check_focus(&mut field)?;
                 }
                 Planned::new(text, keyboard, method).map(|_| (field, keyboard))
             });
@@ -623,7 +628,9 @@ impl<C: Connect> Worker<C> {
         expect: &Expect,
         field: &FocusedField,
     ) -> Result<Layout, Reason> {
-        let up = self.keyboard_on_screen().await?;
+        let up = self
+            .keyboard_on_screen(field.safari_editor.then_some(field))
+            .await?;
         let up = up.ok_or(Reason::KeyboardUnknown)?;
         self.arm_keys(expect).await?;
         match self.wait_until(field, false, |_| true, |_| false).await? {

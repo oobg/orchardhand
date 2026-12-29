@@ -165,6 +165,9 @@ pub(super) struct FocusedField {
     /// A change of AX root vetoes a match, even if the new app uses the same labels.
     app: u64,
     kind: Kind,
+    is_web: bool,
+    /// A named tap opened Safari's editor. Later reads must still show it alone.
+    pub(super) safari_editor: bool,
     name: Option<String>,
     /// Only in a reading that waits for it.
     identifier: Option<String>,
@@ -181,7 +184,7 @@ pub(super) struct FocusedField {
     is_odd: bool,
     /// Its name is unique, or it is the sole field and has an identifier.
     is_only_one: bool,
-    /// This unlabelled field was the only field on a complete screen.
+    /// This was the only field on a complete screen.
     alone: bool,
     /// A complete reading showed other fields with this name at other left edges.
     by_left_edge: bool,
@@ -203,7 +206,11 @@ enum TappedBy {
 impl Tapped {
     /// For a tap on this element of a screen, by its name. An error says why no text can
     /// go there.
-    pub(super) fn on(tree: &Tree, element: &Element) -> Result<Self, Reason> {
+    pub(super) fn on(
+        tree: &Tree,
+        element: &Element,
+        tap_name: Option<&str>,
+    ) -> Result<Self, Reason> {
         if element.kind == Kind::PasswordField {
             return Err(Reason::SecureField);
         }
@@ -213,6 +220,8 @@ impl Tapped {
         let field = FocusedField {
             app: KEY.hash_one(&tree.app.name),
             kind: element.kind,
+            is_web: element.is_web(),
+            safari_editor: false,
             name: element.name.clone(),
             identifier: element.identifier.clone(),
             across: element.frame.map(|frame| [frame.x, frame.width]),
@@ -231,16 +240,19 @@ impl Tapped {
             Some(false) => {}
         }
         let by = if tree.app.bundle_id.as_deref() == Some(SAFARI)
+            && tree.has_everything()
             && element.kind == Kind::TextField
             && element.identifier.as_deref() == Some("TabBarItemTitle")
-            && matches!(element.name.as_deref(), Some("주소" | "Address"))
-            && !element.is_web()
+            && matches!(tap_name, Some("주소" | "Address"))
+            && element.name.as_deref() == tap_name
+            && !field.is_web
             && element.holds.is_some()
-            && !tree.elements.iter().any(|e| {
-                e.kind == Kind::Key
-                    || e.focused == Some(true)
-                    || e.id != element.id && e.kind.is_field() && e.name == element.name
-            }) {
+            && element.focused == Some(false)
+            && !tree
+                .elements
+                .iter()
+                .any(|e| e.kind == Kind::Key || e.id != element.id && e.kind.is_field())
+        {
             TappedBy::SafariAddress
         } else {
             TappedBy::Name
@@ -257,8 +269,10 @@ impl Tapped {
     }
 
     /// A reading with gaps cannot confirm that a name is still unique.
-    pub(super) fn check_focus(&self, now: &FocusedField) -> Result<(), Reason> {
-        if self.field.has_identifier() && self.field.name != now.name {
+    pub(super) fn check_focus(&self, now: &mut FocusedField) -> Result<(), Reason> {
+        if self.field.is_web != now.is_web
+            || self.field.has_identifier() && self.field.name != now.name
+        {
             return Err(Reason::FieldChanged);
         }
         if self.field.app == now.app
@@ -266,6 +280,8 @@ impl Tapped {
             && self.matches(now.name.as_deref(), now.across.map(|[x, _]| x))
             && (!self.field.is_only_one || now.is_only_one)
         {
+            now.safari_editor = matches!(self.by, TappedBy::SafariAddress)
+                && now.identifier.as_deref() == Some("URL");
             Ok(())
         } else {
             Err(Reason::FieldUnclear)
@@ -278,6 +294,14 @@ impl Tapped {
     pub(super) fn check(&self, tree: &RawTree, expect: &Expect) -> Result<(), Reason> {
         if names_an_app(tree.app_name.as_deref()) && self.field.app != tree.app_mark() {
             return Err(Reason::FieldChanged);
+        }
+        if matches!(self.by, TappedBy::SafariAddress)
+            && let Err(why) = tree.check_address_fields()
+        {
+            return match tree.focus() {
+                Focus::Password => Err(Reason::SecureField),
+                _ => Err(why),
+            };
         }
         let mut candidates = tree.elements.iter().filter(|e| {
             let traits = e.traits.unwrap_or_default();
@@ -300,6 +324,10 @@ impl Tapped {
         {
             return Err(Reason::SecureField);
         }
+        // Never splice an identifier from another reading into this transition.
+        if matches!(self.by, TappedBy::SafariAddress) && !tree.has_ids {
+            return Err(Reason::FieldUnclear);
+        }
         if !tree.has_ids || !self.field.has_identifier() || self.field.identifier == one.identifier
         {
             return Ok(());
@@ -316,9 +344,7 @@ impl Tapped {
         {
             return match tree.focus() {
                 Focus::Password => Err(Reason::SecureField),
-                Focus::Field(now) if now.is_only_one && now.is_for_a_secret() == Some(false) => {
-                    Ok(())
-                }
+                Focus::Field(now) if now.alone && now.is_for_a_secret() == Some(false) => Ok(()),
                 _ => Err(Reason::FieldUnclear),
             };
         }
@@ -374,6 +400,8 @@ impl FocusedField {
     pub(super) fn same_source(&self, before: &Self) -> bool {
         self.app == before.app
             && self.kind == before.kind
+            && self.is_web == before.is_web
+            && (!before.safari_editor || self.alone && self.name == before.name)
             && self.identifier.as_deref().unwrap_or_default()
                 == before.identifier.as_deref().unwrap_or_default()
     }
@@ -534,6 +562,8 @@ impl FocusedField {
         Self {
             app,
             kind: Kind::of(field.traits.unwrap_or_default()),
+            is_web: field.traits.unwrap_or_default() & WEB != 0,
+            safari_editor: false,
             was_empty,
             is_hint: field.name.as_ref() == Some(&value),
             name: field.name,
@@ -799,10 +829,11 @@ impl RawTree {
         if !self.has_ids {
             return Err(Reason::FieldUnclear);
         }
-        let now = self.input_field(false)?;
+        let mut now = self.input_field(false)?;
         if now.identifier != wanted.identifier || !now.is_still(wanted) {
             return Err(Reason::FieldChanged);
         }
+        now.safari_editor = wanted.safari_editor;
         Ok(now)
     }
 
@@ -868,8 +899,8 @@ impl RawTree {
     fn describe_field(&self, raw: &RawElement) -> FocusedField {
         let mut field = FocusedField::new(raw.clone(), self.app_mark());
         if !self.has_gaps {
+            field.alone = names_an_app(self.app_name.as_deref()) && !self.has_other_fields();
             if field.is_nameless() {
-                field.alone = names_an_app(self.app_name.as_deref()) && !self.has_other_fields();
                 field.is_only_one = field.alone && field.has_identifier();
             } else {
                 let unique = self.named_like(&field).nth(1).is_none();
@@ -880,16 +911,33 @@ impl RawTree {
         field
     }
 
-    fn has_other_fields(&self) -> bool {
+    fn field_traits(&self) -> impl Iterator<Item = u64> {
         self.elements
             .iter()
-            .filter(|e| Kind::of(e.traits.unwrap_or_default()).is_field())
-            .nth(1)
-            .is_some()
+            .filter_map(|e| e.traits)
+            .filter(|&traits| Kind::of(traits).is_field())
+    }
+
+    fn has_other_fields(&self) -> bool {
+        self.field_traits().nth(1).is_some()
+    }
+
+    /// A missing cursor can come back. A web field or a second field rules out
+    /// the address transition even in a reading without a cursor.
+    fn check_address_fields(&self) -> Result<(), Reason> {
+        let mut fields = self.field_traits();
+        match (fields.next(), fields.next()) {
+            (_, Some(_)) => Err(Reason::FieldUnclear),
+            (Some(traits), _) if traits & WEB != 0 => Err(Reason::FieldChanged),
+            _ => Ok(()),
+        }
     }
 
     /// A missing cursor can reappear. Two matches cannot be told apart by their text.
     pub(super) fn is_ambiguous_after(&self, field: &FocusedField) -> bool {
+        if field.safari_editor {
+            return self.has_gaps || self.check_address_fields().is_err();
+        }
         if field.is_nameless() {
             return field.is_only_one && (self.has_gaps || self.has_other_fields());
         }
