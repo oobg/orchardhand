@@ -254,7 +254,12 @@ impl<C: Connect> Worker<C> {
             self.watch(before.as_ref())
         };
         if let Err(reason) = self
-            .send_tap(&watch.expect, TapPoint::Direct(point), self.limits.tap_hold)
+            .send_tap(
+                &watch.expect,
+                TapPoint::Direct(point),
+                self.limits.tap_hold,
+                &mut None,
+            )
             .await
         {
             // It may also have been refused before the finger went down.
@@ -504,8 +509,13 @@ impl<C: Connect> Worker<C> {
                 track.begin(Some(&expect), Some(point));
             }
             let watched = self.watch(before);
-            self.send_tap(&expect, TapPoint::Direct(point), self.limits.tap_hold)
-                .await?;
+            self.send_tap(
+                &expect,
+                TapPoint::Direct(point),
+                self.limits.tap_hold,
+                &mut None,
+            )
+            .await?;
             self.follow(watched, None);
             self.aftermath(&expect, before, after).await
         }

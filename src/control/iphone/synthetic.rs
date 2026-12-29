@@ -374,6 +374,7 @@ pub(super) fn video(phone: Phone) -> LiveStream {
     });
     LiveStream {
         stop,
+        frames: watch::channel(None).1,
         reception: Arc::new(watch::Sender::new(Reception {
             packet: Instant::now(),
             video: None,

@@ -123,6 +123,59 @@ async fn a_single_named_clear_reads_and_checks_orientation_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn three_korean_clear_taps_use_the_live_picture_even_with_a_slow_capture_service() {
+    let (phone, folder) = (calculator(), Folder::new());
+    folder.protect(false, &[]);
+    let _keeping = keep(&folder, &phone, LONG).await;
+    let later = phone.clone();
+    {
+        let mut p = phone.at();
+        let tree = p.tree.as_mut().unwrap();
+        tree.app_name = Some("계산기".into());
+        tree.elements[18].name = Some("소수점".into());
+        p.capture_time = Duration::from_millis(3156);
+        p.reacts = false;
+        p.video_picture = Some(Arc::new(rusty_h265::Picture::new(32, 64, 1, 8, 8)));
+        p.on_lift = Some(Box::new(move |_| {
+            let later = later.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(107)).await;
+                {
+                    let mut p = later.at();
+                    p.plays();
+                    Arc::make_mut(p.video_picture.as_mut().unwrap()).planes[0]
+                        .row_mut(25)
+                        .fill(255);
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let mut p = later.at();
+                Arc::make_mut(p.video_picture.as_mut().unwrap()).planes[0]
+                    .row_mut(25)
+                    .fill(0);
+                p.stops_moving();
+            });
+        }));
+    }
+    for _ in 0..3 {
+        let answer = tap_clear(&folder).await;
+        assert_eq!(answer["state"], "no_change", "{answer}");
+        let calls = answer["calls"].as_array().unwrap();
+        let count = |name: &str| calls.iter().filter(|c| c["call"] == name).count();
+        assert_eq!(
+            (
+                count("read elements"),
+                count("ask orientation"),
+                count("capture")
+            ),
+            (1, 1, 0)
+        );
+    }
+    phone.at().on_lift = None;
+    assert_eq!(phone.at().captures, 0);
+    assert_eq!(tapped(&phone), [(0, 1); 3]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_named_clear_ignores_a_highlight_that_fades_but_sees_a_changed_display() {
     // One pixel for the status bar, one for the result, one for the key label.
     let frame = |status, digit, key| {

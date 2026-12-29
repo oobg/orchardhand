@@ -1,6 +1,6 @@
 //! Opens the CoreDevice screen stream that iOS 27 requires before it accepts
-//! touches and keys from a computer. The video is never decoded or kept. People who
-//! watch get their frames from this same stream.
+//! touches and keys from a computer. Tap feedback and people who watch use
+//! this same stream.
 //!
 //! Adapted from `tools/src/coredevice_stream.rs` in jkcoxson/idevice.
 //! MIT License, see LICENSES/idevice.txt.
@@ -24,6 +24,7 @@ use crate::phone::Error;
 /// What Apple's own client sends. A larger mask makes the device reject the video.
 const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 const MAIN_DISPLAY: i64 = 1;
+pub(crate) const INPUT_DELAY: Duration = Duration::from_millis(300);
 
 pub enum Packet {
     Video {
@@ -39,6 +40,7 @@ pub struct Stream {
     /// Closing these ports ends the stream.
     audio: UdpSocketHandle,
     video: UdpSocketHandle,
+    first: Option<Packet>,
     /// What the iPhone was told to call the receiver of the video.
     pub id: u32,
 }
@@ -46,14 +48,27 @@ pub struct Stream {
 impl Stream {
     /// iOS accepts input only once the stream runs, which video data proves.
     pub async fn wait_until_live(&mut self) {
+        self.wait_for_video().await;
+        sleep(INPUT_DELAY).await;
+    }
+
+    pub(crate) async fn wait_for_video(&mut self) {
         // Without any video in time, still try: the input may work.
-        let _ = timeout(Duration::from_secs(3), self.video.recv()).await;
-        sleep(Duration::from_millis(300)).await;
+        // The first datagram can contain the only copy of the HEVC parameters.
+        if let Ok(Ok(p)) = timeout(Duration::from_secs(3), self.video.recv()).await {
+            self.first = Some(Packet::Video {
+                data: p.data,
+                port: p.source_port,
+            });
+        }
     }
 
     /// The next packet, or `None` once the stream is closed. A stream that stays
     /// open needs this, because unread packets pile up in memory.
-    pub async fn next(&self) -> Option<Packet> {
+    pub async fn next(&mut self) -> Option<Packet> {
+        if self.first.is_some() {
+            return self.first.take();
+        }
         tokio::select! {
             packet = self.video.recv() => packet.ok().map(|p| Packet::Video {
                 data: p.data,
@@ -160,6 +175,7 @@ pub async fn start(
         .map_err(|e| refused("video", &e))?;
     Ok(Stream {
         client,
+        first: None,
         audio,
         video,
         id,

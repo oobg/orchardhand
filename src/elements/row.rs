@@ -44,17 +44,30 @@ pub(crate) fn calculator_key(tree: &Tree, element: &Element) -> bool {
             .any(|(key, names)| key != "clear" && is_called(element, names))
 }
 
-/// On this pad, "모두 지우기" neither submits a form nor deletes data.
-/// C can turn into AC, so this is only for a new scan, never for reuse.
+/// C can turn into AC without a listener event. Never reuse its location,
+/// even when the app's display name or the rest of the keypad is unfamiliar.
 pub(crate) fn calculator_clear(tree: &Tree, element: &Element) -> bool {
-    tree.app.bundle_id.as_deref() == Some(CALCULATOR)
-        && is_called(element, &PAD.keys["clear"])
-        && element.value.is_none()
+    tree.app.bundle_id.as_deref() == Some(CALCULATOR) && is_called(element, &PAD.keys["clear"])
+}
+
+/// Only a fresh, unambiguous reading can dispense with the second scan.
+pub(crate) fn can_clear_once(tree: &Tree, element: &Element) -> bool {
+    calculator_clear(tree, element)
+        && matches!(tree.app.name.as_deref(), Some("계산기" | "Calculator"))
+        && element.value.as_deref().is_none_or(str::is_empty)
         && element.value_status != crate::control::tree::ValueStatus::Withheld
         && element.withheld.is_empty()
         && only(tree, &PAD.keys["clear"]).is_some_and(|key| key.id == element.id)
-        && arithmetic_pad(tree)
+        && (arithmetic_pad(tree) || localized_clear_pad(tree, element))
         && super::choices::dangers(tree).1.is_empty()
+}
+
+// A fresh Clear key needs no mapping from operator symbols to spoken
+// names. Keep the stricter full mapping for buttons and reusable keys.
+fn localized_clear_pad(tree: &Tree, element: &Element) -> bool {
+    element.kind == crate::control::tree::Kind::Key
+        && !tree.elements.iter().any(|e| e.kind.is_field())
+        && ('0'..='9').all(|digit| only(tree, &PAD.keys[&digit.to_string()]).is_some())
 }
 
 /// The mode key and Clear can occur alongside the arithmetic keys, but

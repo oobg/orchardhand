@@ -56,6 +56,8 @@ rmcp = { version = "3.17", default-features = false, features = ["macros", "serv
 openssl = { version = "0.10", features = ["vendored"] }
 openssl-sys = "0.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Decode the existing screen stream locally for named tap feedback.
+rusty_h265 = "=1.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
@@ -100,4 +102,11 @@ features = ["ring", "amfi", "usbmuxd", "tcp", "rsd", "core_device", "core_device
 
 # Otherwise the tests of pairing calculate for so long that a busy computer runs out of time.
 [profile.dev.package.num-bigint]
+opt-level = 3
+
+# Video has to keep up with the phone even in a development build.
+[profile.dev.package.rusty_h265]
+opt-level = 3
+
+[profile.dev.package.rusty_h265-accel]
 opt-level = 3

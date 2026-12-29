@@ -95,6 +95,7 @@ pub struct Phone {
     pub capture_time: Duration,
     pub captured: Option<Instant>,
     pub picture: Vec<u8>,
+    pub video_picture: Option<Arc<rusty_h265::Picture>>,
     pub touches: Vec<Touch>,
     /// What the accessibility focus was moved to.
     pub focused: Vec<Vec<u8>>,
@@ -218,6 +219,7 @@ impl Fake {
             capture_time: Duration::ZERO,
             captured: None,
             picture: PNG.to_vec(),
+            video_picture: None,
             touches: Vec::new(),
             focused: Vec::new(),
             on_lift: None,
@@ -529,6 +531,18 @@ impl Device for Fake {
     fn changes(&mut self) -> Option<Changes> {
         let phone = self.at();
         (!phone.no_changes).then(|| phone.changes.subscribe())
+    }
+
+    fn tap_frame(&self) -> orchardhand::control::TapFrame {
+        use orchardhand::control::TapFrame;
+        match self.at().video_picture.clone() {
+            Some(picture) => TapFrame::Current {
+                came: Instant::now(),
+                generation: 1,
+                picture,
+            },
+            None => TapFrame::Unsupported,
+        }
     }
 
     fn is_flickering(&mut self) -> bool {
