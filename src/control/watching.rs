@@ -64,6 +64,20 @@ pub struct Wanted {
     pub is_paused: bool,
     /// When somebody last stopped watching.
     pub left: Option<Instant>,
+    /// Views that need foreground reports even between frame subscriptions.
+    reports: usize,
+}
+
+/// Keep the stream's foreground listener alive without queuing any frames.
+pub struct Reports(Arc<watch::Sender<Wanted>>);
+
+impl Drop for Reports {
+    fn drop(&mut self) {
+        self.0.send_modify(|wanted| {
+            wanted.reports -= 1;
+            wanted.left = Some(Instant::now());
+        });
+    }
 }
 
 impl Default for Film {
@@ -150,6 +164,11 @@ impl Film {
         }
     }
 
+    pub(crate) fn keep_reports(&self) -> Reports {
+        self.wanted.send_modify(|wanted| wanted.reports += 1);
+        Reports(self.wanted.clone())
+    }
+
     /// Whoever watches needs another key frame.
     pub fn wants_key(&self) {
         self.begun.send_modify(|begun| *begun += 1);
@@ -157,7 +176,8 @@ impl Film {
 
     /// Whether the stream should be open for somebody who watches.
     pub fn is_wanted(&self) -> bool {
-        self.is_watched() && !self.is_paused()
+        let wanted = self.wanted.borrow();
+        !wanted.is_paused && (wanted.reports > 0 || self.is_watched())
     }
 
     pub fn is_paused(&self) -> bool {
@@ -267,6 +287,24 @@ impl Drop for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_reports_need_no_frames_and_end_with_the_last_view() {
+        let film = Film::default();
+        let one = film.keep_reports();
+        let two = film.keep_reports();
+        assert!(film.is_wanted());
+        assert!(!film.is_watched());
+        assert_eq!(film.begun(), 0);
+        drop(one);
+        assert!(film.is_wanted());
+        film.pause(true);
+        assert!(!film.is_wanted());
+        film.pause(false);
+        assert!(film.is_wanted());
+        drop(two);
+        assert!(!film.is_wanted());
+    }
 
     #[test]
     fn nobody_gets_what_came_while_the_owner_used_the_iphone() {

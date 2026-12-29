@@ -176,6 +176,45 @@ test("a privacy change erases the still and invalidates even a late reply after 
   }
 });
 
+test("a still arriving after 6.5 seconds is discarded even if live status is late", async () => {
+  for (const reason of ["locked", "password", null]) {
+    const p = await page();
+    const late = await p.start();
+    await p.advance(5400);
+    if (reason) await p.turn("portrait", reason);
+    await p.advance(1100);
+    late.finish(new Blob(["late"]));
+    await tick();
+    assert.equal(p.get("still").src, undefined);
+    assert.equal(p.urls.size, 0);
+    assert.equal(p.get("view-state").textContent, "viewing");
+    await p.turn("portrait");
+    await p.advance(0);
+    const fresh = p.requests.at(-1);
+    assert.notEqual(fresh, late);
+    fresh.finish(new Blob(["fresh"]));
+    await tick();
+    assert.equal(p.urls.size, 1);
+    p.get("stop").dispatchEvent(new Event("click"));
+  }
+});
+
+test("a request started with no foreground cannot reveal its reply on unlock", async () => {
+  const p = await page();
+  const first = await p.start();
+  await p.turn("portrait", "unclear");
+  first.finish(new Blob(["before"]));
+  await tick();
+  await p.advance(3000);
+  const pending = p.requests.at(-1);
+  await p.turn("portrait");
+  pending.finish(new Blob(["hidden"]));
+  await tick();
+  assert.equal(p.urls.size, 0);
+  assert.equal(p.get("still").src, undefined);
+  p.get("stop").dispatchEvent(new Event("click"));
+});
+
 test("while a still waits, the working border, spoken status and Take control stay available", async () => {
   const p = await page("no HEVC");
   const pending = await p.start();

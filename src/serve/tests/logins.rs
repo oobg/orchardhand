@@ -313,7 +313,7 @@ async fn the_video_of_an_iphone_shows_nothing_from_while_a_password_is_typed() {
     let (phone, store) = (both.server.phone.clone(), both.server.store.clone());
     store.update(|s| s.protected.clear()).unwrap();
     slow_keys(&phone, Duration::from_millis(100));
-    let film = Film::default();
+    let film = reporting_film(&phone);
     let (screen, desk) = (Arc::new(film.clone()), both.desk.clone());
     let window = window_showing(screen, Language::English, phone, store, desk).await;
     both.ask(Request::Screen).await;

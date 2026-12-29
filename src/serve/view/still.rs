@@ -17,19 +17,20 @@ impl Still {
         let Some(screen) = &page.screen else {
             return false;
         };
-        let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
-        let front = heard.as_ref().map(|heard| &heard.front);
+        let Some(heard) = screen.heard() else {
+            return false;
+        };
         let fine = page.curtain.seen.borrow().fine;
-        let visible = match page.desk.may_show(front) {
+        let visible = match page.desk.may_show(Some(&heard.front)) {
             // Even with no protected apps, never replay a frame from before
             // the current foreground (in particular, from before unlock).
-            Ok(Shows::Everything) => heard.is_none_or(|heard| {
+            Ok(Shows::Everything) => {
                 self.made.unwrap_or(self.came).min(self.came) >= heard.since.into_std()
-            }),
-            Ok(Shows::ThisApp) => heard.is_some_and(|heard| {
+            }
+            Ok(Shows::ThisApp) => {
                 Fine::so_far(&heard, None, page.desk.late_news()).allows(self.made, self.came)
                     == Some(true)
-            }),
+            }
             Err(_) => false,
         };
         visible
@@ -42,20 +43,11 @@ impl Still {
 impl Page {
     pub(super) async fn still(&self, began: Instant) -> Option<Still> {
         let screen = self.screen.as_ref()?;
-        let _watching = self.curtain.watch();
         let mut seen = self.curtain.seen.subscribe();
         // Subscribing starts the stream and its foreground reports. Waiting
         // for permission before subscribing could wait forever.
         let mut viewer = screen.watch();
         let mut asked = Instant::now();
-        // The first report can follow the first key frame. Skip that frame
-        // and keep looking, even with no protected apps (it could be locked).
-        let began = if let Some(mut fronts) = screen.fronts() {
-            let first = fronts.wait_for(Option::is_some).await.ok()?;
-            began.max(first.as_ref()?.since.into_std())
-        } else {
-            began
-        };
         let logins = self.desk.logins();
         loop {
             seen.wait_for(|s| s.fine.allows_new()).await.ok()?;
@@ -77,7 +69,10 @@ impl Page {
             let came = frame.came.into_std();
             self.is_undated
                 .store(made.is_none() && logins.needs_times(), Ordering::SeqCst);
-            if made.unwrap_or(came).min(came) < began
+            // The listener can appear after the stream starts or be replaced
+            // after a lock. Skip keys from before the current report.
+            let heard = screen.heard()?;
+            if made.unwrap_or(came).min(came) < began.max(heard.since.into_std())
                 || seen.borrow().fine.allows(made, came) == Some(false)
             {
                 continue;

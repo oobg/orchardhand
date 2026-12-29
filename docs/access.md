@@ -296,12 +296,15 @@ Keep the browser session private and separate from the account your agent uses.
 - While you have control, the iPhone sends no picture, and the page gets nothing that came before and was not sent yet.
 - After **Start viewing**, the page uses live video when the browser can decode HEVC with WebCodecs.
   Otherwise it automatically asks for a still picture about every 3 seconds, one at a time. A slow reply or a
-  wait for a safe frame can take longer. The server converts a key frame from the same stream on this computer.
+  wait for a safe frame can take longer. The page discards a reply that takes 5 seconds or more.
+  The server converts a key frame from the same stream on this computer.
   It does not ask the iPhone for a screenshot or replace the capture an agent uses for its next tap.
 - The page is only on `127.0.0.1`. Other devices, including those in your tailnet, cannot open it.
 - An open page works for 12 hours, or until you run `ohand view --close` or the server stops.
 - Both video and still pictures disappear when the iPhone reports that it is locked, for
   [protected apps](#protected-apps) and when the foreground app is unknown.
+  Even with no protected apps, pictures wait for the iPhone to report the Home Screen or an app.
+  The page keeps checking between pictures. If reports stop, it hides the picture until they resume.
   Run `ohand take` before entering a password and hide private notification previews.
 - **While an [`ohand login`](cli.md#passwords) runs, the page has no picture**, and for about 2 seconds afterwards. From then on
   it leaves out pictures that do not say when they were made, and says so.

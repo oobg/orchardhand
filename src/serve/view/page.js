@@ -10,6 +10,9 @@ const PAUSE = 4000;
 const MARK = 2500;
 const SILENCE = 8000;
 const STILL = 3000;
+// The server waits up to five seconds for a safe frame. A slow transfer
+// must not extend that window, even if the live status is delayed too.
+const STILL_LIMIT = 5000;
 // What is over by then is not read out. Someone who only listens would hear each of them.
 const SHORT = 3000;
 const SHORT_BREAK = 10000;
@@ -98,10 +101,8 @@ async function follow(view = false) {
           return;
         }
         if (wasHidden || now.hidden) run.discardBefore = run.frames;
-        if (now.hidden && !wasHidden) {
-          run.curtain++;
-          clearPicture();
-        }
+        if (Boolean(wasHidden) !== Boolean(now.hidden)) run.curtain++;
+        if (now.hidden && !wasHidden) clearPicture();
       }
       const age = now.screen.age_ms;
       seenAt = Number.isFinite(age) ? performance.now() - age : null;
@@ -729,7 +730,8 @@ async function watch(run) {
         else {
           const blob = await answer.blob();
           if (signal.aborted) return;
-          if (!now.hidden && curtain === run.curtain) {
+          if (performance.now() - began >= STILL_LIMIT) clearPicture();
+          else if (!now.hidden && curtain === run.curtain) {
             const image = $("still");
             if (image.src) URL.revokeObjectURL(image.src);
             image.src = URL.createObjectURL(blob);

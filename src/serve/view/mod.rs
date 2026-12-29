@@ -64,7 +64,7 @@ use crate::{
     },
     control::{
         Fronts, Heard, Link,
-        watching::{Film, VideoFrame, Viewer},
+        watching::{Film, Reports, VideoFrame, Viewer},
     },
     phone::{Error, Result},
 };
@@ -72,8 +72,7 @@ use crate::{
 pub(super) const FILE: &str = "view.json";
 /// Seconds that a new address waits to be opened.
 const CODE_LIFE: u64 = 120;
-/// A browser without video asks for a picture every 3 seconds. Without this, the
-/// reason why there is none would come and go.
+/// Keep the reason visible briefly after a view ends, e.g. on taking control.
 const LINGER: Duration = Duration::from_secs(5);
 /// Seconds that a page works.
 const PAGE_LIFE: u64 = 12 * 60 * 60;
@@ -108,6 +107,17 @@ pub trait Screen: Send + Sync + 'static {
     fn wants_key(&self);
     /// What the iPhone tells on its own about the app in front. `None` while it does not.
     fn fronts(&self) -> Option<Fronts>;
+    /// On an iPhone the listener closes along with the stream.
+    fn keep_reports(&self) -> Option<Reports> {
+        None
+    }
+    /// The last report means nothing once the listener is gone.
+    fn heard(&self) -> Option<Heard> {
+        let fronts = self.fronts()?;
+        let heard = fronts.borrow().clone();
+        fronts.has_changed().ok()?;
+        heard
+    }
     /// There is no picture while the owner uses the iPhone.
     fn is_paused(&self) -> bool {
         false
@@ -131,6 +141,10 @@ impl Screen for Film {
 
     fn fronts(&self) -> Option<Fronts> {
         Film::fronts(self)
+    }
+
+    fn keep_reports(&self) -> Option<Reports> {
+        Some(Film::keep_reports(self))
     }
 
     fn is_paused(&self) -> bool {
@@ -264,7 +278,7 @@ impl Curtain {
                 sleep(LOOK).await;
                 continue;
             }
-            let heard = screen.fronts().and_then(|fronts| fronts.borrow().clone());
+            let heard = screen.heard();
             let result = match screen.is_paused() {
                 true => Err(Hidden::Taken),
                 false => desk.may_show(heard.as_ref().map(|heard| &heard.front)),
@@ -272,7 +286,6 @@ impl Curtain {
             if result == Err(Hidden::Switcher) {
                 forbidden = Some(now);
             }
-            let before = self.seen.borrow().hidden;
             self.seen.send_replace(match result {
                 Ok(Shows::Everything) => Seen {
                     fine: Fine::All,
@@ -284,10 +297,10 @@ impl Curtain {
                     }),
                     hidden: None,
                 },
-                // What is on the page already may stay there.
+                // Losing the listener cannot lift a lock or leave a picture up.
                 Err(Hidden::NoAnswer) => Seen {
                     fine: Fine::None,
-                    hidden: before,
+                    hidden: Some(Hidden::Unclear),
                 },
                 Err(hidden) => Seen {
                     fine: Fine::None,
@@ -828,7 +841,15 @@ async fn live(
         None
     };
     let shown = page.clone();
+    // A still can be on its way, or already on display, indefinitely after
+    // its handler finishes. Follow privacy changes until the viewing POST
+    // ends. An activity-only GET needs neither the curtain nor a viewer.
+    let watching = session.as_ref().map(|_| {
+        let reports = page.screen.as_ref().and_then(|s| s.keep_reports());
+        (page.curtain.watch(), reports)
+    });
     let mut response = page.stream(token, session.clone(), |mut to| async move {
+        let _watching = watching;
         let mut last = Vec::new();
         let mut sent = Instant::now();
         loop {
@@ -877,10 +898,8 @@ async fn video(
     let logins = page.desk.logins().clone();
     let is_undated = page.is_undated.clone();
     let mut viewer = screen.watch();
-    let watching = page.curtain.watch();
     let mut seen = page.curtain.seen.subscribe();
     page.stream(token, Some(session), |mut to| async move {
-        let _watching = watching;
         let mut needs_key = true;
         // Until a look says that they may be shown.
         let mut held = VecDeque::<VideoFrame>::new();

@@ -1101,7 +1101,11 @@ impl Desk {
         }
         match front {
             Some(Front::Locked) => Err(Hidden::Locked),
-            _ if !protects_any(&*self.access) => Ok(Shows::Everything),
+            // An empty list removes the delay for app changes. It says
+            // nothing about whether the iPhone has been unlocked.
+            Some(Front::Home | Front::App(_)) if !protects_any(&*self.access) => {
+                Ok(Shows::Everything)
+            }
             _ if self.switcher.is_open() => Err(Hidden::Switcher),
             None => Err(Hidden::NoAnswer),
             Some(Front::App(id)) => match self.access.is_protected(id) {
