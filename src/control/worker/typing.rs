@@ -616,6 +616,17 @@ impl<C: Connect> Worker<C> {
         state: &mut Continuity,
         expect: &Expect,
     ) -> Result<(), Reason> {
+        self.check_field_history(state, expect, None)
+    }
+
+    /// Only the full field comparison during keyboard preparation can
+    /// cover an ambiguous publication. A direct check still precedes down.
+    pub(super) fn check_field_history(
+        &mut self,
+        state: &mut Continuity,
+        expect: &Expect,
+        checked: Option<&tree::FocusedField>,
+    ) -> Result<(), Reason> {
         self.still_wanted()?;
         if state.connection != self.connection.load(Ordering::Acquire) {
             return Err(Reason::Interrupted);
@@ -668,9 +679,18 @@ impl<C: Connect> Worker<C> {
         }
         match (&state.revision, &current) {
             (Some(old), Some(now)) => {
+                let verified = checked.is_some_and(tree::FocusedField::has_identifier)
+                    && state.recheck_front
+                    && !state.stop_on_doubt
+                    && !state.submitting
+                    && now.last_interruption <= old.app_changes
+                    && !now.unclear
+                    && !now.provisional
+                    && old.last == now.last
+                    && now.last.as_deref().is_some_and(|f| is_expected(f, expect));
                 if old.source != now.source
                     || old.gaps != now.gaps
-                    || state.recheck_front && old.app_changes != now.app_changes
+                    || state.recheck_front && old.app_changes != now.app_changes && !verified
                     || now.different > old.observed
                     || (now.observed > old.observed
                         && now
@@ -680,7 +700,9 @@ impl<C: Connect> Worker<C> {
                 {
                     return Err(Reason::Interrupted);
                 }
-                state.pending |= old.doubts != now.doubts;
+                // The mandatory direct question starts after this reading.
+                // Later news is checked against this revision before any key.
+                state.pending |= !verified && old.doubts != now.doubts;
             }
             // Arming may start the first listener. Everything in its
             // history then belongs to this request.

@@ -349,24 +349,32 @@ impl<C: Connect> Worker<C> {
         // A different field can have the same name and value. Check its identifier
         // (including one that only now says it takes a password) as the keyboard connects.
         let (mut known, mut tree) = self.arm_and_read(expect).await?;
-        if let Some(raw) = &tree
+        let retry = if let Some(raw) = &tree
             && !raw.has_ids
             && wanted.has_identifier()
         {
             tree = Some(self.retry_field_ids(raw, wanted).await?);
-            // The arming answer predates the retry. A direct check catches
-            // a silent switch, while the log remembers a touch even after
-            // the same app has been confirmed again. Keep both checks for down.
             span.recheck_front = true;
-            self.check_history(span, expect)?;
-            known = Instant::now();
-            self.ask_for(expect).await?;
-        }
+            true
+        } else {
+            false
+        };
         let missing = match tree
             .ok_or(Reason::NoField)
             .and_then(|t| t.after_arming(wanted))
         {
-            Ok(field) => return Ok((known, Some(field.before_typing()))),
+            Ok(field) => {
+                if span.recheck_front {
+                    self.check_field_history(span, expect, Some(&field))?;
+                }
+                if retry {
+                    // The arming answer predates the retry. Keep the separate
+                    // direct check after orientation and the last wait too.
+                    known = Instant::now();
+                    self.ask_for(expect).await?;
+                }
+                return Ok((known, Some(field.before_typing())));
+            }
             Err(why) => why,
         };
         self.release().await;

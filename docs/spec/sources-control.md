@@ -395,6 +395,10 @@ If a full scan omits every identifier after the field has been identified, the w
 
 When connecting the keyboard requires this retry, the worker checks the listener history for touches and app changes and asks the phone directly which app is in front. It repeats both checks before the first key, even when the caller has no protected apps.
 
+On an iPhone 13 Pro Max with iOS 27, four named address taps succeeded and all four texts stopped before the first key. In the mixed run the last foreground query ended at 12,594 ms and release began at 13,095 ms. The 500 ms keyboard rest also runs when the first key is refused. The call timings do not identify which listener notification arrived.
+
+The paused-clock test `safari_keeps_the_address_through_keyboard_preparation` uses the measured delays and simulates a temporarily ambiguous foreground during the 1,181 ms keyboard connection. That invalidates screen coordinates. Typing can continue only after the listener again reports the expected app, a full reading confirms the same nonsecure field and identifier, and the phone answers directly before the key. A possible touch, lock, app departure, different app arrival or listener gap survives reconciliation. A change after the field check still stops the key.
+
 `value=withheld` describes what the caller sees. The worker compares the original value privately, including when typing replaces the selected address. It asks for identifiers and the starting value before typing. If the phone omits that value, an existing prefix could hide lost letters. A single run of keys can still go out with an unconfirmed result. That result cannot authorize a keyboard switch, a deletion or a follow-up key.
 
 The final reading always requests identifiers. Even when the starting field had no identifier and the text matches exactly, a new identifier can reveal a different field or a password field. If the phone omits the final value for a field without an identifier, the worker retries once and checks the identifiers again.

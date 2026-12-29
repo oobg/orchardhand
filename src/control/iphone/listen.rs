@@ -636,6 +636,13 @@ impl<A: Ask> Session<'_, A> {
                 // change the layout but are not separate foreground apps.
                 if process.is_system_ui() {
                     self.log.changed(false);
+                } else if !pending
+                    && (process.is_emoji_keyboard()
+                        || process.is_page && process.bundle_id.is_none())
+                {
+                    // A picker or a web process identified by the list
+                    // has no app identity. Never exempt a named bundle.
+                    self.log.overlay();
                 } else if let Some(front) = process.front() {
                     if change.in_front {
                         self.log.arrived(&front);
@@ -1394,6 +1401,39 @@ mod tests {
         sleep(AFTER_CHANGE + BEAT * 2).await;
         assert_eq!(s.phone.0.lock().unwrap().lists_asked, comparisons + 1);
         assert_eq!(s.listener.check().unwrap().await, Some(app(NOTES)));
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keyboard_notifications_cannot_erase_an_app_or_touch_interruption() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        assert_eq!(s.hear(change(3, NOTES, IN_FRONT)).await, app(NOTES));
+        assert_eq!(s.hear(picker_opens(9)).await, app(NOTES));
+        assert_eq!(s.hear(change(9, "", 4)).await, app(NOTES));
+        let now = s.listener.revision();
+        assert!(now.app_changes > before.app_changes && now.screen.is_none());
+        assert_eq!(now.last_interruption, before.last_interruption);
+
+        // The aggregate never names the second app. Its raw arrival
+        // must still stop input, even after another matching arrival.
+        assert!(matches!(
+            s.hear(change(4, WEB, IN_FRONT)).await,
+            Front::Unclear(_)
+        ));
+        let arrived = s.listener.revision();
+        assert!(arrived.last_interruption > now.app_changes);
+        assert_eq!(s.hear(change(4, WEB, 4)).await, app(NOTES));
+        let left = s.listener.revision();
+        assert!(left.last_interruption > arrived.app_changes);
+        s.hear(change(3, NOTES, IN_FRONT)).await;
+        assert_eq!(
+            s.listener.revision().last_interruption,
+            left.last_interruption
+        );
+        let touch = dtx::call(32, "hostInspectorMonitoredEventTypeChanged:", 1, false);
+        s.hear(Do::Say(touch)).await;
+        assert!(s.listener.revision().last_interruption > left.app_changes);
         s.listener.stop().await;
     }
 
