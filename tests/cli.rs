@@ -3432,6 +3432,8 @@ fn the_arguments_are_read_with_a_small_stack() {
     for (args, code) in [
         (&["--help"][..], 0),
         (&["labs"], 0),
+        (&["ask", "on", "--iphone", "--help"], 0),
+        (&["ask", "on", "--iphone", "--copy"], 2),
         (&["tap", "0.5"], 2),
         (&["choices", "--goal", "find recipes", "--json"], 1),
         (

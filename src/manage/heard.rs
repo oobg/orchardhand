@@ -105,6 +105,17 @@ pub fn asking(is_copied: bool, language: Language) -> &'static str {
     }
 }
 
+pub fn asking_on_iphone(language: Language) -> &'static str {
+    match language {
+        English => {
+            "In Safari, choose Copy shortcut address within two minutes. Wait for confirmation before pasting it into Get Contents of URL. Keep it private. Copy something else before running `ohand give`."
+        }
+        Korean => {
+            "2분 안에 Safari에서 단축어 주소 복사하기를 선택하세요. 복사 확인을 들은 뒤 URL 콘텐츠 가져오기에 붙여 넣으세요. 주소는 공유하지 말고, 다른 글을 복사한 뒤에 `ohand give`를 실행하세요."
+        }
+    }
+}
+
 /// While agents may act.
 pub fn asking_untaken(language: Language) -> &'static str {
     match language {
@@ -124,13 +135,13 @@ pub fn asking_allow(name: &str, language: Language) -> String {
     match language {
         English => format!(
             "The agent calls itself \"{name}\".\n\
-             It gets everything that you ask for by voice and that is not the name of a preset.\n\
+             It gets voice requests that do not match a preset, including ambiguous text.\n\
              The service behind it gets that too.\n\
              To allow it, type yes: "
         ),
         Korean => format!(
             "에이전트가 밝힌 이름은 \"{name}\"입니다.\n\
-             말로 한 부탁 가운데 프리셋 이름이 아닌 것은 모두 이 에이전트가 받습니다.\n\
+             맞는 프리셋이 없거나 입력할 글을 받을 프리셋이 여러 개면 이 에이전트가 부탁 전체를 받습니다.\n\
              에이전트 뒤의 서비스도 그 내용을 받습니다.\n\
              허락하려면 영어로 yes를 입력하고 Return 키를 누르세요. "
         ),

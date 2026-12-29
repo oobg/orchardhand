@@ -22,6 +22,11 @@ A successful command alone does not confirm that the screen changed.
 For individual commands, see the [command matrix](../reference/commands.md).
 Keep observations tied to the hardware, OS, date and build used. Record subsequent changes separately.
 
+Run `cargo test --locked --lib serve::tests::voice` for simulated dictation, preset safeguards and the
+iPhone-only setup page. Run `node --test tests/voice-setup.mjs` for clipboard and feedback tests.
+On a real iPhone, check [setup with VoiceOver](../guides/ask-by-voice.md#on-the-computer) in both languages,
+including a denied copy and an expired page. Verify that the address is never spoken.
+
 The [reader tests](../../tests/control/reader.rs) use a simulated, monitored iPhone. Run them with
 `cargo test --locked --test control reader::`. The simulated AX scan takes 150 ms. The cache test
 checks both elapsed virtual time (under 1 ms) and the number of device requests. This is a regression

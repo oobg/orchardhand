@@ -65,6 +65,7 @@ pub enum Said {
     Waits(usize),
     Damaged(String),
     NeedsValue(String),
+    SeveralValues(String),
     NotFitting(String),
     Pretend,
     Running(String),
@@ -120,6 +121,7 @@ impl Said {
             | Self::StopWhat
             | Self::Damaged(_)
             | Self::NeedsValue(_)
+            | Self::SeveralValues(_)
             | Self::NotFitting(_)
             | Self::Pretend
             | Self::Busy(_)
@@ -182,10 +184,11 @@ impl Said {
             Self::Waits(count) => format!("{count} requests are waiting for an agent."),
             Self::Damaged(name) => format!("Nothing was done. The preset {name} is damaged."),
             Self::NeedsValue(name) => {
-                format!(
-                    "Nothing was done. {name} needs a text, and that does not work by voice yet."
-                )
+                format!("Nothing was done. Say {name} followed by the text to type.")
             }
+            Self::SeveralValues(name) => format!(
+                "Nothing was done. {name} needs more than one text. Run it at the computer."
+            ),
             Self::NotFitting(name) => format!(
                 "Nothing was done. {name} did not fit its app the last times. Run it once at the \
                  computer. When it works there, it works by voice again."
@@ -288,8 +291,11 @@ impl Said {
             Self::Damaged(name) => {
                 format!("아무것도 하지 않았어요. {name} 프리셋이 손상됐어요.")
             }
-            Self::NeedsValue(name) => format!(
-                "아무것도 하지 않았어요. {name} 프리셋에는 넣을 글이 필요한데, 아직 말로는 안 돼요."
+            Self::NeedsValue(name) => {
+                format!("아무것도 하지 않았어요. {name} 뒤에 입력할 글을 이어서 말해 주세요.")
+            }
+            Self::SeveralValues(name) => format!(
+                "아무것도 하지 않았어요. {name}에는 입력할 글이 여러 개예요. 컴퓨터에서 실행해 주세요."
             ),
             Self::NotFitting(name) => format!(
                 "아무것도 하지 않았어요. {name} 프리셋이 요즘 앱 화면과 맞지 않았어요. 컴퓨터에서 한 번 \

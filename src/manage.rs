@@ -137,12 +137,15 @@ pub enum Setting {
 
 #[derive(Subcommand)]
 pub enum Ask {
-    /// Print the address for the shortcut. It has a new key in it, and any address from
+    /// Make an address for the shortcut. It has a new key in it, and any address from
     /// before no longer works
     On {
         /// Put the address on the clipboard instead of showing it
         #[arg(long)]
         copy: bool,
+        /// After `ohand take`, open a page in Safari to copy the address on the iPhone
+        #[arg(long, conflicts_with = "copy")]
+        iphone: bool,
     },
     /// Remove the key, so that the shortcut no longer works
     Off,
@@ -650,7 +653,11 @@ fn protected(store: &Store, command: Protected) -> Result<()> {
 
 async fn ask(store: &Store, command: Ask) -> Result<()> {
     match command {
-        Ask::On { copy } => {
+        Ask::On { iphone: true, .. } => {
+            welcome::open_on_iphone(store).await?;
+            eprintln!("{}", heard::asking_on_iphone(language()));
+        }
+        Ask::On { copy, .. } => {
             // Without an address there is nothing to put the key in.
             if store.read()?.is_protected(shortcut::APP) {
                 let serving = invite::look(store).map_err(Error::Invalid)?;

@@ -21,7 +21,7 @@ const PICTURE: usize = 5;
 const READ: usize = 6;
 const TYPED: usize = 7;
 
-fn page(body: Option<&str>) -> RawTree {
+pub(super) fn page(body: Option<&str>) -> RawTree {
     let button = 1;
     let field = 1 << 18 | 1 << 21;
     let things = [("New", button), ("Body", field), ("Compose", button)];

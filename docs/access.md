@@ -132,7 +132,8 @@ ohand disconnect --all               # end all agent connections on this server
 ohand take                           # take control, see below
 ohand give                           # return it to the agents
 ohand shortcut on                    # take control from the iPhone, see below; off by default
-ohand ask on --copy                  # ask from the iPhone by voice; off by default
+ohand ask on --iphone                # after take, copy the voice shortcut address in Safari
+ohand ask on --copy                  # alternatively, copy it on the computer
 ohand ask allow 1                    # let this agent get such requests, or deny
 ohand view                           # watch the iPhone in a browser, see below
 ohand view --close                   # close every open page

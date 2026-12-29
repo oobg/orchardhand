@@ -1,6 +1,6 @@
 //! What the owner says to a shortcut on the iPhone, and the answer to be read aloud.
 //!
-//! Some words always work, such as "stop". The exact name of a preset runs it like
+//! Some words always work, such as "stop". A preset name, with one text if needed, runs it like
 //! `ohand do` without anybody at a terminal, so a step that asks a person is not done.
 //! Everything else waits for an agent that the owner chose for this.
 //!
@@ -254,6 +254,78 @@ fn plain(text: &str) -> String {
     text.chars().filter(|c| !is_space(c)).collect()
 }
 
+/// Keep the original value, including case, punctuation and spaces inside it. Never
+/// split a normalized string at a byte offset in the dictation, or parse it as steps.
+struct Preset {
+    name: String,
+    own: Own,
+    values: Vec<String>,
+}
+
+impl Preset {
+    /// A retry must type exactly the same text. `plain` removes every space, so
+    /// the first space separates the name from the value without ambiguity.
+    fn request(&self) -> String {
+        let name = plain(&self.name);
+        match self.values.first() {
+            Some(value) => format!("{name} {value}"),
+            None => name,
+        }
+    }
+}
+
+fn preset(
+    dir: &Path,
+    all: &[String],
+    heard: Heard<'_>,
+) -> std::result::Result<Option<Preset>, Said> {
+    let load = |name: &String| Own::load(dir, name).map_err(|_| Said::Damaged(name.clone()));
+    // A whole name takes precedence over a shorter name followed by text.
+    let mut exact = all.iter().filter(|name| plain(name) == heard.name);
+    if let Some(name) = exact.next() {
+        if exact.next().is_some() {
+            return Err(Said::Several);
+        }
+        return Ok(Some(Preset {
+            name: name.clone(),
+            own: load(name)?,
+            values: vec![],
+        }));
+    }
+    if stop::means(heard.text) == Some(Stop::Unclear) {
+        return Err(Said::StopWhat);
+    }
+    let mut prefixes = BTreeMap::new();
+    for (at, _) in heard.text.match_indices(char::is_whitespace) {
+        let (before, after) = heard.text.split_at(at);
+        if !before.ends_with(char::is_whitespace) {
+            prefixes
+                .entry(plain(before))
+                .or_insert_with(|| after.trim_start());
+        }
+    }
+    let mut found = None;
+    for name in all {
+        let Some(&text) = prefixes.get(&plain(name)) else {
+            continue;
+        };
+        let own = load(name)?;
+        if own.blanks().is_empty() {
+            continue;
+        }
+        // Neither a longer name nor the order on disk should decide what gets typed.
+        if found.is_some() {
+            return Ok(None);
+        }
+        found = Some(Preset {
+            name: name.clone(),
+            own,
+            values: vec![text.to_owned()],
+        });
+    }
+    Ok(found)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Always {
     Stop,
@@ -326,7 +398,7 @@ struct Taken {
 struct Known {
     /// What it is the end of. 0 is nothing.
     of: u64,
-    /// See [`plain`].
+    /// See [`plain`] and [`Preset::request`].
     name: String,
     language: Language,
     reply: Reply,
@@ -337,6 +409,8 @@ struct Known {
 struct Running {
     id: u64,
     preset: String,
+    /// The normalized name and any verbatim value. Never read aloud.
+    request: String,
     cancel: CancellationToken,
 }
 
@@ -417,6 +491,8 @@ struct Heard<'a> {
 /// Something that goes on now.
 struct Begun {
     id: u64,
+    /// Also identifies a retry from the other shortcut.
+    request: String,
     came: oneshot::Receiver<Reply>,
     /// When the end takes too long.
     now: Said,
@@ -785,7 +861,14 @@ impl Voice {
         if state.is_taken() || session_takes.is_some_and(|takes| state.takes() != takes) {
             return Err(Said::YouHaveControl.into());
         }
-        let name = heard.name;
+        let dir = self.store.dir();
+        let all = own::names(dir);
+        let selected = preset(dir, &all, heard);
+        let request = match &selected {
+            Ok(Some(preset)) => preset.request(),
+            _ => heard.name.to_owned(),
+        };
+        let name = request.as_str();
         // Each shortcut can hear only its own result. Leave both histories alone
         // if the same request is still owed to the other shortcut.
         if session_takes.is_some() {
@@ -795,7 +878,7 @@ impl Voice {
                 || board
                     .running
                     .as_ref()
-                    .is_some_and(|run| plain(&run.preset) == name)
+                    .is_some_and(|run| run.request == name)
             {
                 return Err(Refused::Elsewhere);
             }
@@ -815,20 +898,10 @@ impl Voice {
                 None => Said::StillWaits,
             }));
         }
-        let dir = self.store.dir();
-        let all: Vec<_> = own::list(dir).into_iter().map(|(name, _)| name).collect();
-        let mut same = all.iter().filter(|one| plain(one) == name);
-        match (same.next(), same.next()) {
-            (Some(_), Some(_)) => return Err(Said::Several.into()),
-            (Some(preset), None) => {
-                let begun = self.run(board, preset, state.takes(), heard)?;
-                *logs = Some("preset");
-                return Ok(begun);
-            }
-            _ => {}
-        }
-        if stop::means(heard.text) == Some(Stop::Unclear) {
-            return Err(Said::StopWhat.into());
+        if let Some(preset) = selected? {
+            let begun = self.run(board, preset, state.takes(), heard, request)?;
+            *logs = Some("preset");
+            return Ok(begun);
         }
         // Only said, never run.
         let is_near = |one: &&String| {
@@ -869,7 +942,12 @@ impl Voice {
             true => Said::PassedOn,
             false => Said::Kept { near },
         };
-        Ok(Begun { id, came, now })
+        Ok(Begun {
+            id,
+            request,
+            came,
+            now,
+        })
     }
 
     fn log(&self, result: &str) {
@@ -881,23 +959,35 @@ impl Voice {
     fn run(
         &self,
         board: &mut Board,
-        preset: &str,
+        preset: Preset,
         takes: u64,
         heard: Heard<'_>,
+        request: String,
     ) -> std::result::Result<Begun, Said> {
         let dir = self.store.dir().to_owned();
-        let own = Own::load(&dir, preset).map_err(|_| Said::Damaged(preset.into()))?;
-        if !own.blanks().is_empty() {
-            return Err(Said::NeedsValue(preset.into()));
+        let Preset {
+            name: preset,
+            own,
+            values,
+        } = preset;
+        let blanks = own.blanks().len();
+        if blanks > 1 {
+            return Err(Said::SeveralValues(preset));
+        }
+        if blanks != values.len() {
+            return Err(Said::NeedsValue(preset));
+        }
+        if !values.is_empty() && heard.text.contains(is_hidden) {
+            return Err(Said::NotUnderstood);
         }
         // The run would refuse it too, but could not say why.
-        if own::is_doubted(&dir, preset, &own) {
-            return Err(Said::NotFitting(preset.into()));
+        if own::is_doubted(&dir, &preset, &own) {
+            return Err(Said::NotFitting(preset));
         }
         let address = self.address.clone().ok_or(Said::Pretend)?;
         if let Some(running) = &board.running {
             let name = running.preset.clone();
-            return Err(match name == preset {
+            return Err(match running.request == request {
                 true => Said::Running(name),
                 false => Said::Busy(name),
             });
@@ -907,12 +997,13 @@ impl Voice {
         board.running = Some(Running {
             cancel: cancel.clone(),
             id,
-            preset: preset.to_owned(),
+            preset: preset.clone(),
+            request: request.clone(),
         });
         let (tell, came) = oneshot::channel();
-        let (voice, preset) = (self.clone(), preset.to_owned());
+        let voice = self.clone();
         let now = Said::Running(preset.clone());
-        let (name, key) = (heard.name.to_owned(), heard.key.to_owned());
+        let (name, key) = (request.clone(), heard.key.to_owned());
         let language = heard.language;
         tokio::spawn(async move {
             let said = tokio::select! {
@@ -920,7 +1011,7 @@ impl Voice {
                 () = cancel.cancelled() => Said::Stopped,
                 () = voice.stop.cancelled() => Said::Stopped,
                 () = voice.over_since(takes, &key) => Said::Stopped,
-                went = own::run(&dir, &address, &own, &[], false, None) => match went {
+                went = own::run(&dir, &address, &own, &values, false, None) => match went {
                     Ok(answer) => went_like(preset, &answer),
                     Err(_) => Said::Failed(preset, None),
                 },
@@ -957,7 +1048,12 @@ impl Voice {
             }
             let _ = tell.send(reply);
         });
-        Ok(Begun { id, came, now })
+        Ok(Begun {
+            id,
+            request,
+            came,
+            now,
+        })
     }
 
     fn ended(&self, board: &mut Board, id: u64, heard: Heard<'_>, said: &Said, reply: &Reply) {
@@ -1155,6 +1251,26 @@ mod tests {
         ] {
             assert_ne!(plain(said), plain(name), "{said}");
         }
+    }
+
+    #[test]
+    fn only_the_name_is_normalized_when_the_dictation_has_a_value() {
+        let store = temporary();
+        let dir = store.dir();
+        let steps = "tap --type button --name New\ntype {body} --name Body --keyboard english";
+        let own = Own::read("com.example.notes", steps).unwrap();
+        own.save(dir, "장-보기").unwrap();
+        let all = own::names(dir);
+        let text = "장 보기   우유  두 팩, A-B_2!";
+        let heard = Heard {
+            text,
+            name: &plain(text),
+            language: Language::Korean,
+            key: "",
+        };
+        let found = preset(dir, &all, heard).ok().flatten().unwrap();
+        assert_eq!(found.name, "장-보기");
+        assert_eq!(found.values, ["우유  두 팩, A-B_2!"]);
     }
 
     #[test]

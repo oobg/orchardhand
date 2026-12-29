@@ -547,6 +547,17 @@ fn file(dir: &Path, name: &str) -> PathBuf {
 
 /// Name and what it is for, with the ones that were put away.
 pub fn list(dir: &Path) -> Vec<(String, String)> {
+    names(dir)
+        .into_iter()
+        .map(|name| {
+            let about = Own::load(dir, &name).map_or("damaged".into(), |own| own.about());
+            (name, about)
+        })
+        .collect()
+}
+
+/// For matching a name without reading every preset's steps.
+pub(crate) fn names(dir: &Path) -> Vec<String> {
     let files = fs::read_dir(dir.join(FOLDER))
         .into_iter()
         .flatten()
@@ -556,11 +567,7 @@ pub fn list(dir: &Path) -> Vec<(String, String)> {
         .filter(|name| check_name(name).is_ok() && !preset::is_built_in(name))
         .collect();
     names.sort();
-    let about = |name: &String| Own::load(dir, name).map_or("damaged".into(), |own| own.about());
     names
-        .iter()
-        .map(|name| (name.clone(), about(name)))
-        .collect()
 }
 
 /// Whether there is a preset with these steps. The owner may have made some of them ask.

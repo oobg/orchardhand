@@ -58,6 +58,8 @@ use crate::{
 
 pub(super) mod ask;
 mod qr;
+pub(super) mod shortcut;
+pub use shortcut::open_on_iphone;
 
 const SAFARI: &str = "com.apple.mobilesafari";
 /// Agents get at most a picture or an input to its end.
@@ -159,6 +161,10 @@ async fn page(
     {
         page = page.replace(&format!("{{{name}}}"), value);
     }
+    protected_page(page, SCRIPT)
+}
+
+fn protected_page(page: String, script: &str) -> Response {
     // HTML normalizes line endings before the browser checks inline content.
     let hash = |text: &str| {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -168,7 +174,7 @@ async fn page(
         "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; connect-src 'self'; \
          form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
         hash(STYLE),
-        hash(SCRIPT)
+        hash(script)
     );
     ([(header::CONTENT_SECURITY_POLICY, policy)], Html(page)).into_response()
 }
@@ -1046,13 +1052,11 @@ impl Owner for Real<'_> {
                 "this is a pretend iPhone. Open {url} in a browser on this computer"
             )));
         }
-        let iphone = Address::load(self.store.dir())?
-            .filter(|saved| {
-                let pairing = Pairing::read(&saved.pairing_file);
-                pairing.is_ok_and(|pairing| pairing.iphone() == serving.iphone)
-            })
-            .ok_or_else(|| failed("`ohand serve` runs for another iPhone than the saved one"))?;
-        open(self.store, &iphone, url).await
+        let iphone = saved_iphone(self.store, &serving.iphone)?;
+        open(self.store, &iphone, url, |state| {
+            state.welcomed().is_some_and(|w| w.step == Step::Waiting)
+        })
+        .await
     }
 
     fn copy(&self, text: &str) -> bool {
@@ -1060,10 +1064,25 @@ impl Owner for Real<'_> {
     }
 }
 
+fn saved_iphone(store: &Store, iphone: &str) -> Result<Address> {
+    Address::load(store.dir())?
+        .filter(|saved| {
+            Pairing::read(&saved.pairing_file).is_ok_and(|pairing| pairing.iphone() == iphone)
+        })
+        .ok_or_else(|| {
+            Error::Invalid("`ohand serve` runs for another iPhone than the saved one".into())
+        })
+}
+
 /// Opens a page in Safari, after the same questions as before every input. The
 /// server let go of the iPhone and does nothing with it, because the owner has
 /// control.
-async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
+async fn open(
+    store: &Store,
+    iphone: &Address,
+    url: &str,
+    needed: impl FnOnce(&super::state::State) -> bool,
+) -> Opened {
     let failed = |why: &str| Err(NotOpen::Because(why.into()));
     let Address {
         host,
@@ -1091,7 +1110,7 @@ async fn open(store: &Store, iphone: &Address, url: &str) -> Opened {
     if state.is_protected(SAFARI) {
         return failed("Safari is a protected app");
     }
-    if !state.welcomed().is_some_and(|w| w.step == Step::Waiting) {
+    if !needed(&state) {
         return failed("it is not needed any more");
     }
     Ok(native.open_page(SAFARI, url).await?)

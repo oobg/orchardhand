@@ -77,20 +77,30 @@ pub fn needs_protection(dir: &Path) -> bool {
 /// Saves only the hash, in `file`.
 pub(super) fn make_key(store: &Store, file: &str) -> Result<String> {
     let key = secret();
-    // Nobody can stop protecting the app in between.
-    store.update(|state| {
-        if !state.is_protected(APP) {
-            return Err(why::SHORTCUTS_OPEN.error(&[APP]));
-        }
-        store
-            .replace(file, hash(&key).as_bytes())
-            .map_err(|e| Error::Invalid(format!("cannot save the key: {e}")))
-    })??;
+    let lock = store.lock(true)?;
+    save_key(store, &lock, file, &key)?;
     Ok(key)
+}
+
+/// The protection check, cancelling a pending setup and installing the key
+/// all happen under the same lock, including when Safari finishes the setup.
+pub(super) fn save_key(store: &Store, lock: &fs::File, file: &str, key: &str) -> Result<()> {
+    if !store.load_locked(lock)?.is_protected(APP) {
+        return Err(why::SHORTCUTS_OPEN.error(&[APP]));
+    }
+    if file == voice::FILE {
+        welcome::shortcut::cancel(store)?;
+    }
+    store
+        .replace(file, hash(key).as_bytes())
+        .map_err(|e| Error::Invalid(format!("cannot save the key: {e}")))
 }
 
 pub(super) fn remove_key(store: &Store, file: &str) -> Result<bool> {
     let _lock = store.lock(true)?;
+    if file == voice::FILE {
+        welcome::shortcut::cancel(store)?;
+    }
     match fs::remove_file(store.dir().join(file)) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -247,7 +257,9 @@ impl Door {
         let app = routes(store.clone()).merge(welcome::routes(store.clone(), place));
         // Only here, where nobody but the iPhone gets in.
         let app = match self.voice {
-            Some(voice) => app.merge(voice::routes(voice)),
+            Some(voice) => app
+                .merge(voice::routes(voice))
+                .merge(welcome::shortcut::routes(store.clone())),
             None => app,
         };
         let app = only_at(self.sites, app);

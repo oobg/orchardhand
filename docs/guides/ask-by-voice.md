@@ -16,12 +16,18 @@ Action names may differ by iOS version or language.
 | "Status" or "What are you doing" | You hear what runs or waits, or the last answer |
 | "Repeat" or "Say it again" | You hear the last answer again. Nothing is done again |
 | The name of [your preset](../cli.md#your-own-presets) | It runs, without an agent |
+| “Quick note buy milk” when `quick-note` takes one text | The preset types “buy milk” |
 | Anything else | It goes to an agent that you allowed for this |
 
-- **A preset runs only when you say its exact name.** Spaces, capital letters and a mark at the end do not matter, and
-  `good-night` is the same as "good night". For a name that is only similar, you hear that name, and nothing runs.
+- **Say the exact name.** Spaces, capital letters and a mark at the end do not matter for the name.
+  `good-night` is the same as "good night". A whole name wins over a shorter name followed by text.
+- **For one blank, say its value after the name in the same dictation.** Leave a word break.
+  The text keeps its case, internal spaces and punctuation, including a final period added by dictation.
+  If you leave it out, you hear a reminder. Use the computer for two or more different blanks.
+  If several presets could take the text, or none matches, the whole request can go to your chosen agent
+  and its service. Avoid secrets and choose names that do not overlap.
 - **What you say is a request and never an approval.** A preset with a step that asks you first does not run by voice.
-  Neither does one that needs a text yet. Protected apps stay protected.
+  Protected apps and a locked iPhone still block input.
 - **A preset that [went on not fitting its app](../cli.md#your-own-presets) does not run by voice either.** You hear that,
   and it works again after it worked once at the computer.
 - **"Stop the music" stops nothing.** A short sentence that begins or ends with "stop" and says something else goes to nobody,
@@ -35,9 +41,10 @@ Action names may differ by iOS version or language.
   same request, and the second is told so.
 - **Heard no answer? Say "status" first.** If you say the same again, nothing is done twice: you hear that it still goes on,
   or the answer that you missed. Once you heard that, saying it again does it again.
+  For a preset with a blank, the text must match exactly. “Note 1-2” and “Note 12” are different requests.
 - Answers are kept for 10 minutes.
 - After about 8 seconds you hear that it goes on. Ask for the status later.
-- What you say is not in the activity log, in events or in errors. The agent and the service behind it get it.
+- What you say is not in the activity log, in events or in errors. A matching preset runs without forwarding the request.
 
 ## On the computer
 
@@ -55,14 +62,22 @@ Run these commands yourself on the host.
    ohand protected add com.apple.shortcuts
    ```
 
-3. Get the address for the shortcut:
+3. Unlock the iPhone and leave any protected app. To copy directly on the iPhone, run
 
    ```sh
-   ohand ask on --copy
+   ohand ask on --iphone
    ```
 
-   It puts one address on the clipboard, with the key in it. If your Mac and your iPhone share the clipboard, you can paste
-   it on the iPhone right away. Without `--copy`, the command prints the address.
+   Safari opens on the iPhone. With VoiceOver, swipe right to **Copy shortcut address** and double-tap once
+   within two minutes. Wait for **Address copied** before you paste. If copying fails, try the button again.
+   If setup is not confirmed or you leave the page, run the command again. No camera, typing or shared clipboard is needed.
+
+   Only this iPhone can reach the page over Tailscale. Safari may say “Not Secure” because it uses HTTP inside
+   that encrypted connection. A one-use code opens the page. The key stays out of the page address and the spoken feedback.
+   A confirmed copy activates the new key. Keep control until the clipboard is clear.
+
+   If you share a clipboard, you can use `ohand ask on --copy` on the computer instead.
+   Plain `ohand ask on` prints the address and its key once.
 4. If an agent should get your other requests, let it. `ohand connections` lists the numbers. The command shows the name of the
    agent, and you type `yes`:
 
