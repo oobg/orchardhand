@@ -639,9 +639,16 @@ impl FrontLog {
         }
     }
 
-    /// Call inside the watch write, including when returning to the same app.
+    /// Record a full list inside the watch write, including a return to the
+    /// same app. A list can reveal another app without an arrival notification.
     pub fn record(&self, front: &Front) {
         self.observe(front, Publication::List);
+    }
+
+    /// Republish a cached view after recording individual notifications.
+    /// Never use this for a fresh list of foreground processes.
+    pub fn record_cached(&self, front: &Front) {
+        self.observe(front, Publication::Cached);
     }
 
     // A partial list can disprove the target but cannot authorize Return.
@@ -649,10 +656,9 @@ impl FrontLog {
         let mut revision = self.0.lock().unwrap();
         revision.provisional = source == Publication::Provisional;
         let unclear = matches!(front, Front::Unclear(_));
-        if unclear && front.asks().is_none() {
-            // An aggregate can be ambiguous while a keyboard appears.
-            // Raw arrivals, departures, touches and gaps have their own
-            // vetoes, even when the aggregate never names the other app.
+        if unclear && source == Publication::Cached && front.asks().is_none() {
+            // Only a cached aggregate has already accounted for each raw
+            // event. An unclear full list can hide an unannounced second app.
             revision.note(None);
             revision.invalidate_screen();
         } else if unclear || revision.last.as_deref().is_some_and(|last| last != front) {

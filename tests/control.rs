@@ -16,10 +16,10 @@ use std::{
 use orchardhand::{
     control::{
         App, Asking, Basis, Batch, BatchReport, Button, Change, Changes, Condition, Connect,
-        Control, Device, Direction, Expect, Fault, Field, Fingers, Front, Fronts, Gate, Gesture,
-        Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing, Look,
-        Method, Moves, Naming, Next, Outcome, Picker, Press, Reading, Reason, Report, Say, Scene,
-        Scroll, ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch,
+        Control, Device, Direction, Expect, Fault, Field, Fingers, Front, FrontLog, Fronts, Gate,
+        Gesture, Go, Halt, HandOver, Heard, Input, Key, KeyPress, Launch, Limits, Link, Listing,
+        Look, Method, Moves, Naming, Next, Outcome, Picker, Press, Reading, Reason, Report, Say,
+        Scene, Scroll, ShotId, SlideRead, Step, Swipe, SwipeRead, Tap, TapRead, Target, Touch,
         TreeReading, Turning, Type, TypeRead, Unpicked, Unsure, Wait,
         event::{Event as Told, Events, Evidence, Kind as EventKind, State},
         keys::{self, Layout, Verdict},
@@ -777,9 +777,9 @@ impl Device for Line {
 
     fn read_tree(&mut self, quick: bool) -> TreeReading {
         at(&self.0).tree_requests += 1;
-        let requested = at(&self.0).eager_tree.then(Instant::now);
+        let eager = at(&self.0).eager_tree;
         let phone = self.0.clone();
-        Box::pin(async move {
+        let reading = async move {
             let (delay, no_data) = {
                 let mut p = phone.lock().unwrap();
                 let number = p.trees_read + 1;
@@ -791,7 +791,7 @@ impl Device for Line {
                     None => (p.read_delay, false),
                 }
             };
-            tokio::time::sleep_until(requested.unwrap_or_else(Instant::now) + delay).await;
+            sleep(delay).await;
             let mut p = phone.lock().unwrap();
             if p.is_stuck {
                 return Err(Unread::CleanupUnconfirmed);
@@ -875,7 +875,14 @@ impl Device for Line {
                 }
             }
             tree
-        })
+        };
+        if eager {
+            // AX may have delivered the whole tree before arm() returns.
+            let result = tokio::spawn(reading);
+            Box::pin(async move { result.await.unwrap() })
+        } else {
+            Box::pin(reading)
+        }
     }
 
     async fn clear(&mut self) {
@@ -9721,7 +9728,7 @@ fn telling_after(phone: &Shared, wait: Duration) {
 struct Publisher {
     latest_only: bool,
     tx: watch::Sender<Option<Heard>>,
-    log: orchardhand::control::FrontLog,
+    log: FrontLog,
 }
 impl Default for Publisher {
     fn default() -> Self {
@@ -9740,10 +9747,14 @@ impl std::ops::Deref for Publisher {
 }
 
 fn tell(heard: &Publisher, front: Front) {
+    publish_front(heard, front, FrontLog::record);
+}
+
+fn publish_front(heard: &Publisher, front: Front, record: fn(&FrontLog, &Front)) {
     let now = Instant::now();
     let last = heard.borrow().clone().filter(|h| h.front == front);
     heard.send_modify(|slot| {
-        heard.log.record(&front);
+        record(&heard.log, &front);
         *slot = Some(Heard {
             front,
             since: last.map_or(now, |last| last.since),
@@ -12981,25 +12992,145 @@ fn slow_address(text: &str) -> (Shared, Control, Batch) {
             assert!(!p.has_keys);
             p.arm_delay = Duration::from_millis(1181);
         });
-        p.at_arm.push_back(|p| {
-            assert!(p.has_keys);
-            p.front_delay = Duration::from_millis(1072);
-            // The monitor can briefly see more than one process as the
-            // keyboard changes. No other app or touch was reported.
-            let heard = p.heard.as_ref().unwrap();
-            tell(heard, Front::Unclear("two processes".into()));
-            tell(heard, p.front.clone());
-            heard.log.reconciled();
-        });
+        p.at_arm.push_back(keyboard_changed);
     }
     (phone, control, batch)
+}
+
+fn keyboard_changed(p: &mut Phone) {
+    assert!(p.has_keys);
+    p.front_delay = Duration::from_millis(1072);
+    cached_change(p);
+}
+
+// A cached view can be ambiguous until the next list. No raw app
+// arrival, departure or touch is reported by this update.
+fn cached_change(p: &Phone) {
+    let heard = p.heard.as_ref().unwrap();
+    publish_front(
+        heard,
+        Front::Unclear("two processes".into()),
+        FrontLog::record_cached,
+    );
+    tell(heard, p.front.clone());
+    heard.log.reconciled();
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_cannot_use_an_address_read_before_the_keyboard_changed() {
+    fn changed(p: &mut Phone) -> &mut Page {
+        assert_eq!(
+            p.trees_read, 3,
+            "AX must finish before the keyboard connects"
+        );
+        keyboard_changed(p);
+        p.page.as_mut().unwrap()
+    }
+    let pin: Then = |p| changed(p).identifier = Some("login_pin".into());
+    let secure: Then = |p| changed(p).is_password = true;
+    let web: Then = |p| changed(p).is_web = true;
+    for (change, why) in [
+        (pin, Reason::SecureField),
+        (secure, Reason::SecureField),
+        (web, Reason::FieldChanged),
+    ] {
+        let (phone, control, batch) = slow_address("7");
+        at(&phone).slow_read = Some(SlowRead {
+            number: 3,
+            quick: false,
+            elapsed: Duration::from_millis(200),
+            no_data: false,
+        });
+        *at(&phone).at_arm.back_mut().unwrap() = change;
+        let report = control.batch(batch).await;
+        assert_eq!(key_downs(&phone).len(), 0, "{why:?}");
+        assert_no_key(&phone, &report, 1, &why);
+        assert_eq!(at(&phone).trees_read, 4);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_cannot_ignore_a_focus_notification_after_the_last_reading() {
+    for (ambiguous, missing) in [(false, false), (true, false), (true, true)] {
+        let (phone, control, batch) = slow_address("7");
+        if !ambiguous {
+            at(&phone).at_arm.pop_back();
+        }
+        at(&phone).omit_ids_at = missing.then_some(3);
+        at(&phone).during_orientation = Some(|p| {
+            p.during_orientation = Some(|p| p.heard.as_ref().unwrap().log.changed(false));
+        });
+        let report = control.batch(batch).await;
+        assert!(at(&phone).during_orientation.is_none());
+        assert_eq!(key_downs(&phone).len(), 0);
+        assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+    }
+    let (phone, control, batch) = slow_address("7");
+    let copy = phone.clone();
+    let control = control.asking_first(move || {
+        let p = at(&copy);
+        if p.has_keys {
+            p.heard.as_ref().unwrap().log.changed(false);
+        }
+        Ok(())
+    });
+    let report = control.batch(batch).await;
+    assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_checks_focus_even_when_arming_starts_the_first_listener() {
+    for focus in [false, true] {
+        let (phone, control, batch) = tab_bar(SAFARI, "주소");
+        at(&phone).during_later_tree = Some((3, |p| {
+            assert!(p.heard.is_none());
+            let heard = Publisher::default();
+            tell(&heard, p.front.clone());
+            heard.log.reconciled();
+            p.heard = Some(heard);
+        }));
+        if focus {
+            at(&phone).during_orientation = Some(|p| {
+                p.during_orientation = Some(|p| p.heard.as_ref().unwrap().log.changed(false));
+            });
+        }
+        let report = control.batch(batch).await;
+        if focus {
+            assert_eq!(key_downs(&phone).len(), 0);
+            assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+        } else {
+            assert_eq!(report.stopped, None);
+            assert_eq!(written(&phone), "example.com");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn safari_stops_if_the_replacement_reading_is_already_stale() {
+    let focus: Then = |p| p.heard.as_ref().unwrap().log.changed(false);
+    for change in [focus, keyboard_changed] {
+        let (phone, control, batch) = slow_address("7");
+        at(&phone).during_later_tree = Some((4, change));
+        let report = control.batch(batch).await;
+        assert_no_key(&phone, &report, 1, &Reason::Interrupted);
+        assert_eq!(at(&phone).trees_read, 4);
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn safari_keeps_the_address_through_keyboard_preparation() {
     for (text, lists, reads) in [("example.com", 4, 4), ("안녕Hello", 7, 6)] {
-        for (protect, retry) in [(true, false), (false, false), (true, true)] {
+        for (protect, retry, changed) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, true),
+            (true, true, true),
+        ] {
             let (phone, control, mut batch) = slow_address(text);
+            if !changed {
+                *at(&phone).at_arm.back_mut().unwrap() =
+                    |p| p.front_delay = Duration::from_millis(1072);
+            }
             if !protect {
                 batch.keep_out.clear();
             }
@@ -13016,21 +13147,22 @@ async fn safari_keeps_the_address_through_keyboard_preparation() {
                 Verdict::Exact
             );
             let first = key_downs(&phone)[0] - start;
-            if !retry {
-                let expected = Duration::from_millis(if text.is_ascii() { 12194 } else { 12594 });
-                assert!(
-                    first.abs_diff(expected) < Duration::from_millis(25),
-                    "{first:?}"
-                );
-            }
+            // Only the scan requested after the change can authorize a
+            // key. Missing IDs share that scan and the same direct check.
+            let expected = Duration::from_millis(if text.is_ascii() { 12194 } else { 12594 })
+                + Duration::from_millis(if changed { 3201 } else { 0 });
+            assert!(
+                first.abs_diff(expected) < Duration::from_millis(25),
+                "{first:?}"
+            );
             let p = at(&phone);
             assert!(p.at_arm.is_empty());
             assert_eq!(p.orientation_requests, if text.is_ascii() { 2 } else { 3 });
             assert_eq!(p.monitor_checks, 1);
             assert_eq!(p.questions, lists);
-            assert_eq!(p.trees_read, reads + usize::from(retry));
+            assert_eq!(p.trees_read, reads + usize::from(changed));
             println!(
-                "{text}, protected={protect}, retry={retry}, first key {first:?}, total {elapsed:?}"
+                "{text}, protected={protect}, changed={changed}, retry={retry}, first key {first:?}, total {elapsed:?}"
             );
         }
     }
@@ -13046,16 +13178,15 @@ async fn safari_keyboard_preparation_cannot_hide_an_interruption() {
             Some(front) => tell(heard, front),
             None => heard.log.changed(true),
         }
-        tell(heard, Front::Unclear("two processes".into()));
-        tell(heard, p.front.clone());
-        heard.log.reconciled();
+        cached_change(p);
     }
     let touch: Then = |p| return_to_safari(p, None);
     let lock: Then = |p| return_to_safari(p, Some(Front::Locked));
     let leave: Then = |p| return_to_safari(p, Some(Front::App(APP.into())));
     let protected: Then = |p| return_to_safari(p, Some(Front::App(BANK.into())));
     let pin: Then = |p| p.page.as_mut().unwrap().identifier = Some("login_pin".into());
-    for event in [touch, lock, leave, protected] {
+    let list: Then = |p| return_to_safari(p, Some(Front::Unclear("2 processes at once".into())));
+    for event in [touch, lock, leave, protected, list] {
         for retry in [false, true] {
             let (phone, control, batch) = slow_address("안녕Hello");
             at(&phone).omit_ids_at = retry.then_some(3);
@@ -13077,10 +13208,7 @@ async fn safari_keyboard_preparation_cannot_hide_an_interruption() {
     let (phone, control, batch) = slow_address("example.com");
     at(&phone).during_orientation = Some(|p| {
         p.during_orientation = Some(|p| {
-            let heard = p.heard.as_ref().unwrap();
-            tell(heard, Front::Unclear("two processes".into()));
-            tell(heard, p.front.clone());
-            heard.log.reconciled();
+            cached_change(p);
             p.page.as_mut().unwrap().identifier = Some("login_pin".into());
         });
     });

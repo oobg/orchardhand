@@ -348,11 +348,18 @@ impl<C: Connect> Worker<C> {
     ) -> Result<(Instant, Option<FocusedField>), Reason> {
         // A different field can have the same name and value. Check its identifier
         // (including one that only now says it takes a password) as the keyboard connects.
+        let mut started = self.field_revision(span)?;
         let (mut known, mut tree) = self.arm_and_read(expect).await?;
+        let armed = self.field_revision(span)?;
+        let changed = span.recheck_front
+            && matches!((started, armed), (Some(a), Some(b)) if a.app_changes != b.app_changes);
+        // A tree requested alongside the keyboard may already be stale.
+        // Share the single, strict reread with the missing-identifier case.
         let retry = if let Some(raw) = &tree
-            && !raw.has_ids
+            && (!raw.has_ids || changed)
             && wanted.has_identifier()
         {
+            started = armed;
             tree = Some(self.retry_field_ids(raw, wanted).await?);
             span.recheck_front = true;
             true
@@ -365,6 +372,7 @@ impl<C: Connect> Worker<C> {
         {
             Ok(field) => {
                 if span.recheck_front {
+                    span.field_read = started;
                     self.check_field_history(span, expect, Some(&field))?;
                 }
                 if retry {

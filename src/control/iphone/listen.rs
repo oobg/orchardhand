@@ -1405,6 +1405,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_second_app_in_a_list_alone_interrupts_typing() {
+        let s = setup().await;
+        let before = s.listener.revision();
+        // A repeated Notes notification requests a list. No individual
+        // arrival or departure notification ever names the other app.
+        s.phone.0.lock().unwrap().list.insert(4, shown("Web", WEB));
+        s.hear(change(3, NOTES, IN_FRONT)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert!(matches!(s.front(), Front::Unclear(_)));
+        let interrupted = s.listener.revision().last_interruption;
+        assert!(interrupted > before.app_changes);
+
+        s.phone.0.lock().unwrap().list.remove(&4);
+        s.hear(change(3, NOTES, IN_FRONT)).await;
+        sleep(AFTER_CHANGE + BEAT * 2).await;
+        assert_eq!(s.front(), app(NOTES));
+        assert!(s.listener.revision().last_interruption >= interrupted);
+        s.listener.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn keyboard_notifications_cannot_erase_an_app_or_touch_interruption() {
         let s = setup().await;
         let before = s.listener.revision();
