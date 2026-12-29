@@ -361,9 +361,19 @@ fn calculator_arrives(p: &mut Phone) {
 // pre-launch wire question, and an old invalidation is outside this run.
 #[tokio::test(start_paused = true)]
 async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
+    use orchardhand::cli::calls::{Calls, Measured};
+
+    let ms = Duration::from_millis;
     for case in ["ready", "touch", "lock", "bank", "other", "top"] {
         let phone = watched();
-        let control = start(&phone);
+        let calls = Calls::default();
+        let control = Control::start(
+            Measured::new(Fake(phone.clone()), calls.clone()),
+            Limits {
+                tap_hold: ms(74),
+                ..Limits::default()
+            },
+        );
         let mut previous = launch(APP);
         previous.ready = true;
         assert_eq!(control.open(previous).await.outcome, Outcome::Sent);
@@ -406,6 +416,9 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
             assert_eq!(report.done.len(), SUM.len() + 1, "{:?}", report.stopped);
             check_sum(&at(&phone));
             assert_eq!(at(&phone).tree_requests, 1);
+            let up = *at(&phone).times.last().unwrap();
+            assert_eq!(up - at(&phone).times[0], ms(1100));
+            calls.clear();
             let result = control
                 .read_tree(Read {
                     is_result: true,
@@ -413,6 +426,14 @@ async fn reopening_from_monitored_home_uses_only_the_current_launch_history() {
                 })
                 .await
                 .unwrap();
+            let scans: Vec<_> = calls
+                .since(up)
+                .into_iter()
+                .filter(|call| call.call == "read elements")
+                .collect();
+            assert_eq!(scans.len(), 1);
+            assert_eq!(scans[0].at_ms, 300);
+            assert!(result.complete);
             assert_eq!(
                 result.elements.last().unwrap().identifier.as_deref(),
                 Some("StandardInputView;value:6912")
@@ -1156,6 +1177,67 @@ async fn the_last_highlight_can_outlive_the_start_of_the_identifier_scan() {
     assert_eq!(timeline.last().unwrap().ms, 1011);
     sleep(Duration::from_secs(4)).await;
     assert_eq!(at(&phone).tree_requests, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_results_need_a_complete_tree_even_without_protected_apps() {
+    for protected in [false, true] {
+        for case in [
+            "complete",
+            "missing identifiers",
+            "missing elements",
+            "moves during AX",
+        ] {
+            let (phone, control, mut how) = keypad().await;
+            if !protected {
+                how.keep_out.clear();
+            }
+            {
+                let mut p = at(&phone);
+                p.stream = Some(Arc::new(watch::Sender::new(STILL)));
+                let display: Then = if case == "moves during AX" {
+                    write_display
+                } else {
+                    last_highlight
+                };
+                p.after_touches = Some((SUM.len(), display));
+            }
+            let report = sequence(&control, how.clone(), true).await;
+            assert_eq!(report.done.len(), SUM.len(), "{report:?}");
+            at(&phone).during_tree = match case {
+                "missing identifiers" => Some(|p| tree_of(p).has_ids = false),
+                "missing elements" => Some(|p| tree_of(p).has_gaps = true),
+                "moves during AX" => Some(|p| {
+                    tree_of(p).has_gaps = true;
+                    flicker(p);
+                }),
+                _ => None,
+            };
+            let result = control
+                .read_tree(Read {
+                    quick: false,
+                    is_result: true,
+                    ..how
+                })
+                .await;
+            if case == "complete" {
+                let tree = result.unwrap();
+                assert!(tree.complete);
+                assert_eq!(
+                    tree.elements.last().unwrap().identifier.as_deref(),
+                    Some("StandardInputView;value:6912")
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(Unread::Refused(Reason::KeptChanging))),
+                    "{case}, protected={protected}"
+                );
+            }
+            let p = at(&phone);
+            assert_eq!(p.tree_requests, 2);
+            check_sum(&p);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

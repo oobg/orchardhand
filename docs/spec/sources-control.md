@@ -418,6 +418,9 @@ the permitted starting app, the worker waits up to the settling limit before the
 the same channel and history. Once the target arrives, every subsequent foreground must name it.
 A new list naming the starting screen again counts as a return even if the listener last published it
 provisionally. A heartbeat repeating a cached screen supplies no new foreground evidence.
+A direct answer naming Home before the first publication still counts in the launch history.
+It stops a launch from another app, even if the only notification so far was that app leaving.
+The answer alone cannot establish a monitor baseline.
 A process notification can also name an app that is not in front. The listener keeps its identity
 without publishing it as an arrival. The starting screen's departure can arrive late, even during
 the first scan. The requested app may report a background state before it first comes to the front.
@@ -454,7 +457,8 @@ opening app check. A direct question closes the scan under protection rules. Wit
 worker allows 300 ms from the last lift for feedback, including time spent confirming delivery.
 Overlapping highlights may still be moving then. The worker can use the complete result if the same
 monitor and foreground cover the row and scan, the AX root matches and the layout stays fixed during
-the scan. Without that evidence, motion still prevents handing out the text. Unconfirmed cleanup
+the scan. Missing identifiers or elements rule out a moving result even when the protected-app
+list is empty. Without that evidence, motion still prevents handing out the text. Unconfirmed cleanup
 always fails. Even a refused result replaces the scheduled post-input refresh.
 
 The result must also have the AX app name from the screen that supplied the points. A process-local hash

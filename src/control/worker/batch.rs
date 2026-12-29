@@ -27,7 +27,7 @@ impl TapEvents {
         Self {
             source: revision.map(|r| r.source),
             app_changes: revision.map_or(0, |r| r.app_changes),
-            foreground_events: revision.map_or(0, FrontRevision::foreground_events),
+            foreground_events: revision.map_or(0, |r| r.foreground_events),
             origin: None,
             confirmed: false,
             layout: fixed.then(|| revision.map_or(0, |r| r.changes - r.app_changes)),
@@ -70,7 +70,7 @@ impl TapEvents {
     // veto even if a later notification or direct answer names it again.
     fn covers_launch(&self, rev: &FrontRevision, expect: &Expect) -> bool {
         use crate::control::AppState;
-        if self.foreground_events == rev.foreground_events() {
+        if self.foreground_events == rev.foreground_events {
             return true;
         }
         let runs = &rev.transitions;
@@ -2187,6 +2187,65 @@ async fn launch_from_home_covers_only_the_expected_process_notifications() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+// A direct question can see Home between two process notifications even
+// when the listener has yet to publish its first foreground.
+#[tokio::test(start_paused = true)]
+async fn a_direct_home_answer_before_the_first_list_cannot_hide_a_detour() {
+    use crate::control::iphone::synthetic::{CALC, OTHER, Phone};
+
+    let ms = Duration::from_millis;
+    let expect = Expect::App(CALC.into());
+    for (from_home, departure, via_home) in [
+        (false, true, false),
+        (true, true, true),
+        (false, true, true),
+        (false, false, true),
+    ] {
+        let mut phone = Phone::new((!from_home).then_some(OTHER));
+        let mut device = phone.connect(&|_| {}).await.unwrap();
+        let origin = device.ask_front().await.unwrap();
+        let events = TapEvents::before_launch(device.front_revision().as_ref(), Some(origin));
+        sleep(ms(1)).await;
+        device.resume_screen_events();
+        sleep(ms(10)).await;
+        if departure {
+            if from_home {
+                phone.change(1, "com.apple.springboard", 4);
+            } else {
+                phone.change(3, OTHER, 4);
+            }
+            sleep(ms(2)).await;
+            assert!(device.front_revision().unwrap().needs_first_list());
+        }
+        if via_home {
+            phone.answer_home();
+            for _ in 0..2 {
+                assert_eq!(device.ask_front().await, Ok(Front::Home));
+            }
+        }
+        let before = device.front_revision().unwrap();
+        assert!(before.last.is_none() && before.screen.is_none());
+        assert!(device.fronts().unwrap().borrow().is_none());
+        phone.change(4, CALC, 8);
+        sleep(ms(2)).await;
+        phone.answer_calculator();
+        assert_eq!(device.ask_front().await, Ok(Front::App(CALC.into())));
+        let rev = device.front_revision().unwrap();
+        let mut events = events.launched(Some(&rev));
+        let allowed = from_home || !via_home;
+        assert_eq!(
+            events.opening(Some(&rev), &expect),
+            if allowed {
+                Ok(false)
+            } else {
+                Err(Reason::Interrupted)
+            },
+            "home={from_home}, departure={departure}, via_home={via_home}"
+        );
+        device.release().await;
+    }
 }
 
 #[test]

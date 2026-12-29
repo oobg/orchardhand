@@ -1978,8 +1978,11 @@ impl<C: Connect> Worker<C> {
         let watched = changes.map(|changes| (*changes.borrow(), changes.clone()));
         let (tree, observation) = self.read_tree(how.clone(), None).await?;
         let ended = observation.ended;
+        // A single sequence result has no second scan to reconcile a
+        // moving, incomplete tree, even when every app may be shown.
+        let watch_result = how.is_result && self.trust_events && watched.is_some();
         let is_sure = match watched {
-            _ if is_open => true,
+            _ if is_open && !watch_result => true,
             None => {
                 observation.unchanged
                     && tree.is_known_screen()
